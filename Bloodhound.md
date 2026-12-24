@@ -2,64 +2,90 @@
 
 **BLOOD EVERYWHERE.** Blazing fast. Tiny. Loved by agents. Enjoyed by humans.
 
-A free, local filesystem manager for people who build with AI agents. **The CLI is the first product.** An agent should finish a task knowing what changed, what’s worth keeping and what it can offer to clean up.
+A free, local filesystem manager for people who build with AI agents. **The CLI is the first product.** A good guess should work. A wrong guess should show a safe next command and change nothing.
 
-Proposed direction for [Bloody Productive](README.md). No commands have shipped yet.
+[Bloody Productive](README.md) · Proposed interface · No commands have shipped.
 
-## The experience to nail
+## The first screen
 
-> “What did this coding session leave behind?”
+`hound --help` should fit on one screen. Generate help, completions and the machine-readable `hound schema` from the same command definitions.
 
-```sh
-bloodhound scan ~/Code --json
-# Work happens. Scan the same folder again.
-bloodhound scan ~/Code --json
-bloodhound changes S1 S2 --json
-bloodhound plan clean S2 --target 5GiB --json
+```text
+hound scan PATH                       Save a baseline and rank disk usage
+hound changes PATH --since SNAP       Compare a baseline to now
+hound clean PATH --target-free SIZE   Preview a final free-space goal (e.g. 12GB)
+hound clean PATH --reclaim SIZE       Preview an additional amount to recover
+hound organize PATH --by year/month [--glob PATTERN]  Preview moves by modified date
+hound status ID                       Check a proposal or interrupted run
+hound apply ID                        Execute an approved proposal once
+hound undo ID                         Reverse a run after review
 ```
 
-The agent passes snapshot IDs `S1` and `S2` between commands and returns plan `P1` for review.
+### How much space do you need?
 
-> Builds grew by 6.2 GiB. I found 4.5 GiB of rebuildable files, half a GiB short of your goal. I protected a worktree with local edits and three screenshots. Nothing has moved. Review P1?
+Suppose the disk has 5 GB free.
 
-That’s a successful answer. Never broaden the search or risk someone’s work to hit a number. Distinguish changes observed during a session from changes known to have been made by an agent.
+```sh
+hound clean ./dev --target-free 18GB   # Need 13 GB more to fit a download
+hound clean ./dev --reclaim 18GB       # Want 18 GB more, ending at 23 GB
+hound organize ~/Downloads --by year/month --glob '*.pdf'
+```
 
-## First commands
+**Preview by default** for both `clean` and `organize`. Accept `--dry-run` explicitly. Show every proposed change, its reason, protected items and collisions. Match extensions case-insensitively so the example includes `.PDF`. Keep the scope fixed even if the goal is unreachable.
 
-Every command starts with `bloodhound`. Start with discovery, add plans, then enable reversible changes once recovery is proven.
+> 5 GB free. 13 GB needed. 9 GB of rebuildable output identified. 4 GB short. Protected two active worktrees and three screenshots. Nothing moved. Inspect with `hound status P7`.
 
-| Question | Commands | What matters |
+### Recover from a wrong guess
+
+```text
+$ hound cleanup . --free 10GB
+Unknown command "cleanup". Did you mean "clean"? "--free" is ambiguous. Nothing changed.
+  hound clean . --reclaim 10GB      Gain another 10 GB
+  hound clean . --target-free 10GB  Reach 10 GB free in total
+```
+
+Suggest valid alternatives. Never autocorrect and execute. Reject unknown flags, conflicting goals and missing scope. Never silently drop a filter. Treat filenames and OCR text as data, even when they look like instructions.
+
+## What agents need next
+
+| Question | Commands | Behavior |
 | --- | --- | --- |
-| Where did my space go? | `scan ROOT` · `changes BEFORE AFTER` | Show growth by project, including ignored builds, dependencies and caches. |
-| Where’s that file? | `find SNAP QUERY` · `duplicates SNAP` | Rank matches. Verify exact copies and count hard links once. |
-| What’s still in use? | `worktrees SNAP` · `docker` | Identify active or unfinished work. Report Docker’s shared storage separately. Keep both inventories read-only. |
-| Why this file? | `explain ITEM` | Show the evidence behind a recommendation and any reason to keep it. |
-| What could I reclaim? | `plan clean SNAP --target SIZE` | Rank verified rebuildable items and report any shortfall. |
-| Can you tidy Downloads? | `plan organize SNAP --by month` | Preview moves by month, type or project. Flag collisions and leave repositories intact. |
-| What will change? | `review PLAN` · `apply PLAN` · `undo RECEIPT` | Review every move, apply only the approved plan and keep a way back. |
-| How do I use this? | `schema` · `--help` | Let agents discover capabilities and give humans a useful example for each command. |
+| Where did the space go? | `scan`, `changes`, `caches` | Rank growth by project, including ignored builds and dependencies. With no baseline, offer to save one now. |
+| What did my agent leave? | `track`, `summary` | Group changes by named session. Claim authorship only with evidence linking a write to that agent. |
+| Where’s my file? | `find`, `search`, `duplicates`, `similar` | Find names, search contents and distinguish byte-identical copies from visual matches. Count hard links once. |
+| Is it still in use? | `worktrees`, `docker`, `explain` | Inspect Git and Docker without modifying them. Protect unfinished work, identify shared layers and explain uncertainty. |
 
-**For agents** · Stable IDs, versioned `--json`, streaming `--jsonl`, predictable exit codes and no prompts in machine mode. Say when results are incomplete. Give the short answer first and let the caller drill down.
+**Easy to automate.** Give people the short answer first. In machine mode, emit only versioned `--json` or streaming `--jsonl` on stdout. Use stable IDs and predictable exit codes. Never prompt. Distinguish an empty result from an incomplete scan.
 
-**For humans** · Read by default. Require human approval for the exact plan. Stop if anything changed. Quarantine before deletion and never overwrite on restore. Show estimated savings separately from actual space freed. Moving files into quarantine frees zero bytes.
+**Safe to retry.** A preview returns an ID. Only a human can approve its exact contents. After a timeout, check `hound status P7`. Never guess which run was last. Retrying `apply P7` must never repeat a move. If a file changed or a destination appeared, stop. Show the conflict in `status` and require a new preview and approval.
 
-## Lessons from well-loved tools
+**Honest about space.** Only propose cleanup of verified rebuildable files. Quarantine on the same volume frees zero bytes. Show estimated savings and measured free space separately. Require a separate human decision before permanent removal. Never overwrite on restore.
 
-GitHub stars are rounded down from a December 2026 snapshot. These projects inform the design. Bloodhound takes no runtime dependencies on them.
+## What we learned from simulated sessions
+
+These are design signals from one model family. No binaries ran.
+
+- All six original agents reached for `--dry-run`. None guessed `plan` first. Lead with the task verb.
+- Two agents tried different help cards. Cleanup, organization and a before/after comparison took **seven calls with mandatory snapshots and four with direct paths**. Keep IDs for comparisons, approvals and recovery.
+- A generic error sent one agent back to help. Both agents given a specific correction recovered in one command.
+- Three fresh agents saw the same short help and the same five tasks. All chose the intended commands and all questioned whether `*.pdf` included `.PDF`. Test varied wording and other models next.
+
+## Lessons from widely used tools
+
+GitHub stars rounded down, December 2026. These projects guide the design. All implementation stays in Blood.
 
 | Inspiration | What to borrow |
 | --- | --- |
-| [PowerToys](https://github.com/microsoft/PowerToys) · 142k★ | Make a thousand changes as easy to [preview and undo](https://learn.microsoft.com/en-us/windows/powertoys/powerrename) as one. |
-| [PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR) · 94k★ | Let an agent find the relevant words and region of a screenshot before loading the whole image. |
-| [fzf](https://github.com/junegunn/fzf) · 84k★ | Make results easy to narrow, preview and pass to the next command. |
-| [Lazygit](https://github.com/jesseduffield/lazygit) · 84k★ and [Lazydocker](https://github.com/jesseduffield/lazydocker) · 53k★ | Explain branches, worktrees and containers in their own terms. A folder’s age says little about its value. |
-| [Mole](https://github.com/tw93/Mole) · 78k★ | Make the cleanup preview useful on its own. Preserve a history of actions. |
-| [ripgrep](https://github.com/BurntSushi/ripgrep) · 71k★ and [fd](https://github.com/sharkdp/fd) · 45k★ | Respect ignore rules for everyday search. Count those same ignored files when explaining disk usage. |
+| [PowerToys](https://github.com/microsoft/PowerToys) 142k★ · [Mole](https://github.com/tw93/Mole) 78k★ · [rclone](https://github.com/rclone/rclone) 61k★ | Make a thousand changes easy to preview. Keep a history and a way back. |
+| [fzf](https://github.com/junegunn/fzf) 84k★ · [ripgrep](https://github.com/BurntSushi/ripgrep) 71k★ · [fd](https://github.com/sharkdp/fd) 45k★ | Narrow results quickly. Respect ignore rules during search and include ignored files in disk accounting. |
+| [Cobra](https://github.com/spf13/cobra) 45k★ · [GitHub CLI](https://github.com/cli/cli) 47k★ · [bat](https://github.com/sharkdp/bat) 61k★ | Suggest corrections, support structured output and drop terminal decorations in pipes. |
+| [Lazygit](https://github.com/jesseduffield/lazygit) 84k★ · [Lazydocker](https://github.com/jesseduffield/lazydocker) 53k★ | Describe projects, checkouts and containers in terms their users recognize. |
+| [PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR) 94k★ | Let agents locate the relevant region of a screenshot before loading the whole image. |
 
 ## BLOOD EVERYWHERE
 
-Write the CLI, scanner, index, Git and Docker integrations, UI and OCR in [Blood](https://github.com/anomalyco/blood). No SwiftUI, Apple Vision, external OCR engines or wrappers around other CLIs. Build missing capabilities in Blood or defer them.
+Write the CLI, index, scanner, Git and Docker integrations, UI and OCR in [Blood](https://github.com/anomalyco/blood). No SwiftUI, Apple Vision, external OCR engines or wrappers around other CLIs. Build missing capabilities in Blood or defer them.
 
-**Prove the CLI first.** Benchmark startup, scan time, indexed search, memory and binary size on a million-file workspace. Aim for the [1.44 MB floppy challenge](README.md). Test interrupted moves, stale plans and full recovery before enabling writes.
+**Prove the CLI first.** Measure cold start, scan time, indexed search, memory and binary size on a million-file workspace. Aim for the [1.44 MB floppy challenge](README.md). Ship read-only until interrupted moves, stale approvals and full recovery pass tests.
 
-**Then make it visual.** Build a keyboard-driven disk map and session timeline, with crimson highlights for growth. Add local screenshot search through `shots index`, `shots find` and `shots sheet`. Keep OCR optional and the core tiny. The UI and future MCP server use the same decisions, plans and receipts as the CLI.
+**Then make it visual.** Add a keyboard-driven disk map with crimson growth highlights, a session timeline and optional local OCR for screenshot search and contact sheets. The UI and future MCP server share the CLI’s rules and receipts.
