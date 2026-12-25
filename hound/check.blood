@@ -27,7 +27,7 @@ pub struct Machine {
     pub full: Set<u64>,
     /// The project that somebody named, or nothing.
     pub named: std.bytes.Bytes,
-    /// Everything called `node_modules` that isn't a folder. Such a link can lead to another project's.
+    /// Links that can lead to another project: those called `node_modules`, and those among packages.
     pub links: Vec<std.bytes.Bytes>,
 }
 
@@ -41,6 +41,8 @@ priv struct Use {
     priv is_ours: bool = false,
     /// Whether git has locked it, as agents do with copies they work in.
     priv is_locked: bool = false,
+    /// All folders in there.
+    priv folders: Set<FileId> = Set.new(),
     priv saw_all: bool = true,
 }
 
@@ -67,6 +69,11 @@ pub fn Machine.decide(mut m: Machine, folders: Vec<std.bytes.Bytes>) -> Vec<Verd
             projects.with_value_mut(at) { mut it => it.folders.push(folders[i].clone()); it.places.push(i) }
         }
     }
+    // After `npm link`, a package is a link to the project it's made in, which has packages of its own.
+    let waiting = folders.filter { f => kind(under(f, LIST)) == PLAIN }
+    while waiting.try_pop() is .Some(here) {
+        let _ = read_at(here, mut std.bytes.Bytes.new()) { name, e => if !e.is_folder { m.links.push(under(here, name)) } else if name[0] == '@' { waiting.push(under(here, name)) } }
+    }
     let all = projects.values_view()
     let answers = std.tasks.par_map_dynamic(all, 1) { p => m.check(p.path, p.folders) }
     for i in 0..all.len() { for k in 0..all[i].places.len() { verdicts[all[i].places[k]] = answers[i][k].clone() } }
@@ -78,12 +85,11 @@ pub fn Machine.check(m: Machine, project: [u8], folders: Vec<std.bytes.Bytes>) -
     let git = git_folder(project) ?? std.bytes.Bytes.new()
     let names: Option<std.bytes.Bytes> = if git.is_empty() || m.is_guarded(git) { .None } else { git_names(read_plain(under(git, b"index")) ?? std.bytes.Bytes.new()) }
     let u = Use { last: 0 }
-    let done: Vec<FileId> = []
     let cases: Vec<Case> = []
     for folder in folders {
         // Most folders that stay do so for a reason that's quick to see.
         let c = Case { doubt: m.first_doubt(project, names, folder) ?? "" }
-        if c.doubt.is_empty() && c.look(m, project, folder, mut u) is .Some(id) { done.push(id) }
+        if c.doubt.is_empty() { c.look(m, project, folder, mut u) }
         cases.push(c)
     }
     let reasons: Vec<str> = []
@@ -92,7 +98,8 @@ pub fn Machine.check(m: Machine, project: [u8], folders: Vec<std.bytes.Bytes>) -
         if !u.saw_all { for c in mut cases { c.no("Hound can't see everything in the project") } }
         // Copies for agents often share the packages of another one.
         for link in m.links {
-            if inside(link, project).is_none() && (try std.os.stat_bytes(link)) is .Ok(s) && done.contains(FileId { dev: std.sys.stat_dev(s), ino: std.sys.stat_ino(s) }) { u.look(m, project_of(around(link)) ?? around(link)) }
+            let user = link.view_range(0, std.bytes.find(link, 0, link.len(), b"/node_modules"))
+            if inside(link, project).is_none() && (try std.os.stat_bytes(link)) is .Ok(s) && u.folders.contains(FileId { dev: std.sys.stat_dev(s), ino: std.sys.stat_ino(s) }) { u.look(m, project_of(user) ?? user) }
         }
         if u.is_ours { reasons.push("you're working in it") }
         if !u.saw_all { reasons.push("Hound can't see everything that uses it") }
@@ -155,7 +162,8 @@ priv fn Use.look(mut u: Use, m: Machine, folder: [u8]) needs { std.os.Libc, Sys 
 
 /// Notes what a file or folder says about it. Reading only counts for packages.
 priv fn Use.note(mut u: Use, m: Machine, e: Entry, is_package: bool) {
-    if !e.is_folder {
+    if e.is_folder { let _ = u.folders.insert(e.id) }
+    else {
         // A date that's missing or still to come can stand for right now.
         let last = if e.changed == 0 { m.now } else if is_package { std.num.max(e.changed, e.read) } else { e.changed }
         u.last = std.num.max(u.last, std.num.min(last, m.now))
@@ -190,12 +198,11 @@ priv fn is_changed(d: Dates, listed: i64) -> bool {
     d.recipe == 0 || std.num.max(d.recipe, d.others).saturating_sub(first) > TEN_MINUTES || d.folders.saturating_sub(listed) > TEN_MINUTES
 }
 
-/// Goes through what npm put into `folder`, and also notes who used it. Answers which folder that
-/// was, if Hound could look at it.
-priv fn Case.look(mut c: Case, m: Machine, project: [u8], folder: [u8], mut u: Use) -> Option<FileId> needs { std.os.Libc, Sys } {
-    let .Some(installed) = npm_list(under(folder, LIST)) else { c.no("Hound can't read npm's own list"); return .None }
-    let .Some(recipe) = npm_list(under(around(folder), b"package-lock.json")) else { c.no("Hound can't read its package-lock.json"); return .None }
-    let (start, owner) = try { (folder_at(folder)?.1, folder_at(project)?.1.owner) } catch { std.os.Errno { .. } => { c.no("Hound can't open it"); return .None } }
+/// Goes through what npm put into `folder`, and also notes who used it.
+priv fn Case.look(mut c: Case, m: Machine, project: [u8], folder: [u8], mut u: Use) needs { std.os.Libc, Sys } {
+    let .Some(installed) = npm_list(under(folder, LIST)) else { c.no("Hound can't read npm's own list"); return }
+    let .Some(recipe) = npm_list(under(around(folder), b"package-lock.json")) else { c.no("Hound can't read its package-lock.json"); return }
+    let (start, owner) = try { (folder_at(folder)?.1, folder_at(project)?.1.owner) } catch { std.os.Errno { .. } => { c.no("Hound can't open it"); return } }
     if start.owner != owner { c.no("belongs to somebody else than its project") }
     u.note(m, start, true)
     let packages: Vec<Dates> = []
@@ -244,7 +251,6 @@ priv fn Case.look(mut c: Case, m: Machine, project: [u8], folder: [u8], mut u: U
     if !has_all { c.reasons.push("needs the internet to come back") }
     if packages.any({ p => kind(under(p.path, b"build/Release")) != 0 }) { c.reasons.push("a package was compiled for this machine") }
     if inside(folder, b"/var/lib").is_some() { c.reasons.push("in /var/lib, where services keep their things") }
-    .Some(start.id)
 }
 
 /// Hands everything in the folder at `path` to `each`. Answers whether it could see all of it.

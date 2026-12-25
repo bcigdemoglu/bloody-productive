@@ -45,7 +45,7 @@ This part comes after npm’s and isn’t built yet. We tried it on 12 known pro
 | It isn’t where container tools keep their data, such as Docker’s `overlay2`. | A project in an image looks like any other. Without its packages the image would be broken, and nobody would know. |
 | It isn’t in `/var/lib`, unless you name it. | Services keep their own things there. But so do build machines: 30 Buildkite agents [filled one disk](https://github.com/buildkite/elastic-ci-stack-for-aws/issues/1255) with their projects. |
 | Nobody wrote a file in the project for a week, by the date that nobody can set back, and nobody read the packages. If you name the project, or the disk is nearly full, an hour is enough. A date in the future counts as right now. In git’s own folder, only `index`, `HEAD` and `logs/HEAD` count. | A tool that was started from its git clone now and then didn’t start any more. And a `git fetch` in the background would keep a project forever. |
-| No program that Hound can see works in the project. It looks at working folders, program files and command lines, and follows links. If a network drive whose server is gone holds that up, nothing goes. | A program in a container sees the same folder under another name. |
+| No program that Hound can see works in the project. It looks at working folders, program files and command lines, on Linux also at the folders that a container was given, and follows links. A shell that’s only open there doesn’t count, and neither does `tmux` itself, only what runs in them. If a network drive whose server is gone holds all that up, nothing goes. | A program in a container sees the same folder under another name. |
 | The same holds for whatever else uses these packages: everything inside the project, and every folder whose `node_modules` is a link to them. And for each running program, Hound looks which packages Node would find from where it stands. If Hound can’t see all of that, they go only by name. | Copies for agents often share one `node_modules`, through a link or by looking upwards. A server in one of them lost its packages. |
 | If git has locked the copy, or another one that uses these packages, it takes a quiet week, even on a nearly full disk. Unless you name it. | Claude Code locks the copies that its agents work in. When an agent dies, the lock [can stay behind](https://github.com/anthropics/claude-code/issues/57765), so it can’t protect a copy forever. |
 | You aren’t standing in it or in one of its worktrees, and the program that started Hound isn’t either, unless you name it. | An agent would lose the packages it’s working with, even after `cd /`. |
@@ -57,15 +57,19 @@ This part comes after npm’s and isn’t built yet. We tried it on 12 known pro
 3. It looks once more whether anybody changed something in there meanwhile. If so, it moves it back. Otherwise it deletes it, following no link and entering no other disk.
 4. If it’s stopped halfway, the next `hound clean` finishes the rest. It leaves everything alone whose number doesn’t fit its name, and links.
 
-If the move fails, the folder stays, and Hound says why. That happens when `.git` is on another disk or can’t be written, or when the folder came with a container’s image. Deleting it there would free nothing. Only if there’s no room even for the move, which happens on btrfs, Hound first deletes packages in their place, one at a time, until it works.
+If the move fails, the folder stays, and Hound says why. That happens when `.git` is on another disk or can’t be written, or when the folder came with a container’s image. Deleting it there would free nothing. Only if there’s no room even for the move, which happens on btrfs, Hound first deletes packages in their place, one at a time, until it works. If it’s stopped right then, `npm ci` brings back what’s missing.
 
 ## What it can’t see
 
 - A change made within ten minutes after an install, or one that kept the file’s old date.
 - A whole package that somebody replaced by hand, if npm installed something else later. Then npm’s list is newer and names the published one.
 - Reading, on disks that don’t record it, and a second reading on the same day on most Linux disks. A Mac records only the first reading after a change, so there, “nobody read the packages” proves nothing.
-- Other people’s programs, unless it runs as root, and programs outside of its own container or sandbox. On a Mac, those in containers too, because they run in a Linux machine of their own.
-- A link to the packages from somewhere else, if you only ask about one folder and no program stands there.
+- Much about other people’s programs, unless it runs as root. Then it only sees their command lines and, on Linux, which folders a container was given.
+- Programs outside of its own container or sandbox. On a Mac, those in containers too, because they run in a Linux machine of their own.
+- A program that stands somewhere else and doesn’t say where it comes from. Some change their own name, or get the path only through `NODE_PATH` or `NODE_OPTIONS`. Hound doesn’t read those, because keys are often kept in the same place.
+- What isn’t running right now, such as a job that starts every night and changes nothing in the project.
+- That the project’s own server runs the agent, if the agent names that project.
+- A link to the packages from somewhere else, if you only ask about one folder and no program stands there. After `npm link`, it then doesn’t even see a running one.
 - A program that comes from the packages of a copy inside the project, but stands somewhere else.
 - What’s on a network drive whose server is gone. If git’s folder or npm’s cache is there, Hound waits, as every other program does.
 - What a package’s own install script wants from the internet. 13 of 18 well-known projects had such a package when we looked, mostly `esbuild`.
