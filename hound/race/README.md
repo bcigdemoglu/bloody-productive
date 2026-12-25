@@ -30,7 +30,7 @@ Before every round, the machine starts from the same disk image, and nothing of 
 
 ## Run it yourself
 
-You need Linux, 20 GB, [Blood](https://github.com/anomalyco/blood) with `musl-dev`, and Docker with Compose. Everything happens on a disk image in a container. Before every line that somebody types in there, the race checks that nothing leads out: no network, no other program, no way to get more rights.
+You need Linux, 30 GB, [Blood](https://github.com/anomalyco/blood) with `musl-dev`, and Docker with Compose. Everything happens on a disk image in a container. Before every line that somebody types in there, the race checks that nothing leads out: no network, no other program, no way to get more rights.
 
 ```sh
 cd hound/race
