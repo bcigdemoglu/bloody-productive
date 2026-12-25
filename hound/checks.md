@@ -10,7 +10,7 @@ This is the plan for [Hound](../Hound.md). We tried it by hand first, with throw
 |---|---|
 | It’s in a git project, and git has the `package.json` and `package-lock.json` beside it. | A cloud machine’s own tools live in a `node_modules` too. 36 commands would have vanished. |
 | Git has nothing inside it, and nothing inside it is a git project. | Some projects keep their packages in git. npm itself does. And a clone in the place of a package can have commits that are nowhere else. |
-| npm’s own list, `.package-lock.json`, is inside, and no other tool’s. | After somebody switched from npm to Bun, npm’s list was still there, and what Bun had added was lost. |
+| npm’s own list, `.package-lock.json`, is inside. No package is a link into `node_modules` itself, and none is more than ten minutes newer than that list. | After somebody switched from npm to Bun, npm’s list was still there, and what Bun had added was lost. |
 | That list names every package folder, at any depth, and no other files lie beside them. Only names that start with a dot may, because tools put their own things there. | A package folder made by hand was lost for good, and `npm ci` reported success. |
 | Every package in the list has the same checksum in `package-lock.json`, for the same place, and none comes from a local file. Links to the project’s own parts need none. | A package added with `npm install --no-save` was lost. One from a local file that was gone came back only from npm’s cache. |
 | In each package, `package.json` and the newest other file are at most 10 minutes apart. Names that start with a dot don’t count. | Changes made by hand would be lost. After normal installs, the two were never more than 139 seconds apart, even on a slow line. |
@@ -19,7 +19,7 @@ It goes by itself only if this holds too. Otherwise it goes when you name the pr
 
 | Check | Without it |
 |---|---|
-| Every package is still in npm’s cache, and its file there isn’t empty. | With no cache and no internet, nothing came back. |
+| Every package that the recipe asks for is still in npm’s cache, and its file there isn’t empty. Only optional ones that aren’t installed may be missing, because they’re for other systems. | With no cache and no internet, nothing came back. The same after `npm ci --omit=dev`, because plain `npm ci` wants the rest too. |
 | No package was compiled during the install (it has no `build/Release`). | After an update to npm 12, `npm ci` ended without an error, but the compiled package didn’t start. |
 
 ## Cargo’s part of `target`
@@ -38,7 +38,8 @@ This part comes after npm’s, and it’s still open: since version 1.100, Cargo
 | Check | Without it |
 |---|---|
 | Everything in the folder belongs to the project’s owner, and nothing is mounted in it. | A library that was mounted there from the same disk lost its own files. |
-| It isn’t in `/var/lib` or in anything else where container tools keep their data, such as Docker’s `overlay2`. | A project in an image looks like any other. Without its packages the image would be broken, and nobody would know. |
+| It isn’t where container tools keep their data, such as Docker’s `overlay2`. | A project in an image looks like any other. Without its packages the image would be broken, and nobody would know. |
+| It isn’t in `/var/lib`, unless you name it. | Services keep their own things there. But so do build machines: 30 Buildkite agents [filled one disk](https://github.com/buildkite/elastic-ci-stack-for-aws/issues/1255) with their projects. |
 | Nobody wrote a file in the project for a week, by the date that nobody can set back, and nobody read the packages. If you name the project, or the disk is nearly full, an hour is enough. A date in the future counts as right now. | A tool that was started from its git clone now and then didn’t start any more. |
 | No program that Hound can see works in the project. It looks at working folders, program files and command lines, and follows links. | A program in a container sees the same folder under another name. |
 | A main copy also waits until all of its worktrees are quiet. | A worktree can use the main copy’s packages, by looking upwards or through a link. |

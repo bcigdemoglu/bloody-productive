@@ -50,6 +50,21 @@ test "guarded folders are left out until somebody names them" {
     }
 }
 
+@target(os: "macos")
+test "copies that share their room count once" {
+    provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        let a = t.path().clone()
+        put("$a/one/file", 3000)?
+        let _ = bash("cd '$a' && mkdir two && cp -c one/file two/first && cp -c one/file two/second")?
+        assert look_in(a)?.places[0].bytes == du("$a/one")?
+        // Once a copy changes, it takes room of its own.
+        let _ = bash("cd '$a' && echo x >> two/second")?
+        assert look_in(a)?.places[0].bytes == du("$a/one")? + du("$a/two")? / 2
+    }
+}
+
 test "what's only in the cloud isn't opened" {
     // An answer from macOS about a folder `x`: its flags, whether something is mounted on it, and
     // whether Hound stays out.
@@ -65,27 +80,40 @@ test "what's only in the cloud isn't opened" {
 }
 
 @target(os: "macos")
-test "every program says where it works and what it was started with" {
+test "a Mac tells which program uses a file or a folder, under any name" {
     provide { std.sys.Host, std.os.Libc, Sys } {
-        let (all, is_hidden) = mac_programs()
-        assert !is_hidden
-        // This test. If it isn't there, the first one won't fit.
-        let me = all.find_index({ p => p.number == std.os.current_pid() }) ?? 0
-        let (path, here) = folder_at(b".")?
-        assert all[me].path == path.view_of() && all[me].folder == FileId { dev: here.dev, ino: here.ino }
-        assert std.os.exists_bytes(all[me].file)?
-        let words: Vec<str> = []
-        for word in all[me].words { words.push(word.clone().into_str_lossy()) }
-        assert words[1..].to_vec() == std.os.args()
-        assert all.any { p => p.number == all[me].parent }
-        assert all.any { p => p.number == 1 && p.file == b"/sbin/launchd" }
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        let a = t.path().clone()
+        // All of this is one line in a shell. What wrote into `a` plays Hound, and what wrote into `b` is
+        // a server that has nothing to do with it.
+        let _ = bash("cd '$a'; mkdir above here next last app; echo x > file; ln -s ../file here/link; mkfifo pipe
+(cd above; (cd ../here; (sh -c 'echo $$PPID' > ../b; exec bash -c 'read -t 60 <> ../pipe' x link --config='$a/app:/app') & (sh -c 'echo $$PPID' > ../a; exec tail -f /dev/null) | (cd ../next; exec cat) | (cd ../last; exec cat)); true) > /dev/null 2>&1 &
+until [ -s a ] && [ -s b ]; do sleep 0.01; done")?
+        let hound = bash("cat '$a/a'")?.trim().clone()
+        let server = bash("cat '$a/b'")?.trim().clone()
+        let wanted = ["", "", "", "bash ($server)", "bash ($server)", "bash ($server)", "-"]
+        let seen: Vec<str> = []
+        // It takes a moment to start.
+        for _n in 0..100 {
+            seen.clear()
+            let all = mac_in_use((std.num.parse_u64(hound) ?? 0).to_i32()) ?? Map.new()
+            for path in ["above", "next", "last", "here", "file", "app", "pipe"] {
+                let e = facts_about(std.bytes.of_str("$a/$path"), 0)?.1
+                seen.push(match all.get_view(FileId { dev: e.dev, ino: e.ino }) { .Some(who) => "$who", .None => "-" })
+            }
+            if seen == wanted { break }
+        }
+        let _ = bash("kill $hound $server")?
+        assert seen == wanted
+        assert (mac_mounts() ?? []).any { m => m == std.bytes.of_str(DATA) }
     }
 }
 
 test "the words of a program don't have to be there, or to be text" {
     let raw = b"\x03\0\0\0/bin/x\0\0\0\0x\0\0a \xFF\nb\0HOME=/me\0"
-    let words = words_in(raw)
-    assert words.len() == 3 && words[0] == b"x" && words[1] == b"" && words[2] == b"a \xFF\nb"
+    let words = b"x\0\0a \xFF\nb\0"
+    assert words_in(raw) == words
     // Cut off anywhere, it's only less.
-    for i in 0..raw.len { assert words_in(raw[0..i]).len() <= 3 }
+    for i in 4..raw.len { assert words[0..].starts_with(words_in(raw[0..i])) }
 }
