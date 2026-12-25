@@ -1,4 +1,4 @@
-# Temporary. Compares today's Hound with a smaller one. It goes away as soon as it has run.
+# Temporary. Puts a smaller Hound through all of its checks. It goes away as soon as it has run.
 name: Hound try simple
 
 on:
@@ -11,27 +11,27 @@ permissions:
   contents: read
 
 concurrency:
-  group: hound-try-simple-${{ github.ref }}
+  group: hound-try-simple-linux-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  # There's no Blood for Intel Macs, but those come at once. So Linux builds for them.
-  pack:
-    name: Build for Intel
-    runs-on: ubuntu-24.04
+  check:
+    name: Check (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Install Blood and a linker for Macs
-        run: |
-          sh .github/install-blood.sh
-          sudo apt-get update
-          sudo apt-get install --yes --no-install-recommends clang-18 llvm-18 lld-18
+      - name: Install Blood
+        run: sh .github/install-blood.sh
       - name: Change Hound
         run: |
-          mkdir "$RUNNER_TEMP/out" && cp -R hound "$RUNNER_TEMP/before"
+          cp -R hound "$RUNNER_TEMP/old"
           cat > "$RUNNER_TEMP/change" <<'END_OF_CHANGE'
           diff --git a/hound/biggest.blood b/hound/biggest.blood
           index c189899..73f533f 100644
@@ -202,7 +202,7 @@ jobs:
                pub left_out: Vec<(std.bytes.Bytes, FileId)> = [],
            }
           diff --git a/hound/linux.blood b/hound/linux.blood
-          index e367ed2..9261f56 100644
+          index 95eaffa..229e54a 100644
           --- a/hound/linux.blood
           +++ b/hound/linux.blood
           @@ -3,91 +3,66 @@
@@ -321,14 +321,14 @@ jobs:
           +    // A single file isn't a place to look into.
           +    if (std.sys.stat_mode(s) & 0xF000) != 0x4000 { return .None }
           +    let id = FileId { dev: std.sys.stat_dev(s), ino: std.sys.stat_ino(s) }
-          +    let entry = Entry { is_folder: true, is_elsewhere: false, bytes: std.sys.stat_blocks(s).to_u64() * 512, links: std.sys.stat_nlink(s), id }
+          +    let entry = Entry { is_folder: true, is_elsewhere: false, bytes: std.sys.stat_blocks(s).to_u64() * 512, links: std.sys.stat_nlink(s), id, room: id.ino }
           +    // All parts of a ZFS pool share the same room.
           +    let disk = if kind == "zfs" { source.split("/")[0].clone() } else { words[2].clone() }
           +    .Some(Mount { disk, path, entry, is_memory, can_write: words[5].starts_with("rw") && words[dash + 3].starts_with("rw") })
            }
            
            /// That file writes a space as `\040`, and some others the same way.
-          @@ -144,36 +119,25 @@ pub fn room_at(path: [u8]) -> Room needs { Sys } {
+          @@ -144,37 +119,26 @@ pub fn room_at(path: [u8]) -> Room needs { Sys } {
            }
            
            priv fn entry_of(s: std.os.StatxBuf) -> Entry {
@@ -346,6 +346,7 @@ jobs:
           -        dev: s.dev(),
           -        ino: s.ino,
           +        id: FileId { dev: s.dev(), ino: s.ino },
+                   room: s.ino,
                }
            }
            
@@ -371,7 +372,7 @@ jobs:
                (path_of(folder) ?? std.bytes.Bytes.from_vec(path.to_vec()), entry_of(s))
            }
            
-          @@ -199,7 +163,7 @@ pub fn read_folder(folder: std.os.DirFd, mut buf: std.bytes.Bytes, each: ([u8],
+          @@ -200,7 +164,7 @@ pub fn read_folder(folder: std.os.DirFd, mut buf: std.bytes.Bytes, each: ([u8],
                try {
                    while names.next(folder, mut buf, BUFFER)? is .Some(e) {
                        try {
@@ -380,7 +381,7 @@ jobs:
                            each(buf.view_range(e.name_off, e.name_off + e.name_len), entry_of(s))
                        } catch { std.os.Errno { code } => if code != std.os.ENOENT { saw_all = false } }
                    }
-          @@ -212,8 +176,6 @@ pub fn read_folder(folder: std.os.DirFd, mut buf: std.bytes.Bytes, each: ([u8],
+          @@ -213,8 +177,6 @@ pub fn read_folder(folder: std.os.DirFd, mut buf: std.bytes.Bytes, each: ([u8],
            pub fn is_closed(code: i32) -> bool { code != std.os.ENOENT && code != std.os.ENOTDIR && code != std.os.ELOOP }
            
            priv const BUFFER: u64 = 65536;
@@ -450,7 +451,7 @@ jobs:
                        // While other programs write to the disk, it can take a few tries.
                        let agrees = false
           diff --git a/hound/mac.blood b/hound/mac.blood
-          index 50d001d..a8562f2 100644
+          index c5800de..1ffa7af 100644
           --- a/hound/mac.blood
           +++ b/hound/mac.blood
           @@ -34,7 +34,7 @@ priv fn mac_disks() -> Vec<Disk> needs { std.os.Libc, MacSys } {
@@ -480,17 +481,17 @@ jobs:
                    std.os.DirFd.close_quiet(move folder)
                }
                names
-          @@ -192,7 +192,7 @@ priv fn entry_in(raw: [u8], at: u64) -> ([u8], Entry, i32) from { raw } {
+          @@ -193,7 +193,7 @@ priv fn entry_in(raw: [u8], at: u64) -> ([u8], Entry, i32) from { raw } {
                // A folder that's only in the cloud takes nothing, and a look inside would download it.
                let is_elsewhere = mounted != 0 || (is_folder && (flags & 0x40000000) != 0)
                // No file takes more than 512 TB, but a broken disk can say anything.
-          -    (text_at(raw, name), Entry { is_folder, mount: if is_elsewhere { 1 } else { 0 }, bytes: std.num.min(bytes, 1 << 49), links, dev, ino }, code)
-          +    (text_at(raw, name), Entry { is_folder, is_elsewhere, bytes: std.num.min(bytes, 1 << 49), links, id: FileId { dev, ino } }, code)
+          -    (text_at(raw, name), Entry { is_folder, mount: if is_elsewhere { 1 } else { 0 }, bytes: std.num.min(bytes, 1 << 49), links, dev, ino, room }, code)
+          +    (text_at(raw, name), Entry { is_folder, is_elsewhere, bytes: std.num.min(bytes, 1 << 49), links, id: FileId { dev, ino }, room }, code)
            }
            
            /// The next number in an answer, or 0 if it isn't there.
           diff --git a/hound/mac_tests.blood b/hound/mac_tests.blood
-          index fffa14c..6583485 100644
+          index 18172ef..21db7ed 100644
           --- a/hound/mac_tests.blood
           +++ b/hound/mac_tests.blood
           @@ -3,7 +3,7 @@ namespace hound
@@ -511,7 +512,7 @@ jobs:
                    let names: Vec<str> = []
                    for (path, _) in disk.left_out { names.push(path.clone().into_str_lossy().replace(a, "")) }
                    names.sort()
-          @@ -59,8 +59,8 @@ test "what's only in the cloud isn't opened" {
+          @@ -74,8 +74,8 @@ test "what's only in the cloud isn't opened" {
                        for i in 0u32..4 { raw.push_byte((n >> (i * 8) & 0xFF).to_u8()) }
                    }
                    let (name, e, code) = entry_in(raw, 0)
@@ -522,17 +523,30 @@ jobs:
                }
            }
            
-          @@ -72,7 +72,7 @@ test "every program says where it works and what it was started with" {
-                   // This test. If it isn't there, the first one won't fit.
-                   let me = all.find_index({ p => p.number == std.os.current_pid() }) ?? 0
-                   let (path, here) = folder_at(b".")?
-          -        assert all[me].path == path.view_of() && all[me].folder == FileId { dev: here.dev, ino: here.ino }
-          +        assert all[me].path == path.view_of() && all[me].folder == here.id
-                   assert std.os.exists_bytes(all[me].file)?
-                   let words: Vec<str> = []
-                   for word in all[me].words { words.push(word.clone().into_str_lossy()) }
+          @@ -100,7 +100,7 @@ until [ -s a ] && [ -s b ]; do sleep 0.01; done")?
+                       let all = mac_in_use((std.num.parse_u64(hound) ?? 0).to_i32()) ?? Map.new()
+                       for path in ["above", "next", "last", "here", "file", "app", "pipe"] {
+                           let e = facts_about(std.bytes.of_str("$a/$path"), 0)?.1
+          -                seen.push(match all.get_view(FileId { dev: e.dev, ino: e.ino }) { .Some(who) => "$who", .None => "-" })
+          +                seen.push(match all.get_view(e.id) { .Some(who) => "$who", .None => "-" })
+                       }
+                       if seen == wanted { break }
+                   }
+          diff --git a/hound/mac_use.blood b/hound/mac_use.blood
+          index 1cff0fe..7427331 100644
+          --- a/hound/mac_use.blood
+          +++ b/hound/mac_use.blood
+          @@ -63,7 +63,7 @@ pub fn mac_in_use(hound: i32) -> Option<Map<FileId, str>> needs { std.sys.Clock,
+                   for i in 0..paths.len() {
+                       // Paths are also in `--config=/a/b` and `-v /a:/b`.
+                       if std.bytes.find_byte(b"\0=:,", 0, 4, paths.byte(i)) == 4 { continue }
+          -            if (try facts_about(under(folder, paths.view_range(start, i)), 0)) is .Ok(f) { used.push(FileId { dev: f.1.dev, ino: f.1.ino }) }
+          +            if (try facts_about(under(folder, paths.view_range(start, i)), 0)) is .Ok(f) { used.push(f.1.id) }
+                       start = i + 1
+                   }
+                   for id in used { if !(is_ours && all.contains(id)) { all.insert(id, if is_ours { "" } else { "${quoted(name)} ($number)" }) } }
           diff --git a/hound/main.blood b/hound/main.blood
-          index 1c877b8..91cd451 100644
+          index 1c877b8..0bbe78c 100644
           --- a/hound/main.blood
           +++ b/hound/main.blood
           @@ -22,10 +22,9 @@ pub fn main() -> u8 {
@@ -616,7 +630,7 @@ jobs:
                    if !is_all {
                        d.folders.retain { f => inside(f.0, start.0).is_some() && inside(start.0, f.0).is_none() }
                        d.left_out.retain { f => inside(f.0, start.0).is_some() && inside(start.0, f.0).is_none() }
-          @@ -87,63 +85,52 @@ priv fn disks_for(start: (std.bytes.Bytes, Entry), here: (std.bytes.Bytes, Entry
+          @@ -87,54 +85,44 @@ priv fn disks_for(start: (std.bytes.Bytes, Entry), here: (std.bytes.Bytes, Entry
                    }
                    if d.folders.is_empty() || (d.is_minor && !is_here && !d.room.is_tight()) { continue }
                    if is_full && !d.room.is_tight() { d.folders.clear() }
@@ -644,7 +658,7 @@ jobs:
           +priv fn stays(found: Found, big: Vec<u32>) -> str {
                let rest = found.places[0].bytes
           -    let text = "\nStays, ${size(rest)} $where, biggest first:\n"
-          +    let text = "\nHound leaves all of this alone, ${size(rest)}, biggest first:\n"
+          +    let text = "\nStays, ${size(rest)} in all, biggest first:\n"
                for p in big {
           -        let path = found.path(p)
           -        let bytes = found.places[p.to_u64()].bytes
@@ -691,19 +705,7 @@ jobs:
            }
            
            /// What's left on a disk. The numbers are those of `df`, so that nobody has to wonder.
-           priv fn state(r: Room, disk: str) -> str {
-               if r.is_read_only { return "$disk is read-only.\n" }
-          -    let .Some(percent) = r.percent() else { return "Nobody knows how much room there is on $disk.\n" }
-          -    let full = if r.is_nearly_full() { " Nearly full." } else { "" }
-          -    let files = if r.is_nearly_out_of_files() { " Nearly out of files: only ${r.files_left} more fit." } else { "" }
-          -    "${size(r.usable)} usable on $disk, ${size(r.used)} used ($percent%).$full$files\n"
-          +    let .Some(percent) = r.percent() else { return "$disk doesn't say how much room it has.\n" }
-          +    let files = if r.is_nearly_out_of_files() { " Nearly out of inodes: only ${r.files_left} more files fit." } else { "" }
-          +    "${size(r.usable)} usable on $disk, ${size(r.used)} used ($percent%).$files\n"
-           }
-           
-           priv fn why_not(folder: [u8], code: i32) -> str {
-          @@ -156,12 +143,4 @@ priv fn why_not(folder: [u8], code: i32) -> str {
+          @@ -156,12 +144,4 @@ priv fn why_not(folder: [u8], code: i32) -> str {
                "${quoted(folder)} $problem."
            }
            
@@ -717,7 +719,7 @@ jobs:
           -
            priv fn say(text: str) needs { std.sys.Stdio } fails { std.sys.IoError } { std.sys.Stdio.write_out(std.bytes.of_str(text))? }
           diff --git a/hound/main_tests.blood b/hound/main_tests.blood
-          index b300b73..9a5a743 100644
+          index cb7fdcb..2de6dc0 100644
           --- a/hound/main_tests.blood
           +++ b/hound/main_tests.blood
           @@ -18,9 +18,9 @@ test "every guess is a look, and only a look" {
@@ -725,7 +727,7 @@ jobs:
                        let page = hound(a)?
                        // The first line can change any time.
           -            let list = "\nOnly what your tools can make again ever goes. Your own files stay.\n\nStays, 95 MB in $a, biggest first:\n    89 MB  $a/shop/node_modules\n   5.9 MB  everything else\n\n"
-          +            let list = "\n\nHound leaves all of this alone, 95 MB, biggest first:\n    89 MB  $a/shop/node_modules    A person decides.\n   5.9 MB  everything else    A person decides.\n\n"
+          +            let list = "\n\nStays, 95 MB in all, biggest first:\n    89 MB  $a/shop/node_modules    A person decides.\n   5.9 MB  everything else    A person decides.\n\n"
                        let closer = "Look closer: hound $a/shop/node_modules\n"
           -            let not_yet = "hound clean will delete what this machine can make again, but this version can't do that yet.\n"
           +            let not_yet = "Nothing was deleted, because this version of Hound can only look.\n"
@@ -755,29 +757,7 @@ jobs:
                    }
                }
            }
-          @@ -74,35 +67,35 @@ test "a strange name can't change the page" {
-           
-           test "the state of a disk is one line" {
-               for (usable, used, files_left, files_max, line) in [
-          -        (3300000000u64, 249u64 << 30, 5000000u64, 9000000u64, "3.1 GB usable on /, 249 GB used (99%). Nearly full."),
-          +        (3300000000u64, 249u64 << 30, 5000000u64, 9000000u64, "3.1 GB usable on /, 249 GB used (99%)."),
-                   // Little, but not for a disk of this size, and the other way round.
-                   (15 << 30, 100 << 30, 5000000, 9000000, "15 GB usable on /, 100 GB used (87%)."), (90 << 30, 9000 << 30, 5000000, 9000000, "90 GB usable on /, 8.8 TB used (100%)."),
-          -        (10 << 30, 90 << 30, 5000000, 9000000, "10 GB usable on /, 90 GB used (90%)."), (9 << 30, 89 << 30, 5000000, 9000000, "9.0 GB usable on /, 89 GB used (91%). Nearly full."),
-          -        (100 << 30, 100 << 30, 1200, 9000000, "100 GB usable on /, 100 GB used (50%). Nearly out of files: only 1200 more fit."),
-          +        (10 << 30, 90 << 30, 5000000, 9000000, "10 GB usable on /, 90 GB used (90%)."), (9 << 30, 89 << 30, 5000000, 9000000, "9.0 GB usable on /, 89 GB used (91%)."),
-          +        (100 << 30, 100 << 30, 1200, 9000000, "100 GB usable on /, 100 GB used (50%). Nearly out of inodes: only 1200 more files fit."),
-                   (100 << 30, 100 << 30, 500000, 9000000, "100 GB usable on /, 100 GB used (50%)."),
-                   // Not every disk has such a limit.
-                   (100 << 30, 100 << 30, 0, 0, "100 GB usable on /, 100 GB used (50%)."),
-          -        (0, 7 << 30, 5, 5, "0 B usable on /, 7.0 GB used (100%). Nearly full."), (0, 0, 0, 0, "Nobody knows how much room there is on /."),
-          +        (0, 7 << 30, 5, 5, "0 B usable on /, 7.0 GB used (100%)."), (0, 0, 0, 0, "/ doesn't say how much room it has."),
-                   // That's what gVisor says.
-          -        ((1 << 63) - 4096, 0, 0, 0, "Nobody knows how much room there is on /."),
-          +        ((1 << 63) - 4096, 0, 0, 0, "/ doesn't say how much room it has."),
-               ] {
-                   assert state(Room { usable, used, files_left, files_max, is_read_only: false }, "/") == "$line\n"
-                   assert state(Room { usable, used, files_left, files_max, is_read_only: true }, "/") == "/ is read-only.\n"
+          @@ -91,18 +84,18 @@ test "the state of a disk is one line" {
                }
            }
            
@@ -810,8 +790,8 @@ jobs:
            }
            
            priv fn folder(path: str, dev: u64) -> (std.bytes.Bytes, Entry) {
-          -    (std.bytes.Bytes.from_vec(std.bytes.of_str(path)), Entry { is_folder: true, mount: 0, bytes: 0, links: 2, dev, ino: 1 })
-          +    (std.bytes.Bytes.from_vec(std.bytes.of_str(path)), Entry { is_folder: true, is_elsewhere: false, bytes: 0, links: 2, id: FileId { dev, ino: 1 } })
+          -    (std.bytes.Bytes.from_vec(std.bytes.of_str(path)), Entry { is_folder: true, mount: 0, bytes: 0, links: 2, dev, ino: 1, room: 1 })
+          +    (std.bytes.Bytes.from_vec(std.bytes.of_str(path)), Entry { is_folder: true, is_elsewhere: false, bytes: 0, links: 2, id: FileId { dev, ino: 1 }, room: 1 })
            }
            
            test "an old Linux is told apart from a broken disk" {
@@ -852,11 +832,26 @@ jobs:
           -        ("/home/me2/x", "/home/me", "/home/me2/x"), ("/home", "/home/me", "/home"), ("/", "/home/me", "/"), ("/x", "/", "/x"), ("/x", "", "/x"),
           -    ] { assert name(std.bytes.of_str(path), std.bytes.of_str(home)) == text }
           -}
+          diff --git a/hound/strange/cases.blood b/hound/strange/cases.blood
+          index 84598c9..4590705 100644
+          --- a/hound/strange/cases.blood
+          +++ b/hound/strange/cases.blood
+          @@ -77,5 +77,10 @@ pub fn cases() -> Vec<Case> {
+                       build: "mkdir -p home/me/shop/node_modules; fallocate -l 2G home/me/shop/node_modules/x; fallocate -l 1G home/me/mine; mount --bind home/me/shop home/me/shop; mount -o remount,ro,bind .",
+                       looks: "/", shows: ["/home/me/shop/node_modules", "/home/me/mine"], at: "/home/me/shop",
+                   },
+          +        Case {
+          +            about: "the same in a container, with npm's cache to write to as well",
+          +            build: "disk 60G ../host; cp -r . ../host/low; cd ../host; mkdir top work; mkdir -p low/home/me/shop/node_modules low/home/me/.npm; fallocate -l 2G low/home/me/shop/node_modules/x; fallocate -l 3G low/home/me/.npm/x; mount -t overlay overlay -o lowerdir=low,upperdir=top,workdir=work ../root; cd ../root; for d in shop .npm; do mount --bind home/me/$$d home/me/$$d; done; mount -o remount,ro,bind .",
+          +            looks: "/", shows: ["usable on /home/me/shop,", "/home/me/shop/node_modules", "/home/me/.npm"], at: "/home/me/shop",
+          +        },
+               ]
+           }
           diff --git a/hound/walk.blood b/hound/walk.blood
-          index 05a1fd7..e795583 100644
+          index 9ced469..6fa3c9a 100644
           --- a/hound/walk.blood
           +++ b/hound/walk.blood
-          @@ -1,41 +1,44 @@
+          @@ -1,44 +1,47 @@
           -/// Adds up what everything takes on disk, with all cores, and remembers by name only what's big.
           +/// Adds up what everything takes on disk, with all cores. Only folders and big files keep their
           +/// names, so a disk with millions of files needs little memory.
@@ -878,6 +873,9 @@ jobs:
           -    pub dev: u64,
           -    pub ino: u64,
           +    pub id: FileId,
+               /// The number of its room on the disk. On a Mac, a copy has the same one as the original, until
+               /// one of them changes.
+               pub room: u64,
            }
            
           -/// A folder or a big file. Small ones have no place of their own, they count for the folder around
@@ -919,7 +917,7 @@ jobs:
            }
            
            pub fn Found.path(f: Found, place: u32) -> std.bytes.Bytes {
-          @@ -46,20 +49,18 @@ pub fn Found.path(f: Found, place: u32) -> std.bytes.Bytes {
+          @@ -49,20 +52,18 @@ pub fn Found.path(f: Found, place: u32) -> std.bytes.Bytes {
                    at = f.places[at.to_u64()].around
                }
                let path = std.bytes.Bytes.new()
@@ -947,7 +945,7 @@ jobs:
                (f.places.len() - 1).to_u32()
            }
            
-          @@ -73,93 +74,53 @@ priv fn Found.both(f: Found, a: u32, b: u32) -> u32 {
+          @@ -76,93 +77,53 @@ priv fn Found.both(f: Found, a: u32, b: u32) -> u32 {
                x
            }
            
@@ -1056,7 +1054,7 @@ jobs:
                let _ = std.tasks.run_workers<bool>(workers) { _i => help(work, plan); true }
                let Work { found, shared, .. } = std.sync.Mutex.into_inner(move work)
                // For each place, the one inside it that has no name.
-          @@ -171,7 +132,7 @@ pub fn look(disks: Vec<Disk>) -> Found needs { std.os.Libc, Sys, std.tasks.Tasks
+          @@ -174,7 +135,7 @@ pub fn look(disks: Vec<Disk>) -> Found needs { std.os.Libc, Sys, std.tasks.Tasks
                    if s.is_apart || s.missing > 0 {
                        place = match nameless.get_cloned(around) {
                            .Some(i) => i,
@@ -1065,7 +1063,7 @@ jobs:
                        }
                    }
                    found.places[place.to_u64()].bytes += s.bytes
-          @@ -187,17 +148,16 @@ pub fn look(disks: Vec<Disk>) -> Found needs { std.os.Libc, Sys, std.tasks.Tasks
+          @@ -190,17 +151,16 @@ pub fn look(disks: Vec<Disk>) -> Found needs { std.os.Libc, Sys, std.tasks.Tasks
            /// Reads what's waiting until there's nothing left.
            priv fn help(work: std.sync.Mutex<Work>, plan: Plan) needs { std.os.Libc, Sys } {
                let buf = std.bytes.Bytes.new()
@@ -1085,7 +1083,7 @@ jobs:
                    work.with { mut w =>
                        w.busy -= 1
                        // That was the last one, so nobody has to wait any more.
-          @@ -206,68 +166,64 @@ priv fn help(work: std.sync.Mutex<Work>, plan: Plan) needs { std.os.Libc, Sys }
+          @@ -209,68 +169,64 @@ priv fn help(work: std.sync.Mutex<Work>, plan: Plan) needs { std.os.Libc, Sys }
                }
            }
            
@@ -1119,7 +1117,7 @@ jobs:
           -        if (e.mount != 0 && !plan.reopened.contains(e.mount)) || (e.is_folder && (e.dev != it.dev || plan.left_out.contains(FileId { dev: e.dev, ino: e.ino }))) { return }
           -        if e.is_folder { f.folders.push(Seen.new(name, e.bytes)) }
           -        else if e.links > 1 {
-          -            f.shared.push((FileId { dev: e.dev, ino: e.ino }, Shared { bytes: e.bytes, missing: e.links, around: 0, is_apart: false }))
+          -            f.shared.push((FileId { dev: e.dev, ino: e.room }, Shared { bytes: e.bytes, missing: e.links, around: 0, is_apart: false }))
           -            f.shared_bytes += e.bytes
           -        }
           -        else if e.bytes < SMALL { f.bytes += e.bytes }
@@ -1191,13 +1189,13 @@ jobs:
           -    place
           +/// Notes one of the names of a file that has several. It's in the place `around`.
           +priv fn Work.share(mut w: Work, e: Entry, around: u32) {
-          +    let i = w.shared.ensure(e.id, Shared { bytes: e.bytes, missing: e.links, around, is_apart: false })
+          +    let i = w.shared.ensure(FileId { dev: e.id.dev, ino: e.room }, Shared { bytes: e.bytes, missing: e.links, around, is_apart: false })
           +    let old = w.shared.values_view()[i]
           +    let both = w.found.both(old.around, around)
           +    w.shared.with_value_mut(i) { mut v => v = Shared { around: both, is_apart: old.is_apart || old.around != around, missing: old.missing.saturating_sub(1), ..old } }
            }
           diff --git a/hound/walk_tests.blood b/hound/walk_tests.blood
-          index 73ab20a..d7d6632 100644
+          index a6c0e28..5c5b2f4 100644
           --- a/hound/walk_tests.blood
           +++ b/hound/walk_tests.blood
           @@ -9,7 +9,7 @@ priv fn put(path: str, kb: u64) needs { std.sys.Fs } fails { std.sys.IoError, No
@@ -1244,7 +1242,7 @@ jobs:
                }
            }
            
-          @@ -117,8 +117,8 @@ test "a folder that can't be opened is named, and its own size still counts" {
+          @@ -118,8 +118,8 @@ test "a folder that can't be opened is named, and its own size still counts" {
                    assert found.places[0].bytes == du(a)?
                    // Root can open everything.
                    let is_root = bash("id -u")? == "0\n"
@@ -1255,7 +1253,16 @@ jobs:
                    let _ = bash("cd '$a' && chmod 700 secret 'shop/secret too' 'half open'")?
                }
            }
-          @@ -143,7 +143,7 @@ test "folders that vanish meanwhile are no problem" {
+          @@ -133,7 +133,7 @@ test "thousands of folders inside each other are no problem" {
+                   let rounds = if std.os.target() is .MacOs { 2u32 } else { 8 }
+                   let _ = bash("cd '${t.path()}' && for i in {1..$rounds}; do mkdir -p ${"d/".repeat(500)} && cd -P ${"d/".repeat(500)}; done && head -c 2000000 /dev/zero > end")?
+                   let found = look_in(t.path())?
+          -        assert found.places[0].bytes >= 2000000 && found.closed == 0
+          +        assert found.places[0].bytes >= 2000000 && found.closed.is_empty()
+                   // The big file is at the end of it, but nobody could do anything with that name.
+                   assert found.path(found.biggest(b"")[0]).len() < 400
+               }
+          @@ -146,7 +146,7 @@ test "folders that vanish meanwhile are no problem" {
                    let a = t.path().clone()
                    for i in 0..20 { put("$a/here/$i/some/file", 1)? }
                    let start = folder_at(std.bytes.of_str(a))?
@@ -1264,7 +1271,7 @@ jobs:
                    let is_done = std.sync.Mutex.new(false)
                    let went_well = std.tasks.run_workers<bool>(2) { i =>
                        try {
-          @@ -152,7 +152,7 @@ test "folders that vanish meanwhile are no problem" {
+          @@ -155,7 +155,7 @@ test "folders that vanish meanwhile are no problem" {
                                return true
                            }
                            let saw_all = true
@@ -1273,7 +1280,7 @@ jobs:
                            is_done.with { mut d => d = true }
                            saw_all
                        } catch { std.os.Errno { .. } => false }
-          @@ -173,7 +173,7 @@ test "a folder that turns into a link meanwhile doesn't lead out" {
+          @@ -175,7 +175,7 @@ test "a folder that turns into a link meanwhile doesn't lead out" {
                        put("${t.path()}/outside/$i/file", 2000)?
                    }
                    let start = folder_at(std.bytes.of_str(a))?
@@ -1283,70 +1290,59 @@ jobs:
                    let went_well = std.tasks.run_workers<bool>(2) { i =>
                        try {
           END_OF_CHANGE
-          git apply "$RUNNER_TEMP/change" && cp -R hound "$RUNNER_TEMP/after"
-      - name: Build
+          git apply "$RUNNER_TEMP/change"
+      - name: Test
+        working-directory: hound
         run: |
-          export PATH="/usr/lib/llvm-18/bin:$PATH"
-          for name in before after; do
-            work="$RUNNER_TEMP/$name-work" && mkdir "$work" && cd "$RUNNER_TEMP/$name"
-            blood build --target macos-x64 --emit ir -o "$work/ll" | tail -1
-            llvm-link "$work"/ll/*.ll -o "$work/all.bc" 2>/dev/null
-            llvm-dis "$work/all.bc" -o "$work/all.ll"
-            # On Intel, the old names still mean the old layouts.
-            sed -i -E 's/@(getfsstat|statfs|fstat|fstatat|lstat|stat)\(/@"\\01_\1$INODE64"(/g' "$work/all.ll"
-            clang --target=x86_64-apple-macos15.0 -Oz -w -c "$work/all.ll" -o "$work/all.o"
-            {
-              printf -- '--- !tapi-tbd\ntbd-version: 4\ntargets: [ x86_64-macos ]\ninstall-name: /usr/lib/libSystem.B.dylib\ncurrent-version: 1351\ncompatibility-version: 1\nexports:\n  - targets: [ x86_64-macos ]\n    symbols: [ dyld_stub_binder'
-              llvm-nm -u "$work/all.o" | awk 'NF {print $NF}' | sort -u | while read -r s; do printf ", '%s'" "$s"; done
-              printf ' ]\n...\n'
-            } > "$work/libSystem.tbd"
-            ld64.lld -arch x86_64 -platform_version macos 15.0 15.0 -o "$RUNNER_TEMP/out/$name" "$work/all.o" "$work/libSystem.tbd" -dead_strip
+          blood lint | tee "$RUNNER_TEMP/lint"
+          grep -q "^ok: 0 lint findings" "$RUNNER_TEMP/lint"
+          blood test
+      - name: Build one file that needs nothing else
+        working-directory: hound
+        env:
+          # Blood would make a file for newer processors only.
+          BLOOD_CPU: generic
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends musl-dev
+          mkdir "$RUNNER_TEMP/empty"
+          blood build --target "$(uname -m)-unknown-linux-musl" --opt z -o "$RUNNER_TEMP/empty/hound"
+          file "$RUNNER_TEMP/empty/hound"
+          ls -l "$RUNNER_TEMP/empty/hound"
+      - name: Look at this machine
+        run: |
+          df -h /
+          time "$RUNNER_TEMP/empty/hound"
+      - name: Look at a machine with nothing on it but Hound
+        run: sudo chroot "$RUNNER_TEMP/empty" /hound
+      - name: Look at a container in which nothing can be written
+        run: |
+          printf 'FROM scratch\nCOPY hound /\n' | docker build --quiet --tag hound --file - "$RUNNER_TEMP/empty"
+          timeout 60 docker run --rm --read-only hound /hound > "$RUNNER_TEMP/page"
+          cat "$RUNNER_TEMP/page"
+          grep -q "^/ is read-only" "$RUNNER_TEMP/page"
+      - name: Look at little machines that are each strange in one way
+        working-directory: hound/strange
+        run: |
+          blood lint | tee "$RUNNER_TEMP/lint"
+          grep -q "^ok: 0 lint findings" "$RUNNER_TEMP/lint"
+          blood build --opt z -o "$RUNNER_TEMP/strange"
+          sudo "$RUNNER_TEMP/strange" "$RUNNER_TEMP/empty/hound"
+      - name: Compare it with today's Hound
+        if: always()
+        env:
+          BLOOD_CPU: generic
+        run: |
+          mkdir "$RUNNER_TEMP/box" && cp "$RUNNER_TEMP/empty/hound" "$RUNNER_TEMP/box/after"
+          cd "$RUNNER_TEMP/old" && blood build --target "$(uname -m)-unknown-linux-musl" --opt z -o "$RUNNER_TEMP/box/before"
+          cd "$RUNNER_TEMP/box" && ls -l
+          for f in /usr /opt /home /var; do
+            echo "$f: before $(sudo ./before "$f" | grep -o 'Stays, [^,]*'), after $(sudo ./after "$f" | grep -o 'Stays, [^,]*'), du $(sudo du -shx "$f" 2>/dev/null | cut -f1)"
           done
-          ls -l "$RUNNER_TEMP/out"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: simple
-          path: ${{ runner.temp }}/out
-
-  try:
-    name: Try
-    needs: pack
-    runs-on: macos-15-intel
-    timeout-minutes: 25
-    defaults:
-      run:
-        shell: bash {0}
-    steps:
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: simple
-          path: ${{ runner.temp }}/box
-      - name: One project
-        run: |
-          sw_vers; chmod +x "$RUNNER_TEMP"/box/*; d=$(mktemp -d) && cd "$d" && mkdir -p shop/node_modules shop/src
-          mkfile 90500k shop/node_modules/x; mkfile 4000k shop/src/x; mkfile 2000k file
-          for p in before after; do
-            echo "=== $p"; "$RUNNER_TEMP/box/$p" "$d"; echo "code $?"
-            "$RUNNER_TEMP/box/$p" clean "$d" | tail -3; "$RUNNER_TEMP/box/$p" prune "$d" --all | head -2
-          done
-      - name: The same as du
-        run: |
-          cd "$RUNNER_TEMP/box"
-          for f in /Applications /Library /Users /usr/local /opt /private; do
-            echo "$f: before $(sudo ./before "$f" | grep -o 'Stays, [^,]*'), after $(sudo ./after "$f" | grep -o 'alone, [^,]*'), du $(sudo du -shx "$f" 2>/dev/null | cut -f1)"
-          done
-          for p in before after; do echo "=== $p"; ./$p; done
-      - name: Race
-        run: |
-          cd "$RUNNER_TEMP/box"; export TIMEFORMAT='%R %U %S'
-          for f in /Applications /Users /Library; do
+          export TIMEFORMAT='%R %U %S'
+          for f in /usr /; do
             rm -f ./*.times
-            for _ in $(seq 9); do for p in before after; do { time ./$p "$f" > /dev/null; } 2>> $p.times; done; done
-            for p in before after; do echo "$f $p: $(awk '{print $1}' $p.times | sort -n | sed -n 5p) s, processor $(awk '{print $2 + $3}' $p.times | sort -n | sed -n 5p) s"; done
+            for _ in $(seq 15); do for p in before after; do { time sudo ./$p "$f" > /dev/null; } 2>> $p.times; done; done
+            for p in before after; do echo "$f $p: $(awk '{print $1}' $p.times | sort -n | sed -n 8p) s ($(awk '{print $1}' $p.times | sort -n | sed -n '1p;15p' | tr '\n' ' '))"; done
           done
-      - name: Many folders inside each other
-        run: |
-          mkdir "$RUNNER_TEMP/deep" && cd "$RUNNER_TEMP/deep" && export TIMEFORMAT='%R s'
-          p=$(printf 'd/%.0s' $(seq 100))
-          time (for _ in $(seq 40); do mkdir -p "$p" && cd -P "$p" || exit; done; head -c 2000000 /dev/zero > end)
-          for p in before after; do echo "=== $p"; time "$RUNNER_TEMP/box/$p" "$RUNNER_TEMP/deep" | cut -c1-200; done
+          sudo "$RUNNER_TEMP/strange" "$RUNNER_TEMP/box/before" || true
