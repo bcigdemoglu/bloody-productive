@@ -1,5 +1,6 @@
 # Temporary. What a completely full Mac disk still lets one do: Hound wants to move a folder before it
-# deletes it. It all happens on a disk image. It goes away once that's written down.
+# deletes it, and macOS has no room for the new name. It all happens on a disk image. It goes away once
+# that's written down.
 name: Hound try full
 
 on:
@@ -13,62 +14,76 @@ permissions:
 
 jobs:
   full:
-    name: Try (${{ matrix.os }}, ${{ matrix.fill }})
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-26]
-        fill: [big, small]
-    runs-on: ${{ matrix.os }}
+    name: Try (macos-26)
+    runs-on: macos-26
     timeout-minutes: 25
     steps:
-      - name: Fill a disk image and see what still works
+      - name: Install something big
         run: |
           git config --global user.name Ada
           git config --global user.email ada@example.com
+          git init -q "$RUNNER_TEMP/shop" && cd "$RUNNER_TEMP/shop"
+          git fetch -q --depth 1 https://github.com/twbs/bootstrap 349bdb50b8ab6782248c1b296443087cd7222ead && git reset -q --hard FETCH_HEAD
+          npm ci --ignore-scripts --no-audit --no-fund --loglevel=error > /dev/null
+          echo "$(find node_modules | wc -l) files and folders, $(du -sk node_modules | cut -f1) KB"
+      - name: Fill a disk image and see what still works
+        run: |
           hdiutil create -size 1500m -fs APFS -volname Full "$RUNNER_TEMP/full.dmg" > /dev/null
           hdiutil attach "$RUNNER_TEMP/full.dmg" | tail -1
           [ "$(stat -f %d /Volumes/Full)" != "$(stat -f %d /)" ]
-          git init -q /Volumes/Full/shop && cd /Volumes/Full/shop
-          git fetch -q --depth 1 https://github.com/twbs/bootstrap 349bdb50b8ab6782248c1b296443087cd7222ead && git reset -q --hard FETCH_HEAD
-          npm ci --ignore-scripts --no-audit --no-fund --loglevel=error > /dev/null
-          mkdir /Volumes/Full/small
+          cp -R "$RUNNER_TEMP/shop" /Volumes/Full/shop
           sync
-          echo "$(find node_modules | wc -l) files and folders, $(du -sk node_modules | cut -f1) KB"
-          room() { df -k /Volumes/Full | awk 'NR == 2 {print $4 " KB usable, " $3 " KB used"}'; }
-          room
           dd if=/dev/urandom of=/Volumes/Full/big bs=1m 2>&1 | grep -v records || true
           dd if=/dev/urandom of=/Volumes/Full/big2 bs=4k 2>&1 | grep -v records || true
-          if [ "${{ matrix.fill }}" = small ]; then
-            python3 -I - <<'END'
-          import os, errno
-          for length in [4096, 1, 0]:
-              n = misses = 0
-              while misses < 5 and n < 400000:
-                  try:
-                      fd = os.open(f'/Volumes/Full/small/{length}-{n}', os.O_WRONLY | os.O_CREAT)
-                      try: os.write(fd, b'x' * length)
-                      finally: os.close(fd)
-                      n += 1; misses = 0
-                  except OSError as e: misses += 1; why = errno.errorcode[e.errno]; os.sync()
-              print(n, 'files with', length, 'bytes, then', why)
-          END
-          fi
           sync
-          room
-          try() { echo "$1: $( { shift; "$@"; } 2>&1 && echo ok)"; }
-          try "make an empty file" touch .git/new
-          try "make a folder" mkdir .git/new-folder
-          try "move node_modules" mv node_modules .git/hound-1
-          if [ -d .git/hound-1 ]; then what=.git/hound-1; else what=node_modules; fi
-          [ -d .git/hound-1 ] || try "delete one file" rm node_modules/bootstrap/README.md node_modules/npm-run-all2/README.md
-          [ -d .git/hound-1 ] || try "move it now" mv node_modules .git/hound-1
-          room
-          time rm -rf $what > "$RUNNER_TEMP/errors" 2>&1 || true
-          wc -l < "$RUNNER_TEMP/errors"; head -3 "$RUNNER_TEMP/errors"
-          ls -d $what || true
-          for wait in 0 0.2 0.5 1 2 5; do sleep $wait; echo "$wait s more: $(room)"; done
-          time sync
-          room
-          sleep 2; sync; room
+          cat > "$RUNNER_TEMP/full.py" <<'END'
+          import errno, os, time
+          os.chdir('/Volumes/Full/shop')
+          def room():
+              s = os.statvfs('.')
+              return f'{s.f_bavail * s.f_frsize >> 10} KB usable'
+          def does(f, *words):
+              try: f(*words); return 'ok'
+              except OSError as e: return errno.errorcode[e.errno]
+          def several(what, f, places):
+              answers = [does(f, p) for p in places]
+              print(f'{what}: ' + ', '.join(f'{answers.count(a)} times {a}' for a in sorted(set(answers))), flush=True)
+          def write_empty(p): os.close(os.open(p, os.O_WRONLY | os.O_TRUNC))
+          packages = sorted(p for p in os.listdir('node_modules') if p[0] not in '.@')
+          print(len(packages), 'packages,', room())
+          def move(): os.rename('node_modules', '.git/hound-1')
+          print('move:', does(move))
+          several('make a folder', lambda p: os.mkdir('.git/new-' + p), packages[:5])
+          several('new rights for a folder', lambda p: os.chmod('node_modules/' + p, 0o700), packages[:200])
+          several('new rights for a file', lambda p: os.chmod(f'node_modules/{p}/package.json', 0o600), packages[:200])
+          several('new dates for a folder', lambda p: os.utime('node_modules/' + p, (1, 1)), packages[:200])
+          several('another name in the same folder', lambda p: os.rename(f'node_modules/{p}/package.json', f'node_modules/{p}/packagE.json'), packages[:200])
+          print('move:', does(move), room())
+          several('empty a file', lambda p: write_empty(f'node_modules/{p}/packagE.json' if os.path.exists(f'node_modules/{p}/packagE.json') else f'node_modules/{p}/package.json'), packages[:1])
+          print('move:', does(move), room())
+          files = marks = 0
+          for n, p in enumerate(packages, 1):
+              marks += does(os.chmod, 'node_modules/' + p, 0o1701) == 'ok'
+              for here, folders, names in os.walk('node_modules/' + p, topdown=False):
+                  for name in names: os.unlink(f'{here}/{name}'); files += 1
+                  for name in folders:
+                      at = f'{here}/{name}'
+                      if os.path.islink(at): os.unlink(at)
+                      else: os.rmdir(at)
+              os.rmdir('node_modules/' + p)
+              answer = does(move)
+              if answer == 'ok' or n in (1, 2, 5, 10, 20, 50, 100, 200, 400, 800):
+                  print(f'after {n} packages with {files} files: move {answer}, {marks} marks worked, {room()}', flush=True)
+              if answer == 'ok': break
+          for wait in (0, 1, 5): time.sleep(wait); print(f'{wait} s later: {room()}, move {does(move)}')
+          END
+          python3 -I "$RUNNER_TEMP/full.py"
           cd / && hdiutil detach -force /Volumes/Full
+      - name: Delete with one core and with several
+        run: |
+          cd "$RUNNER_TEMP/shop"
+          sysctl -n hw.ncpu
+          for n in 1 3 6 1 3 6; do
+            cp -cR node_modules copy && sync
+            echo "$n at once: $( { /usr/bin/time sh -c "ls -A copy | sed 's,^,copy/,' | xargs -P $n -n 8 rm -rf; rm -rf copy" ; } 2>&1 | tail -1)"
+          done
