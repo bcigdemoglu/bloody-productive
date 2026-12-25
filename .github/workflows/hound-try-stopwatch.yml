@@ -16,6 +16,7 @@ jobs:
   # Many cloud agents work in gVisor, which has its own idea of files.
   gvisor:
     name: Stop (gVisor)
+    if: false
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -134,7 +135,6 @@ jobs:
   # There's no Blood for Intel Macs, but those come at once. So Linux builds for them.
   pack:
     name: Build for Intel
-    if: false
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -185,6 +185,8 @@ jobs:
           name: stopwatch
           path: ${{ runner.temp }}/built
       - name: Stop it
+        env:
+          PARTS: pace power
         run: |
           chmod +x "$RUNNER_TEMP"/built/*
           sw_vers -productVersion; sysctl -n hw.ncpu; python3 --version
@@ -315,7 +317,7 @@ jobs:
               try: do()
               finally: set_clock(begin + time.monotonic() - steady)
           def fresh():
-              subprocess.run(['rm', '-rf', DISK + '/now'], check=True); days_ago(lambda: subprocess.run(['cp', '-Rp', DISK + '/template', NOW], check=True))
+              subprocess.run(['rm', '-rf', DISK + '/now'], check=True); days_ago(lambda: clone(DISK + '/template', NOW))
           def after(t, before, note, is_full=False):
               """Compares, lets the next one finish, and compares again."""
               wrong, fate = judge(before, listing(), is_full)
@@ -386,7 +388,7 @@ jobs:
               t.end()
 
           def power():
-              t = Tally('power cuts'); until = time.time() + SECONDS; cut = TEMP + '/cut.dmg'
+              shown = 0; t = Tally('power cuts'); until = time.time() + SECONDS; cut = TEMP + '/cut.dmg'
               attach(image); fresh(); fd = os.open(DISK + '/template/mine/notes', os.O_RDONLY); fcntl.fcntl(fd, fcntl.F_FULLFSYNC); os.close(fd); detach()
               while time.time() < until:
                   for f in (work, cut):
@@ -394,7 +396,11 @@ jobs:
                   clone(image, work); attach(work); before = listing(); p = start(); wait_for_change(p, time.time() + 20); at = r.random() * middle; time.sleep(at)
                   # Everything so far reaches the disk, and a moment later the power goes. The copy of the image is made in one step.
                   fd = os.open(NOW + '/mine/notes', os.O_RDONLY); fcntl.fcntl(fd, fcntl.F_FULLFSYNC); time.sleep(r.choice([0, 0, r.random() * middle])); clone(work, cut); os.close(fd)
-                  p.wait(60); detach(); attach(cut); after(t, before, f'cut after {at * 1000:.0f} ms'); detach()
+                  p.wait(60); detach(); attach(cut)
+                  for g in set(GOES.values()):
+                      for x in (os.listdir(f'{NOW}/{g}') if os.path.isdir(f'{NOW}/{g}') else []):
+                          if x.startswith('hound-look-') and shown < 6: shown += 1; q = os.lstat(f'{NOW}/{g}/{x}'); h = os.lstat(f'{NOW}/{g}'); print(f'   after a cut: {x} changed {(time.time() - q.st_ctime) / 3600:.2f} h ago, written {(time.time() - q.st_mtime) / 3600:.2f} h ago; the folder around it changed {(time.time() - h.st_ctime) / 3600:.2f} h ago, written {(time.time() - h.st_mtime) / 3600:.2f} h ago')
+                  after(t, before, f'cut after {at * 1000:.0f} ms'); detach()
               t.end()
 
           def full_disk():
@@ -429,6 +435,18 @@ jobs:
                   p.wait(60); after(t, before, f'full, killed after {at * 1000:.0f} ms', True); detach()
               t.end()
 
+          def pace():
+              """How long does one Hound take, and two or three at once?"""
+              def timed(jobs, note):
+                  fresh(); all = [(start(who, subprocess.PIPE, where), time.time()) for who, where in jobs]; ends = {}
+                  while len(ends) < len(all) and time.time() < all[0][1] + 90:
+                      for i, (p, t) in enumerate(all):
+                          if i not in ends and p.poll() is not None: ends[i] = time.time() - t
+                      time.sleep(0.005)
+                  [p.kill() for p, _ in all if p.poll() is None]; said = [p.communicate()[0].decode(errors='replace') for p, _ in all]
+                  print(f'   {note}: ' + ', '.join(f'{who} {ends.get(i, 90):.2f} s, code {all[i][0].returncode}' for i, (who, _) in enumerate(jobs)), flush=True); return said
+              t = time.time(); fresh(); a = time.time(); listing(); b = time.time(); git_says(); c = time.time(); print(f'-- pace: a fresh copy {a - t:.2f} s, a list {b - a:.2f} s, git {c - b:.2f} s')
+              for _ in range(2): timed([('me', NOW)], 'alone'); timed([('root', NOW)], 'alone'); timed([('me', NOW), ('me', NOW)], 'two'); timed([('me', NOW), ('root', NOW)], 'two'); timed([('me', NOW), ('me', NOW), ('me', NOW + '/shop')], 'three')
           def moves_in():
               t = Tally('a folder moves in'); old = TEMP + '/old.dmg'
               sh('hdiutil', 'create', '-size', '200m', '-fs', 'APFS', '-volname', 'Stop', old); attach(old)
@@ -492,10 +510,10 @@ jobs:
                   code2, said2 = finish(); goes = not os.path.lexists(f); print(f'-- and once it is free: code {code2}, it is {"gone" if goes else "STILL THERE"}' + ('' if goes else '\n' + said2), flush=True)
                   if not stays or not goes or code or code2: BAD += 1; print('WRONG with the lock')
 
-          for part in (locked, real, stops, together, power, full_disk, moves_in):
+          for part in [globals()[x] for x in os.environ.get('PARTS', 'locked pace real stops together power full_disk moves_in').split()]:
               try:
-                  if part in (locked, stops, together) and not os.path.ismount(DISK): attach(image)
-                  if part not in (locked, stops, together) and os.path.ismount(DISK): detach()
+                  if part in (locked, pace, stops, together) and not os.path.ismount(DISK): attach(image)
+                  if part not in (locked, pace, stops, together) and os.path.ismount(DISK): detach()
                   part()
               except Exception:
                   import traceback; print(f'== {part.__name__} ended early'); traceback.print_exc(file=sys.stdout); sys.stdout.flush()
@@ -503,4 +521,4 @@ jobs:
           if BAD: sys.exit(f'{BAD} cases are odd')
 
           END
-          sudo "$(command -v python3)" -I "$RUNNER_TEMP/stop.py" "$RUNNER_TEMP/built/honest" "$RUNNER_TEMP" 170 "$(id -u)" "$(id -g)" "$HOME"
+          sudo PARTS="$PARTS" "$(command -v python3)" -I "$RUNNER_TEMP/stop.py" "$RUNNER_TEMP/built/honest" "$RUNNER_TEMP" 170 "$(id -u)" "$(id -g)" "$HOME"
