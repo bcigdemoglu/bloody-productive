@@ -262,9 +262,11 @@ priv fn Machine.look_into(m: Machine, around: std.os.DirFd, name: [u8], since: i
 /// Whether the folder at `path`, which another Hound has moved, may go. With its second name it may. With
 /// its first one, it gets its last look now. Whatever is newer than an hour before the move came after that
 /// Hound's check. And if the folder itself was written since, somebody has put something in or taken it out.
+/// Only root can delete what somebody else's Hound has moved.
 pub fn Machine.may_finish(m: Machine, path: [u8], can_tell: bool) -> bool needs { std.os.Libc, Sys } {
     let name = path[beside(path).len..path.len]
-    if !name.starts_with(b"hound-look-") { return true }
+    let is_ours = m.user == 0 || (try folder_at(path)) is .Ok((_, e)) && e.owner == m.user
+    if !is_ours || !name.starts_with(b"hound-look-") { return is_ours }
     let .Ok(git) = (try std.os.DirFd.open_path_bytes(around(path), true)) else { return false }
     defer std.os.DirFd.close_quiet(move git)
     let .Some(e) = facts_of(git, name) else { return false }
@@ -282,7 +284,7 @@ priv fn Machine.approve(m: Machine, git: std.os.DirFd, path: [u8], mut missing: 
     under(around(path), second)
 }
 
-/// Deletes the folder at `path`, which is in `git` and has its second name, with all cores, and says so.
+/// Deletes the folder at `path`, which is in `git` and has its second name, and says so.
 priv fn Cleaning.delete(mut c: Cleaning, git: std.os.DirFd, path: [u8], move row: Row) needs { std.sys.Stdio, std.os.Libc, Sys, std.tasks.Tasks } {
     let name = path[beside(path).len..path.len]
     let .Some(e) = moved_there(git, name) else { c.keep(move row, GONE, 0); return }
@@ -292,7 +294,8 @@ priv fn Cleaning.delete(mut c: Cleaning, git: std.os.DirFd, path: [u8], move row
         defer std.os.DirFd.close_quiet(move folder)
         // Somebody may swap it for another one at any moment. But the one that's open stays the same.
         let all = if facts_of(folder, b".") is .Some(its) && its.id == e.id { entries_of(folder) } else { [] }
-        let codes = std.tasks.par_map_dynamic(all, 1) { it => remove(folder, it.0) }
+        // Two at once are good for every kind of disk. More are quicker on ext4, but slower on btrfs.
+        let codes = std.tasks.for_n_bounded(all.len(), 2) { i => remove(folder, all[i].0) }
         for i in 0..all.len() {
             // A full btrfs may have no room to delete several at once. And another Hound may be at it, too.
             let code = if codes[i] == 0 { 0 } else { remove(folder, all[i].0) }
@@ -301,11 +304,11 @@ priv fn Cleaning.delete(mut c: Cleaning, git: std.os.DirFd, path: [u8], move row
         // This only works if it's empty.
         if left.is_empty() { git.unlink_at_bytes(name, std.os.AT_REMOVEDIR)? }
     } catch { std.os.Errno { code } => if code != std.os.ENOENT { left.push((std.bytes.Bytes.from_vec(path.to_vec()), code)) } }
-    if !left.is_empty() {
-        c.is_well = false
-        row.note = "except ${quoted(left[0].0)} (${reason(left[0].1)})${if left.len() > 1 { " and ${left.len() - 1} more" } else { "" }}"
-    }
-    c.went(e.id.dev, row)
+    if left.is_empty() { c.went(e.id.dev, row); return }
+    c.is_well = false
+    // Nobody knows how much of it went. But some did, so the room there is worth a line.
+    c.gone.insert(e.id.dev, c.gone.get_cloned(e.id.dev) ?? 0)
+    c.keep(row, "couldn't be deleted completely: ${quoted(left[0].0)} (${reason(left[0].1)})${if left.len() > 1 { " and ${left.len() - 1} more" } else { "" }}", 0)
 }
 
 /// Says at once that a folder is gone.
@@ -332,7 +335,7 @@ priv fn remove(folder: std.os.DirFd, name: [u8]) -> i32 needs { std.os.Libc } {
 }
 
 /// Says how much room there is now, and what stays. Answers with the exit code.
-priv fn Cleaning.end(mut c: Cleaning, disks: Vec<Disk>) -> u8 needs { std.sys.Stdio, std.sys.Clock, Sys } {
+priv fn Cleaning.end(mut c: Cleaning, disks: Vec<Disk>) -> u8 needs { std.sys.Stdio, Sys } {
     for d in disks { c.out.say(c.room_on(d)) }
     if c.gone.is_empty() && c.missing == 0 { c.out.say("\nNothing was deleted.\n") }
     if !c.can_tell { c.out.say("\nHound couldn't find out which programs are running, so it leaves the rest alone.\n") }
@@ -343,7 +346,7 @@ priv fn Cleaning.end(mut c: Cleaning, disks: Vec<Disk>) -> u8 needs { std.sys.St
 }
 
 /// How much room there really is on a disk now, if something went there.
-priv fn Cleaning.room_on(c: Cleaning, d: Disk) -> str needs { std.sys.Clock, Sys } {
+pub fn Cleaning.room_on(c: Cleaning, d: Disk) -> str needs { Sys } {
     let went: Option<u64> = .None
     // The parts of a btrfs have a number each.
     for i in 0..c.gone.len() { if d.folders.any({ f => f.1.id.dev == c.gone.keys_view()[i] }) { went = .Some((went ?? 0) + c.gone.values_view()[i]) } }
@@ -351,14 +354,10 @@ priv fn Cleaning.room_on(c: Cleaning, d: Disk) -> str needs { std.sys.Clock, Sys
     let .Some(went) = went else { return "" }
     let now = room_at(d.path)
     if now.percent().is_none() { return "" }
-    // Some disks, such as ZFS, only show it a few seconds later.
-    for _n in 0..10 {
-        if d.room.used.saturating_sub(now.used) >= went / 2 { break }
-        std.sys.Clock.sleep(std.time.seconds(1))
-        now = room_at(d.path)
-    }
-    let is_little = d.room.used.saturating_sub(now.used) < went / 2
-    "${size(now.usable)} usable on ${quoted(d.path)} now, ${size(now.usable.saturating_sub(d.room.usable))} more.${if is_little { " That's much less than what was deleted. Snapshots or compression can be the reason, or other programs that write." } else { "" }}\n"
+    let more = now.usable.saturating_sub(d.room.usable)
+    // Btrfs and ZFS show it only once they've written it down themselves, and nobody should wait for that.
+    let but = if more < went / 2 { " That's much less than what was deleted. Some disks need half a minute to show it. If it stays like this, snapshots, compression or the room kept for root can be the reason." } else { "" }
+    "${size(now.usable)} usable on ${quoted(d.path)} now, ${size(more)} more.$but\n"
 }
 
 /// How the folders that Hound moves are called. At the end is the number that the disk gave each, and
