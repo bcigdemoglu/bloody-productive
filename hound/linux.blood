@@ -3,91 +3,66 @@
 namespace hound
 
 /// Where people's own folders are.
-pub const HOMES: str = if std.os.target() is .MacOs { "/Users/" } else { "/home/" }
+pub const HOMES: str = if std.os.target() is .MacOs { "/Users" } else { "/home" }
 
 bundle Sys = { LinuxSys, MacSys }
 
 /// All disks that programs can write to, without network drives. None if Linux doesn't tell.
-/// `here` is the folder that somebody cares about most.
-pub fn disks(here: [u8]) -> Vec<Disk> needs { std.os.Libc, Sys } {
+pub fn disks() -> Vec<Disk> needs { std.os.Libc, Sys } {
     if std.os.target() is .MacOs { return mac_disks() }
     let list = std.bytes.Bytes.new()
     match (try std.os.read_file("/proc/self/mountinfo", mut list)) {
-        .Ok(_) => disks_in(list.into_str_lossy(), here),
+        .Ok(_) => disks_in(list.into_str_lossy()),
         .Err(_) => [],
     }
 }
 
-priv fn disks_in(list: str, here: [u8]) -> Vec<Disk> needs { std.os.Libc, Sys } {
+priv fn disks_in(list: str) -> Vec<Disk> needs { std.os.Libc, Sys } {
     let mounts: Vec<Mount> = []
-    for line in list.lines() { if mount_in(line, here) is .Some(m) { mounts.push(m) } }
-    // The biggest part of a disk first, because it often has the others in it.
-    mounts.sort_by { a, b => a.root.len().cmp(b.root.len()) }
+    for line in list.lines() {
+        let .Some(m) = mount_in(line, mounts) else { continue }
+        // Only the last one at a place can be seen, and a folder can be mounted at several places.
+        mounts.retain { x => x.path != m.path.view_of() }
+        if !mounts.any({ x => x.entry.id == m.entry.id }) { mounts.push(m) }
+    }
     let found: Vec<Disk> = []
     let done: Vec<str> = []
     for m in mounts {
-        if !m.can_write || !m.entry.is_folder || done.contains(m.disk) { continue }
-        let room = room_at(m.path)
+        if !m.can_write || done.contains(m.disk) { continue }
         done.push(m.disk.clone())
-        let d = Disk { path: m.path.clone(), room, is_minor: m.path != b"/" && (m.is_memory || room.usable.saturating_add(room.used) < 2 << 30), folders: [], reopened: [] }
-        let parts: Vec<Mount> = []
-        for part in mounts {
-            if part.disk != m.disk { continue }
-            // Parts of one disk can still have different numbers. The walk keeps to one.
-            match (parts.find_index { p => p.entry.dev == part.entry.dev && inside(part.root, p.root).is_some() }) {
-                .Some(i) => if inside(part.root, parts[i].root) == inside(part.path, parts[i].path) { d.reopened.push(part.number) },
-                .None => if part.entry.is_folder {
-                    d.folders.push((part.path.clone(), part.entry))
-                    parts.push(part.clone())
-                },
-            }
-        }
-        found.push(d)
+        let folders: Vec<(std.bytes.Bytes, Entry)> = []
+        for part in mounts { if part.disk == m.disk { folders.push((part.path.clone(), part.entry)) } }
+        let room = room_at(m.path)
+        found.push(Disk { path: m.path.clone(), room, is_minor: m.path != b"/" && (m.is_memory || room.usable.saturating_add(room.used) < 2 << 30), folders })
     }
     found
 }
 
-/// A disk, or a part of one, and where programs find it.
-priv struct Mount {
-    priv number: u64,
-    /// Which disk, such as `8:1`, and which folder on it.
-    priv disk: str,
-    priv root: std.bytes.Bytes,
-    priv path: std.bytes.Bytes,
-    priv entry: Entry,
-    priv is_memory: bool,
-    priv can_write: bool,
-}
+/// A folder where programs find a disk, or a part of one.
+priv struct Mount { priv disk: str, priv path: std.bytes.Bytes, priv entry: Entry, priv is_memory: bool, priv can_write: bool }
 
 /// Makes sense of a line in `/proc/self/mountinfo`, such as this one:
 /// `36 35 98:0 /root /path rw,noatime shared:1 - ext4 /dev/sda1 rw`
-priv fn mount_in(line: str, here: [u8]) -> Option<Mount> needs { std.os.Libc } {
+priv fn mount_in(line: str, others: Vec<Mount>) -> Option<Mount> needs { std.os.Libc } {
     let words = line.split(" ")
     let dash = words.find_index({ w => w == "-" })?
     if dash < 6 || words.len() < dash + 4 { return .None }
     let kind = words[dash + 1]
     let source = words[dash + 2]
-    let is_memory = kind.ends_with("tmpfs")
-    let is_program = kind.starts_with("fuse") && kind != "fuseblk"
     let path = unescape(words[4])
-    // A sandbox can have the project on something that isn't a disk, but isn't a network drive
-    // either. Those are called something like `server:/home` or `//server/home`.
-    let is_shared = inside(here, path).is_some() && !is_program && !source.contains(":") && !source.starts_with("//")
-    if !(is_memory || (source.starts_with("/dev/") && !is_program) || kind == "zfs" || path == b"/" || is_shared) { return .None }
-    let number = std.num.parse_u64(words[0]) ?? 0
-    let entry = try { entry_at(path)? } catch { std.os.Errno { .. } => return .None }
-    // By now, something else can be mounted over it.
-    if entry.mount != 0 && entry.mount != number { return .None }
-    .Some(Mount {
-        number,
-        // All parts of a ZFS pool share the same room.
-        disk: if kind == "zfs" { source.split("/")[0].clone() } else { words[2].clone() },
-        root: unescape(words[3]),
-        path,
-        entry,
-        is_memory,
-        can_write: words[5].starts_with("rw") && words[dash + 3].starts_with("rw"),
-    })
+    let is_memory = kind.ends_with("tmpfs")
+    let is_disk = (source.starts_with("/dev/") && (!kind.starts_with("fuse") || kind == "fuseblk")) || kind == "zfs"
+    // A container's own disk has any name, and a sandbox in there has parts of it at their own places.
+    let is_own = path == b"/" || others.any { m => m.disk == words[2] }
+    if !(is_memory || is_disk || is_own) { return .None }
+    let s = try { std.os.lstat_bytes(path)? } catch { std.os.Errno { .. } => return .None }
+    // A single file isn't a place to look into.
+    if (std.sys.stat_mode(s) & 0xF000) != 0x4000 { return .None }
+    let id = FileId { dev: std.sys.stat_dev(s), ino: std.sys.stat_ino(s) }
+    let entry = Entry { is_folder: true, is_elsewhere: false, bytes: std.sys.stat_blocks(s).to_u64() * 512, links: std.sys.stat_nlink(s), id, room: id.ino }
+    // All parts of a ZFS pool share the same room.
+    let disk = if kind == "zfs" { source.split("/")[0].clone() } else { words[2].clone() }
+    .Some(Mount { disk, path, entry, is_memory, can_write: words[5].starts_with("rw") && words[dash + 3].starts_with("rw") })
 }
 
 /// That file writes a space as `\040`, and some others the same way.
@@ -144,28 +119,17 @@ pub fn room_at(path: [u8]) -> Room needs { Sys } {
 }
 
 priv fn entry_of(s: std.os.StatxBuf) -> Entry {
+    let is_folder = (s.mode & 0xF000) == 0x4000
     Entry {
-        is_folder: (s.mode & 0xF000) == 0x4000,
-        // Linux tells since version 5.8.
-        mount: if (s.attributes & 0x2000) != 0 { s.spare[0] } else { 0 },
+        is_folder,
+        // A container can have a single file from another disk. Linux tells since version 5.8.
+        is_elsewhere: !is_folder && (s.attributes & 0x2000) != 0,
         // No file takes more than 512 TB, but a broken disk can say anything.
         bytes: std.num.min(s.blocks, 1 << 40) * 512,
         links: s.nlink.to_u64(),
-        dev: s.dev(),
-        ino: s.ino,
+        id: FileId { dev: s.dev(), ino: s.ino },
         room: s.ino,
     }
-}
-
-priv fn entry_at(path: [u8]) -> Entry needs { std.os.Libc } fails { std.os.Errno } {
-    let here = std.os.DirFd.open_dir("/")?
-    defer std.os.DirFd.close_quiet(move here)
-    let name = std.bytes.Bytes.with_capacity(path.len + 1)
-    name.push_bytes(path)
-    name.push_byte(0)
-    let s = std.os.zero_statx()
-    here.statx_in(name, 0, path.len, NO_SURPRISES, WANTED, mut s)?
-    entry_of(s)
 }
 
 /// The folder at `path`, which may be a link to it, and its full path without any links.
@@ -174,7 +138,7 @@ pub fn folder_at(path: [u8]) -> (std.bytes.Bytes, Entry) needs { std.os.Libc, Sy
     let folder = std.os.DirFd.open_path_bytes(path, true)?
     defer std.os.DirFd.close_quiet(move folder)
     let s = std.os.zero_statx()
-    folder.statx_self(WANTED, mut s)?
+    folder.statx_self(std.os.STATX_LITE, mut s)?
     (path_of(folder) ?? std.bytes.Bytes.from_vec(path.to_vec()), entry_of(s))
 }
 
@@ -200,7 +164,7 @@ pub fn read_folder(folder: std.os.DirFd, mut buf: std.bytes.Bytes, each: ([u8], 
     try {
         while names.next(folder, mut buf, BUFFER)? is .Some(e) {
             try {
-                folder.statx_in(buf, e.name_off, e.name_len, NO_SURPRISES, WANTED, mut s)?
+                folder.statx_in(buf, e.name_off, e.name_len, NO_SURPRISES, std.os.STATX_LITE, mut s)?
                 each(buf.view_range(e.name_off, e.name_off + e.name_len), entry_of(s))
             } catch { std.os.Errno { code } => if code != std.os.ENOENT { saw_all = false } }
         }
@@ -213,8 +177,6 @@ pub fn read_folder(folder: std.os.DirFd, mut buf: std.bytes.Bytes, each: ([u8], 
 pub fn is_closed(code: i32) -> bool { code != std.os.ENOENT && code != std.os.ENOTDIR && code != std.os.ELOOP }
 
 priv const BUFFER: u64 = 65536;
-/// The usual, and the number of the mount.
-priv const WANTED: u32 = std.os.STATX_LITE | 0x1000;
 /// Don't renew the date of the last reading.
 priv const NO_TRACE: i32 = 0x40000;
 /// Follow no link, mount nothing by looking at it, and don't wait for a server.

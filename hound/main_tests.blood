@@ -18,9 +18,9 @@ test "every guess is a look, and only a look" {
         provide { std.sys.Env.Test, std.sys.Stdio.Capture } {
             let page = hound(a)?
             // The first line can change any time.
-            let list = "\nOnly what your tools can make again ever goes. Your own files stay.\n\nStays, 95 MB in $a, biggest first:\n    89 MB  $a/shop/node_modules\n   5.9 MB  everything else\n\n"
+            let list = "\n\nStays, 95 MB in all, biggest first:\n    89 MB  $a/shop/node_modules    A person decides.\n   5.9 MB  everything else    A person decides.\n\n"
             let closer = "Look closer: hound $a/shop/node_modules\n"
-            let not_yet = "hound clean will delete what this machine can make again, but this version can't do that yet.\n"
+            let not_yet = "Nothing was deleted, because this version of Hound can only look.\n"
             assert page.contains(" usable on ") && page.ends_with("%).$list${closer}0")
             for look in ["scan", "explain", "inspect", "--dry-run"] {
                 assert hound("$look $a")?.ends_with("$list${closer}0")
@@ -28,7 +28,7 @@ test "every guess is a look, and only a look" {
             }
             assert hound("clean $a")?.ends_with("$list$not_yet${closer}1")
             let odd = hound("prune $a --all")?
-            assert odd.starts_with("Hound has no \"prune\". Nothing was deleted.\n\n") && odd.ends_with("$list$not_yet${closer}2")
+            assert odd.starts_with("Hound has no \"prune\". Nothing was deleted.\n\n") && odd.ends_with("$list${closer}2")
 
             let ending = "Nothing was deleted.\n\nLook everywhere: hound\n2"
             assert hound("")? == "The name of the folder is empty. $ending"
@@ -36,13 +36,6 @@ test "every guess is a look, and only a look" {
             assert hound("clean $a/file")? == "$a/file isn't a folder. $ending"
             assert hound("$a $a")? == "Hound takes one folder at a time. $ending"
             assert hound("prune $a/no")? == "Hound has no \"prune\". $a/no doesn't exist. $ending"
-
-            std.sys.Env.Test.set("HOME", a)
-            assert hound("~")?.contains(" in ~, biggest first:\n    89 MB  ~/shop/node_modules\n")
-            assert hound("~/shop")?.contains(" in ~/shop, biggest first:\n")
-            // Whoever typed `sudo` has another home.
-            std.sys.Env.Test.set("SUDO_USER", "me")
-            assert !hound("~")?.contains("~/")
         }
     }
 }
@@ -91,18 +84,18 @@ test "the state of a disk is one line" {
     }
 }
 
-test "the disk that somebody stands on comes first, and small ones only matter when they're full" {
+test "the disk that somebody stands on always counts, and small ones only matter when they're full" {
     provide { Sys } {
         let all: Vec<Disk> = []
         for (path, dev, usable, is_minor) in [("/", 1u64, 0u64, false), ("/data", 2, 100 << 30, false), ("/dev/shm", 3, 100 << 30, true), ("/run", 4, 0, true), ("/work", 5, 100 << 30, true)] {
             let one = folder(path, dev)
-            all.push(Disk { path: one.0.clone(), room: Room { usable, used: 100 << 30, files_left: 0, files_max: 0, is_read_only: false }, is_minor, folders: [one], reopened: [] })
+            all.push(Disk { path: one.0.clone(), room: Room { usable, used: 100 << 30, files_left: 0, files_max: 0, is_read_only: false }, is_minor, folders: [one] })
         }
         let root = folder("/", 1)
         // Once `/` is full, only what's full too gets looked at.
-        assert shown(disks_for(root, folder("/work/x", 5), all.clone())) == "/work: minor /: / /data: /run: /run minor"
+        assert shown(disks_for(root, folder("/work/x", 5), all.clone())) == "/: / /data: /run: /run minor /work: minor"
         // On a network drive.
-        assert shown(disks_for(root, folder("/net/x", 9), all.clone())) == "/net/x: /: / /data: /run: /run minor"
+        assert shown(disks_for(root, folder("/net/x", 9), all.clone())) == "/: / /data: /run: /run minor /net/x:"
         // As long as it has room, everything counts. A disk can be full without being out of space.
         let roomy = all.clone()
         roomy[0].room.usable = 100 << 30
@@ -115,12 +108,12 @@ test "the disk that somebody stands on comes first, and small ones only matter w
         assert shown(disks_for(root, folder("/app", 1), [all[2].clone()])) == "/: /"
         assert shown(disks_for(root, folder("/app", 1), [])) == "/: /"
         // `/` can't be written to, or it isn't a mount of its own, but another disk is there too.
-        assert shown(disks_for(root, folder("/app", 1), [all[1].clone()])) == "/: / /data: /data"
+        assert shown(disks_for(root, folder("/app", 1), [all[1].clone()])) == "/data: /data /: /"
     }
 }
 
 priv fn folder(path: str, dev: u64) -> (std.bytes.Bytes, Entry) {
-    (std.bytes.Bytes.from_vec(std.bytes.of_str(path)), Entry { is_folder: true, mount: 0, bytes: 0, links: 2, dev, ino: 1, room: 1 })
+    (std.bytes.Bytes.from_vec(std.bytes.of_str(path)), Entry { is_folder: true, is_elsewhere: false, bytes: 0, links: 2, id: FileId { dev, ino: 1 }, room: 1 })
 }
 
 test "an old Linux is told apart from a broken disk" {

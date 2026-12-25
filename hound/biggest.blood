@@ -3,67 +3,54 @@ namespace hound
 
 /// Biggest first, at most ten, and no more than it takes to explain nine tenths of everything.
 /// None of them lies inside another.
-///
-/// A folder gives way to its parts when four of them make up nine tenths of it: then they say more
-/// than it does. When it holds many that are alike, such as copies of a project, it says more.
 pub fn Found.biggest(f: Found, home: [u8]) -> Vec<u32> {
     let everything = f.places[0].bytes
     let big: Vec<u32> = []
-    for i in 1..f.places.len() { if f.places[i].bytes > everything / 1000 { big.push(i.to_u32()) } }
-    big.sort_by { a, b => f.places[b.to_u64()].bytes.cmp(f.places[a.to_u64()].bytes) }
-    let lines: Vec<u32> = []
-    let look_at: Vec<u32> = [0]
-    while look_at.try_pop() is .Some(p) {
-        let path = f.path(p)
-        // Nobody reads a longer one, and most programs can't take it.
-        if path.len() > 300 { lines.push(p); continue }
-        let most = nine_tenths(f.places[p.to_u64()].bytes)
-        let is_vague = f.places[p.to_u64()].around == 0 || is_home(path, home)
-        let parts: Vec<u32> = []
-        let four: u64 = 0
-        for i in big {
-            let part = f.places[i.to_u64()]
-            // A single file says little, unless it's nearly all there is.
-            if part.around != p || !(is_vague || (part.bytes > everything / 50 && (f.is_folder(i) || part.bytes >= most))) { continue }
-            if parts.len() < 4 { four += part.bytes }
-            parts.push(i)
-        }
-        if !parts.is_empty() && (is_vague || (four >= most && !f.is_one_thing(p))) { look_at.append_copy(parts) } else { lines.push(p) }
-    }
-    lines.sort_by { a, b =>
+    for i in 1..f.places.len() { if f.places[i].bytes > everything / 50 { big.push(i.to_u32()) } }
+    big.sort_by { a, b =>
         match f.places[b.to_u64()].bytes.cmp(f.places[a.to_u64()].bytes) {
-            // Always in the same order, whichever worker came first.
+            // Always in the same order, whichever worker came first. And a folder before its parts.
             .Equal => std.bytes.cmp(f.path(a), f.path(b)),
             other => other,
         }
     }
+    let wanted = f.parts(0, big, home)
     let explained: u64 = 0
     let few: Vec<u32> = []
-    for i in lines {
+    for p in big {
         if few.len() == 10 || explained >= nine_tenths(everything) { break }
-        explained += f.places[i.to_u64()].bytes
-        few.push(i)
+        if !wanted.contains(p) { continue }
+        let parts = f.parts(p, big, home)
+        if parts.is_empty() {
+            explained += f.places[p.to_u64()].bytes
+            few.push(p)
+        }
+        wanted.append_copy(parts)
     }
     few
 }
 
-priv fn nine_tenths(bytes: u64) -> u64 { bytes - bytes / 10 }
-
-/// Whether a folder is somebody's home or lies around one. Its name says nothing, just like the one
-/// that Hound was asked about.
-priv fn is_home(path: [u8], home: [u8]) -> bool {
+/// What says more than `place` itself, if anything does. A folder gives way to its parts when three
+/// of them make up nine tenths of it. When it holds many that are alike, it says more than they do.
+priv fn Found.parts(f: Found, place: u32, big: Vec<u32>, home: [u8]) -> Vec<u32> {
+    let it = f.places[place.to_u64()]
+    let path = f.path(place)
+    // The names of these say nothing: what Hound was asked about, a home, and what's around homes.
     let homes = std.bytes.of_str(HOMES)
-    if inside(home, path).is_some() || inside(homes, path).is_some() { return true }
-    if inside(path, homes) is .Some(rest) { rest.find_index({ b => b == '/' }) == .Some(rest.len - 1) } else { false }
+    let is_vague = it.around == 0 || inside(home, path).is_some() || path == homes || f.path(it.around) == homes
+    // Nobody would use or delete only a part of these. And nobody reads an endless path.
+    let is_one_thing = it.is_copy || it.name == b".git" || it.name == b"node_modules" || it.name == b"target" || path.len() > 300
+    let most = nine_tenths(it.bytes)
+    let three: u64 = 0
+    let parts: Vec<u32> = []
+    for i in big {
+        let part = f.places[i.to_u64()]
+        // A single file says little, unless it's nearly all there is.
+        if part.around != place || !(is_vague || part.is_folder || part.bytes >= most) { continue }
+        if parts.len() < 3 { three += part.bytes }
+        parts.push(i)
+    }
+    if is_vague || (three >= most && !is_one_thing) { parts } else { [] }
 }
 
-pub fn Found.is_folder(f: Found, place: u32) -> bool {
-    let name = f.name(place)
-    name.len > 0 && name[name.len - 1] == '/'
-}
-
-/// Whether nobody would use or delete only a part of it.
-priv fn Found.is_one_thing(f: Found, place: u32) -> bool {
-    let name = f.name(place)
-    name == b".git/" || name == b"node_modules/" || name == b"target/"
-}
+priv fn nine_tenths(bytes: u64) -> u64 { bytes - bytes / 10 }

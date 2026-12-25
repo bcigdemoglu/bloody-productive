@@ -7,7 +7,7 @@ priv fn biggest_after(script: str) -> str needs { std.sys.Fs, std.sys.Env, std.s
     let _ = bash("cd '${t.path()}' && set -e && $script")?
     let found = look_in(t.path())?
     let lines = ""
-    for p in found.biggest(b"/home/me") { lines.push(found.path(p).into_str_lossy().replace("${t.path()}/", " ")) }
+    for p in found.biggest(std.bytes.of_str("${t.path()}/me")) { lines.push(found.path(p).into_str_lossy().replace("${t.path()}/", " ").replace(t.path(), " all of it")) }
     lines.trim().clone()
 }
 
@@ -17,12 +17,16 @@ test "the biggest things are named as exactly as it helps" {
             // A log that ran away is worth its own line, but not its folder.
             ("mkdir -p var/log etc && fallocate -l 90M var/log/syslog && fallocate -l 2M var/log/other && fallocate -l 1M etc/x", "var/log/syslog"),
             // Copies that are alike are one thing, and so are the pieces of a model.
-            ("mkdir w && for i in {1..20}; do mkdir w/$$i && fallocate -l 5M w/$$i/x; done", "w/"),
-            ("mkdir -p hub/a/blobs hub/b/blobs && for i in {1..8}; do fallocate -l 9M hub/a/blobs/$$i; fallocate -l 2M hub/b/blobs/$$i; done", "hub/a/blobs/ hub/b/blobs/"),
-            ("mkdir m && for i in 1 2 3; do fallocate -l 30M m/$$i; done", "m/"),
+            ("mkdir w && for i in {1..20}; do mkdir w/$$i && fallocate -l 5M w/$$i/x; done", "w"),
+            ("mkdir -p hub/a/blobs hub/b/blobs && for i in {1..8}; do fallocate -l 9M hub/a/blobs/$$i; fallocate -l 2M hub/b/blobs/$$i; done", "hub/a/blobs hub/b/blobs"),
+            ("mkdir m && for i in 1 2 3; do fallocate -l 30M m/$$i; done", "m"),
             // Different things aren't, however deep they are.
             ("mkdir -p x/y/z/{a,b,c} && fallocate -l 50M x/y/z/a/1 && fallocate -l 30M x/y/z/b/1 && fallocate -l 9M x/y/z/c/1", "x/y/z/a/1 x/y/z/b/1 x/y/z/c/1"),
-            ("mkdir -p p/node_modules/{a,b} && fallocate -l 50M p/node_modules/a/1 && fallocate -l 30M p/node_modules/b/1", "p/node_modules/"),
+            ("mkdir -p p/node_modules/{a,b} && fallocate -l 50M p/node_modules/a/1 && fallocate -l 30M p/node_modules/b/1", "p/node_modules"),
+            // Neither do pieces of a project's copy. Its `.git` is a file. The folder around them isn't one.
+            ("mkdir -p w/{1,2,3}/{a,b} w/4 && for i in 1 2 3 4; do echo x > w/$$i/.git; done && for i in 1 2 3; do fallocate -l 20M w/$$i/a/x; fallocate -l 9M w/$$i/b/x; done", "w/1 w/2 w/3"),
+            // A home folder says nothing by itself.
+            ("mkdir -p {me,you}/{1..8} && for i in {me,you}/{1..8}/x; do fallocate -l 5M $$i; done", "you me/1/x me/2/x me/3/x me/4/x me/5/x me/6/x me/7/x"),
             // The rest that nobody would miss isn't listed.
             ("mkdir a b c && fallocate -l 80M a/1 && fallocate -l 15M b/1 && fallocate -l 3M c/1", "a/1 b/1"),
             ("for i in {1..15}; do mkdir $$i && fallocate -l 5M $$i/x; done", "1/x 10/x 11/x 12/x 13/x 14/x 15/x 2/x 3/x 4/x"),
@@ -30,11 +34,4 @@ test "the biggest things are named as exactly as it helps" {
             assert biggest_after(script)? == lines
         }
     }
-}
-
-test "a home folder says nothing by itself" {
-    for (path, home, is) in [
-        ("/", "/root", true), (HOMES, "/root", true), ("${HOMES}me/", "/root", true), ("${HOMES}me/x/", "/root", false),
-        ("/root/", "/root", true), ("/root/x/", "/root", false), ("/data/", "/data/me", true), ("/data/you/", "/data/me", false), ("/usr/", "", false),
-    ] { assert is_home(std.bytes.of_str(path), std.bytes.of_str(home)) == is }
 }
