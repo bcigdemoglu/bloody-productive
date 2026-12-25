@@ -82,26 +82,36 @@ test "the state of a disk is one line" {
         // Not every disk has such a limit.
         (100 << 30, 100 << 30, 0, 0, "100 GB usable on /, 100 GB used (50%)."),
         (0, 7 << 30, 5, 5, "0 B usable on /, 7.0 GB used (100%). Nearly full."), (0, 0, 0, 0, "Nobody knows how much room there is on /."),
-    ] { assert state(Room { usable, used, files_left, files_max }, "/") == "$line\n" }
+        // That's what gVisor says.
+        ((1 << 63) - 4096, 0, 0, 0, "Nobody knows how much room there is on /."),
+    ] {
+        assert state(Room { usable, used, files_left, files_max, is_read_only: false }, "/") == "$line\n"
+        assert state(Room { usable, used, files_left, files_max, is_read_only: true }, "/") == "/ is read-only.\n"
+    }
 }
 
 test "the disk that somebody stands on comes first, and small ones only matter when they're full" {
-    provide { std.os.Libc, Sys } {
-        let here = folder_at(b".")?.1
-        let full = Room { usable: 0, used: 100 << 30, files_left: 0, files_max: 0 }
-        let empty = Room { usable: 100 << 30, used: 0, files_left: 0, files_max: 0 }
+    provide { Sys } {
         let all: Vec<Disk> = []
-        for (path, dev, room, is_minor) in [("/", 1u64, full, false), ("/data", 2, empty, false), ("/dev/shm", 3, empty, true), ("/run", 4, full, true), ("/work", here.dev, empty, true)] {
-            let one = std.bytes.Bytes.from_vec(std.bytes.of_str(path))
-            all.push(Disk { path: one.clone(), room, is_minor, folders: [(one, Entry { dev, ..here })], reopened: [] })
+        for (path, dev, usable, is_minor) in [("/", 1u64, 0u64, false), ("/data", 2, 100 << 30, false), ("/dev/shm", 3, 100 << 30, true), ("/run", 4, 0, true), ("/work", 5, 100 << 30, true)] {
+            let one = folder(path, dev)
+            all.push(Disk { path: one.0.clone(), room: Room { usable, used: 100 << 30, files_left: 0, files_max: 0, is_read_only: false }, is_minor, folders: [one], reopened: [] })
         }
-        for (asked, dev, disks) in [("/", 1u64, "/work / /data /run"), ("/data/x", 2, "/data"), ("/dev/shm", 3, "/dev/shm"), ("/dev", 1, "/"), ("/network", 9, "/network")] {
-            let start = std.bytes.Bytes.from_vec(std.bytes.of_str(asked))
-            let paths = ""
-            for d in disks_for((start, Entry { dev, ..here }), all.clone()) { paths.push(" ${name(d.path, b"")}") }
-            assert paths.trim() == disks
+        let root = folder("/", 1)
+        assert shown(disks_for(root, folder("/work/x", 5), all.clone())) == "/work: /work minor /: / /data: /data /run: /run minor"
+        // On a network drive.
+        assert shown(disks_for(root, folder("/net/x", 9), all.clone())) == "/net/x: /: / /data: /data /run: /run minor"
+        for (asked, dev, disks) in [("/data/x", 2u64, "/data: /data/x"), ("/dev/shm", 3, "/dev/shm: /dev/shm minor"), ("/dev", 1, "/: /dev"), ("/net/x", 9, "/net/x: /net/x")] {
+            assert shown(disks_for(folder(asked, dev), folder(asked, dev), all.clone())) == disks
         }
+        // Only the memory can be written to, as in a container that's locked down, or Linux doesn't tell.
+        assert shown(disks_for(root, folder("/app", 1), [all[2].clone()])) == "/app: /"
+        assert shown(disks_for(root, folder("/app", 1), [])) == "/app: /"
     }
+}
+
+priv fn folder(path: str, dev: u64) -> (std.bytes.Bytes, Entry) {
+    (std.bytes.Bytes.from_vec(std.bytes.of_str(path)), Entry { is_folder: true, mount: 0, bytes: 0, links: 2, dev, ino: 1 })
 }
 
 test "it isn't well if nobody can read it" {
