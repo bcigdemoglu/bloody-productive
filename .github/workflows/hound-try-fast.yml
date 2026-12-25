@@ -1,5 +1,5 @@
-# Does another order of folders make the first look at a new machine faster? The new walk is only in
-# this file, for the try. This file goes again once we know.
+# Does it help to say what was found after 8 seconds, and to read 16 folders at once? The changes to
+# Hound are only in this file, for the try. This file goes again once we know.
 name: Hound try fast
 
 on:
@@ -30,362 +30,171 @@ jobs:
           sudo apt-get install --yes --no-install-recommends musl-dev
           mkdir "$RUNNER_TEMP/out"
           blood build --target x86_64-unknown-linux-musl --opt z -o "$RUNNER_TEMP/out/hound-old"
-      - name: Build it with the new walk
-        working-directory: hound
+      - name: Build it with the changes
         run: |
-          cat > walk.blood <<'END_OF_FILE'
-          /// Adds up what everything takes on disk, with all cores, and remembers by name only what's big.
-          namespace hound
-
-          /// What a look learns about a file or folder.
-          @derive(Copy)
-          pub struct Entry {
-              pub is_folder: bool,
-              /// The number of the mount that starts here, even if it's from the same disk. 0 if none does.
-              pub mount: u64,
-              /// What it really takes on disk, without what's in it.
-              pub bytes: u64,
-              /// How many names it has, and the two numbers that all of them share.
-              pub links: u64,
-              pub dev: u64,
-              pub ino: u64,
-          }
-
-          /// A folder or a big file. Small ones have no place of their own, they count for the folder around
-          /// them. So a disk with millions of files needs little memory.
-          @derive(Copy)
-          pub struct Place {
-              /// The place around this one. It always comes earlier in the list.
-              pub around: u32,
-              priv name_at: u32,
-              /// Everything in it. While looking, only what isn't in another place inside it.
-              pub bytes: u64,
-          }
-
-          /// What a look found. The first place stands for everything, and the folders that Hound was asked
-          /// to look into are right inside it.
-          pub struct Found {
-              pub places: Vec<Place>,
-              /// All names back to back. The name of a folder ends with a slash. The one without a name
-              /// stands for the files that have names in several folders around it.
-              priv names: std.bytes.Bytes,
-              /// How many folders couldn't be seen, or only in part, and the shortest path of one.
-              pub closed: u64,
-              pub closed_at: std.bytes.Bytes,
-          }
-
-          pub fn Found.path(f: Found, place: u32) -> std.bytes.Bytes {
-              let chain: Vec<u32> = []
-              let at = place
-              while at != 0 {
-                  chain.push(at)
-                  at = f.places[at.to_u64()].around
-              }
-              let path = std.bytes.Bytes.new()
-              while chain.try_pop() is .Some(at) { path.push_bytes(f.name(at)) }
-              path
-          }
-
-          pub fn Found.name(f: Found, place: u32) -> [u8] from { f } {
-              let i = place.to_u64()
-              let end = if i + 1 < f.places.len() { f.places[i + 1].name_at.to_u64() } else { f.names.len() }
-              f.names.view_range(f.places[i].name_at.to_u64(), end)
-          }
-
-          priv fn Found.add(mut f: Found, around: u32, name: [u8], end: str, bytes: u64) -> u32 {
-              f.places.push(Place { around, name_at: f.names.len().to_u32(), bytes })
-              f.names.push_bytes(name)
-              f.names.push_str(end)
-              (f.places.len() - 1).to_u32()
-          }
-
-          /// The smallest place that has both `a` and `b` in it.
-          priv fn Found.both(f: Found, a: u32, b: u32) -> u32 {
-              let x = a
-              let y = b
-              while x != y {
-                  if x > y { x = f.places[x.to_u64()].around } else { y = f.places[y.to_u64()].around }
-              }
-              x
-          }
-
-          /// Notes that the folder `name` in `around` couldn't be seen, except for the `bytes` it takes itself.
-          priv fn Found.miss(mut f: Found, around: u32, name: [u8], bytes: u64) {
-              f.places[around.to_u64()].bytes += bytes
-              let path = f.path(around)
-              path.push_bytes(name)
-              f.closed += 1
-              // Always the same one, whichever worker comes first.
-              let is_first = path.len() < f.closed_at.len() || (path.len() == f.closed_at.len() && std.bytes.cmp(path, f.closed_at) == .Less)
-              if f.closed == 1 || is_first { f.closed_at = path }
-          }
-
-          /// Smaller things get no place of their own.
-          priv const SMALL: u64 = 1048576;
-
-          /// A file or folder that was just seen, and what it takes on disk itself.
-          priv struct Seen { priv name: std.bytes.Bytes, priv bytes: u64 }
-
-          priv fn Seen.new(name: [u8], bytes: u64) -> Seen { Seen { name: std.bytes.Bytes.from_vec(name.to_vec()), bytes } }
-
-          /// A folder that nobody has read yet, its number on its disk, and the place around it.
-          priv struct Next { priv folder: Seen, priv ino: u64, priv dev: u64, priv around: u32 }
-
-          /// Folders with numbers this close are mostly neighbours on the disk too.
-          priv const NEAR: u64 = 2048;
-
-          /// A file with several names. It counts once, for the smallest place that has all of them.
-          @derive(Copy)
-          priv struct Shared { priv bytes: u64, priv missing: u64, priv around: u32, priv is_apart: bool }
-
-          @derive(Copy, Eq, Hash)
-          priv struct FileId { priv dev: u64, priv ino: u64 }
-
-          /// What the workers do together.
-          priv struct Work {
-              priv found: Found,
-              priv shared: Map<FileId, Shared>,
-              /// Folders that are close to each other wait together.
-              priv waiting: Vec<Vec<Next>>,
-              /// Where the last worker took some.
-              priv at: u64,
-              /// How many of those groups wait or are being read. More work can still come from them.
-              priv left: u64,
-          }
-
-          /// What each of them has to know.
-          priv struct Plan {
-              priv workers: u64,
-              /// How many folders one may go down before others take over. It keeps them all open.
-              priv deep: u64,
-              /// The mounts to enter.
-              priv reopened: Vec<u64>,
-              /// Counts the groups that wait.
-              priv ready: std.sync.Semaphore,
-          }
-
-          /// What's in one folder.
-          priv struct Folder {
-              /// What it takes itself, together with its small files.
-              priv bytes: u64,
-              priv folders: Vec<Next>,
-              priv files: Vec<Seen>,
-              priv shared: Vec<(FileId, Shared)>,
-              priv shared_bytes: u64,
-          }
-
-          /// Adds up what's in the folders of `disks`.
-          pub fn look(disks: Vec<Disk>) -> Found needs { std.os.Libc, std.tasks.Tasks } {
-              let work = Work {
-                  found: Found { places: [Place { around: 0, name_at: 0, bytes: 0 }], names: std.bytes.Bytes.new(), closed: 0, closed_at: std.bytes.Bytes.new() },
-                  shared: Map.new(),
-                  waiting: Vec.filled<Vec<Next>>(4096, []),
-                  at: 0,
-                  left: 0,
-              }
-              let reopened: Vec<u64> = []
-              for d in disks {
-                  reopened.append_copy(d.reopened)
-                  for (path, e) in d.folders {
-                      // The root folder has no name but its slash, and every folder gets that.
-                      let name = if path.len() == 1 { std.bytes.Bytes.new() } else { path.clone() }
-                      let _ = work.wait(Next { folder: Seen { name, bytes: e.bytes }, ino: e.ino, dev: e.dev, around: 0 })
-                  }
-              }
-              // Most systems let a program open 1024 files, some only 256.
-              let workers = std.num.min(std.tasks.Tasks.width(), 32)
-              let deep = std.num.min(std.os.nofile_soft_limit().saturating_sub(24 + workers) / workers, 24)
-              // Without any folder, all workers can go home at once.
-              let ready = std.sync.Semaphore.new(if work.left == 0 { workers } else { work.left })
-              let plan = Plan { workers, deep, reopened, ready }
-              let work = std.sync.Mutex.new(move work)
-              let _ = std.tasks.run_workers<bool>(workers) { _i => help(work, plan); true }
-              let Work { found, shared, .. } = std.sync.Mutex.into_inner(move work)
-              // For each place, the one inside it that has no name.
-              let nameless: Map<u32, u32> = Map.new()
-              for s in shared.values_view() {
-                  // If a name is missing, it's outside, and only everything can count the file.
-                  let around = if s.missing == 0 { s.around } else { 0 }
-                  let place = around
-                  if s.is_apart || s.missing > 0 {
-                      place = match nameless.get_cloned(around) {
-                          .Some(i) => i,
-                          .None => { let i = found.add(around, b"", "", 0); nameless.insert(around, i); i },
-                      }
-                  }
-                  found.places[place.to_u64()].bytes += s.bytes
-              }
-              let i = found.places.len()
-              while i > 1 {
-                  i -= 1
-                  found.places[found.places[i].around.to_u64()].bytes += found.places[i].bytes
-              }
-              found
-          }
-
-          /// Reads what's waiting until there's nothing left.
-          priv fn help(work: std.sync.Mutex<Work>, plan: Plan) needs { std.os.Libc } {
-              let buf = std.bytes.Bytes.new()
-              while true {
-                  plan.ready.acquire(1)
-                  let near = work.with { mut w => w.take() }
-                  if near.is_empty() { return }
-                  visit(work, plan, .None, move near, plan.deep, mut buf)
-                  // That was the last group, so nobody has to wait any more.
-                  if work.with({ mut w => w.left -= 1; w.left == 0 }) { plan.ready.release(plan.workers) }
-              }
-          }
-
-          /// Folders that are close to each other. None if everything is done.
-          priv fn Work.take(mut w: Work) -> Vec<Next> {
-              if w.left == 0 { return [] }
-              while w.waiting[w.at].is_empty() { w.at = (w.at + 1) % w.waiting.len() }
-              std.mem.take(mut w.waiting[w.at])
-          }
-
-          /// Lets a folder wait, and answers how many new groups that makes.
-          priv fn Work.wait(mut w: Work, move next: Next) -> u64 {
-              let i = next.ino / NEAR % w.waiting.len()
-              w.waiting[i].push(move next)
-              if w.waiting[i].len() > 1 { return 0 }
-              w.left += 1
-              1
-          }
-
-          /// Reads `folders` and those in them that are close. All others wait for anyone. `around` is the
-          /// folder they're in, if it's open.
-          priv fn visit(work: std.sync.Mutex<Work>, plan: Plan, around: Option<std.os.BorrowedDirFd>, move folders: Vec<Next>, deep: u64, mut buf: std.bytes.Bytes) needs { std.os.Libc } {
-              // The first look at a disk mostly waits for it to jump around. So the lowest number comes first.
-              folders.sort_unstable_by { a, b => b.ino.cmp(a.ino) }
-              while folders.try_pop() is .Some(it) {
-                  try {
-                      let folder = match around {
-                          .Some(outer) => outer.open_dir_at_nofollow_bytes(it.folder.name)?,
-                          .None => {
-                              let path = work.with { mut w => w.path(it) }
-                              std.os.DirFd.open_path_bytes(path, false)?
-                          },
-                      }
-                      defer std.os.DirFd.close_quiet(move folder)
-                      let f = Folder { bytes: it.folder.bytes, folders: [], files: [], shared: [], shared_bytes: 0 }
-                      let saw_all = read_folder(folder, mut buf) { name, e =>
-                          // In a container, a file can name another disk than the folder it's in. Folders don't.
-                          if (e.mount != 0 && !plan.reopened.contains(e.mount)) || (e.is_folder && e.dev != it.dev) { return }
-                          if e.is_folder { f.folders.push(Next { folder: Seen.new(name, e.bytes), ino: e.ino, dev: e.dev, around: 0 }) }
-                          else if e.links > 1 {
-                              f.shared.push((FileId { dev: e.dev, ino: e.ino }, Shared { bytes: e.bytes, missing: e.links, around: 0, is_apart: false }))
-                              f.shared_bytes += e.bytes
-                          }
-                          else if e.bytes < SMALL { f.bytes += e.bytes }
-                          else { f.files.push(Seen.new(name, e.bytes)) }
-                      }
-                      let near: Vec<Next> = []
-                      let groups = work.with { mut w =>
-                          if !saw_all { w.found.miss(it.around, it.folder.name, 0) }
-                          let place = w.hand_in(f, it.around, it.folder.name)
-                          let groups: u64 = 0
-                          while f.folders.try_pop() is .Some(next) {
-                              next.around = place
-                              if deep > 0 && next.ino / NEAR == it.ino / NEAR { near.push(move next) } else { groups += w.wait(move next) }
-                          }
-                          groups
-                      }
-                      if groups > 0 { plan.ready.release(groups) }
-                      if !near.is_empty() { visit(work, plan, .Some(folder.borrow_dir()), move near, deep - 1, mut buf) }
-                  } catch { std.os.Errno { code } => if is_closed(code) { work.with { mut w => w.found.miss(it.around, it.folder.name, it.folder.bytes) } } }
-              }
-          }
-
-          /// Where a folder is, without a slash at the end. With one, Linux would follow a link.
-          priv fn Work.path(w: Work, it: Next) -> std.bytes.Bytes {
-              let path = w.found.path(it.around)
-              path.push_bytes(it.folder.name)
-              if path.is_empty() { path.push_byte('/') }
-              path
-          }
-
-          /// Adds a folder to what was found, and answers which place it's in now.
-          priv fn Work.hand_in(mut w: Work, f: Folder, around: u32, name: [u8]) -> u32 {
-              let place = around
-              if place != 0 && f.bytes + f.shared_bytes < SMALL && f.folders.is_empty() && f.files.is_empty() {
-                  w.found.places[place.to_u64()].bytes += f.bytes
-              } else {
-                  place = w.found.add(place, name, "/", f.bytes)
-              }
-              for file in f.files { let _ = w.found.add(place, file.name, "", file.bytes) }
-              for (id, s) in f.shared {
-                  let i = w.shared.ensure(id, Shared { around: place, ..s })
-                  let old = w.shared.values_view()[i]
-                  let both = w.found.both(old.around, place)
-                  w.shared.with_value_mut(i) { mut v => v = Shared { around: both, is_apart: old.is_apart || old.around != place, missing: old.missing.saturating_sub(1), ..old } }
-              }
-              place
-          }
+          cat > new.patch <<'END_OF_FILE'
+          diff --git a/hound/biggest_tests.blood b/hound/biggest_tests.blood
+          index 51f7624..0b81c4f 100644
+          --- a/hound/biggest_tests.blood
+          +++ b/hound/biggest_tests.blood
+          @@ -1,7 +1,7 @@
+           namespace hound
+ 
+           /// What Hound would list if a script had made everything there is.
+          -priv fn biggest_after(script: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.os.Libc, Sys, std.tasks.Tasks } fails { std.sys.IoError, std.sys.Nonzero, std.os.Errno } {
+          +priv fn biggest_after(script: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.os.Libc, Sys, std.tasks.Tasks } fails { std.sys.IoError, std.sys.Nonzero, std.os.Errno } {
+               let t = std.r#test.TempDir.with_prefix("hound")?
+               defer { std.r#test.TempDir.close_quiet(move t) }
+               let _ = bash("cd '${t.path()}' && set -e && $script")?
+          diff --git a/hound/main.blood b/hound/main.blood
+          index e40cc97..c7b97ba 100644
+          --- a/hound/main.blood
+          +++ b/hound/main.blood
+          @@ -14,12 +14,30 @@ A wrong guess can't hurt: any other word deletes nothing, and shows what hound s
+           priv const EVERYWHERE: str = "Look everywhere: hound\n";
+ 
+           pub fn main() -> u8 {
+          -    provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
+          +    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, Sys, std.tasks.PoolTasks } {
+          +        start_over()
+                   // If nobody can read the answer, there's nobody to tell.
+                   try { answer(std.os.args_bytes())? } catch { std.sys.IoError { .. } => 1 }
+               }
+           }
+ 
+          +/// The first look at a disk mostly waits for it, and many disks can do 16 things at once. But Blood
+          +/// starts no more threads than there are processors, unless a variable says so from the start. So
+          +/// Hound takes its own place once, with that variable. If it can't, it's only slower.
+          +priv fn start_over() needs { std.sys.Env, std.sys.ProcSys, std.os.Libc } {
+          +    if std.os.env_bytes("BLOOD_THREADS").is_some() { return }
+          +    let words: Vec<str> = ["hound"]
+          +    for word in std.os.args_bytes() {
+          +        // One that isn't UTF-8 would arrive as another.
+          +        match (try word.to_str()) { .Ok(w) => words.push(w), .Err(_) => return }
+          +    }
+          +    let _ = try {
+          +        let now = std.sys.EnvMap.from_entries_in(std.sys.EnvCase.host(), std.sys.Env.vars_bytes())?
+          +        std.sys.exec_replace(std.os.self_path()?, words, now.set("BLOOD_THREADS", "16")?)?
+          +        true
+          +    } catch { std.os.Errno { .. } => false, std.Malformed { .. } => false }
+          +}
+          +
+           /// Does what `words` ask for. Answers with the exit code.
+           priv fn answer(words: Vec<std.bytes.Bytes>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.os.Libc, Sys, std.tasks.Tasks } fails { std.sys.IoError } {
+               let typed = understand(words) { word => exists(word) }
+          @@ -47,7 +65,7 @@ priv fn answer(words: Vec<std.bytes.Bytes>) -> u8 needs { std.sys.Stdio, std.sys
+               }
+               say("Only what your tools can make again ever goes. Your own files stay.\n")?
+ 
+          -    let found = look(disks)
+          +    let found = look(disks, used, home, tilde)
+               let big = found.biggest(home)
+               let page = stays(found, big, if is_all { "in all" } else { "in ${name(start.0, tilde)}" }, tilde)
+               let missing = used.saturating_sub(found.places[0].bytes)
+          @@ -89,6 +107,13 @@ priv fn disks_for(start: (std.bytes.Bytes, Entry), here: (std.bytes.Bytes, Entry
+               first
+           }
+ 
+          +/// Says what was found so far.
+          +pub fn tell(found: Found, used: u64, home: [u8], tilde: [u8]) needs { std.sys.Stdio } {
+          +    let text = stays(found, found.biggest(home), "of ${size(used)} found so far", tilde)
+          +    // If nobody can read this, the last page will notice.
+          +    let _ = try { say("${text}Still looking.\n")?; true } catch { std.sys.IoError { .. } => false }
+          +}
+          +
+           /// The biggest things, with what they take on disk.
+           priv fn stays(found: Found, big: Vec<u32>, where: str, tilde: [u8]) -> str {
+               let rest = found.places[0].bytes
+          diff --git a/hound/walk.blood b/hound/walk.blood
+          index 48dbba2..b3e4916 100644
+          --- a/hound/walk.blood
+          +++ b/hound/walk.blood
+          @@ -132,8 +132,9 @@ priv struct Folder {
+               priv shared_bytes: u64,
+           }
+ 
+          -/// Adds up what's in the folders of `disks`.
+          -pub fn look(disks: Vec<Disk>) -> Found needs { std.os.Libc, std.tasks.Tasks } {
+          +/// Adds up what's in the folders of `disks`. If that takes long, it says what it found so far, of
+          +/// `used` bytes, for somebody who lives in `home` and reads it as `tilde`.
+          +pub fn look(disks: Vec<Disk>, used: u64, home: [u8], tilde: [u8]) -> Found needs { std.os.Libc, std.tasks.Tasks, std.sys.Stdio } {
+               let waiting: Vec<Next> = []
+               let reopened: Vec<u64> = []
+               for d in disks {
+          @@ -156,8 +157,27 @@ pub fn look(disks: Vec<Disk>) -> Found needs { std.os.Libc, std.tasks.Tasks } {
+                   waiting: move waiting,
+                   busy: 0,
+               })
+          -    let _ = std.tasks.run_workers<bool>(workers) { _i => help(work, plan); true }
+          +    let over = std.sync.Latch.new(workers)
+          +    let _ = std.tasks.run_workers<bool>(workers + 1) { i =>
+          +        if i > 0 {
+          +            help(work, plan)
+          +            over.count_down()
+          +            return true
+          +        }
+          +        // Many agents stop a command after ten seconds or two minutes. They get what's there by then.
+          +        for seconds in [8i64, 100] {
+          +            if over.wait_timeout(std.time.seconds(seconds)) { break }
+          +            let (found, shared) = work.with { mut w => (w.found.clone(), w.shared.clone()) }
+          +            tell(sum(move found, shared), used, home, tilde)
+          +        }
+          +        true
+          +    }
+               let Work { found, shared, .. } = std.sync.Mutex.into_inner(move work)
+          +    sum(move found, shared)
+          +}
+          +
+          +/// Gives the files with several names their places, and every folder what's in it.
+          +priv fn sum(move found: Found, shared: Map<FileId, Shared>) -> Found {
+               // For each place, the one inside it that has no name.
+               let nameless: Map<u32, u32> = Map.new()
+               for s in shared.values_view() {
+          diff --git a/hound/walk_tests.blood b/hound/walk_tests.blood
+          index ba10df7..b16b12e 100644
+          --- a/hound/walk_tests.blood
+          +++ b/hound/walk_tests.blood
+          @@ -7,9 +7,9 @@ priv fn put(path: str, kb: u64) needs { std.sys.Fs } fails { std.sys.IoError, No
+           }
+ 
+           /// What Hound finds in `path`.
+          -priv fn look_in(path: str) -> Found needs { std.os.Libc, Sys, std.tasks.Tasks } fails { std.os.Errno } {
+          +priv fn look_in(path: str) -> Found needs { std.os.Libc, Sys, std.tasks.Tasks, std.sys.Stdio } fails { std.os.Errno } {
+               let start = folder_at(std.bytes.of_str(path))?
+          -    look([Disk { path: start.0.clone(), room: room_at(start.0), is_minor: false, folders: [start], reopened: [] }])
+          +    look([Disk { path: start.0.clone(), room: room_at(start.0), is_minor: false, folders: [start], reopened: [] }], 0, b"", b"")
+           }
+ 
+           /// What `du` says about it, in bytes.
+          @@ -41,7 +41,7 @@ test "everything counts with what it takes on disk, just like in du" {
+                   assert found.at("$a/deep/") == du("$a/deep")?
+                   // What's small has no place of its own.
+                   assert found.at("$a/many/7/") == 0 && found.at("$a/many/") == du("$a/many")?
+          -        assert look([]).places[0].bytes == 0
+          +        assert look([], 0, b"", b"").places[0].bytes == 0
+               }
+           }
+ 
+          @@ -138,7 +138,7 @@ test "folders that vanish meanwhile are no problem" {
+                               return true
+                           }
+                           let saw_all = true
+          -                for _n in 0..100 { if look(disks).closed > 0 { saw_all = false } }
+          +                for _n in 0..100 { if look(disks, 0, b"", b"").closed > 0 { saw_all = false } }
+                           is_done.with { mut d => d = true }
+                           saw_all
+                       } catch { std.os.Errno { .. } => false }
           END_OF_FILE
+          git apply new.patch
+          cd hound
           blood check
+          blood lint
           blood test
-          for o in z 2 3; do blood build --target x86_64-unknown-linux-musl --opt $o -o "$RUNNER_TEMP/out/hound-near-$o"; done
-          mv "$RUNNER_TEMP/out/hound-near-z" "$RUNNER_TEMP/out/hound-near"
+          blood build --target x86_64-unknown-linux-musl --opt z -o "$RUNNER_TEMP/out/hound-new"
           ls -l "$RUNNER_TEMP/out"
       - name: Build what counts the reads
         run: |
           cd "$RUNNER_TEMP/out"
-          cat > layout.c <<'END_OF_FILE'
-          // Lists every folder and file on one disk with inode numbers and folder block positions. No names.
-          #define _GNU_SOURCE
-          #include <dirent.h>
-          #include <fcntl.h>
-          #include <linux/fiemap.h>
-          #include <linux/fs.h>
-          #include <stdio.h>
-          #include <stdlib.h>
-          #include <string.h>
-          #include <sys/ioctl.h>
-          #include <sys/stat.h>
-          #include <unistd.h>
-          static dev_t dev;
-          static void folder(int fd, unsigned long ino, unsigned long parent, int depth, struct stat *me) {
-            struct { struct fiemap m; struct fiemap_extent e[64]; } f;
-            memset(&f, 0, sizeof f);
-            f.m.fm_length = ~0ULL; f.m.fm_extent_count = 64;
-            int r = ioctl(fd, FS_IOC_FIEMAP, &f);
-            printf("D %lu %lu %d %ld", ino, parent, depth, (long)me->st_blocks);
-            if (r == 0) for (unsigned i = 0; i < f.m.fm_mapped_extents; i++)
-              printf(" %llu+%llu", f.e[i].fe_physical / 4096, f.e[i].fe_length / 4096);
-            printf("\n");
-            DIR *d = fdopendir(dup(fd));
-            if (!d) return;
-            rewinddir(d);
-            struct dirent *e;
-            struct { char *name; struct stat s; } *subs = 0;
-            size_t n = 0, cap = 0;
-            while ((e = readdir(d))) {
-              if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
-              struct stat s;
-              if (fstatat(fd, e->d_name, &s, AT_SYMLINK_NOFOLLOW | AT_NO_AUTOMOUNT)) continue;
-              if (s.st_dev != dev) continue;
-              if (S_ISDIR(s.st_mode)) {
-                if (n == cap) { cap = cap ? cap * 2 : 16; subs = realloc(subs, cap * sizeof *subs); }
-                subs[n].name = strdup(e->d_name); subs[n].s = s; n++;
-              } else printf("F %lu %lu %ld %lu\n", (unsigned long)s.st_ino, ino, (long)s.st_blocks, (unsigned long)s.st_nlink);
-            }
-            closedir(d);
-            for (size_t i = 0; i < n; i++) {
-              int c = openat(fd, subs[i].name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
-              if (c >= 0) { folder(c, subs[i].s.st_ino, ino, depth + 1, &subs[i].s); close(c); }
-              free(subs[i].name);
-            }
-            free(subs);
-          }
-          int main(int argc, char **argv) {
-            int fd = open(argc > 1 ? argv[1] : "/", O_RDONLY | O_DIRECTORY);
-            struct stat s;
-            if (fd < 0 || fstat(fd, &s)) return 1;
-            dev = s.st_dev;
-            folder(fd, s.st_ino, 0, 0, &s);
-            return 0;
-          }
-          END_OF_FILE
           cat > reads.py <<'END_OF_FILE'
           # Sums up what the disks were asked for: reads.py TRACE OUT
           import re, sys, collections
@@ -460,7 +269,6 @@ jobs:
               mid = lambda i: sorted(x[i] for x in v)[len(v) // 2]
               print(f'{mid(0)*1000:7.0f} ms middle, {min(x[0] for x in v)*1000:7.0f} best, user {mid(1)*1000:6.0f}, system {mid(2)*1000:6.0f}, waits {mid(3):7.0f}, pushed off {mid(4):6.0f}  {c}')
           END_OF_FILE
-          gcc -O2 -o layout layout.c
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: tools
@@ -473,8 +281,8 @@ jobs:
       fail-fast: false
       max-parallel: 10
       matrix:
-        what: ["old 4", "near 4", "near 8", "near 16", "near 32"]
-        try: [1, 2, 3, 4, 5]
+        what: ["new", "old", "new on one processor", "old on one processor"]
+        try: [1, 2, 3, 4, 5, 6]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -485,15 +293,17 @@ jobs:
         env:
           WHAT: ${{ matrix.what }}
         run: |
-          chmod +x hound-* layout
-          BLOOD_THREADS="${WHAT#* }" bash look.sh "$WHAT" "./hound-${WHAT% *}"
+          chmod +x hound-*
+          case "$WHAT" in *one*) cores=0;; *) cores=0-3;; esac
+          bash look.sh "$WHAT" taskset -c "$cores" "./hound-${WHAT%% *}"
+          echo "PAGE"; cat /dev/shm/page; echo "END OF PAGE"
           df -i / | tail -1
       - name: And with everything in memory
         run: |
-          ./hound-old > /dev/shm/old.txt; ./hound-near > /dev/shm/near.txt; diff /dev/shm/old.txt /dev/shm/near.txt && echo SAME
-          python3 times.py 9 ./hound-old ./hound-near ./hound-near-2 ./hound-near-3 "BLOOD_THREADS=8 ./hound-near" "BLOOD_THREADS=16 ./hound-near" "BLOOD_THREADS=32 ./hound-near" "BLOOD_THREADS=1 ./hound-old" "BLOOD_THREADS=1 ./hound-near"
-          for h in old near; do /usr/bin/time -f "MEMORY $h %M KB" "./hound-$h" > /dev/null; done
-      - run: mkdir keep; for f in /dev/shm/reads-*.txt; do xz -T0 -3 < "$f" > "keep/$(basename "$f").xz"; done; cp /dev/shm/page keep/page.txt; ls -l keep
+          ./hound-old > /dev/shm/old.txt; ./hound-new > /dev/shm/new.txt; diff /dev/shm/old.txt /dev/shm/new.txt && echo SAME
+          python3 times.py 9 ./hound-old ./hound-new "taskset -c 0 ./hound-old" "taskset -c 0 ./hound-new" "for i in {1..100}; do ./hound-old --help; done" "for i in {1..100}; do ./hound-new --help; done" "for i in {1..100}; do ./hound-old .; done" "for i in {1..100}; do ./hound-new .; done"
+          for h in old new; do /usr/bin/time -f "MEMORY $h %M KB" "./hound-$h" > /dev/null; done
+      - run: mkdir keep; for f in /dev/shm/reads-*.txt; do xz -T0 -3 < "$f" > "keep/$(basename "$f").xz"; done; ls -l keep
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.what }} ${{ matrix.try }}
