@@ -4,19 +4,23 @@ namespace hound
 /// All places where something is mounted. `None` if Linux doesn't tell.
 pub fn mounts() -> Option<Vec<std.bytes.Bytes>> needs { std.os.Libc, Sys } {
     if std.os.target() is .MacOs { return mac_mounts() }
-    let list = try { read_plain(b"/proc/self/mountinfo")?.into_str()? } catch { std.Malformed { .. } => return .None }
-    let all: Vec<std.bytes.Bytes> = []
-    for line in list.lines() { all.push(unescape(line.split(" ")[4])) }
-    .Some(all)
+    .Some(mounts_of("self")?.map({ m => std.bytes.Bytes.from_vec(m.2.clone()) }))
+}
+
+/// The disk of each mount that a program has, which folder on it that is, and its place, as in
+/// `36 35 98:0 /folder /place rw …`.
+priv fn mounts_of(number: str) -> Option<Vec<(str, Vec<u8>, Vec<u8>)>> needs { std.os.Libc } {
+    let list = try { read_plain(std.bytes.of_str("/proc/$number/mountinfo"))?.into_str()? } catch { std.Malformed { .. } => return .None }
+    .Some(list.lines().map({ line => let words = line.split(" "); (words[2].clone(), unescape(words[3]).into_vec(), unescape(words[4]).into_vec()) }))
 }
 
 /// Whether Hound can tell who uses what's at `path`. On a Mac, that depends on the disk.
 pub fn can_tell_use(path: [u8]) -> bool needs { Sys } { if std.os.target() is .MacOs { mac_can_tell_use(path) } else { true } }
 
-/// Every file and folder that a program stands in, runs or was started with, and which program.
-/// They go by their two numbers, because links and containers have other names for them. The
-/// program is empty if it's only Hound, what started Hound, or the rest of the same line, such as
-/// `| tail`. `None` if Linux doesn't tell. `hound` is the number of Hound, or just `self`.
+/// Every file and folder that a program stands in, runs, was started with or was given in a container,
+/// and which program. They go by their two numbers, because links and containers have other names for
+/// them. The program is empty if it's only Hound, what started Hound, or the rest of the same line,
+/// such as `| tail`. `None` if Linux doesn't tell. `hound` is the number of Hound, or just `self`.
 pub fn in_use(move hound: str) -> Option<Map<FileId, str>> needs { std.os.Libc, Sys } {
     if std.os.target() is .MacOs { return mac_in_use(std.os.current_pid().to_i32()) }
     let ours: Vec<str> = []
@@ -27,6 +31,8 @@ pub fn in_use(move hound: str) -> Option<Map<FileId, str>> needs { std.os.Libc, 
     // At least Hound itself is running.
     if ours.is_empty() { return .None }
     let all: Map<FileId, str> = Map.new()
+    let here = mounts_of("self")?
+    let seen: Set<Vec<u8>> = Set.new()
     try {
         let proc = std.os.DirFd.open_dir("/proc")?
         defer std.os.DirFd.close_quiet(move proc)
@@ -42,7 +48,16 @@ pub fn in_use(move hound: str) -> Option<Map<FileId, str>> needs { std.os.Libc, 
             if is_ours { outputs.push(pipe(proc, "${e.name}/fd/1")) }
             let who = if is_ours { "" } else { "${quoted(std.bytes.of_str(p.1))} (${p.0})" }
             let own = "/proc/${e.name}/"
-            // Of other people's programs, Linux shows only their command line.
+            // A container has other names for the folders that it was given. All its programs have the same
+            // list of them, and no other list starts with the same number.
+            let first = [0u8; 64]
+            let _ = try { let list = proc.open_file_at("${e.name}/mountinfo")?; defer std.os.close_quiet(move list); list.read(mut first)? } catch { std.os.Errno { .. } => 0 }
+            let theirs = if seen.insert(first.to_vec()) { mounts_of(e.name) ?? [] } else { [] }
+            for t in theirs { for o in here { if o.0 == t.0 && !here.contains(t) && inside(t.1, o.1) is .Some(rest) {
+                let s = at(proc, under(o.2, rest))
+                all.insert(FileId { dev: s.dev(), ino: s.ino }, who.clone())
+            } } }
+            // Of other people's programs, Linux shows only their command line and what's mounted for them.
             let words = read_plain(std.bytes.of_str("${own}cmdline")) ?? std.bytes.Bytes.new()
             words.push_str("\0${own}cwd\0${own}exe\0")
             // From there upwards, Node looks for packages. A link can lead to those of another project.
