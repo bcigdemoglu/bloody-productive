@@ -118,11 +118,11 @@ priv fn mac_folder_at(path: [u8]) -> (std.bytes.Bytes, Entry) needs { std.os.Lib
 }
 
 /// The full path of what's at `path`, and what a look at it tells. With 1 for `options`, a link
-/// stays a link.
-priv fn facts_about(path: [u8], options: u64) -> (std.bytes.Bytes, Entry) needs { MacSys } fails { std.os.Errno } {
+/// stays a link. Without a full path, it starts at the open folder `around`, or where Hound runs.
+priv fn facts_about(path: [u8], options: u64, around: i32 = -2) -> (std.bytes.Bytes, Entry) needs { MacSys } fails { std.os.Errno } {
     let buf = std.bytes.Bytes.zeroed(4096)
     let answer: [u8] = buf.slice_mut(0, 4096)
-    let _ = MacSys.getattrlist(ending_in_zero(path), Wanted { common: 0x8A04000A, fork: 0, ..OF_EVERY_NAME }, mut answer, options)?
+    let _ = MacSys.getattrlistat(around, ending_in_zero(path), Wanted { common: 0x8A04000A, fork: 0, ..OF_EVERY_NAME }, mut answer, options)?
     let (full, entry, _) = entry_in(buf, 0)
     (std.bytes.Bytes.from_vec(full.to_vec()), entry)
 }
@@ -147,6 +147,9 @@ priv fn mac_read_folder(folder: std.os.DirFd, mut buf: std.bytes.Bytes, each: ([
             let at: u64 = 0
             for _i in 0..count {
                 let (name, entry, code) = entry_in(buf, at)
+                // If it's empty in this list, but not once asked for by name, macOS shows the inside of a
+                // disk image there. The image is a file, and counts already.
+                if entry.is_folder && entry.links == 0 && (try facts_about(name, 1, folder.raw_fd())) is .Ok(f) && f.1.links > 0 { entry.is_elsewhere = true }
                 if code == 0 { each(name, entry) } else if code != std.os.ENOENT { saw_all = false }
                 at += std.bytes.load_u32_le(buf, at).to_u64()
             }
@@ -160,10 +163,10 @@ priv fn mac_read_folder(folder: std.os.DirFd, mut buf: std.bytes.Bytes, each: ([
 @repr(C)
 priv struct Wanted { priv count: u16, priv zero: u16, priv common: u32, priv volume: u32, priv folder: u32, priv file: u32, priv fork: u32 }
 
-/// The name, the disk, what it is, its flags and its number there. For a folder, whether something
-/// is mounted on it, for a file, how many names it has and what it was copied from, and for both,
-/// what they take.
-priv const OF_EVERY_NAME: Wanted = Wanted { count: 5, zero: 0, common: 0xA204000B, volume: 0, folder: 0xC, file: 0x5, fork: 0x300 }
+/// The name, the disk, what it is, its flags and its number there. For a folder, how many names are
+/// in it and whether something is mounted on it, for a file, how many names it has and what it was
+/// copied from, and for both, what they take.
+priv const OF_EVERY_NAME: Wanted = Wanted { count: 5, zero: 0, common: 0xA204000B, volume: 0, folder: 0xE, file: 0x5, fork: 0x300 }
 
 /// What one answer says, and an error if it doesn't. It starts with what's in it, because not
 /// every disk knows everything.
@@ -181,9 +184,10 @@ priv fn entry_in(raw: [u8], at: u64) -> ([u8], Entry, i32) from { raw } {
     let flags = next(raw, mut here, common & 0x40000, 4)
     let ino = next(raw, mut here, common & 0x2000000, 8)
     if (common & 0x8000000) != 0 { name = here + next(raw, mut here, 1, 8) % (1 << 32) }
+    let links = next(raw, mut here, folder & 2, 4)
     let mounted = next(raw, mut here, folder & 4, 4)
     let bytes = next(raw, mut here, folder & 8, 8)
-    let links = next(raw, mut here, file & 1, 4)
+    links += next(raw, mut here, file & 1, 4)
     bytes += next(raw, mut here, file & 4, 8)
     let original = next(raw, mut here, copy & 0x100, 8)
     let room = ino
@@ -220,7 +224,7 @@ priv shareable extern service MacSys {
     @target(os: "macos")
     fn statfs(@ptr path: [u8], @ptr mut one: [u8]) -> i32 fails { std.os.Errno } = "statfs";
     @target(os: "macos")
-    fn getattrlist(@ptr path: [u8], wanted: Wanted, mut answer: [u8], options: u64) -> i32 fails { std.os.Errno } = "getattrlist";
+    fn getattrlistat(around: i32, @ptr path: [u8], wanted: Wanted, mut answer: [u8], options: u64) -> i32 fails { std.os.Errno } = "getattrlistat";
     @target(os: "macos")
     fn fgetattrlist(folder: i32, wanted: Wanted, mut answer: [u8], options: u64) -> i32 fails { std.os.Errno } = "fgetattrlist";
     @target(os: "macos")

@@ -11,7 +11,7 @@ This is the plan for [Hound](../Hound.md). We tried it by hand first, with throw
 | It’s in a git project, and git has the `package.json` and `package-lock.json` beside it. | A cloud machine’s own tools live in a `node_modules` too. 36 commands would have vanished. |
 | Git has nothing inside it, and nothing inside it is a git project. | Some projects keep their packages in git. npm itself does. And a clone in the place of a package can have commits that are nowhere else. |
 | npm’s own list, `.package-lock.json`, is inside. No package is a link into `node_modules` itself, and none is more than ten minutes newer than that list. | After somebody switched from npm to Bun, npm’s list was still there, and what Bun had added was lost. |
-| That list names every package folder, at any depth, and no other files lie beside them. Only names that start with a dot may, because tools put their own things there. | A package folder made by hand was lost for good, and `npm ci` reported success. |
+| That list names every package folder, also those that npm put into another package, and nothing else lies beside them. Only names that start with a dot may, because tools put their own things there. | A package folder made by hand was lost for good, and `npm ci` reported success. |
 | Every package in the list has the same checksum in `package-lock.json`, for the same place, and none comes from a local file. Links to the project’s own parts need none. | A package added with `npm install --no-save` was lost. One from a local file that was gone came back only from npm’s cache. |
 | In each package, `package.json` and the newest other file are at most 10 minutes apart. Names that start with a dot don’t count. | Changes made by hand would be lost. After normal installs, the two were never more than 139 seconds apart, even on a slow line. |
 
@@ -56,7 +56,7 @@ This part comes after npm’s, and it’s still open: since version 1.100, Cargo
 ## What it can’t see
 
 - A change made within ten minutes after an install, or one that kept the file’s old date.
-- Reading, on disks that don’t record it, and a second reading on the same day on most Linux disks.
+- Reading, on disks that don’t record it, and a second reading on the same day on most Linux disks. A Mac records only the first reading after a change, so there, “nobody read the packages” proves nothing.
 - Other people’s programs, unless it runs as root, and programs outside of its own container or sandbox.
 - What a package’s own install script wants from the internet. 13 of 18 well-known projects had such a package when we looked, mostly `esbuild`.
 - Whether the recipe still fits. If `npm ci` refuses because `package.json` was changed since, `npm install` helps.
