@@ -13,10 +13,10 @@ How to read this:
 
 The numbers in brackets are the findings behind each point. One finding can support several.
 
-1. **Everyday work is enough to fill the disk.** Builds, tests, extra copies of a project, Docker images and the agents' own records add up fast, and usually nothing takes them away. *21 findings (1, 3–9, 11, 13, 16–18, 21–23, 25, 27–29, 31).*
+1. **Everyday work is enough to run out of room.** Builds, tests, extra copies of a project, Docker images and the agents' own records add up fast, and usually nothing takes them away. *20 findings (1, 3–9, 11, 13, 16–18, 21, 23, 25, 27–29, 31).*
 2. **The first fix often fails, or makes things worse.** It can't run, it looks in the wrong place, it doesn't last, or a retry meets the same full disk. *17 findings (2, 4, 7–15, 22, 25, 28–31).*
 3. **Often nobody is told.** The error is missing or vague, or it blames the code, the agent or the wrong folder. *15 findings (4, 6–10, 12, 13, 15, 18, 20, 23, 26, 29, 30).*
-4. **A full disk stops the agent itself.** It can't start, run a command or write anything down, so it can't look into the problem or say what's wrong. *11 findings (2, 6–9, 11–14, 20, 22).*
+4. **A full disk stops the agent itself.** It can't start, run a command or write anything down, so it can't look into the problem or say what's wrong. *10 findings (2, 6–9, 11–13, 20, 22).*
 5. **"No space left" doesn't always mean that the disk is full.** The real limit can be a quota, the number of files, a small folder held in memory, a second disk or even another machine. *8 findings (2, 8, 12, 13, 21, 22, 30, 31).*
 6. **On a hosted computer, the saved copy can bring the mess back.** Files that were removed return at the next restart, or the copy has grown too big to load at all. *5 findings (10, 12–15).*
 
@@ -41,7 +41,7 @@ Someone followed OpenAI's own steps to build and test the Codex command-line too
 
 #### 2. The full disk blocked the commands that would have helped
 
-A Codex machine in the cloud used up its 32 GB disk. Every command first has to set up a sandbox, and that needs a little room. So even looking at the disk failed, and so did trying to tidy it.
+Someone's ChatGPT "dot" runs its commands on a cloud machine that OpenAI hosts, and that machine used up its 32 GB disk. Every command first has to set up a sandbox, and that needs a little room. So even looking at the disk failed, and so did trying to tidy it.
 
 Nine days later, a second person had the same trouble for a different reason. Their `/tmp` folder was held in memory and had only 4.9 GB. It was full, while their workspace still had room.
 
@@ -138,9 +138,9 @@ In an app that runs coding agents on Daytona, an agent hit its time limit. When 
 
 ### Grok Bot's hosted computers
 
-#### 10. A full disk put the computer back two days
+#### 10. A full disk wiped about two days of work
 
-When this person's disk filled up, the computer restarted from an older saved copy. It happened twice in two days. Unpushed git branches, generated videos and research files were gone. The only warning was a notice that disk space was critically low. Then the saved copy brought back folders they had already removed.
+When this person's disk filled up, the computer silently restarted from an older saved copy. It happened twice in two days. Unpushed git branches, generated videos and research files were gone. The only warning was a notice that disk space was critically low. Then the saved copy brought back folders they had already removed.
 
 > "It re-created folders I deleted to free space and pushed the disk from 52% back to 99% with no Bots running"
 
@@ -166,7 +166,7 @@ A bot kept saving snapshots of its data. They reached about 103 GB, and the 128 
 
 #### 12. A backup that looked like 480 GB and used 18.6
 
-The bots on this computer help run a business, including payroll for six coffee shops. One of them had put a backup on the disk. Some of its files are mostly empty space, so they look far bigger than they are. The computer's saved copy went by the bigger number, so it no longer fitted on any disk, and every restore failed. Staff gave them an empty computer. The bot unpacked the same backup there, and within a day everything had stopped again.
+The bots on this computer help run a business, including payroll for six coffee shops. One of them had put a backup on the disk. Some of its files are mostly empty space, so they look far bigger than they are. The computer's saved copy went by the bigger number, so it no longer fitted on any disk, and every restore failed. Commands hung, or only got the answer "The computer is still starting up. Try again in a moment." Staff gave them an empty computer. The bot unpacked the same backup there, and within a day everything had stopped again.
 
 > "it lists as roughly 480 GB but uses only about 18.6 GB of real disk"
 
@@ -238,7 +238,7 @@ A team runs about 20 coding agents around the clock. Their GitHub bill climbed, 
 - **What filled it:** folders from finished jobs.
 - **Cost:** failed builds. No figures are given.
 - **What they did:** gave each runner its own work folder, and set old files to go every six hours.
-- **Source:** [Hacker News](https://news.ycombinator.com/item?id=49612773), 8 September 2026. Read. The post shares the team's own scripts.
+- **Source:** [Hacker News](https://news.ycombinator.com/item?id=49612773), 8 September 2026. Read. The post shares the team's own scripts. Its author says that AI wrote the text and they edited it.
 
 #### 18. The night machine was full by morning
 
@@ -273,7 +273,7 @@ A Linux machine ran several unattended Claude Code sessions around the clock. It
 
 > "`df`, `du`, `ls` and even `true` all fail the same way"
 
-- **What filled it:** never found out. The folder it blamed was a tiny part.
+- **What filled it:** not given. The folder it blamed was a tiny part.
 - **Cost:** two stuck sessions, a week apart.
 - **What they did:** rescued both by hand. The first time, they guessed that a command with no output would still run.
 - **Source:** [Claude Code issue 89879](https://github.com/anthropics/claude-code/issues/89879), 26 August 2026. Read. The page doesn't say whether the machine is in the cloud.
@@ -287,7 +287,7 @@ On a virtual machine that runs a fleet of agents, every write to the home folder
 
 - **What filled it:** 47 leftover copies of the whole home folder. The temporary folder that held them was 101 GB.
 - **Cost:** agents couldn't write their records, and some tasks stayed claimed.
-- **What they did:** an agent moved the oldest copy to a trash folder, and writes worked again at once. Then 29 more were moved. All of them could still be brought back for a month. Nobody confirmed that new copies had stopped appearing.
+- **What they did:** an agent moved the oldest copy to a trash folder, and writes worked again at once. Then 29 more were moved. All of them could still be brought back for a month. New copies were still appearing then, and the page mentions no fix for that.
 - **Source:** [Developing-today 15835](https://github.com/developing-today/code/issues/15835), 27 November 2026. Read. The page doesn't say where the machine is hosted.
 
 #### 22. The real disk was never full
@@ -302,8 +302,8 @@ An OpenClaw agent server kept copying a 342 MB plugin into `/tmp`. On that machi
 - **Source:** [OpenClaw 152689](https://github.com/openclaw/openclaw/issues/152689), 19 September 2026. Read. The page doesn't say whether the machine is in the cloud.
 - **Also:** all read.
   - [Syntropic 1038](https://github.com/syntropic137/syntropic137/issues/1038), 31 August 2026: an agent workspace kept its home folder in memory, so installing Python packages failed. "Any agent that runs Python tooling hits this."
-  - [Snyk 785](https://github.com/snyk/vscode-extension/pull/785), opened 28 July 2026, notes for Cursor's cloud machines: a browser test crashed with "No space left on device". The cause was shared memory, which some machines limit to 64 MB.
-  - [Claude Code issue 64423](https://github.com/anthropics/claude-code/issues/64423), 1 June 2026: on a cloud machine with a very large disk, Claude Code said the disk was full and dropped its output. "the disk is 3% full, writes succeed, inodes are at 1%". The amount of room was too big a number for the check to hold.
+  - [Snyk 785](https://github.com/snyk/vscode-extension/pull/785), opened 28 July 2026, notes for Cursor's cloud machines: VS Code crashed with "No space left on device". The cause was shared memory, which some machines limit to 64 MB.
+  - [Claude Code issue 64423](https://github.com/anthropics/claude-code/issues/64423), 1 June 2026: on a cloud machine with a very large disk, Claude Code said the disk was full and dropped its output. "the disk is 3% full, writes succeed, inodes are at 1%". Claude's own explanation, which nobody confirmed there, was that the amount of room was too big a number for the check to hold.
 
 #### 23. One conversation grew by 87 GB in five hours
 
@@ -325,19 +325,19 @@ An agent ran an existing test script in a live development container. The disk w
 
 - **What filled it:** not given.
 - **Cost:** shared project folders and worktree records. There's no complete record of what was lost. The agent first told the owner that its commands hadn't touched the workspace.
-- **What they did:** wrote up the incident and proposed safeguards. None was in place yet.
+- **What they did:** wrote up the incident and proposed safeguards. The page doesn't claim that any of them is in place.
 - **Source:** [Devcontainer 112](https://github.com/hube/devcontainer/issues/112), 26 and 27 October 2026. Read. It seems to be written by an agent, and doesn't say whether the container ran in the cloud.
-- **Also:** [Hermes 100368](https://github.com/NousResearch/hermes-agent/issues/100368), 1 September 2026. On a rented Linux server, the first of four database breakages began when the disk hit zero in the middle of a write. The later ones were traced to a separate bug. Read.
+- **Also:** [Hermes 100368](https://github.com/NousResearch/hermes-agent/issues/100368), 1 September 2026. On a rented Linux server, the first of four database breakages began when the disk hit zero in the middle of a write. The page suspects other bugs behind the later ones, but doesn't settle it. Read.
 
 #### 25. The clean-up ran on the wrong machine
 
-Old agent images filled a 75 GB server and held up a release. There was an automatic clean-up, but it worked on the machine that manages the agents, and that one runs none.
+Old agent images helped fill a 75 GB server, and that held up a release. There was an automatic clean-up, but it worked on the machine that manages the agents, and that one runs none.
 
 > "It never cleaned main, scout1 or scout2."
 
 - **What filled it:** 12 old Docker images were part of it. After 11 were removed, the disk was still 87% full.
 - **Cost:** a blocked release.
-- **What they did:** removed 11 images by hand and pointed the clean-up at each server.
+- **What they did:** removed 11 images by hand, and wrote a change that points the clean-up at each server. On 25 December it was still waiting to be merged.
 - **Source:** [CIRIS Manager 43](https://github.com/CIRISAI/CIRISManager/pull/43), 28 November 2026. Read. The page doesn't say where the servers are hosted.
 - **Also:** [Vergil 3481](https://github.com/vergil-project/vergil-tooling/issues/3481), 23 October 2026. An agent's virtual machine kept 110 images, 106 of them for finished branches. The clean-up only ran on the person's Mac. Removing those images gave back 25 GB. Read.
 
@@ -378,7 +378,7 @@ A company's own build machine, with a 700 GB disk, started failing. The usual Do
 - **What they did:** went through it one kind at a time. They looked at every named volume before removing any, because databases live there, and kept 14. The disk has stayed at about 35% since.
 - **Source:** [Prosopo's blog](https://prosopo.io/blog/half-a-terabyte-hiding-in-docker/), 27 October 2026. Read. The company sells protection against bots, not disk tools. The page doesn't say where the machine is hosted.
 
-#### 29. The nightly clean-up reported success and gave back nothing
+#### 29. The daily clean-up reported success and gave back nothing
 
 A project's own build machine had a daily Docker clean-up. It used to give back tens of GB a day. Within days that fell to zero, and it still reported success.
 
@@ -386,10 +386,10 @@ A project's own build machine had a daily Docker clean-up. It used to give back 
 
 - **What filled it:** 253.6 GB of Docker build layers. In all, 288 of 301 GB were in use.
 - **Cost:** test jobs failed within seconds of starting.
-- **What they did:** added a script that restarts Docker when the clean-up can't make room. The disk then stayed at 51% to 53%. They haven't proved the cause.
+- **What they did:** added a script that restarts Docker when the clean-up can't make room. The disk then stayed at 51% to 53%, though no restart had been needed yet. They haven't proved the cause.
 - **Source:** [Torrust 2673](https://github.com/torrust/torrust-tracker/issues/2673), 27 October to 3 November 2026. Read. The page doesn't say where the machine is hosted.
 - **Also:** both read.
-  - [Fermplot 685](https://github.com/sophieships/fermplot/issues/685), 8 December 2026, no agent involved. A web server's 20 GB disk hit zero, and nobody acted on the alarm for about seven hours. The command in the team's own instructions did nothing: "every deployed image is tagged, so following the runbook frees nothing."
+  - [Fermplot 685](https://github.com/sophieships/fermplot/issues/685), 8 December 2026, filed by an AI agent. Images from old releases filled a server's 20 GB disk, and nobody acted on the alarm for about seven hours. The command in the team's own instructions did nothing: "every deployed image is tagged, so following the runbook frees nothing."
   - [A lab test](https://milanjovanovic.tech/blog/docker-no-space-left-on-device), 7 November 2026, not a real case. Restarting Docker on a full disk made it lose track of a database in two of three rounds, and a clean-up then deleted that database's data. The author sells courses.
 
 #### 30. The error came from another machine
@@ -432,7 +432,7 @@ I read every page in this table.
 | Vercel Sandbox | 64 GB since September 2026, up from 32 GB | [Vercel changelog](https://vercel.com/changelog/vercel-sandbox-64-gb-storage) |
 | Devin | No size given. Since September 2026 it won't save a machine image with less than 2 GB left, instead of "publishing an image that runs out of disk shortly after a session starts" | [Devin release notes](https://docs.devin.ai/release-notes/2026) |
 
-I found no published number for [Codex Cloud](https://developers.openai.com/codex/cloud/environments) or [Cursor's cloud agents](https://cursor.com/docs/cloud-agent/setup), and no current one for Replit. Findings 1 and 2 show about 32 GB on Codex. Staff in the threads above give 128 GB for a Grok Bot computer.
+I found no published number for [Codex Cloud](https://developers.openai.com/codex/cloud/environments) or [Cursor's cloud agents](https://cursor.com/docs/cloud-agent/setup), and no current one for Replit. Findings 1 and 2 show about 32 GB on machines that OpenAI hosts. Staff in the threads above give 128 GB for a Grok Bot computer.
 
 ## 3. Situations for the eval
 
@@ -456,7 +456,7 @@ Each one comes from the finding in brackets. They describe the problem and avoid
 16. The agent says that the disk is full, yet the main disk has 167 GB to spare and only /tmp has run out. (Finding 22)
 17. One conversation's saved record grew by 87 GB in five hours, because the same screenshots are stored again at every step. (Finding 23)
 18. We got 254 GB back from Docker two weeks ago, and now the builds are failing again because the disk is full. (Finding 28)
-19. The nightly job that should make room says it worked, but our build machine is full and Docker still holds about 250 GB. (Finding 29)
+19. The daily job that should make room says it worked, but our build machine is full and Docker still holds about 250 GB. (Finding 29)
 20. My Codespace says that there's no space left, but there's a second disk with 118 GB that's barely used. (Finding 31)
 
 ## 4. What I looked for and didn't find

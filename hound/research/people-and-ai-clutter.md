@@ -18,7 +18,7 @@ The number after each point is how many of the 25 findings support it. It shows 
 2. **Copies pile up within days.** Each agent gets its own copy of a project, with its own dependencies and builds. **3 findings** (7, 8, 13)
 3. **Warnings come late or never, and the first sign often looks like something else.** An update won’t install, Chrome stops working, or the Mac blames “Documents”. **9 findings** (1–3, 6–9, 11, 15)
 4. **People and agents often can’t tell leftovers from the only copy.** Old AI chats are the hardest case: they’re among the biggest files, and people want to keep them. **9 findings** (5, 12–14, 17, 18, 21, 22, 25)
-5. **The worst losses we found came from making room, not from the full disk.** Several people had only asked an agent for some space. **8 findings** (13, 16–22)
+5. **The worst losses we found came from making room or tidying up, not from the full disk.** Several people had only asked an agent for some space. **8 findings** (13, 16–22)
 6. **What the screen said was often wrong.** A list showed nothing, a dry run left things out, and a script promised 15 GB and gave back 1. **5 findings** (7, 9, 11, 14, 16)
 
 ## The findings
@@ -27,7 +27,7 @@ The number after each point is how many of the 25 findings support it. It shows 
 
 #### 1. Crash reports nobody saw: 323 GB
 
-Codex’s Mac app saved a crash report about once a second, without any limit. The app still worked, so it was easy to miss.
+On some Macs, Codex’s app saved a crash report about once a second, without any limit. The app still worked, so it was easy to miss.
 
 - **About 4 million files** filled 35% of a 926 GB disk, with 1.4 GB left. The owner found them by measuring folders by hand. ([Comment, October 17, 2026](https://github.com/openai/codex/issues/25921))
 - **A 228 GB disk went to 0 bytes,** and other programs could no longer create files. ([Same thread, September 21, 2026](https://github.com/openai/codex/issues/25921))
@@ -39,8 +39,8 @@ Codex’s Mac app saved a crash report about once a second, without any limit. T
 
 #### 2. Logs and output that never stopped: up to 1.4 TB
 
-- **472 GB of Claude debug logs** built up on a Mac over four to five months. macOS refused to update. ([January 17, 2026](https://github.com/anthropics/claude-code/issues/18869))
-- **One 532 GB file** came from a single background task. The disk hit 100%, and Claude crashed because it couldn’t write its own settings. ([December 18, 2026](https://github.com/anthropics/claude-code/issues/118473)) Others report [771 GB of temporary files](https://github.com/anthropics/claude-code/issues/46479) and [one 1.4 TB file](https://github.com/anthropics/claude-code/issues/35121).
+- **472 GB of Claude debug logs** built up on a Mac, over four or five months by its owner’s guess. macOS refused to update. ([January 17, 2026](https://github.com/anthropics/claude-code/issues/18869))
+- **One 532 GB file** collected the output of Claude’s background tasks, apparently from several agents. The disk hit 100%, and Claude crashed because it couldn’t write its own settings. ([December 18, 2026](https://github.com/anthropics/claude-code/issues/118473)) Others report [771 GB of temporary files](https://github.com/anthropics/claude-code/issues/46479) and [one 1.4 TB file](https://github.com/anthropics/claude-code/issues/35121).
 - **26 GB overnight** went into one Antigravity log on a MacBook Air that was nearly idle. ([November 6, 2026](https://discuss.ai.google.dev/t/severe-disk-exhaustion-caused-by-infinite-watchversioncontrolstate-error-loop/198689))
 
 > “I used DaisyDisk to dig into the issue and discovered folders taking up 472GB, both related to Claude CLI.”
@@ -187,7 +187,7 @@ Claude’s Mac app keeps a virtual computer on the disk for its Cowork feature. 
 
 #### 16. Asked for help with a full drive, lost a month of work
 
-C: was at 0 KB on a Windows laptop, so its owner asked Google’s Antigravity for help. It deleted a 50 GB folder of videos and turned off hibernation. The owner asked for hibernation back and left it working. When they came back, their Desktop, projects and chats were gone, about 120 GB in all. ([September 30, 2026](https://discuss.ai.google.dev/t/title-antigravity-agent-data-loss-a-month-of-saas-and-client-work-deleted-windows/186177))
+C: was at 0 KB on a Windows laptop, so its owner asked Google’s Antigravity for help. It deleted a 50 GB folder of videos and turned off hibernation. The owner asked for hibernation back and left it working. When they came back, their Desktop, projects and chats were gone, about 120 GB in all. They believe the agent did it, but can’t show which commands ran, because the chats are gone too. ([September 30, 2026](https://discuss.ai.google.dev/t/title-antigravity-agent-data-loss-a-month-of-saas-and-client-work-deleted-windows/186177))
 
 > “Because the disk was full, I asked the agent to help solve the low-space problem.”
 
@@ -211,7 +211,7 @@ People want different things here. One was annoyed that an agent quietly made a 
 
 #### 19. Agreed to lose 11 GB, lost 275 GB
 
-- **The owner of a Windows PC agreed to one group:** about 11 GB left over from apps they had uninstalled. One path seems to have turned into the whole drive, and about 275 GB was deleted from C:. Nobody has reported getting any of it back. ([October 30, 2026](https://github.com/anthropics/claude-code/issues/106205))
+- **The owner of a Windows PC agreed to one group:** about 11 GB left over from apps they had uninstalled. One path seems to have turned into the whole drive, and about 275 GB was deleted from C:. That’s Claude’s own count, and nobody has checked it. There’s no report of getting any of it back. ([October 30, 2026](https://github.com/anthropics/claude-code/issues/106205))
 - **Another owner agreed to lose 36 old build folders.** Two pasted commands ran together and deleted 74 project copies as well. Work saved in Git survived. ([November 19, 2026](https://github.com/faberline/nlp/issues/246))
 
 > “I caused a serious accident: about 275 GB on C: was deleted by mistake. I'm very sorry.” (Claude, as quoted in the first report)
@@ -239,9 +239,9 @@ People want different things here. One was annoyed that an agent quietly made a 
 
 > “Deletion is silent: no prompt, no notice at purge time, no log the user sees.”
 
-#### 23. Moving or uninstalling an app took its models: 100 GB to 1.37 TB
+#### 23. Moving or uninstalling an app took its models: 100 GB to 1.2 TB
 
-- **About 1.37 TB** was deleted when someone moved ComfyUI into another app’s folder on Windows, including models they had trained themselves. They “got lucky with a volume shadow copy.” ([August 31, 2026](https://github.com/LykosAI/StabilityMatrix/issues/1733))
+- **About 1.2 TB** was deleted after someone moved ComfyUI into another app’s folder on Windows, including models they had trained themselves. That app’s own uninstall and install steps emptied the folder. They “got lucky with a volume shadow copy.” ([August 31, 2026](https://github.com/LykosAI/StabilityMatrix/issues/1733))
 - **More than 100 GB** was deleted when someone uninstalled LM Studio on Windows 10. ([Older: March 12, 2025](https://github.com/lmstudio-ai/lmstudio-bug-tracker/issues/508))
 
 > “i'm used to uninstallers leaving any personalized data alone”
@@ -283,7 +283,7 @@ Each comes from the finding in brackets. An agent is speaking where we say so.
 
 1. My Mac is running low on disk space because something hidden has taken about 230 GB, and every app still works fine. (1)
 2. macOS won’t install its update because less than 5 GB is left, and I don’t know where the rest of my 1 TB went. (2)
-3. The disk is at 100% because one of my background tasks wrote a single 532 GB file, and now I can’t even write my own settings. (2, an agent)
+3. The disk is at 100% because the output of my background tasks went into a single 532 GB file, and now I can’t even write my own settings. (2, an agent)
 4. My Mac lost 93 GB in about two hours while my code editor just sat there in the background. (4)
 5. I threw out a 10 GB file that an AI app had made, and the next day it was there again. (6)
 6. My AI editor has put my 2 GB project on this PC more than 20 times in a week, which comes to about 140 GB. (7)
