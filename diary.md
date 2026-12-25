@@ -113,3 +113,5 @@ What turned out differently than we expected, for whoever works here next. Times
 - **2026-12-25 17:15** · On a completely full btrfs, even deleting can fail for lack of room, if several threads do it at once. Alone, the same thing worked a moment later.
 - **2026-12-25 17:15** · If a sandbox makes `.git` read-only, moving a folder in there fails with “Invalid cross-device link”, and not with “Read-only file system”.
 - **2026-12-25 17:15** · Whoever asks where a link leads reads it, and the disk writes that down. So Hound’s own first look made every project with npm workspaces look used just now, and none of them would ever have gone.
+- **2026-12-25 17:40** · Two agents cleaned the same project at the same moment, and nothing went. Each Hound found the project on the other one’s command line and called that a program running in there.
+- **2026-12-25 17:40** · Hound compared a folder’s number right before it deleted it, and still deleted the wrong one in 6 of 20 rounds, when a program exchanged two folders as fast as it could. A name can mean something else a moment later. Only the folder that’s open stays the same.
