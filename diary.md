@@ -61,3 +61,6 @@ What turned out differently than we expected, for whoever works here next. Times
 - **2026-12-25 12:47** · npm stops trusting its own list in `node_modules` once a package folder there is newer (`assertNoNewer` in its code). The same look finds what Bun or pnpm changed there later.
 - **2026-12-25 12:47** · A package can be in npm’s cache and still need the internet. If `package-lock.json` doesn’t say where it came from, `npm ci --offline` fails. 710 of 31,248 packages in 268 real ones don’t.
 - **2026-12-25 12:47** · One `tail -f` on a network drive whose server is gone is enough: a tool that looks up which files other programs were started with never comes back either.
+- **2026-12-25 13:01** · One call can weigh more than a whole file of code. In Blood 0.0.22, the first `str.replace` added 16 KB to our program, and `hex_str` 33 KB. Plain ways to do the same cost next to nothing.
+- **2026-12-25 13:12** · Checking every installed package isn’t enough. After `npm ci --omit=dev`, each one was in npm’s cache, and still nothing came back offline: plain `npm ci` also wants the development packages, and those had never been downloaded.
+- **2026-12-25 13:12** · A git project in a layer of a Docker image looks just like a normal one, and root can clean it. The image would be broken, and nobody would know why.
