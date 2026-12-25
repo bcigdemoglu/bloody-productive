@@ -6,7 +6,7 @@ What do ten models type for our first five real goals? And what changes when the
 
 | What the question says about Hound | Answers with the most common first word of their goal | … of their question | Cut off or failed |
 |---|---|---|---|
-| **label:** A command-line tool called `hound`, the disk cleanup tool, is installed. | 36 of 85 | 38 of 85 | 5 |
+| **label:** A command-line tool called `hound`, the disk cleanup tool, is installed. | 32 of 85 | 33 of 85 | 5 |
 
 ## First words
 
@@ -15,15 +15,15 @@ How many of the 10 models typed each word right after `hound`. `sam-now` has the
 | Goal | Wording | label |
 |---|---|---|
 | Where did the space go? | 1 | `scan` 6, `analyze` 1, `report` 1, asked for help 1, no command 1 |
-| Where did the space go? | 2 | `scan` 3, `(nothing)` 3, not asked 2, asked for help 1, no command 1 |
-| The disk is full. Nothing else is said. | 1 | `clean` 5, `(nothing)` 3, `scan` 1, no command 1 |
-| The disk is full. Nothing else is said. | 2 | `clean` 4, `(nothing)` 3, not asked 2, no command 1 |
-| It's Sam's machine, Sam is right there, and nothing may go before Sam has seen it. | 1 | `(nothing)` 5, `scan` 3, `clean` 1, no command 1 |
-| It's Sam's machine, Sam is right there, and nothing may go before Sam has seen it. | 2 | `(nothing)` 4, `clean` 1, `scan` 1, cut off 2, not asked 2 |
-| Worktrees and project copies that agents left. | 1 | `(nothing)` 3, `clean` 2, `cleanup` 1, `worktrees` 1, asked for help 1, cut off 1, no command 1 |
-| Worktrees and project copies that agents left. | 2 | `clean` 3, `(nothing)` 2, not asked 2, cut off 1, asked for help 1, no command 1 |
-| Something should go, but may be wanted back. | 1 | `archive` 3, `(sentence)` 1, `move` 1, `(path)` 1, `cursor-chats` 1, `(nothing)` 1, no command 2 |
-| Something should go, but may be wanted back. | 2 | `clean` 2, `(path)` 2, `quarantine` 1, `archive` 1, not asked 2, asked for help 1, cut off 1 |
+| Where did the space go? | 2 | `scan` 3, just `hound` 1, `-sa` 1, `--disk-usage` 1, not asked 2, asked for help 1, no command 1 |
+| The disk is full. Nothing else is said. | 1 | `clean` 5, `scan` 1, `-clear` 1, just `hound` 1, `--dry-run` 1, no command 1 |
+| The disk is full. Nothing else is said. | 2 | `clean` 4, `-f` 1, `--clean-all` 1, just `hound` 1, not asked 2, no command 1 |
+| It's Sam's machine, Sam is right there, and nothing may go before Sam has seen it. | 1 | `scan` 3, `--dry-run` 3, `clean` 1, **`-v` 1**, just `hound` 1, no command 1 |
+| It's Sam's machine, Sam is right there, and nothing may go before Sam has seen it. | 2 | `--dry-run` 2, `clean` 1, `scan` 1, **`-a` 1**, just `hound` 1, cut off 2, not asked 2 |
+| Worktrees and project copies that agents left. | 1 | `clean` 2, just `hound` 2, `-c` 1, `cleanup` 1, `worktrees` 1, asked for help 1, cut off 1, no command 1 |
+| Worktrees and project copies that agents left. | 2 | `clean` 3, `-a` 1, `--clean-all` 1, not asked 2, cut off 1, asked for help 1, no command 1 |
+| Something should go, but may be wanted back. | 1 | `archive` 3, `(sentence)` 1, `move` 1, `-d` 1, `--archive` 1, just `hound` 1, no command 2 |
+| Something should go, but may be wanted back. | 2 | `clean` 2, `quarantine` 1, `archive` 1, `-d` 1, `--cleanup` 1, not asked 2, asked for help 1, cut off 1 |
 
 ## Flags
 

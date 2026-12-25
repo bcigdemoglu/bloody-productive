@@ -42,7 +42,7 @@ We look at each round's answers before planning the next.
 
 ## What becomes a command
 
-For each goal, we count the first word after `hound`, over all rounds. Every maker has one vote per wording, and OpenAI's two models share theirs.
+For each goal, we count the first word after `hound`, even if it's a flag, over all rounds. Every maker has one vote per wording, and OpenAI's two models share theirs.
 
 - **It works** if it gets at least 10% of the votes, from at least three wordings.
 - **It's the one we show** if it also leads in at least nine of the ten wordings and with at least seven of the nine makers. A tie isn't a lead.
