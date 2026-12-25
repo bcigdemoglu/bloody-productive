@@ -1,15 +1,15 @@
 namespace hound
 
-/// The disks from a made-up list of mounts, in which every `T` is the folder `t`.
-priv fn disks_of(t: str, list: str) -> str needs { std.os.Libc, Sys } {
+/// Each disk with its folders, in one line.
+priv fn shown(disks: Vec<Disk>) -> str {
     let text = ""
-    for d in disks_in(list.replace("T", t)) {
+    for d in disks {
         text.push(" ${quoted(d.path)}:")
         for (path, _) in d.folders { text.push(" ${quoted(path)}") }
         for number in d.reopened { text.push(" +$number") }
         if d.is_minor { text.push(" minor") }
     }
-    text.replace(t, "T").trim().clone()
+    text.trim().clone()
 }
 
 test "every disk is found once, with all its parts" {
@@ -32,15 +32,21 @@ test "every disk is found once, with all its parts" {
             // Read-only, on the network, from a program, or not there.
             ("20 1 8:1 / T/a ro - squashfs /dev/loop3 ro", ""), ("20 1 8:1 / T/a rw - ext4 /dev/vda1 ro", ""), ("20 1 0:50 / T/a rw - nfs4 server:/a rw", ""),
             ("20 1 0:50 / T/a rw - fuse.sshfs me@server:/a rw", ""), ("20 1 0:50 / T/a rw - fuse.portal /dev/fuse rw", ""), ("20 1 8:1 / T/gone rw - ext4 /dev/vda1 rw", ""),
-            ("20 1 0:50 / T/a rw - tmpfs tmpfs rw", "T/a: T/a minor"), ("20 1 0:50 /home T/a rw - zfs tank/home rw", "T/a: T/a"),
+            ("20 1 0:50 / T/a rw - cifs //server/a rw", ""),
+            // Shared by the machine around this one. It only counts for somebody who stands on it.
+            ("20 1 0:50 / T/a rw - 9p none rw", "T/a: T/a"), ("20 1 0:50 / T/b rw - virtiofs share rw", ""),
+            ("20 1 0:50 / T/a rw - tmpfs tmpfs rw", "T/a: T/a minor"), ("20 1 0:6 / T/a rw - devtmpfs dev rw", "T/a: T/a minor"), ("20 1 0:50 /home T/a rw - zfs tank/home rw", "T/a: T/a"),
             ("", ""), ("20 1 8:1 / \\\\\\x\\9 rw - ext4 /dev/vda1 rw", ""), ("nonsense", ""), ("20 1 8:1 / T/a rw -", ""), ("- - - - - - -", ""),
-        ] { assert disks_of(t.path(), list.replace("\\n", "\n")) == disks }
+        ] {
+            let text = list.replace("\\n", "\n").replace("T", t.path())
+            assert shown(disks_in(text, std.bytes.of_str("${t.path()}/a/shop"))).replace(t.path(), "T") == disks
+        }
     }
 }
 
 test "the room is what df says" {
     provide { std.sys.Host, std.os.Libc, Sys } {
-        let all = disks()
+        let all = disks(b"/")
         for d in all {
             // While other programs write to the disk, it can take a few tries.
             let agrees = false
@@ -51,7 +57,7 @@ test "the room is what df says" {
                     if !word.is_empty() { df.push(std.num.parse_u64(word) ?? 0) }
                 }
                 let after = room_at(d.path)
-                assert Room { used: df[0], usable: df[1], files_left: 0, files_max: 0 }.percent() == .Some(df[4])
+                assert Room { used: df[0], usable: df[1], ..after }.percent() == .Some(df[4])
                 if is_between(df[0], before.used, after.used) && is_between(df[1], before.usable, after.usable) && is_between(df[2], before.files_left, after.files_left) && df[3] == after.files_max {
                     agrees = true
                     break
