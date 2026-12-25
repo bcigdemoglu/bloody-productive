@@ -1,5 +1,5 @@
-# What does the first look at a new machine wait for? Counts the reads and how long each one takes.
-# This file goes again once we know.
+# Does another order of folders make the first look at a new machine faster? The new walk is only in
+# this file, for the try. This file goes again once we know.
 name: Hound try fast
 
 on:
@@ -15,21 +15,318 @@ jobs:
     name: Build
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    env:
+      BLOOD_CPU: generic
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Install Blood
         run: sh .github/install-blood.sh
-      - name: Build Hound
+      - name: Build Hound as it is
         working-directory: hound
-        env:
-          BLOOD_CPU: generic
         run: |
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends musl-dev
           mkdir "$RUNNER_TEMP/out"
-          blood build --target x86_64-unknown-linux-musl --opt z -o "$RUNNER_TEMP/out/hound"
+          blood build --target x86_64-unknown-linux-musl --opt z -o "$RUNNER_TEMP/out/hound-old"
+      - name: Build it with the new walk
+        working-directory: hound
+        run: |
+          cat > walk.blood <<'END_OF_FILE'
+          /// Adds up what everything takes on disk, with all cores, and remembers by name only what's big.
+          namespace hound
+
+          /// What a look learns about a file or folder.
+          @derive(Copy)
+          pub struct Entry {
+              pub is_folder: bool,
+              /// The number of the mount that starts here, even if it's from the same disk. 0 if none does.
+              pub mount: u64,
+              /// What it really takes on disk, without what's in it.
+              pub bytes: u64,
+              /// How many names it has, and the two numbers that all of them share.
+              pub links: u64,
+              pub dev: u64,
+              pub ino: u64,
+          }
+
+          /// A folder or a big file. Small ones have no place of their own, they count for the folder around
+          /// them. So a disk with millions of files needs little memory.
+          @derive(Copy)
+          pub struct Place {
+              /// The place around this one. It always comes earlier in the list.
+              pub around: u32,
+              priv name_at: u32,
+              /// Everything in it. While looking, only what isn't in another place inside it.
+              pub bytes: u64,
+          }
+
+          /// What a look found. The first place stands for everything, and the folders that Hound was asked
+          /// to look into are right inside it.
+          pub struct Found {
+              pub places: Vec<Place>,
+              /// All names back to back. The name of a folder ends with a slash. The one without a name
+              /// stands for the files that have names in several folders around it.
+              priv names: std.bytes.Bytes,
+              /// How many folders couldn't be seen, or only in part, and the shortest path of one.
+              pub closed: u64,
+              pub closed_at: std.bytes.Bytes,
+          }
+
+          pub fn Found.path(f: Found, place: u32) -> std.bytes.Bytes {
+              let chain: Vec<u32> = []
+              let at = place
+              while at != 0 {
+                  chain.push(at)
+                  at = f.places[at.to_u64()].around
+              }
+              let path = std.bytes.Bytes.new()
+              while chain.try_pop() is .Some(at) { path.push_bytes(f.name(at)) }
+              path
+          }
+
+          pub fn Found.name(f: Found, place: u32) -> [u8] from { f } {
+              let i = place.to_u64()
+              let end = if i + 1 < f.places.len() { f.places[i + 1].name_at.to_u64() } else { f.names.len() }
+              f.names.view_range(f.places[i].name_at.to_u64(), end)
+          }
+
+          priv fn Found.add(mut f: Found, around: u32, name: [u8], end: str, bytes: u64) -> u32 {
+              f.places.push(Place { around, name_at: f.names.len().to_u32(), bytes })
+              f.names.push_bytes(name)
+              f.names.push_str(end)
+              (f.places.len() - 1).to_u32()
+          }
+
+          /// The smallest place that has both `a` and `b` in it.
+          priv fn Found.both(f: Found, a: u32, b: u32) -> u32 {
+              let x = a
+              let y = b
+              while x != y {
+                  if x > y { x = f.places[x.to_u64()].around } else { y = f.places[y.to_u64()].around }
+              }
+              x
+          }
+
+          /// Notes that the folder `name` in `around` couldn't be seen, except for the `bytes` it takes itself.
+          priv fn Found.miss(mut f: Found, around: u32, name: [u8], bytes: u64) {
+              f.places[around.to_u64()].bytes += bytes
+              let path = f.path(around)
+              path.push_bytes(name)
+              f.closed += 1
+              // Always the same one, whichever worker comes first.
+              let is_first = path.len() < f.closed_at.len() || (path.len() == f.closed_at.len() && std.bytes.cmp(path, f.closed_at) == .Less)
+              if f.closed == 1 || is_first { f.closed_at = path }
+          }
+
+          /// Smaller things get no place of their own.
+          priv const SMALL: u64 = 1048576;
+
+          /// A file or folder that was just seen, and what it takes on disk itself.
+          priv struct Seen { priv name: std.bytes.Bytes, priv bytes: u64 }
+
+          priv fn Seen.new(name: [u8], bytes: u64) -> Seen { Seen { name: std.bytes.Bytes.from_vec(name.to_vec()), bytes } }
+
+          /// A folder that nobody has read yet, its number on its disk, and the place around it.
+          priv struct Next { priv folder: Seen, priv ino: u64, priv dev: u64, priv around: u32 }
+
+          /// Folders with numbers this close are mostly neighbours on the disk too.
+          priv const NEAR: u64 = 2048;
+
+          /// A file with several names. It counts once, for the smallest place that has all of them.
+          @derive(Copy)
+          priv struct Shared { priv bytes: u64, priv missing: u64, priv around: u32, priv is_apart: bool }
+
+          @derive(Copy, Eq, Hash)
+          priv struct FileId { priv dev: u64, priv ino: u64 }
+
+          /// What the workers do together.
+          priv struct Work {
+              priv found: Found,
+              priv shared: Map<FileId, Shared>,
+              /// Folders that are close to each other wait together.
+              priv waiting: Vec<Vec<Next>>,
+              /// Where the last worker took some.
+              priv at: u64,
+              /// How many of those groups wait or are being read. More work can still come from them.
+              priv left: u64,
+          }
+
+          /// What each of them has to know.
+          priv struct Plan {
+              priv workers: u64,
+              /// How many folders one may go down before others take over. It keeps them all open.
+              priv deep: u64,
+              /// The mounts to enter.
+              priv reopened: Vec<u64>,
+              /// Counts the groups that wait.
+              priv ready: std.sync.Semaphore,
+          }
+
+          /// What's in one folder.
+          priv struct Folder {
+              /// What it takes itself, together with its small files.
+              priv bytes: u64,
+              priv folders: Vec<Next>,
+              priv files: Vec<Seen>,
+              priv shared: Vec<(FileId, Shared)>,
+              priv shared_bytes: u64,
+          }
+
+          /// Adds up what's in the folders of `disks`.
+          pub fn look(disks: Vec<Disk>) -> Found needs { std.os.Libc, std.tasks.Tasks } {
+              let work = Work {
+                  found: Found { places: [Place { around: 0, name_at: 0, bytes: 0 }], names: std.bytes.Bytes.new(), closed: 0, closed_at: std.bytes.Bytes.new() },
+                  shared: Map.new(),
+                  waiting: Vec.filled<Vec<Next>>(4096, []),
+                  at: 0,
+                  left: 0,
+              }
+              let reopened: Vec<u64> = []
+              for d in disks {
+                  reopened.append_copy(d.reopened)
+                  for (path, e) in d.folders {
+                      // The root folder has no name but its slash, and every folder gets that.
+                      let name = if path.len() == 1 { std.bytes.Bytes.new() } else { path.clone() }
+                      let _ = work.wait(Next { folder: Seen { name, bytes: e.bytes }, ino: e.ino, dev: e.dev, around: 0 })
+                  }
+              }
+              // Most systems let a program open 1024 files, some only 256.
+              let workers = std.num.min(std.tasks.Tasks.width(), 32)
+              let deep = std.num.min(std.os.nofile_soft_limit().saturating_sub(24 + workers) / workers, 24)
+              // Without any folder, all workers can go home at once.
+              let ready = std.sync.Semaphore.new(if work.left == 0 { workers } else { work.left })
+              let plan = Plan { workers, deep, reopened, ready }
+              let work = std.sync.Mutex.new(move work)
+              let _ = std.tasks.run_workers<bool>(workers) { _i => help(work, plan); true }
+              let Work { found, shared, .. } = std.sync.Mutex.into_inner(move work)
+              // For each place, the one inside it that has no name.
+              let nameless: Map<u32, u32> = Map.new()
+              for s in shared.values_view() {
+                  // If a name is missing, it's outside, and only everything can count the file.
+                  let around = if s.missing == 0 { s.around } else { 0 }
+                  let place = around
+                  if s.is_apart || s.missing > 0 {
+                      place = match nameless.get_cloned(around) {
+                          .Some(i) => i,
+                          .None => { let i = found.add(around, b"", "", 0); nameless.insert(around, i); i },
+                      }
+                  }
+                  found.places[place.to_u64()].bytes += s.bytes
+              }
+              let i = found.places.len()
+              while i > 1 {
+                  i -= 1
+                  found.places[found.places[i].around.to_u64()].bytes += found.places[i].bytes
+              }
+              found
+          }
+
+          /// Reads what's waiting until there's nothing left.
+          priv fn help(work: std.sync.Mutex<Work>, plan: Plan) needs { std.os.Libc } {
+              let buf = std.bytes.Bytes.new()
+              while true {
+                  plan.ready.acquire(1)
+                  let near = work.with { mut w => w.take() }
+                  if near.is_empty() { return }
+                  visit(work, plan, .None, move near, plan.deep, mut buf)
+                  // That was the last group, so nobody has to wait any more.
+                  if work.with({ mut w => w.left -= 1; w.left == 0 }) { plan.ready.release(plan.workers) }
+              }
+          }
+
+          /// Folders that are close to each other. None if everything is done.
+          priv fn Work.take(mut w: Work) -> Vec<Next> {
+              if w.left == 0 { return [] }
+              while w.waiting[w.at].is_empty() { w.at = (w.at + 1) % w.waiting.len() }
+              std.mem.take(mut w.waiting[w.at])
+          }
+
+          /// Lets a folder wait, and answers how many new groups that makes.
+          priv fn Work.wait(mut w: Work, move next: Next) -> u64 {
+              let i = next.ino / NEAR % w.waiting.len()
+              w.waiting[i].push(move next)
+              if w.waiting[i].len() > 1 { return 0 }
+              w.left += 1
+              1
+          }
+
+          /// Reads `folders` and those in them that are close. All others wait for anyone. `around` is the
+          /// folder they're in, if it's open.
+          priv fn visit(work: std.sync.Mutex<Work>, plan: Plan, around: Option<std.os.BorrowedDirFd>, move folders: Vec<Next>, deep: u64, mut buf: std.bytes.Bytes) needs { std.os.Libc } {
+              // The first look at a disk mostly waits for it to jump around. So the lowest number comes first.
+              folders.sort_unstable_by { a, b => b.ino.cmp(a.ino) }
+              while folders.try_pop() is .Some(it) {
+                  try {
+                      let folder = match around {
+                          .Some(outer) => outer.open_dir_at_nofollow_bytes(it.folder.name)?,
+                          .None => {
+                              let path = work.with { mut w => w.path(it) }
+                              std.os.DirFd.open_path_bytes(path, false)?
+                          },
+                      }
+                      defer std.os.DirFd.close_quiet(move folder)
+                      let f = Folder { bytes: it.folder.bytes, folders: [], files: [], shared: [], shared_bytes: 0 }
+                      let saw_all = read_folder(folder, mut buf) { name, e =>
+                          // In a container, a file can name another disk than the folder it's in. Folders don't.
+                          if (e.mount != 0 && !plan.reopened.contains(e.mount)) || (e.is_folder && e.dev != it.dev) { return }
+                          if e.is_folder { f.folders.push(Next { folder: Seen.new(name, e.bytes), ino: e.ino, dev: e.dev, around: 0 }) }
+                          else if e.links > 1 {
+                              f.shared.push((FileId { dev: e.dev, ino: e.ino }, Shared { bytes: e.bytes, missing: e.links, around: 0, is_apart: false }))
+                              f.shared_bytes += e.bytes
+                          }
+                          else if e.bytes < SMALL { f.bytes += e.bytes }
+                          else { f.files.push(Seen.new(name, e.bytes)) }
+                      }
+                      let near: Vec<Next> = []
+                      let groups = work.with { mut w =>
+                          if !saw_all { w.found.miss(it.around, it.folder.name, 0) }
+                          let place = w.hand_in(f, it.around, it.folder.name)
+                          let groups: u64 = 0
+                          while f.folders.try_pop() is .Some(next) {
+                              next.around = place
+                              if deep > 0 && next.ino / NEAR == it.ino / NEAR { near.push(move next) } else { groups += w.wait(move next) }
+                          }
+                          groups
+                      }
+                      if groups > 0 { plan.ready.release(groups) }
+                      if !near.is_empty() { visit(work, plan, .Some(folder.borrow_dir()), move near, deep - 1, mut buf) }
+                  } catch { std.os.Errno { code } => if is_closed(code) { work.with { mut w => w.found.miss(it.around, it.folder.name, it.folder.bytes) } } }
+              }
+          }
+
+          /// Where a folder is, without a slash at the end. With one, Linux would follow a link.
+          priv fn Work.path(w: Work, it: Next) -> std.bytes.Bytes {
+              let path = w.found.path(it.around)
+              path.push_bytes(it.folder.name)
+              if path.is_empty() { path.push_byte('/') }
+              path
+          }
+
+          /// Adds a folder to what was found, and answers which place it's in now.
+          priv fn Work.hand_in(mut w: Work, f: Folder, around: u32, name: [u8]) -> u32 {
+              let place = around
+              if place != 0 && f.bytes + f.shared_bytes < SMALL && f.folders.is_empty() && f.files.is_empty() {
+                  w.found.places[place.to_u64()].bytes += f.bytes
+              } else {
+                  place = w.found.add(place, name, "/", f.bytes)
+              }
+              for file in f.files { let _ = w.found.add(place, file.name, "", file.bytes) }
+              for (id, s) in f.shared {
+                  let i = w.shared.ensure(id, Shared { around: place, ..s })
+                  let old = w.shared.values_view()[i]
+                  let both = w.found.both(old.around, place)
+                  w.shared.with_value_mut(i) { mut v => v = Shared { around: both, is_apart: old.is_apart || old.around != place, missing: old.missing.saturating_sub(1), ..old } }
+              }
+              place
+          }
+          END_OF_FILE
+          blood check
+          blood test
+          for o in z 2 3; do blood build --target x86_64-unknown-linux-musl --opt $o -o "$RUNNER_TEMP/out/hound-near-$o"; done
+          mv "$RUNNER_TEMP/out/hound-near-z" "$RUNNER_TEMP/out/hound-near"
+          ls -l "$RUNNER_TEMP/out"
       - name: Build what counts the reads
         run: |
           cd "$RUNNER_TEMP/out"
@@ -89,171 +386,6 @@ jobs:
             return 0;
           }
           END_OF_FILE
-          cat > iops.c <<'END_OF_FILE'
-          // How many reads a disk answers in a second: iops DEVICE BYTES THREADS SECONDS UPTO_GB
-          #define _GNU_SOURCE
-          #include <fcntl.h>
-          #include <pthread.h>
-          #include <stdio.h>
-          #include <stdlib.h>
-          #include <time.h>
-          #include <unistd.h>
-          static int fd; static long size, upto; static double until; static long done_[512]; static double lat_[512];
-          static double now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec + t.tv_nsec / 1e9; }
-          static void *run(void *a) {
-            long i = (long)a; unsigned long x = 88172645463325252UL ^ (i * 2654435761UL) ^ (unsigned long)(now() * 1e9);
-            void *b; if (posix_memalign(&b, 4096, size)) return 0;
-            while (1) {
-              double t = now(); if (t > until) break;
-              x ^= x << 13; x ^= x >> 7; x ^= x << 17;
-              long at = (long)(x % (unsigned long)(upto / size)) * size;
-              if (pread(fd, b, size, at) != size) { perror("read"); break; }
-              done_[i]++; lat_[i] += now() - t;
-            }
-            return 0;
-          }
-          int main(int c, char **v) {
-            fd = open(v[1], O_RDONLY | O_DIRECT); if (fd < 0) { perror(v[1]); return 1; }
-            size = atol(v[2]); int n = atoi(v[3]); double s = atof(v[4]); upto = atol(v[5]) << 30;
-            until = now() + s; pthread_t t[512];
-            for (long i = 0; i < n; i++) pthread_create(&t[i], 0, run, (void *)i);
-            long d = 0; double l = 0;
-            for (int i = 0; i < n; i++) { pthread_join(t[i], 0); d += done_[i]; l += lat_[i]; }
-            printf("%7ld bytes, %3d at once: %8.0f reads/s, %7.1f MB/s, %6.2f ms each\n", size, n, d / s, d / s * size / 1e6, l / d * 1e3);
-          }
-          END_OF_FILE
-          cat > pieces.c <<'END_OF_FILE'
-          // How does a disk behave where nobody has read yet? pieces DEVICE FROM_GB TO_GB
-          // Reads 4 KB blocks from 64 KB pieces that weren't read before, then their neighbours.
-          #define _GNU_SOURCE
-          #include <fcntl.h>
-          #include <pthread.h>
-          #include <stdio.h>
-          #include <stdlib.h>
-          #include <string.h>
-          #include <time.h>
-          #include <unistd.h>
-          #define P 65536L
-          static int fd; static long *pool, pools, taken;
-          static double now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec + t.tv_nsec / 1e9; }
-          static long rnd(long n) { static unsigned long x = 88172645463325252UL; x ^= x << 13; x ^= x >> 7; x ^= x << 17; return x % (unsigned long)n; }
-          static int up(const void *a, const void *b) { double d = *(double *)a - *(double *)b; return d < 0 ? -1 : d > 0; }
-          typedef struct { double at, took; } Read;
-          static long first, count, next_; static double until; static Read *one, *two; static long size, second, pause_; static int mode;
-          static double read_at(void *b, long at) { double t = now(); if (pread(fd, b, size, at) != size) { perror("read"); exit(1); } return now() - t; }
-          static void *run(void *a) {
-            void *b; if (posix_memalign(&b, 4096, 1 << 20)) return 0;
-            while (1) {
-              long i = __sync_fetch_and_add(&next_, 1); if (i >= count) break;
-              long at = pool[first + i] * P;
-              if (mode == 1) { two[i].at = now(); two[i].took = read_at(b, at + second); continue; }
-              if (now() > until) { __sync_fetch_and_sub(&next_, 1); break; }
-              one[i].at = now(); one[i].took = read_at(b, at);
-              if (mode == 2) { if (pause_) usleep(pause_); two[i].at = now(); two[i].took = read_at(b, at + second); }
-            }
-            return a;
-          }
-          static double go(int threads) {
-            double t = now(); pthread_t h[512]; next_ = 0;
-            for (int i = 0; i < threads; i++) pthread_create(&h[i], 0, run, 0);
-            for (int i = 0; i < threads; i++) pthread_join(h[i], 0);
-            if (next_ < count) count = next_;
-            return now() - t;
-          }
-          static void say(const char *what, Read *r, long n, double s) {
-            double *w = malloc(n * sizeof *w); long slow = 0;
-            for (long i = 0; i < n; i++) { w[i] = r[i].took; slow += w[i] > .002; }
-            qsort(w, n, sizeof *w, up);
-            printf("  %s %6.0f/s, slow %3ld%%, %6.2f / %6.2f / %6.2f ms", what, n / s, 100 * slow / n, w[n / 10] * 1e3, w[n / 2] * 1e3, w[n * 9 / 10] * 1e3); free(w);
-          }
-          int main(int c, char **v) {
-            fd = open(v[1], O_RDONLY | O_DIRECT); if (fd < 0) { perror(v[1]); return 1; }
-            long from = atol(v[2]) << 14, to = atol(v[3]) << 14; pools = to - from; pool = malloc(pools * sizeof *pool);
-            for (long i = 0; i < pools; i++) pool[i] = from + i;
-            for (long i = pools - 1; i > 0; i--) { long j = rnd(i + 1), x = pool[i]; pool[i] = pool[j]; pool[j] = x; }
-            one = calloc(1 << 20, sizeof *one); two = calloc(1 << 20, sizeof *two);
-            int many[] = {1, 4, 16, 64};
-            puts("One block from each of many new pieces, then once more another block of the same pieces, in the same order:");
-            for (int k = 0; k < 4; k++) for (int big = 0; big < 2; big++) {
-              size = big ? P : 4096; first = taken; count = 3000; until = now() + 4; mode = 0; second = 32768;
-              double s = go(many[k]); taken += count; printf("%2d at once, %2ld KB:", many[k], size >> 10); say("new", one, count, s);
-              size = 4096; mode = 1; until = 1e18; double s2 = go(many[k]); say("; again", two, count, s2); printf(" (%.1f s later)\n", s); fflush(stdout);
-            }
-            puts("One block of a new piece, a pause, then its neighbour:");
-            long wait[] = {0, 5000, 50000, 500000};
-            for (int k = 0; k < 4; k++) for (int p = 0; p < 4; p++) {
-              size = 4096; first = taken; count = 100000; until = now() + 2; mode = 2; second = 4096; pause_ = wait[p];
-              double s = go(many[k]); taken += count; printf("%2d at once, pause %3ld ms:", many[k], pause_ / 1000); say("new", one, count, s); say("; neighbour", two, count, s); puts(""); fflush(stdout);
-            }
-            puts("How big is what the disk fetches? One block of a new place, then blocks further on, one at a time:");
-            long far[] = {4096, 32768, 65536, 131072, 262144, 524288, 1048576, 2097152};
-            double w[8][40], f[40]; void *b; if (posix_memalign(&b, 4096, 4096)) return 1;
-            for (int i = 0; i < 40; i++) { long at = pool[taken++] / 64 * 64 * P; f[i] = read_at(b, at); for (int j = 0; j < 8; j++) w[j][i] = read_at(b, at + far[j]); }
-            qsort(f, 40, sizeof *f, up); printf("  first %.2f", f[20] * 1e3);
-            for (int j = 0; j < 8; j++) { qsort(w[j], 40, sizeof(double), up); printf(", +%ld KB %.2f", far[j] >> 10, w[j][20] * 1e3); } puts(" ms (half took less)");
-          }
-          END_OF_FILE
-          cat > meta.c <<'END_OF_FILE'
-          // Upper limit of what's possible as root: reads ext4's folders and inodes in big pieces from the device,
-          // into the memory where ext4 looks for them. meta DEVICE THREADS PIECE_KB
-          #define _GNU_SOURCE
-          #include <fcntl.h>
-          #include <pthread.h>
-          #include <stdint.h>
-          #include <stdio.h>
-          #include <stdlib.h>
-          #include <string.h>
-          #include <time.h>
-          #include <unistd.h>
-          static int fd; static long bs, piece;
-          static double now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec + t.tv_nsec / 1e9; }
-          static uint16_t u16(const uint8_t *p) { return p[0] | p[1] << 8; }
-          static uint32_t u32(const uint8_t *p) { return u16(p) | (uint32_t)u16(p + 2) << 16; }
-          typedef struct { long at, len; } Range;
-          static Range *todo; static long todos, next_;
-          static pthread_mutex_t m = PTHREAD_MUTEX_INITIALIZER; static long *found, founds, room; static long isize; static int inodes, reads;
-          static void keep(long block) { pthread_mutex_lock(&m); if (founds == room) found = realloc(found, (room = room * 2 + 65536) * sizeof *found); found[founds++] = block; pthread_mutex_unlock(&m); }
-          static void extents(const uint8_t *p, int root) {
-            if (u16(p) != 0xF30A) return;
-            int n = u16(p + 2), depth = u16(p + 6);
-            for (int i = 0; i < n; i++) {
-              const uint8_t *e = p + 12 + 12 * i;
-              if (depth == 0) { long b = (long)u16(e + 6) << 32 | u32(e + 8); int l = u16(e + 4); if (l > 32768) l -= 32768; for (int k = 0; k < l; k++) keep(b + k); }
-              else { long b = (long)u16(e + 8) << 32 | u32(e + 4); uint8_t *q = malloc(bs); keep(b); if (pread(fd, q, bs, b * bs) == bs) extents(q, 0); free(q); }
-            }
-          }
-          static void *run(void *a) {
-            uint8_t *b = malloc(piece + 65536);
-            while (1) {
-              long i = __sync_fetch_and_add(&next_, 1); if (i >= todos) break;
-              long n = pread(fd, b, todo[i].len, todo[i].at); __sync_fetch_and_add(&reads, 1);
-              if (inodes) for (long k = 0; k + isize <= n; k += isize) if ((u16(b + k) & 0xF000) == 0x4000 && u16(b + k + 26) && u32(b + k + 32) & 0x80000) extents(b + k + 40, 1);
-            }
-            free(b); return a;
-          }
-          static void go(int threads) { pthread_t h[512]; next_ = 0; for (int i = 0; i < threads; i++) pthread_create(&h[i], 0, run, 0); for (int i = 0; i < threads; i++) pthread_join(h[i], 0); }
-          static int up(const void *a, const void *b) { long x = *(long *)a, y = *(long *)b; return (x > y) - (x < y); }
-          int main(int c, char **v) {
-            fd = open(v[1], O_RDONLY); if (fd < 0) { perror(v[1]); return 1; }
-            int threads = atoi(v[2]); piece = atol(v[3]) << 10; posix_fadvise(fd, 0, 0, POSIX_FADV_RANDOM);
-            uint8_t s[1024]; if (pread(fd, s, 1024, 1024) != 1024 || u16(s + 56) != 0xEF53) { puts("not ext4"); return 1; }
-            bs = 1024L << u32(s + 24); long ipg = u32(s + 40), bpg = u32(s + 32), blocks = u32(s + 4) | (long)u32(s + 0x150) << 32, ds = u16(s + 254); isize = u16(s + 88); if (ds < 32) ds = 32;
-            long groups = (blocks - u32(s + 20) + bpg - 1) / bpg; uint8_t *g = malloc(groups * ds); double t = now();
-            if (pread(fd, g, groups * ds, (u32(s + 20) + 1) * bs) != groups * ds) { puts("short"); return 1; }
-            todo = malloc((groups * (ipg * isize / piece + 2)) * sizeof *todo);
-            for (long i = 0; i < groups; i++) {
-              uint8_t *d = g + i * ds; if (u16(d + 18) & 1) continue;
-              long table = u32(d + 8) | (ds > 32 ? (long)u32(d + 40) << 32 : 0), unused = u16(d + 28) | (ds > 32 ? u16(d + 50) << 16 : 0), used = (ipg - unused) * isize;
-              for (long k = 0; k < used; k += piece) todo[todos++] = (Range){ table * bs + k, used - k < piece ? used - k : piece };
-            }
-            long mb = 0; for (long i = 0; i < todos; i++) mb += todos ? todo[i].len : 0;
-            inodes = 1; go(threads); printf("META inodes: %d reads, %ld MB, %.2f s, %ld folder blocks\n", reads, mb >> 20, now() - t, founds);
-            qsort(found, founds, sizeof *found, up); todo = realloc(todo, (founds + 1) * sizeof *todo); todos = 0; mb = 0; t = now();
-            long gap = piece / bs / 4;
-            for (long i = 0; i < founds; ) { long j = i; while (j + 1 < founds && found[j + 1] - found[j] <= gap && (found[j + 1] - found[i] + 1) * bs <= piece) j++; todo[todos++] = (Range){ found[i] * bs, (found[j] - found[i] + 1) * bs }; mb += todo[todos - 1].len; i = j + 1; }
-            inodes = 0; reads = 0; go(threads); printf("META folders: %d reads, %ld MB, %.2f s\n", reads, mb >> 20, now() - t);
-          }
-          END_OF_FILE
           cat > reads.py <<'END_OF_FILE'
           # Sums up what the disks were asked for: reads.py TRACE OUT
           import re, sys, collections
@@ -310,7 +442,25 @@ jobs:
           awk -v w="$what" 'NR == FNR { r[$3] = $4; m[$3] = $5; s[$3] = $6; t[$3] = $7; b[$3] = $13; next } $4 - r[$3] > 100 { print "DISK " w ": " $3 " " $4 - r[$3] " reads, " ($6 - s[$3]) / 2048 " MB, merged " $5 - m[$3] ", waited " ($7 - t[$3]) / 1000 " s in all, busy " ($13 - b[$3]) / 1000 " s" }' /dev/shm/before /dev/shm/after
           python3 "$(dirname "$0")/reads.py" /dev/shm/trace /dev/shm/reads
           END_OF_FILE
-          for n in layout iops pieces meta; do gcc -O2 -pthread -o $n $n.c; done
+          cat > times.py <<'END_OF_FILE'
+          # t.py ROUNDS CMD... : each CMD is run by a shell; alternates, prints the middle and best wall, user and system times
+          import sys, subprocess, time, os, resource
+          rounds, cmds = int(sys.argv[1]), sys.argv[2:]
+          res = {c: [] for c in cmds}
+          for r in range(rounds):
+              for c in cmds:
+                  a = resource.getrusage(resource.RUSAGE_CHILDREN)
+                  t = time.perf_counter()
+                  subprocess.run(['bash', '-c', c], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                  t = time.perf_counter() - t
+                  b = resource.getrusage(resource.RUSAGE_CHILDREN)
+                  res[c].append((t, b.ru_utime - a.ru_utime, b.ru_stime - a.ru_stime, b.ru_nvcsw - a.ru_nvcsw, b.ru_nivcsw - a.ru_nivcsw))
+          for c in cmds:
+              v = res[c]
+              mid = lambda i: sorted(x[i] for x in v)[len(v) // 2]
+              print(f'{mid(0)*1000:7.0f} ms middle, {min(x[0] for x in v)*1000:7.0f} best, user {mid(1)*1000:6.0f}, system {mid(2)*1000:6.0f}, waits {mid(3):7.0f}, pushed off {mid(4):6.0f}  {c}')
+          END_OF_FILE
+          gcc -O2 -o layout layout.c
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: tools
@@ -321,9 +471,9 @@ jobs:
     needs: build
     strategy:
       fail-fast: false
-      max-parallel: 8
+      max-parallel: 10
       matrix:
-        what: ["4 threads", "32 threads", "128 threads", "root"]
+        what: ["old 4", "near 4", "near 8", "near 16", "near 32"]
         try: [1, 2, 3, 4, 5]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -335,23 +485,15 @@ jobs:
         env:
           WHAT: ${{ matrix.what }}
         run: |
-          chmod +x hound layout iops pieces meta
-          case "$WHAT" in
-            root) bash look.sh "$WHAT" bash -c 'sudo ./meta "$(cat /dev/shm/device)" 32 256; ./hound' ;;
-            *) BLOOD_THREADS="${WHAT% threads}" bash look.sh "$WHAT" ./hound ;;
-          esac
+          chmod +x hound-* layout
+          BLOOD_THREADS="${WHAT#* }" bash look.sh "$WHAT" "./hound-${WHAT% *}"
           df -i / | tail -1
-      - name: How does this disk behave where nobody has read yet?
-        run: sudo ./pieces "$(cat /dev/shm/device)" 2 50
-      - name: And on the rarer kind of machine
+      - name: And with everything in memory
         run: |
-          grep -q Amazon /sys/class/dmi/id/sys_vendor || exit 0
-          part=$(cat /dev/shm/device)
-          for n in 1 16 64 256; do sudo ./iops "$part" 4096 "$n" 3 50; done
-          for n in 16 64; do sudo ./iops "$part" 131072 "$n" 3 50; done
-          for n in 4 16; do sudo ./iops "$part" 1048576 "$n" 3 50; done
-          sudo bash -c 'ulimit -s unlimited; ulimit -n 65536; ./layout /' | xz -T0 -3 > /dev/shm/layout.xz
-      - run: mkdir keep; for f in /dev/shm/reads-*.txt; do xz -T0 -3 < "$f" > "keep/$(basename "$f").xz"; done; cp /dev/shm/layout.xz keep || true; cp /dev/shm/page keep/page.txt; ls -l keep
+          ./hound-old > /dev/shm/old.txt; ./hound-near > /dev/shm/near.txt; diff /dev/shm/old.txt /dev/shm/near.txt && echo SAME
+          python3 times.py 9 ./hound-old ./hound-near ./hound-near-2 ./hound-near-3 "BLOOD_THREADS=8 ./hound-near" "BLOOD_THREADS=16 ./hound-near" "BLOOD_THREADS=32 ./hound-near" "BLOOD_THREADS=1 ./hound-old" "BLOOD_THREADS=1 ./hound-near"
+          for h in old near; do /usr/bin/time -f "MEMORY $h %M KB" "./hound-$h" > /dev/null; done
+      - run: mkdir keep; for f in /dev/shm/reads-*.txt; do xz -T0 -3 < "$f" > "keep/$(basename "$f").xz"; done; cp /dev/shm/page keep/page.txt; ls -l keep
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.what }} ${{ matrix.try }}
