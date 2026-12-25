@@ -1,0 +1,282 @@
+# Temporary. Stops Hound on a throwaway Mac in the middle of its work: kills, closed terminals and pipes, power
+# cuts, a full disk, and several at once. Then it compares everything on the disk with a list from before. It
+# all happens on disk images. It goes away once that's written down.
+name: Hound try stopwatch
+
+on:
+  push:
+    branches-ignore: [main]
+    paths:
+      - .github/workflows/hound-try-stopwatch.yml
+
+permissions:
+  contents: read
+
+jobs:
+  stop:
+    name: Stop (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Blood
+        run: sh .github/install-blood.sh
+      - name: Build Hound, and one whose clock is far ahead, because nobody can give files an old date on a Mac
+        env:
+          BLOOD_CPU: generic
+          BLOOD_RELEASE_CC: clang
+        run: |
+          cd hound
+          blood build --opt z -o "$RUNNER_TEMP/honest"
+          for f in *.blood; do case $f in *_tests.blood) ;; *) sed -i '' 's|std.sys.Clock.wall().ns / 1000000000|(std.sys.Clock.wall().ns / 1000000000 + 8000000)|' "$f" ;; esac; done
+          [ "$(cat *.blood | grep -c '1000000000 + 8000000')" -ge 1 ]
+          blood build --opt z -o "$RUNNER_TEMP/ahead"
+      - name: Stop it
+        run: |
+          cat > "$RUNNER_TEMP/stop.py" <<'END'
+          import collections, ctypes, errno, fcntl, hashlib, json, os, pty, random, re, signal, stat, subprocess, sys, time
+          HOUND, HONEST, TEMP, SECONDS, UID, GID, HOME = sys.argv[1], sys.argv[2], sys.argv[3], float(sys.argv[4]), int(sys.argv[5]), int(sys.argv[6]), sys.argv[7]
+          DISK = '/Volumes/Stop'; NOW = DISK + '/now'; r = random.Random(7)
+          FACT = {'version': '2.1.3', 'resolved': 'https://server/x.tgz', 'integrity': 'sha1-MrePUkTdcFkcKxDlJz9+YEq02Bc='}
+          libc = ctypes.CDLL(None, use_errno=True)
+          # What this script reads doesn't count as used.
+          print('no dates for what is read here:', libc.setiopolicy_np(2, 0, 1) == 0)
+          BAD = 0
+
+          def sh(*words, **k): return subprocess.run(words, check=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **k).stdout.decode(errors='replace')
+          def attach(image):
+              for n in range(20):
+                  if subprocess.run(['hdiutil', 'attach', '-nobrowse', '-owners', 'on', image], stdout=subprocess.PIPE, stderr=subprocess.STDOUT).returncode == 0: break
+                  time.sleep(0.5)
+              # Nothing here may ever reach the Mac's own disk.
+              assert os.path.ismount(DISK) and os.stat(DISK).st_dev != os.stat('/').st_dev and os.stat(DISK).st_dev != os.stat(TEMP).st_dev
+          def detach():
+              for n in range(40):
+                  if subprocess.run(['hdiutil', 'detach', '-force', DISK], stdout=subprocess.PIPE, stderr=subprocess.STDOUT).returncode == 0: return
+                  time.sleep(0.25)
+              raise RuntimeError('detach')
+          def clone(a, b):
+              if libc.clonefile(a.encode(), b.encode(), 0): raise OSError(ctypes.get_errno(), 'clonefile')
+
+          def write(path, text='{}\n'):
+              os.makedirs(os.path.dirname(path), exist_ok=True)
+              with open(path, 'w') as f: f.write(text)
+          def install(at, names, files):
+              listed = {}
+              for n in names:
+                  for i in range(files): write(f'{at}/node_modules/{n}/lib/{i % 5}/f{i}.js', 'x' * r.choice([0, 10, 5000]))
+                  write(f'{at}/node_modules/{n}/package.json'); listed['node_modules/' + n] = FACT
+              write(f'{at}/node_modules/.bin/x'); os.symlink('../nowhere', f'{at}/node_modules/.bin/y'); os.symlink(NOW + '/mine', f'{at}/node_modules/{names[0]}/out')
+              write(at + '/package.json'); write(at + '/package-lock.json', json.dumps({'packages': {'': {}, **listed}})); write(at + '/node_modules/.package-lock.json', json.dumps({'packages': listed}))
+          def git(at, *words): sh('git', '-c', 'user.name=a', '-c', 'user.email=a@b', *words, cwd=at)
+          def make(files):
+              """Projects under NOW. The folders in GOES may go."""
+              os.makedirs(NOW); write(NOW + '/mine/notes', 'mine\n'); shop = NOW + '/shop'
+              install(shop, ['one', 'two', '@types/three', 'four', 'five'], files); install(shop + '/web', ['six', 'seven'], files); write(shop + '/.gitignore', 'node_modules\n')
+              git(shop, 'init', '-q'); git(shop, 'add', '.'); git(shop, 'commit', '-qm', 'one'); git(shop, 'worktree', 'add', '-q', '-b', 't', NOW + '/tree'); install(NOW + '/tree', ['eight', 'nine', 'ten'], files)
+              install(NOW + '/other', ['a', 'b', 'c'], files); write(NOW + '/other/.gitignore', 'node_modules\n'); git(NOW + '/other', 'init', '-q'); git(NOW + '/other', 'add', '.'); git(NOW + '/other', 'commit', '-qm', 'one')
+              sh('chown', '-R', f'{UID}:{GID}', NOW)
+          GOES = {'shop/node_modules': 'shop/.git', 'shop/web/node_modules': 'shop/.git', 'tree/node_modules': 'shop/.git/worktrees/tree', 'other/node_modules': 'other/.git'}
+
+          def listing():
+              """Everything there: what it is, its number, its owner, its rights, its names, its date, and what's in it."""
+              all = {}
+              for at, folders, files in os.walk(NOW):
+                  for f in folders + files:
+                      p = f'{at}/{f}'; s = os.lstat(p); kind = stat.S_IFMT(s.st_mode)
+                      what = open(p, 'rb').read() if kind == stat.S_IFREG else os.readlink(p) if kind == stat.S_IFLNK else ''
+                      all[p[len(NOW) + 1:]] = (kind, s.st_ino, s.st_uid, s.st_mode, 0 if kind == stat.S_IFDIR else s.st_nlink, 0 if kind == stat.S_IFDIR else s.st_mtime_ns, hashlib.sha1(what if isinstance(what, bytes) else what.encode()).hexdigest())
+              return all
+          def names(): return [f'{at}/{f}' for at, folders, files in os.walk(NOW) for f in folders + files]
+          def within(p, folder): return p == folder or p.startswith(folder + '/')
+          def judge(before, after, is_full=False):
+              """What's wrong, and what became of each folder."""
+              numbers = {before[f][1]: f for f in GOES}; wrong, seen, fate = [], {}, {}
+              names = {p: numbers[x[1]] for p, x in after.items() if x[1] in numbers and os.path.dirname(p) in GOES.values() and os.path.basename(p).startswith('hound')}
+              for p, x in after.items():
+                  old = next((f + p[len(n):] for n, f in names.items() if within(p, n)), p)
+                  if old in seen: wrong.append(f'{p} is there twice')
+                  seen[old] = p
+                  if old not in before: wrong.append(f'{p} is new')
+                  elif before[old] != x: wrong.append(f'{p} has changed: {before[old]} {x}')
+              for f in GOES:
+                  inner = [p for p in before if within(p, f)]; left = [p for p in inner if p in seen]
+                  fate[f] = 'gone' if not left else 'whole' if len(left) == len(inner) else 'part'
+                  if left and f not in seen: wrong.append(f'{f} itself is gone, but not {left[0]}')
+                  elif left and seen[f] == f: fate[f] = 'there' if fate[f] == 'whole' else 'broken'
+                  if fate[f] == 'broken' and not is_full: wrong.append(f'half of {f} is gone from its place')
+              wrong += [f'{p} is gone' for p in before if p not in seen and not any(within(p, f) for f in GOES)]
+              return wrong, fate
+
+          def as_(who): return {'stdin': subprocess.DEVNULL, 'stderr': subprocess.STDOUT, 'env': {'HOME': HOME}, 'cwd': '/', **({} if who == 'root' else {'user': UID, 'group': GID, 'extra_groups': []})}
+          def start(who='me', out=subprocess.DEVNULL, where=NOW, hound=HOUND): return subprocess.Popen([hound, 'clean', where], stdout=out, start_new_session=True, **as_(who))
+          def finish(hound=HOUND):
+              p = subprocess.run([hound, 'clean', NOW], stdout=subprocess.PIPE, **as_('me')); return p.returncode, p.stdout.decode(errors='replace')
+          def wait_for_change(p, until):
+              """Until the first folder moves. Answers whether it did."""
+              old = {f: os.lstat(f'{NOW}/{os.path.dirname(f)}').st_mtime_ns for f in GOES}
+              while p.poll() is None and time.time() < until:
+                  for f in GOES:
+                      try:
+                          if os.lstat(f'{NOW}/{os.path.dirname(f)}').st_mtime_ns != old[f]: return True
+                      except OSError: pass
+              return False
+          class Tally:
+              def __init__(t, name): t.name, t.n, t.bad, t.fates, t.codes = name, 0, 0, collections.Counter(), collections.Counter()
+              def add(t, wrong, fate, note=''):
+                  t.n += 1; t.fates.update(fate.values())
+                  if wrong:
+                      global BAD; t.bad += 1; BAD += 1
+                      if t.bad < 5: print(f'WRONG {t.name} {note}: {wrong[:4]}', flush=True)
+              def end(t): print(f'== {t.name}: {t.n} cases, {t.bad} bad, {dict(t.fates)}, {dict(t.codes)}', flush=True)
+
+          def git_says():
+              all = ''
+              for at in ('shop', 'tree', 'other'):
+                  for words in (['status', '--porcelain=v2', '--branch'], ['worktree', 'list', '--porcelain'], ['fsck', '--full', '--no-progress'], ['log', '--oneline', '--all']):
+                      q = subprocess.run(['git', '--no-optional-locks', *words], stdout=subprocess.PIPE, **{**as_('me'), 'cwd': f'{NOW}/{at}'}); all += f'{at} {words[0]} {q.returncode} {q.stdout.decode(errors="replace")}\n'
+              return all
+          def fresh():
+              subprocess.run(['rm', '-rf', DISK + '/now'], check=True); clone(DISK + '/template', NOW)
+          def after(t, before, note, is_full=False):
+              """Compares, lets the next one finish, and compares again."""
+              wrong, fate = judge(before, listing(), is_full); asked = git_says() if t.n % 10 == 0 else ''; code, said = finish(); t.codes[f'the next one: {code}'] += 1
+              w2, fate2 = judge(before, listing(), is_full); wrong += w2
+              left = [f for f in fate2 if fate2[f] != 'gone']
+              if code or [f for f in left if not (is_full and fate2[f] == 'broken' and f in said)]: wrong.append(f'not finished: {code} {fate2} {said[-900:]!r}')
+              if asked and (asked != GIT or git_says() != GIT): wrong.append(f'git says something else: {asked!r} instead of {GIT!r}')
+              if asked: t.codes['asked git'] += 1
+              t.add(wrong, fate, note)
+
+          print(sh('sw_vers', '-productVersion').strip(), sh('uname', '-m').strip())
+          image = TEMP + '/stop.dmg'; work = TEMP + '/work.dmg'; sh('hdiutil', 'create', '-size', '600m', '-fs', 'APFS', '-volname', 'Stop', image); attach(image); make(40); os.rename(NOW, DISK + '/template')
+          fresh(); before = listing(); GIT = git_says(); print(GIT[:600]); fresh(); before = listing(); p = start(out=subprocess.PIPE); begin = time.time(); moved = wait_for_change(p, begin + 20); first = time.time() - begin; said = p.communicate()[0].decode(errors='replace'); took = time.time() - begin
+          print(said); wrong, fate = judge(before, listing()); print(f'{len(before)} names, first change after {first * 1000:.0f} ms, end after {took * 1000:.0f} ms, code {p.returncode}, {fate} {wrong[:3]}', flush=True)
+          if wrong or set(fate.values()) != {'gone'}: sys.exit('the first run is wrong already')
+          middle = max(took - first, 0.005)
+
+          def stops():
+              t = Tally('stops'); until = time.time() + SECONDS
+              WAYS = [signal.SIGKILL] * 6 + [signal.SIGTERM, signal.SIGINT, signal.SIGHUP, signal.SIGQUIT, 'pipe', 'terminal']; ways = collections.Counter()
+              while time.time() < until:
+                  fresh(); before = listing(); way = r.choice(WAYS); at = r.random() * middle * 1.1; ways[str(way)] += 1
+                  if way == 'pipe':
+                      a, b = os.pipe(); p = start(out=b); os.close(b); n = r.randint(0, 600); got = 0
+                      while got < n:
+                          x = os.read(a, min(50, n - got))
+                          if not x: break
+                          got += len(x)
+                      os.close(a)
+                  elif way == 'terminal':
+                      pid, fd = pty.fork()
+                      if not pid: os.setgroups([]); os.setgid(GID); os.setuid(UID); os.execve(HOUND, [HOUND, 'clean', NOW], {'HOME': HOME})
+                      class P:
+                          def poll(x): return None
+                      wait_for_change(P(), time.time() + first * 1.5); time.sleep(at); os.close(fd); s = os.waitpid(pid, 0)[1]; t.codes[f'terminal: {s}'] += 1; p = None
+                  else:
+                      p = start(); wait_for_change(p, time.time() + 20); time.sleep(at)
+                      try: os.killpg(p.pid, way)
+                      except ProcessLookupError: pass
+                  if p: p.wait(60); t.codes[f'{way}: {p.returncode}'] += 1
+                  after(t, before, f'{way} after {at * 1000:.0f} ms')
+              t.end(); print(dict(ways))
+
+          def together():
+              t = Tally('two or three at once'); until = time.time() + SECONDS
+              while time.time() < until:
+                  fresh(); before = listing(); all = []
+                  for _ in range(r.choice([2, 2, 3])):
+                      all.append((start(r.choice(['me', 'me', 'root']), subprocess.PIPE, r.choice([NOW, NOW, NOW + '/shop'])), r.random() < 0.3)); time.sleep(r.choice([0, 0, r.random() * took]))
+                  for p, dies in all:
+                      if dies:
+                          time.sleep(r.random() * middle)
+                          try: os.killpg(p.pid, signal.SIGKILL)
+                          except ProcessLookupError: pass
+                  wrong = []
+                  for p, dies in all:
+                      out = p.communicate()[0].decode(errors='replace')
+                      if not dies: t.codes[f'code {p.returncode}'] += 1
+                      if not dies and p.returncode: wrong.append(f'code {p.returncode}: {out[-700:]!r}')
+                  if wrong: t.add(wrong, {}, 'at once')
+                  after(t, before, 'at once')
+              t.end()
+
+          def power():
+              t = Tally('power cuts'); until = time.time() + SECONDS; cut = TEMP + '/cut.dmg'
+              attach(image); fresh(); fd = os.open(DISK + '/template/mine/notes', os.O_RDONLY); fcntl.fcntl(fd, fcntl.F_FULLFSYNC); os.close(fd); detach()
+              while time.time() < until:
+                  for f in (work, cut):
+                      if os.path.exists(f): os.unlink(f)
+                  clone(image, work); attach(work); before = listing(); p = start(); wait_for_change(p, time.time() + 20); at = r.random() * middle; time.sleep(at)
+                  # Everything so far reaches the disk, and a moment later the power goes. The copy of the image is made in one step.
+                  fd = os.open(NOW + '/mine/notes', os.O_RDONLY); fcntl.fcntl(fd, fcntl.F_FULLFSYNC); time.sleep(r.choice([0, 0, r.random() * middle])); clone(work, cut); os.close(fd)
+                  p.wait(60); detach(); attach(cut); after(t, before, f'cut after {at * 1000:.0f} ms'); detach()
+              t.end()
+
+          def full_disk():
+              t = Tally('stops on a full disk'); until = time.time() + SECONDS; full = TEMP + '/full.dmg'
+              if os.path.exists(work): os.unlink(work)
+              sh('hdiutil', 'create', '-size', '120m', '-fs', 'APFS', '-volname', 'Stop', full); attach(full); make(20)
+              n = 0; size = 1 << 24
+              while size >= 4096:
+                  try:
+                      with open(f'{DISK}/rest{n}', 'wb') as f: f.write(os.urandom(size)); f.flush(); os.fsync(f.fileno())
+                      n += 1
+                  except OSError: size //= 2
+              def is_full():
+                  try: os.rename(NOW + '/mine', NOW + '/mine2'); os.rename(NOW + '/mine2', NOW + '/mine'); return 'no: there is room for a new name'
+                  except OSError as e: return errno.errorcode[e.errno]
+              print('full:', is_full()); detach(); m = 0
+              while time.time() < until:
+                  for f in (work,):
+                      if os.path.exists(f): os.unlink(f)
+                  clone(full, work); attach(work); before = listing()
+                  global GIT
+                  if m == 0: GIT = git_says()
+                  if m == 0:
+                      code, said = finish(); print(f'full, undisturbed: {code} {judge(before, listing(), True)}\n{said}', flush=True); m = 1; detach(); continue
+                  p = start(); wait_for_change(p, time.time() + 20); at = r.random() * middle * 2; time.sleep(at)
+                  try: os.killpg(p.pid, signal.SIGKILL)
+                  except ProcessLookupError: pass
+                  p.wait(60); after(t, before, f'full, killed after {at * 1000:.0f} ms', True); detach()
+              t.end()
+
+          def moves_in():
+              t = Tally('a folder moves in'); old = TEMP + '/old.dmg'
+              sh('hdiutil', 'create', '-size', '200m', '-fs', 'APFS', '-volname', 'Stop', old); attach(old); libc.settimeofday.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+              def set_clock(at):
+                  v = (ctypes.c_int64 * 2)(int(at), 0)
+                  if libc.settimeofday(v, None): raise OSError(ctypes.get_errno(), 'settimeofday')
+              begin, steady = time.time(), time.monotonic(); set_clock(begin - 3 * 86400)
+              try: make(40); write(NOW + '/hand/work', 'weeks of work\n'); os.makedirs(NOW + '/hand/more'); sh('chown', '-R', f'{UID}:{GID}', NOW)
+              finally: set_clock(begin + time.monotonic() - steady)
+              print('its date now:', (time.time() - os.lstat(NOW + '/hand/work').st_ctime) / 3600, 'hours ago'); detach(); m = 0; until = time.time() + SECONDS
+              while time.time() < until:
+                  if os.path.exists(work): os.unlink(work)
+                  clone(old, work); attach(work)
+                  if m == 0:
+                      begin = time.time(); p = start(hound=HONEST, out=subprocess.PIPE); wait_for_change(p, begin + 20); first = time.time() - begin; out = p.communicate()[0].decode(errors='replace'); print(f'first change after {first * 1000:.0f} ms, {len(names())} names left\n{out}'); m = 1; detach(); continue
+                  at = first * (0.3 + 0.8 * r.random()); target = f"{NOW}/{r.choice(['shop', 'other'])}/node_modules/hand"; p = start(out=subprocess.PIPE, hound=HONEST); time.sleep(at)
+                  try: os.rename(NOW + '/hand', target); did = True
+                  except OSError: did = False
+                  out = p.communicate()[0].decode(errors='replace'); places = [q for q in names() if q.endswith('hand/work')]; code, said = finish(HONEST); later = [q for q in names() if q.endswith('hand/work')]
+                  t.codes['moved in' if did else 'too late'] += 1; t.add([] if places and later else [f'LOST: {places} {later} {out[-600:]!r}'], {}, f'after {at * 1000:.0f} of {first * 1000:.0f} ms'); detach()
+              t.end()
+
+          for part in (stops, together, power, full_disk, moves_in):
+              try:
+                  if part in (stops, together) and not os.path.ismount(DISK): attach(image)
+                  if part not in (stops, together) and os.path.ismount(DISK): detach()
+                  part()
+              except Exception:
+                  import traceback; print(f'== {part.__name__} ended early'); traceback.print_exc(file=sys.stdout); sys.stdout.flush()
+                  if os.path.ismount(DISK): detach()
+          if BAD: sys.exit(f'{BAD} cases are odd')
+          END
+          sudo "$(command -v python3)" -I "$RUNNER_TEMP/stop.py" "$RUNNER_TEMP/ahead" "$RUNNER_TEMP/honest" "$RUNNER_TEMP" 60 "$(id -u)" "$(id -g)" "$HOME"
