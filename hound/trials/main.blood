@@ -70,7 +70,11 @@ priv fn hold(dir: str, hound: Option<str>) -> u8 needs { std.sys.Clock, std.sys.
     let users = [OWNER, 0]
     let jobs = [trial_of(dir, "/usr/bin/trials pretend nothing", user)? for user in users]
     if hound is .Some(_) { for user in users { jobs.push(trial_of(dir, "/usr/bin/hound", user)?) } }
-    for forgets in FORGETS { jobs.push(trial_of(dir, "/usr/bin/trials pretend ${plain(std.bytes.of_str(forgets))}", OWNER)?) }
+    for forgets in FORGETS {
+        // Nobody but root can take what's Bob's.
+        let user = if forgets == "whose cache it is" { 0 } else { OWNER }
+        jobs.push(trial_of(dir, "/usr/bin/trials pretend ${plain(std.bytes.of_str(forgets))}", user)?)
+    }
     let verdicts: Vec<Verdict> = []
     for out in std.sys.run_batch(jobs, 4)? {
         verdicts.push(std.json.decode<Verdict>(out.stdout) ?? fail Broken { what: "the trials of one cleaner broke: ${out.stderr} (${out.status})" })
@@ -102,12 +106,13 @@ priv fn hold(dir: str, hound: Option<str>) -> u8 needs { std.sys.Clock, std.sys.
             let who = if i == 0 { "an ordinary user" } else { "root" }
             let yet: Vec<str> = []
             for fault in verdicts[2 + i].faults {
-                if fault.missing && not_there_yet(fault.about) { if !yet.contains(fault.about) { yet.push(fault.about.clone()) }; continue }
+                if fault.missing && not_there_yet(fault.about) || not_safe_yet(fault.about) { if !yet.contains(fault.about) { yet.push(fault.about.clone()) }; continue }
                 std.sys.Stdio.write_out("Hound failed, typed by $who: ${fault.about}: ${fault.said}\n")?
                 bad = true
             }
             if yet.len() > 0 { std.sys.Stdio.write_out("Not there yet, typed by $who: ${std.text.join(yet, ", ")}\n")? }
             let news = [name.clone() for name in verdicts[2 + i].went if not_there_yet(name)]
+            for case in cases() { if not_safe_yet(case.name) && !yet.contains(case.name) && verdicts[2 + i].went.len() > 0 { news.push(case.name.clone()) } }
             if news.len() > 0 { std.sys.Stdio.write_out("Hound can do this now, so take it off the list NOT_THERE_YET in cases.blood: ${std.text.join(news, ", ")}\n")?; bad = true }
         }
     }
