@@ -97,29 +97,33 @@ jobs:
               p = subprocess.run([HOUND, 'clean', now], stdout=subprocess.PIPE, stderr=subprocess.STDOUT); return p.returncode, p.stdout.decode(errors='replace')
           places = [p for p in ('/work', '/root/x', '/tmp/x') if os.path.isdir(os.path.dirname(p) if p != '/work' else p)]
           for p in places: facts(p + '/facts')
-          # Hound's hour lasts a second here. So several projects are made at once, and after two seconds they're old enough.
+          # Hound's hour and its week last a second here. Reading counts as use, so before each Hound, nobody touches anything for two seconds. That's why several projects take turns.
           AT_ONCE = 12
+          def quiet(): time.sleep(2.2)
           for p in places:
-              now = p + '/now'; make(now, 20); time.sleep(2.2); before = listing(now); begin = time.time(); code, said = finish(now); took = time.time() - begin; wrong, fate = judge(before, listing(now)); print(f'== {p}: code {code}, {took * 1000:.0f} ms, {fate} {wrong[:3]}\n{said}', flush=True)
+              now = p + '/now'; make(now, 20); before = listing(now); quiet(); begin = time.time(); code, said = finish(now); took = time.time() - begin; wrong, fate = judge(before, listing(now)); print(f'== {p}: code {code}, {took * 1000:.0f} ms, {fate} {wrong[:3]}\n{said}', flush=True)
               if set(fate.values()) != {'gone'}: BAD += 1; continue
               done = bad = 0; ways = collections.Counter(); end = time.time() + SECONDS
               while time.time() < end:
-                  every = [f'{now}{i}' for i in range(AT_ONCE)]; [make(x, 20) for x in every]; time.sleep(2.2)
-                  for one in every:
-                      before = listing(one); at = r.random() * took * 1.1; two = r.random() < 0.3; q = subprocess.Popen([HOUND, 'clean', one], stdout=subprocess.DEVNULL, start_new_session=True); q2 = subprocess.Popen([HOUND, 'clean', one], stdout=subprocess.PIPE) if two else None; time.sleep(at)
+                  every = [f'{now}{i}' for i in range(AT_ONCE)]; [make(x, 20) for x in every]; before = {x: listing(x) for x in every}; what, wrong = {}, {}; quiet()
+                  for x in every:
+                      at = r.random() * took * 1.1; two = r.random() < 0.3; q = subprocess.Popen([HOUND, 'clean', x], stdout=subprocess.DEVNULL, start_new_session=True); q2 = subprocess.Popen([HOUND, 'clean', x], stdout=subprocess.PIPE) if two else None; time.sleep(at)
                       try: os.killpg(q.pid, r.choice([signal.SIGKILL, signal.SIGKILL, signal.SIGTERM, signal.SIGINT]))
                       except ProcessLookupError: pass
-                      q.wait(); said2 = q2.communicate()[0].decode() if two else ''; wrong, fate = judge(before, listing(one)); ways.update(('two: ' if two else '') + x for x in fate.values()); code, said = finish(one); w2, fate2 = judge(before, listing(one)); wrong += w2; done += 1
-                      if code or set(fate2.values()) != {'gone'}: wrong.append(f'not finished: {code} {fate2} {said}')
-                      if two and q2.returncode: wrong.append(f'the other one: {q2.returncode} {said2}')
-                      if wrong: bad += 1; BAD += 1; bad < 4 and print(f'WRONG after {at * 1000:.0f} ms, two {two}: {wrong[:4]}')
+                      q.wait(); said2 = q2.communicate()[0].decode() if two else ''; what[x] = f'{at * 1000:.0f} ms, two {two}'; wrong[x] = [f'the other one: {q2.returncode} {said2}'] if two and q2.returncode else []
+                  for x in every: w, fate = judge(before[x], listing(x)); wrong[x] += w; ways.update(('two: ' if 'True' in what[x] else '') + f for f in fate.values())
+                  quiet()
+                  for x in every:
+                      code, said = finish(x); w, fate = judge(before[x], listing(x)); wrong[x] += w; done += 1
+                      if code or set(fate.values()) != {'gone'}: wrong[x].append(f'not finished: {code} {fate} {said}')
+                      if wrong[x]: bad += 1; BAD += 1; bad < 4 and print(f'WRONG after {what[x]}: {wrong[x][:4]}')
               print(f'== {p}: {done} stops, {bad} bad, {dict(ways)}', flush=True)
           # Another Hound has the lock on packages, in their place or moved. Then they have to stay until that one is gone.
           for p in places:
               for moved in (False, True):
-                  now = p + '/now'; make(now, 20); f = now + '/shop/node_modules'; n = os.lstat(f).st_ino
+                  now = p + '/now'; make(now, 20); quiet(); f = now + '/shop/node_modules'; n = os.lstat(f).st_ino
                   if moved: to = f'{now}/shop/.git/hound-look-{n}'; os.rename(f, to); f = to
-                  time.sleep(2.2); fd = os.open(f, os.O_RDONLY); fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB); code, said = finish(now); stays = os.path.isdir(f); os.close(fd); code2, said2 = finish(now); goes = not os.path.lexists(f)
+                  quiet(); fd = os.open(f, os.O_RDONLY); fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB); code, said = finish(now); stays = os.path.isdir(f); os.close(fd); code2, said2 = finish(now); goes = not os.path.lexists(f)
                   print(f'-- {p}, locked{", moved" if moved else ""}: code {code}, it is {"there" if stays else "GONE"}, and once it is free: code {code2}, {"gone" if goes else "STILL THERE"}\n{said if moved or not stays else ""}{"" if goes else said2}', flush=True)
                   if not stays or not goes or code or code2: BAD += 1; print('WRONG with the lock')
           if BAD: sys.exit(1)
@@ -130,6 +134,7 @@ jobs:
   # There's no Blood for Intel Macs, but those come at once. So Linux builds for them.
   pack:
     name: Build for Intel
+    if: false
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
