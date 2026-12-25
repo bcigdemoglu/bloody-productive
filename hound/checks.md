@@ -56,6 +56,7 @@ This part comes after npm’s, and it’s still open: since version 1.100, Cargo
 ## What it can’t see
 
 - A change made within ten minutes after an install, or one that kept the file’s old date.
+- A whole package that somebody replaced by hand, if npm installed something else later. Then npm’s list is newer and names the published one.
 - Reading, on disks that don’t record it, and a second reading on the same day on most Linux disks. A Mac records only the first reading after a change, so there, “nobody read the packages” proves nothing.
 - Other people’s programs, unless it runs as root, and programs outside of its own container or sandbox.
 - What a package’s own install script wants from the internet. 13 of 18 well-known projects had such a package when we looked, mostly `esbuild`.
