@@ -1,6 +1,7 @@
-# Tests Hound on both kinds of Linux machines and builds the one file for each. Then that file looks
-# at the machine it's on, one with nothing on it, a container that's locked down, and little machines
-# that are each strange in one way.
+# Tests Hound on both kinds of Linux machines and on a Mac, and builds the one file for each. Then that
+# file looks at the machine it's on. On Linux, it also looks at one with nothing on it, a container
+# that's locked down, and little machines that are each strange in one way. GitHub is short of Macs: if
+# none comes within 15 minutes, that part fails without having tried anything. Releases try macOS 15.
 name: Hound checks
 
 on:
@@ -26,7 +27,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, ubuntu-24.04-arm]
+        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-26]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
@@ -41,7 +42,21 @@ jobs:
           blood lint | tee "$RUNNER_TEMP/lint"
           grep -q "^ok: 0 lint findings" "$RUNNER_TEMP/lint"
           blood test
+      - name: Build one file that only needs macOS
+        if: runner.os == 'macOS'
+        working-directory: hound
+        env:
+          BLOOD_CPU: generic
+          BLOOD_RELEASE_CC: clang
+        run: |
+          mkdir "$RUNNER_TEMP/empty"
+          blood build --opt z -o "$RUNNER_TEMP/empty/hound"
+          ls -l "$RUNNER_TEMP/empty/hound"
+          # First comes its own name, then what it needs, and that's one thing.
+          otool -L "$RUNNER_TEMP/empty/hound" | tee "$RUNNER_TEMP/needs"
+          [ "$(wc -l < "$RUNNER_TEMP/needs")" -eq 2 ]
       - name: Build one file that needs nothing else
+        if: runner.os == 'Linux'
         working-directory: hound
         env:
           # Blood would make a file for newer processors only.
@@ -58,14 +73,17 @@ jobs:
           df -h /
           time "$RUNNER_TEMP/empty/hound"
       - name: Look at a machine with nothing on it but Hound
+        if: runner.os == 'Linux'
         run: sudo chroot "$RUNNER_TEMP/empty" /hound
       - name: Look at a container in which nothing can be written
+        if: runner.os == 'Linux'
         run: |
           printf 'FROM scratch\nCOPY hound /\n' | docker build --quiet --tag hound --file - "$RUNNER_TEMP/empty"
           timeout 60 docker run --rm --read-only hound /hound > "$RUNNER_TEMP/page"
           cat "$RUNNER_TEMP/page"
           grep -q "^/ is read-only" "$RUNNER_TEMP/page"
       - name: Look at little machines that are each strange in one way
+        if: runner.os == 'Linux'
         working-directory: hound/strange
         run: |
           blood lint | tee "$RUNNER_TEMP/lint"
