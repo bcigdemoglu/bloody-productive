@@ -66,3 +66,5 @@ What turned out differently than we expected, for whoever works here next. Times
 - **2026-12-25 13:12** · A git project in a layer of a Docker image looks just like a normal one, and root can clean it. The image would be broken, and nobody would know why.
 - **2026-12-25 13:16** · In a container, a sandbox’s own folders aren’t on a “disk”. Linux calls them `overlay`, so our Hound left them out: 90 of 160 MB, npm’s cache of all things.
 - **2026-12-25 13:16** · Two to four copies of a project make the worst list: too few to count as one thing, so Hound named pieces of them, nine folders deep. Git already says which is a copy: there, `.git` is a file.
+- **2026-12-25 13:24** · Blood starts more threads than there are processors, but only while others wait. So 16 workers that first wait for each other all run, even on one processor. On GitHub’s Amazon machines, the first look then took 25 seconds instead of 53.
+- **2026-12-25 13:24** · On GitHub’s Azure machines, neither more threads nor another order makes a first look quicker. Each 64 KB that the host has to fetch first costs about 6.6 ms, for `du` as well.
