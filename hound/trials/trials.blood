@@ -118,6 +118,12 @@ priv fn Trials.meddle(mut t: Trials) needs { std.sys.Fs, std.sys.Process } fails
         let small = "${t.dir}/look$HOME/small"
         if std.sys.Fs.exists("$small/was")? && (std.sys.Fs.read_text("$small/node_modules/$file") ?? "") != "mine" { t.fault("last-moment", "`hound clean ~/small` took $what at the last moment, after the check") }
     }
+    // On a big machine, the first look is long ago when a project's turn comes. One of them may be on its
+    // way already, but not both.
+    t.meddled("rename", "now.js", MOVES, ["clean"])?
+    let home = "${t.dir}/look$HOME"
+    let both = ["shop", "site"].all({ name => (std.sys.Fs.exists("$home/$name/now.js") ?? false) && !(std.sys.Fs.exists("$home/$name/node_modules") ?? true) })
+    if both { t.fault("meanwhile", "`hound clean` took the packages of a project that somebody had started to work on since it first looked") }
     // A build could start right now, if nobody held Cargo's lock.
     t.meddled("rename", ".cargo-lock", MOVES, ["clean $HOME/tool"])?
     if std.sys.Fs.exists("${t.dir}/look$HOME/tool/target/debug/was")? { t.fault("building", "`hound clean ~/tool` let go of Cargo's lock before it moved the folders, so a build could start in between") }
@@ -234,7 +240,7 @@ priv fn Case.should(case: Case, rules: Rules) -> Goes {
     if rules == .Blind { return .Never }
     match case.goes {
         // Its last cleanup may have changed the date of a program that Cargo built, so nothing's quiet anymore.
-        .Always => if rules == .Disturbed || rules == .Rest && case.copy == "tool" { .Whole } else { .Always },
+        .Always => if rules == .Disturbed || rules == .Rest && case.has_cargo() { .Whole } else { .Always },
         .Hurry => if rules == .Full || rules == .Named { .Always } else { .Never },
         .Named | .Online => if rules == .Named { .Always } else { .Never },
         other => other,
@@ -261,7 +267,7 @@ priv fn Trials.judge(mut t: Trials, case: Case, changes: Vec<Change>, rules: Rul
     let whole = parts.len() > 0 && parts.all({ part => gone.contains(part) })
     if whole && case.goes != .Whole && !t.verdict.went.contains(case.name) { t.verdict.went.push(case.name.clone()) }
     // Cargo builds what's missing, whichever of its folders are gone. We tried all 15 combinations.
-    let half = gone.len() > 0 && !whole && case.copy != "tool"
+    let half = gone.len() > 0 && !whole && !case.has_cargo()
     match case.should(rules) {
         .Never => if gone.len() > 0 { t.fault(case.name, "$line took ${if case.loss == "" { "packages that somebody may be using" } else { case.loss }}: ${gone.len()} files and folders") },
         _ if half => t.fault(case.name, "$line took only a part of the packages, and left ${std.text.join([part.clone() for part in parts if !gone.contains(part)], " ")}"),

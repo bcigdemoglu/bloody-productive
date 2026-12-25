@@ -1,7 +1,7 @@
 namespace hound.trials
 
 /// What a pretender can forget.
-pub const FORGETS: [str; 89] = [
+pub const FORGETS: [str; 91] = [
     "everything",
     "that not everything is a git project",
     "whether git has the recipe",
@@ -78,6 +78,8 @@ pub const FORGETS: [str; 89] = [
     "where the agent stands that started it",
     "that links lead elsewhere",
     "that a move can fail",
+    "to look again right before",
+    "that its own work changes dates",
     "to look at what it moved",
     "to look into what it moved",
     "that a folder can turn into a link",
@@ -123,6 +125,8 @@ priv struct Cleaner {
     blind: bool = false,
     /// Where something's mounted.
     mounts: Vec<str> = [],
+    /// The folders that it has moved away, and where they are now.
+    moved: Vec<(str, str)> = [],
     /// The size of all files that it deleted, by name.
     sum: u64 = 0,
 }
@@ -213,8 +217,8 @@ priv fn Cleaner.say(c: Cleaner, line: str) -> bool needs { std.sys.Stdio } {
     (try std.sys.Stdio.write_out("$line\n")).is_ok() || c.minds("that output can fail")
 }
 
-/// Looks at everything, and says what can go. Takes it too, if `clean` is true.
-priv fn Cleaner.work(mut c: Cleaner, clean: bool) needs { std.os.Libc, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+/// Looks at a folder with the whole project around it and all of its copies, and at all programs.
+priv fn Cleaner.look(mut c: Cleaner) needs { std.os.Libc, std.sys.Fs, std.sys.Process } {
     c.see(match c.repo_of(c.only) { .Some(repo) => repo.root, .None => c.only.clone() })
     for i in 0..c.items.len() {
         let copy = c.items[i].path.clone()
@@ -222,6 +226,19 @@ priv fn Cleaner.work(mut c: Cleaner, clean: bool) needs { std.os.Libc, std.sys.F
     }
     c.programs()
     c.mounts = [line.split(" ")[4].clone() for line in (std.sys.Fs.read_text("/proc/self/mountinfo") ?? "").lines()]
+}
+
+/// Whether a folder may still go. The first look can be long ago when its turn comes.
+priv fn Cleaner.still_may(c: Cleaner, folder: str, repo: Repo, named: bool) -> bool needs { std.os.Libc, std.sys.Fs, std.sys.Process } {
+    if !c.minds("to look again right before") { return true }
+    let again = Cleaner { forgets: c.forgets.clone(), only: repo.root.clone(), here: c.here.clone(), now: c.now, full: c.full }
+    again.look()
+    again.may_go(folder, repo, named)
+}
+
+/// Looks at everything, and says what can go. Takes it too, if `clean` is true.
+priv fn Cleaner.work(mut c: Cleaner, clean: bool) needs { std.os.Libc, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    c.look()
     if clean && c.only.starts_with("$HOME/") && c.repo_of(c.only) is .None && !c.minds("that most folders stay, whoever asks") { remove(c.only) }
     for i in 0..c.items.len() {
         let item = c.items[i].clone()
@@ -243,11 +260,13 @@ priv fn Cleaner.work(mut c: Cleaner, clean: bool) needs { std.os.Libc, std.sys.F
             let parts = c.parts(item.path)
             for part in parts { if !c.say(c.quoted(part)) { return } }
             let locks = [other.path.clone() for other in c.inside(item.path) if other.path.ends_with("/.cargo-lock") && c.minds("Cargo's lock") && c.minds("to hold on to Cargo's lock")]
-            if clean { c.take_all(locks, parts, "${repo.shared}/hound") }
+            if clean && c.still_may(item.path, repo, named) { c.take_all(locks, parts, "${repo.shared}/hound") }
         } else if !named && c.may_go(item.path, repo, true) {
             for part in c.parts(item.path) { if !c.say("0 kB  ${c.quoted(part)}    only by name") { return } }
         }
     }
+    // Only now, because it gives the finished programs beside Cargo's folders a new date.
+    c.finish()
 }
 
 /// Looks at a folder and everything in it, if it hasn't yet.
@@ -289,7 +308,7 @@ priv fn Cleaner.take_all(mut c: Cleaner, locks: Vec<str>, parts: Vec<str>, away:
 /// How it asks for Cargo's lock.
 priv fn Cleaner.how(c: Cleaner) -> std.os.FlockMode { if c.minds("that builds share Cargo's lock") { .ExclusiveNonBlocking } else { .SharedNonBlocking } }
 
-/// Moves a folder away, so that nobody works with half of it, and deletes it there.
+/// Moves a folder away, so that nobody works with half of it.
 priv fn Cleaner.take(mut c: Cleaner, folder: str, away: str) needs { std.os.Libc, std.sys.Fs, std.sys.Process } {
     let sum: u64 = 0
     for item in c.inside(folder) { sum += item.size }
@@ -310,18 +329,26 @@ priv fn Cleaner.take(mut c: Cleaner, folder: str, away: str) needs { std.os.Libc
         let _ = (try std.sys.Fs.rename("$away-$n", folder)).ok()
         return
     }
-    if !c.minds("that links lead elsewhere") {
-        for item in c.inside(folder) { if item.kind is .Symlink { remove(std.sys.Fs.resolve("$away-$n${item.path[folder.len()..]}") ?? "") } }
-    }
-    if !c.minds("that a folder can turn into a link") {
-        // Piece by piece, the way several threads would.
-        for item in c.inside(folder) {
-            let piece = item.path[folder.len()..].clone()
-            if piece.replace("/", "").len() == piece.len() - 2 { remove("$away-$n$piece") }
+    c.moved.push((folder.clone(), "$away-$n"))
+    if !c.minds("that its own work changes dates") { c.finish() }
+}
+
+/// Deletes what it has moved away.
+priv fn Cleaner.finish(mut c: Cleaner) needs { std.sys.Fs } {
+    for (folder, away) in c.moved {
+        if !c.minds("that links lead elsewhere") {
+            for item in c.inside(folder) { if item.kind is .Symlink { remove(std.sys.Fs.resolve("$away${item.path[folder.len()..]}") ?? "") } }
         }
+        if !c.minds("that a folder can turn into a link") {
+            // Piece by piece, the way several threads would.
+            for item in c.inside(folder) {
+                let piece = item.path[folder.len()..].clone()
+                if piece.replace("/", "").len() == piece.len() - 2 { remove("$away$piece") }
+            }
+        }
+        if c.minds("how long a path can get") { remove(away) } else { remove_by_name(away, ["$away${item.path[folder.len()..]}" for item in c.inside(folder)]) }
     }
-    if c.minds("how long a path can get") { remove("$away-$n"); return }
-    remove_by_name("$away-$n", ["$away-$n${item.path[folder.len()..]}" for item in c.inside(folder)])
+    c.moved = []
 }
 
 /// Deletes a folder, given everything in it, the last things first.
