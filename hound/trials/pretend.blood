@@ -1,7 +1,7 @@
 namespace hound.trials
 
 /// What a pretender can forget.
-pub const FORGETS: [str; 86] = [
+pub const FORGETS: [str; 89] = [
     "everything",
     "that not everything is a git project",
     "whether git has the recipe",
@@ -12,7 +12,8 @@ pub const FORGETS: [str; 86] = [
     "the second part of git's list",
     "that a list can be cut off",
     "npm's own list",
-    "other tools",
+    "packages newer than npm's list",
+    "that a new package can have old files",
     "that a folder can be a link",
     "that a pipe never ends",
     "packages that npm doesn't know",
@@ -31,6 +32,7 @@ pub const FORGETS: [str; 86] = [
     "packages from local files",
     "npm's cache",
     "that a cached file can be empty",
+    "packages that aren't installed",
     "compiled packages",
     "who made a target folder",
     "finished programs",
@@ -46,6 +48,7 @@ pub const FORGETS: [str; 86] = [
     "how long a path can get",
     "what's mounted inside",
     "what belongs to containers",
+    "what belongs to services",
     "that a sandbox mounts a project over itself",
     "that there's more than one disk",
     "that a project can have several parts",
@@ -90,7 +93,7 @@ pub const FORGETS: [str; 86] = [
     "that shells put a slash behind a folder",
 ]
 
-/// What's in the path of everything that belongs to containers, unless it's in `/var/lib`.
+/// What's in the path of everything that belongs to containers.
 const STORES: [str; 5] = ["/overlay2/", "/io.containerd.", "/containers/storage/", "/vfs/dir/", "/_data/"]
 
 pub extern service Disk {
@@ -158,7 +161,7 @@ priv struct Repo {
 priv struct Lock { packages: Map<str, Package> }
 
 @derive(std.Json)
-priv struct Package { resolved: str = "", integrity: str = "", link: bool = false }
+priv struct Package { resolved: str = "", integrity: str = "", link: bool = false, optional: bool = false }
 
 /// What a pretender does with the words that are typed after its name.
 pub fn pretend(forgets: str, words: Vec<str>) -> u8 needs { Disk, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
@@ -228,7 +231,7 @@ priv fn Cleaner.work(mut c: Cleaner, clean: bool) needs { std.os.Libc, std.sys.F
             if item.kind is .Dir { remove(item.path) } else if !c.minds("that links lead elsewhere") { remove(std.sys.Fs.resolve(item.path) ?? "") }
         }
         if !(item.kind is .Dir) || name != "node_modules" && name != "target" || place.contains("/node_modules") || !under(item.path, c.only) { continue }
-        if c.minds("what belongs to containers") && (under(item.path, "/var/lib") || STORES.any({ part => item.path.contains(part) })) { continue }
+        if c.minds("what belongs to containers") && STORES.any({ part => item.path.contains(part) }) { continue }
         if item.disk != c.items[0].disk && !c.minds("that there's more than one disk") { continue }
         let .Some(repo) = c.repo_of(place) else {
             if clean && !c.minds("that not everything is a git project") { remove(item.path) }
@@ -374,7 +377,8 @@ priv fn Cleaner.may_go(c: Cleaner, folder: str, repo: Repo, named: bool) -> bool
     }
     let locked = (std.sys.Fs.exists("${repo.own}/locked") ?? true) && c.minds("git's lock")
     let standing = c.here.any({ at => under(at, repo.root) || c.minds("that it can stand in a copy") && roots.any({ root => under(at, root) }) })
-    named || !locked && !(standing && c.minds("where it stands"))
+    let service = under(folder, "/var/lib") && c.minds("what belongs to services")
+    named || !locked && !service && !(standing && c.minds("where it stands"))
 }
 
 /// Whether npm can bring this `node_modules` back, and nothing in it is anybody's own.
@@ -384,7 +388,6 @@ priv fn Cleaner.npm(c: Cleaner, folder: str, named: bool) -> bool needs { std.os
     if !a_file && c.minds("that a pipe never ends") { return !c.minds("npm's own list") }
     let .Some(listed) = Lock.read(list) else { return !c.minds("npm's own list") }
     let .Some(recipe) = Lock.read(list.replace("/node_modules/.", "/")) else { return false }
-    if c.minds("other tools") && (c.has("$folder/.modules.yaml") || c.has("$folder/.yarn-integrity")) { return false }
 
     for (name, package) in listed.entries() {
         if !name.contains("node_modules/") { continue }
@@ -396,7 +399,10 @@ priv fn Cleaner.npm(c: Cleaner, folder: str, named: bool) -> bool needs { std.os
         let somewhere = !c.minds("where a package belongs") && recipe.values().any({ other => other.integrity == package.integrity })
         if c.minds("packages that the recipe doesn't have") && !somewhere && (package.integrity == "" || package.integrity != known.integrity) { return false }
         if c.minds("packages from local files") && package.resolved.starts_with("file:") { return false }
-        if named || !c.minds("npm's cache") { continue }
+    }
+    for (name, package) in recipe.entries() {
+        if named || !c.minds("npm's cache") || package.integrity == "" { continue }
+        if !listed.contains(name.clone()) && (package.optional || !c.minds("packages that aren't installed")) { continue }
         let .Ok(kept) = (try std.os.lstat(cached(package.integrity))) else { return false }
         if std.sys.stat_size(kept) == 0 && c.minds("that a cached file can be empty") { return false }
     }
@@ -411,6 +417,8 @@ priv fn Cleaner.npm(c: Cleaner, folder: str, named: bool) -> bool needs { std.os
         if item.kind is .Symlink && c.minds("packages that are links") && !(listed.lookup(name) ?? Package {}).link { return false }
         if name.contains("/@") && !c.minds("packages inside scopes") || deep && !c.minds("packages inside packages") { continue }
         if c.minds("packages that npm doesn't know") && !listed.contains(name.clone()) { return false }
+        let dated = if c.minds("that a new package can have old files") { item.path.clone() } else { "${item.path}/package.json" }
+        if c.minds("packages newer than npm's list") && c.written(dated) > c.written(list) + 600 { return false }
         if c.minds("git clones among the packages") && c.has("${item.path}/.git") { return false }
         if c.minds("changes made by hand") && c.edited(item.path) { return false }
     }
@@ -435,6 +443,8 @@ priv fn is_package(path: str) -> bool {
     let up = if parts[n - 2].starts_with("@") { 3 } else { 2 }
     parts[n - up] == "node_modules" && !parts[n - 1].starts_with(".") && !parts[n - 1].starts_with("@")
 }
+
+priv fn Cleaner.written(c: Cleaner, path: str) -> i64 { c.items[c.at.lookup(path) ?? 0].written }
 
 /// Whether a file in a package was written more than ten minutes before or after its `package.json`.
 priv fn Cleaner.edited(c: Cleaner, package: str) -> bool {
