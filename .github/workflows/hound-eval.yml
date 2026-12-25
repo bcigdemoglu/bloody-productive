@@ -1,6 +1,7 @@
 # Builds and tests Hound's eval tool. It can also ask real models, which costs money.
 #
 # A paid run needs a commit on claude/stoic-keller-llmhqb that changes hound/eval/run.json:
+#   why        a note for people
 #   runner     where it runs: ubuntu-24.04 or macos-15
 #   models     who gets asked, by their names in hound/eval/models.blood
 #   cap_cents  the most it may spend, in whole cents
@@ -27,25 +28,36 @@ jobs:
         os: [ubuntu-24.04, macos-15]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
-    outputs:
-      runner: ${{ steps.request.outputs.runner }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
           persist-credentials: false
-      - name: Install Blood
+      - &install
+        name: Install Blood
         run: sh .github/install-blood.sh
-      - name: Test and build
+      - &test
+        name: Test and build
         working-directory: hound/eval
         run: |
           blood pkg fetch
           blood test
           blood build -o "$RUNNER_TEMP/hound-eval"
           "$RUNNER_TEMP/hound-eval" --help
-      # Names a runner only if this push changed the run request. Otherwise there's no paid run.
-      - name: Look for a run request
-        id: request
+
+  # Names a runner only if this push changed the run request. Otherwise there's no paid run.
+  request:
+    name: Run request
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      runner: ${{ steps.read.outputs.runner }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: read
         env:
           BEFORE: ${{ github.event.before }}
         run: |
@@ -54,33 +66,27 @@ jobs:
             jq -er '.runner | select(IN("ubuntu-24.04", "macos-15")) | "runner=\(.)"' "$file" >> "$GITHUB_OUTPUT"
           fi
 
+  # Runs the same checks on its own machine first, so it never waits for the other system.
   paid:
     name: Paid run
-    needs: checks
+    needs: request
     # Running the workflow again never repeats a paid run. That takes a new request.
     if: >-
-      needs.checks.outputs.runner != '' &&
+      needs.request.outputs.runner != '' &&
       github.event_name == 'push' &&
       github.ref == 'refs/heads/claude/stoic-keller-llmhqb' &&
       github.repository == 'bcigdemoglu/bloody-productive' &&
       github.run_attempt == 1
-    runs-on: ${{ needs.checks.outputs.runner }}
+    runs-on: ${{ needs.request.outputs.runner }}
     environment: evals
     concurrency:
       group: hound-eval-paid
       cancel-in-progress: false
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Install Blood
-        run: sh .github/install-blood.sh
-      - name: Build
-        working-directory: hound/eval
-        run: |
-          blood pkg fetch
-          blood build -o "$RUNNER_TEMP/hound-eval"
+      - *checkout
+      - *install
+      - *test
       - name: Ask the models
         working-directory: hound/eval
         env:
