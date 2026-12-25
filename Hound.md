@@ -1,94 +1,59 @@
 # Hound
 
-**BLOOD EVERYWHERE.** Blazing fast. Tiny. Loved by agents. Enjoyed by humans.
+**Makes room on a full disk, and never takes what can’t be made again.** A tiny, free command-line tool, for AI agents first and people second, on Linux cloud machines and on Macs. All in [Blood](https://github.com/anomalyco/blood), one file, small enough for a floppy disk.
 
-A free command-line tool to find what is filling a disk, clean it up safely and organize files. AI agents come first, people second. Macs, cloud agents and other cloud machines (sandboxes, CI runners, dev boxes, servers) matter equally. A long-running cloud agent can fail because its disk filled up while nobody was watching. Windows isn’t planned yet, although it comes up in 15 of the [25 cases on people’s computers](hound/research/people-and-ai-clutter.md).
+[Bloody Productive](README.md) · **Being built.** This page says what Hound will do. Nothing is released yet.
 
-**A good guess should work.** A wrong guess should show a safe next command and change nothing.
-
-[Bloody Productive](README.md) · Proposed interface · No commands have shipped.
-
-## What real cases demand
-
-We collected 56 real cases of full disks and lost files, [31 on cloud machines and servers](hound/research/cloud-agents.md) and [25 on people’s computers](hound/research/people-and-ai-clutter.md). Once built, Hound must:
-
-- **Run with nothing free.** It has to [start](hound/research/cloud-agents.md#7-one-broken-download-cost-about-40-turns), [look](hound/research/cloud-agents.md#20-every-command-failed-even-the-one-that-shows-disk-space) and [clear](hound/research/people-and-ai-clutter.md#15-once-the-disk-is-full-the-ways-out-stop-working) without writing a file.
-- **Say which limit was hit:** the disk, a [quota](hound/research/cloud-agents.md#21-a-quota-not-a-full-disk), the [number of files](hound/research/cloud-agents.md#13-two-million-small-files-and-most-of-the-disk-empty), [`/tmp`](hound/research/cloud-agents.md#22-the-real-disk-was-never-full) or [another disk](hound/research/cloud-agents.md#31-a-full-disk-next-to-an-empty-one).
-- **Never take the only copy.** [Unfinished work](hound/research/people-and-ai-clutter.md#13-old-copies-can-hold-the-only-copy-of-some-work-4-to-130-gb), [databases in Docker volumes](hound/research/people-and-ai-clutter.md#20-other-peoples-databases) and [old AI chats](hound/research/people-and-ai-clutter.md#12-nobody-wants-to-lose-their-chats-25-to-172-gb-kept) count as things people made, so they wait for a human.
-- **Do exactly what was agreed** and nothing beside it. One owner agreed to lose 11 GB and [lost far more](hound/research/people-and-ai-clutter.md#19-agreed-to-lose-11-gb-lost-275-gb).
-- **Measure what came back** instead of promising it. One script [promised 15 GB and gave back about 1](hound/research/people-and-ai-clutter.md#14-the-size-on-screen-isnt-what-comes-back).
-- **Know by name what AI tools leave behind:** [logs](hound/research/people-and-ai-clutter.md#2-logs-and-output-that-never-stopped-up-to-14-tb), [crash reports](hound/research/people-and-ai-clutter.md#1-crash-reports-nobody-saw-323-gb), [snapshots](hound/research/cloud-agents.md#11-the-bots-own-snapshots-froze-the-computer) and [project copies](hound/research/people-and-ai-clutter.md#7-a-copy-of-the-project-for-every-agent-up-to-202-gb).
-
-## The first screen
-
-`hound --help` should fit on one screen. Generate help, completions and the machine-readable `hound schema` from the same command definitions.
-
-**Agents’ guesses decide the commands.** Ask many AI models what they would type, without showing them any docs. This eval runs in small rounds of a few cents, each looked at before the next. Whatever comes up often enough, by the rule in [hound/eval/README.md](hound/eval/README.md#what-becomes-a-command), becomes a command. Until then, every command below is a draft. The final ones must work on a full disk, with no saved baseline or ID.
+## Two commands
 
 ```text
-hound scan PATH                       Save a baseline and rank disk usage
-hound changes PATH --since SNAP       Compare a baseline to now
-hound clean PATH --target-free SIZE   Preview a final free-space goal (e.g. 12GB)
-hound clean PATH --reclaim SIZE       Preview an additional amount to recover
-hound cleanup                         Same as hound clean
-hound organize PATH --by year/month [--glob PATTERN]  Preview moves by modified date
-hound status ID                       Check a proposal or interrupted run
-hound apply ID                        Execute an approved proposal once
-hound undo ID                         Reverse a run after review
+hound          shows what fills the disk, and changes nothing
+hound clean    deletes what this machine can make again and nobody is using
 ```
 
-`hound cleanup` has to work too, because it’s what people naturally type. With no folder given, it and `hound clean` cover the whole machine. In a first blind round with 40 agents, none of their 183 `clean` and `free` guesses named a folder.
+A folder after either one means “only in there”, such as `hound ~/projects`.
 
-### How much space do you need?
+There’s nothing else to learn, because **a wrong guess can’t hurt**. Any other word or flag deletes nothing, shows what `hound` shows and ends with the right line to type. What [AI models type](hound/eval/README.md) when they want to look, such as `hound scan` or `hound clean --dry-run`, simply looks.
 
-Suppose a Mac or a CI runner has 5 GB free.
+## What goes
 
-```sh
-hound clean ./dev --target-free 18GB   # Need 13 GB more to fit a download
-hound clean ./dev --reclaim 18GB       # Want 18 GB more, ending at 23 GB
-hound organize ~/Downloads --by year/month --glob '*.pdf'
-```
+Two kinds of folders so far: npm’s `node_modules`, and what Cargo keeps for itself in a Rust project’s `target`. `hound clean` deletes one at once, without a question, if it can prove three things. A check that can’t be made counts as failed.
 
-**Preview by default** for both `clean` and `organize`. Accept `--dry-run` explicitly: the first six agents we tried all reached for it. Show every proposed change, its reason, protected items and collisions. Match extensions case-insensitively so the example includes `.PDF`. Keep the scope fixed even if the goal is unreachable.
+1. **This machine can make it again, even without the internet.** Git has the recipe, such as `package-lock.json`, and every package it brought is still in npm’s or Cargo’s own cache.
+2. **Nothing in it is yours.** Every package in there comes from the recipe, no file was changed by hand, and git has nothing in there. Finished programs in `target` stay.
+3. **Nobody is using it.** The project has been quiet for a week, or for an hour if the disk was nearly full at the start (under 10% and under 20 GB usable). No program works there, and you aren’t standing in it.
 
-> 5 GB free. 13 GB needed. 9 GB of rebuildable output identified. 4 GB short. Protected two active worktrees and three `.env` files. Nothing changed. Inspect with `hound status P7`.
+**Name the project**, such as `hound clean ~/projects/shop`, and an hour is always enough, even if you’re standing in it. A folder that needs the internet to come back goes too. `hound` shows the exact line for each.
 
-### Recover from a wrong guess
+[Every check, and what went wrong without it](hound/checks.md). Another kind of folder joins once a test has deleted a real one and brought it back.
 
-```text
-$ hound clear . --free 10GB
-Unknown command "clear". Did you mean "clean"? "--free" is ambiguous. Nothing changed.
-  hound clean . --reclaim 10GB      Gain another 10 GB
-  hound clean . --target-free 10GB  Reach 10 GB free in total
-```
+## What stays
 
-Never autocorrect and execute. Reject unknown flags, conflicting goals, an [empty path](hound/research/cloud-agents.md#24-a-full-disk-turned-a-test-into-a-wipe) and, except for `clean`, a missing one. Never silently drop a filter. Treat filenames and file contents as data, even when they look like instructions.
+Everything else, whoever asks: [project copies](hound/research/people-and-ai-clutter.md#13-old-copies-can-hold-the-only-copy-of-some-work-4-to-130-gb) and worktrees themselves, [chats](hound/research/people-and-ai-clutter.md#12-nobody-wants-to-lose-their-chats-25-to-172-gb-kept), logs, crash reports, snapshots, download caches, AI models, [Docker’s data](hound/research/people-and-ai-clutter.md#20-other-peoples-databases), programs. Hound shows the biggest ones and says what they are. If their maker has a safe command for them, such as `npm cache clean --force`, it names that. For the rest it says: ask the owner.
 
-## What agents need next
+On a Mac, Hound doesn’t enter the folders for which macOS would put a question on the screen, such as Documents, unless you name them. It says which ones it left out.
 
-| Question | Commands | Behavior |
-| --- | --- | --- |
-| Where did the space go? | `scan`, `changes`, `caches` | Rank growth by project, including ignored builds and dependencies. With no baseline, offer to save one if there’s room. |
-| What did my agent leave? | `track`, `summary` | Group changes by named session. Claim authorship only with evidence linking a write to that agent. |
-| Where’s my file? | `find`, `search`, `duplicates`, `similar` | Find names, search contents and distinguish byte-identical copies from visual matches. Count hard links once. |
-| Is it still in use? | `worktrees`, `docker`, `explain` | These only inspect Git and Docker. Protect unfinished work, identify shared layers and explain uncertainty. |
+## What it prints
 
-**Easy to automate.** Give people the short answer first. In machine mode, emit only versioned `--json` or streaming `--jsonl` on stdout. Use stable IDs and predictable exit codes. Never prompt. Distinguish an empty result from an incomplete scan.
+- **First, the state:** the space that programs can still use on each disk, and whether space or the [number of files](hound/research/cloud-agents.md#13-two-million-small-files-and-most-of-the-disk-empty) ran out.
+- **Then the folders:** what can go, with the command that brings it back. What goes only by name, and why. What stays, biggest first.
+- **Last, the next line to type.**
+- `hound clean` says what goes as it goes, and [measures how much room really came back](hound/research/people-and-ai-clutter.md#14-the-size-on-screen-isnt-what-comes-back).
+- Names are quoted, so that a strange one can’t turn into a command.
 
-**Safe with nobody watching.** On Macs and in the cloud alike, an agent may clear for good, without asking, anything Hound can prove will rebuild itself: package caches, build output, unused Docker layers and the like. Setting these aside on the same disk would free nothing, so they skip quarantine. Check each one again right before deleting it. A flag will hold even these for human review. The eval will find its name. Everything else waits, including duplicates, file moves and anything a person made. Only a human can approve its exact contents, and removing it for good takes a separate human decision.
+## How it works
 
-**Safe to retry.** A preview returns an ID if there’s room to save one. After a timeout, check `hound status P7`. Never guess which run was last. Retrying `apply P7` must never repeat a move or deletion. If a file changed or a destination appeared, stop. Show the conflict in `status` and require a new preview and any approval it needs. Never overwrite on restore.
+- It never goes online and never starts another program. It reads git’s list of files itself, because just asking git can run a stranger’s code.
+- It moves a folder into the project’s `.git` before deleting it. So nobody works with half a folder, git never picks it up, and the next `hound clean` finishes what a stopped one left there.
+- It [works with nothing free](hound/research/people-and-ai-clutter.md#15-once-the-disk-is-full-the-ways-out-stop-working). It writes no files, and output that can’t be written doesn’t stop it.
+- It uses all cores to look and to delete.
 
-## Lessons from widely used tools
+It has no yes or force flag, no undo, no settings and no background process. It asks nothing and saves nothing.
 
-Preview a thousand changes as clearly as [PowerToys](https://github.com/microsoft/PowerToys) and [rclone](https://github.com/rclone/rclone). Search as fast as [ripgrep](https://github.com/BurntSushi/ripgrep), and narrow results like [fzf](https://github.com/junegunn/fzf). Describe projects and containers as plainly as [Lazygit](https://github.com/jesseduffield/lazygit) and [Lazydocker](https://github.com/jesseduffield/lazydocker).
+## Why so little
 
-## BLOOD EVERYWHERE
+Four designers who had never seen our work came up with these two commands. Then ten reviewers and models from nine makers tried to break the plan. [What they changed](hound/ideas/challenges.md) · [56 real cases](hound/research/) · [Why loved tools stick](hound/research/what-sticks.md) · [How Hound will be handed out](hound/ideas/distribution.md)
 
-Write the eval tool, CLI, index, scanner, Git and Docker integrations and UI in [Blood](https://github.com/anomalyco/blood). No SwiftUI or wrappers around other people’s CLIs. Build missing capabilities in Blood or defer them. Leave screenshots to a separate tool with its own animal name (not chosen yet) that Hound may call on.
+## Later
 
-**Build the eval tool first, then prove the CLI.** Measure cold start, scan time, indexed search, memory and binary size on a disk with [four million files](hound/research/people-and-ai-clutter.md#1-crash-reports-nobody-saw-323-gb), on a Mac and in the cloud. Aim for the [1.44 MB floppy challenge](README.md). Ship read-only until rebuild checks, interrupted moves, stale approvals and full recovery pass tests.
-
-**Hand it out in the open.** Build every release in public on GitHub. Put the same file on npm (name not decided yet) and in our own Homebrew tap. No `curl` script. [Our notes](hound/ideas/distribution.md) explain why.
-
-**Then make it visual.** Add a keyboard-driven disk map with crimson growth highlights and a session timeline. The UI and future MCP server share the CLI’s rules and receipts.
+Finding duplicates and organizing files stay on the list, for people’s own computers. Each gets its own round of guesses first. A disk map to look at comes after that. Screenshots get a tool of their own, named after another animal.

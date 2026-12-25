@@ -4,6 +4,8 @@
 
 Remember the utilities on a PC magazine cover disc? You installed one to find out where all your disk space went and kept it for ten years. That’s the kind of software we want to make.
 
+**First up** · [Hound](Hound.md) makes room on a full disk and never takes what can’t be made again. It’s being built right now.
+
 **Status** · Planning. These are working names and proposed features. No tools have shipped.
 
 [Disk space](#disk-space-and-cleanup) · [Files](#files-and-backups) · [Notes](#notes-and-research) · [Desk](#everyday-desk-tools) · [Images](#images-and-paperwork) · [Media](#music-video-and-books) · [Devices](#device-health-and-changes)

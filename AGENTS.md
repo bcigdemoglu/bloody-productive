@@ -28,7 +28,8 @@ Our guiding principle: when in doubt, pick what would have helped these people.
 
 ## Where things are
 
-- `Hound.md`: the plan, with draft commands
+- `Hound.md`: the plan
+- `hound/checks.md`: what Hound has to prove before a folder goes, and why
 - `hound/research/`: real cases, and why loved tools stick (`what-sticks.md`)
 - `hound/eval/`: models’ guesses
 - `hound/ideas/`: open ideas
