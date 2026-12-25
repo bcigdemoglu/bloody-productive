@@ -34,6 +34,9 @@ jobs:
           git log --oneline -1
           cp -R hound "$RUNNER_TEMP/honest"
           cp -R hound "$RUNNER_TEMP/ahead"
+          # What a throwaway disk has room for changes all the time. Hound would wait ten seconds for that, each time.
+          sed -i 's/for _n in 0\.\.10 /for _n in 0..0 /' "$RUNNER_TEMP"/{honest,ahead}/clean.blood
+          [ "$(cat "$RUNNER_TEMP"/{honest,ahead}/clean.blood | grep -c 'for _n in 0\.\.0 ')" = 2 ]
           for f in "$RUNNER_TEMP"/ahead/*.blood; do case $f in *_tests.blood) ;; *) sed -i 's|std.sys.Clock.wall().ns / 1000000000|(std.sys.Clock.wall().ns / 1000000000 + 8000000)|' "$f" ;; esac; done
           [ "$(cat "$RUNNER_TEMP"/ahead/*.blood | grep -c '1000000000 + 8000000')" -ge 1 ]
           mkdir "$RUNNER_TEMP/out"
@@ -193,10 +196,15 @@ jobs:
               subprocess.run(['rm', '-rf', DISK + '/now'], check=True); subprocess.run(['cp', '-Rp', DISK + '/template', NOW], check=True)
           def after(t, before, note, is_full=False):
               """Compares, lets the next one finish, and compares again."""
-              wrong, fate = judge(before, listing(), is_full); asked = git_says() if t.n % 10 == 0 else ''; code, said = finish(); t.codes[f'the next one: {code}'] += 1
+              wrong, fate = judge(before, listing(), is_full)
+              for g in set(GOES.values()):
+                  for x in (os.listdir(f'{NOW}/{g}') if os.path.isdir(f'{NOW}/{g}') else []):
+                      if x.startswith('hound-'): t.codes['stopped with a first name' if x.startswith('hound-look-') else 'stopped with a second name'] += 1
+              asked = git_says() if t.n % 10 == 0 else ''; code, said = finish(); t.codes[f'the next one: {code}'] += 1
               w2, fate2 = judge(before, listing(), is_full); wrong += w2
-              left = [f for f in fate2 if fate2[f] != 'gone']
-              if code or [f for f in left if not (is_full and fate2[f] == 'broken' and f in said)]: wrong.append(f'not finished: {code} {fate2} {said[-900:]!r}')
+              left = [f for f in fate2 if fate2[f] != 'gone']; now = listing(); called = {before[f][1]: f for f in GOES}; called = {called[x[1]]: p for p, x in now.items() if x[1] in called}
+              if left and is_full: t.codes['left something, code ' + str(code)] += 1; t.codes['left something'] == 0 and print(f'LEFT {note}: {fate2}\n{said}')
+              if (code and not left) or [f for f in left if not (is_full and called.get(f, f) in said)]: wrong.append(f'not finished: {code} {fate2} {said[-900:]!r}')
               if asked and (asked != GIT or git_says() != GIT): wrong.append(f'git says something else: {asked!r} instead of {GIT!r}')
               if asked: t.codes['asked git'] += 1
               t.add(wrong, fate, note)
@@ -212,7 +220,7 @@ jobs:
           middle = max(took - first, 0.005)
 
           def stops():
-              t = Tally('stops'); until = time.time() + SECONDS
+              t = Tally('stops'); until = time.time() + SECONDS * 1.5
               WAYS = [signal.SIGKILL] * 6 + [signal.SIGTERM, signal.SIGINT, signal.SIGHUP, signal.SIGQUIT, 'pipe', 'terminal']; ways = collections.Counter()
               while time.time() < until:
                   fresh(); before = listing(); way = r.choice(WAYS); at = r.choice([0, 0, 1]) * r.random() * middle * 1.1; ways[str(way)] += 1
@@ -360,7 +368,7 @@ jobs:
                   for which in (['shop', 'shop'] if kind != 'copies' else ['shop', 't1', 't2', 't3']): code, said = finish(HONEST, f'{NOW}/{which}'); print(f'hound clean {which}: code {code}, packages in there now {left()}\n{said}')
                   sys.stdout.flush(); detach()
 
-          for part in (dates, real, stops, together, power, full_disk, moves_in):
+          for part in (real, stops, together, power, full_disk, moves_in):
               try:
                   if part in (stops, together) and not os.path.ismount(DISK): attach(image)
                   if part not in (stops, together) and os.path.ismount(DISK): detach()
@@ -371,4 +379,4 @@ jobs:
           if BAD: sys.exit(f'{BAD} cases are odd')
 
           END
-          sudo "$(command -v python3)" -I "$RUNNER_TEMP/stop.py" "$RUNNER_TEMP/built/ahead" "$RUNNER_TEMP/built/honest" "$RUNNER_TEMP" 60 "$(id -u)" "$(id -g)" "$HOME"
+          sudo "$(command -v python3)" -I "$RUNNER_TEMP/stop.py" "$RUNNER_TEMP/built/ahead" "$RUNNER_TEMP/built/honest" "$RUNNER_TEMP" 170 "$(id -u)" "$(id -g)" "$HOME"

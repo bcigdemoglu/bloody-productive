@@ -25,13 +25,19 @@ pub fn main() -> u8 {
 /// Does what `words` ask for. Answers with the exit code.
 priv fn answer(words: Vec<std.bytes.Bytes>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Clock, std.os.Libc, Sys, std.tasks.Tasks } {
     let out = Out {}
-    let typed = understand(words) { word => try { std.os.exists_bytes(word)? } catch { std.os.Errno { .. } => false } }
+    let typed = understand(words) { word => kind(word) != 0 || gone_packages(word).is_some() }
     if typed.wants_help { out.say(HELP); return out.code(0) }
     let asked = if typed.folders.is_empty() { std.bytes.Bytes.from_vec(std.bytes.of_str("/")) } else { typed.folders[0].clone() }
     let wrong = if typed.unknown is .Some(word) { "Hound has no \"${quoted(word)}\". " } else { "" }
     let start: Option<(std.bytes.Bytes, Entry)> = .None
     if typed.folders.len() > 1 { wrong.push("Hound takes one folder at a time. ") }
-    else { match (try folder_at(asked)) { .Ok(f) => start = .Some(f), .Err(e) => wrong.push("${why_not(asked, e.code)} ") } }
+    else { match (try folder_at(asked)) {
+        .Ok(f) => start = .Some(f),
+        .Err(e) => {
+            start = if e.code == std.os.ENOENT { gone_packages(asked) } else { .None }
+            if start.is_some() { out.say("${why_not(asked, e.code)}\n") } else { wrong.push("${why_not(asked, e.code)} ") }
+        },
+    } }
     if !wrong.is_empty() { out.say("${wrong}Nothing was deleted.\n\n") }
     // Some sandboxes and shared machines hide `/`, but nobody hides the folder that one stands in.
     let .Some(start) = start else { out.say(if asked == b"/" { "Look closer: hound .\n" } else { EVERYWHERE }); return out.code(2) }
@@ -71,6 +77,7 @@ priv fn finish(mut found: Found, using: Option<Map<FileId, str>>, typed: Typed, 
     let missing = used.saturating_sub(found.places[0].bytes)
     let small = found.places[0].bytes / 50
     let leftovers = found.leftovers()
+    leftovers.append_move(found.leftovers_elsewhere(start.0, guarded))
     let goes: Vec<(std.bytes.Bytes, Row)> = []
     let by_name: Vec<Row> = []
     let busy: Vec<Row> = []
@@ -166,6 +173,17 @@ priv fn disks_for(start: (std.bytes.Bytes, Entry), here: (std.bytes.Bytes, Entry
         found.push(Disk { room: room_at(path), folders: if is_far { [] } else { [start.clone()] }, path, is_minor: false })
     }
     found
+}
+
+/// Packages that aren't at `path` any more, although their recipe is. A `hound clean` that somebody stopped
+/// may have moved them, and whoever types the same line again wants the rest of them to go. They count as
+/// an empty folder.
+priv fn gone_packages(path: [u8]) -> Option<(std.bytes.Bytes, Entry)> needs { std.os.Libc, Sys } {
+    let name = path
+    while name.ends_with(b"/") { name = name[0..name.len - 1] }
+    let project: [u8] = if beside(name).is_empty() { b"./" } else { beside(name) }
+    if name[beside(name).len..name.len] != b"node_modules" || kind(name) != 0 || kind(under(project, b"package-lock.json")) != PLAIN { return .None }
+    try { let (real, e) = folder_at(project)?; .Some((under(real, b"node_modules"), e)) } catch { std.os.Errno { .. } => .None }
 }
 
 priv fn why_not(folder: [u8], code: i32) -> str {
