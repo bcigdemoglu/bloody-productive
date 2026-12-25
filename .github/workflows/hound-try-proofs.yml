@@ -65,6 +65,8 @@ jobs:
                   let away: Vec<str> = []
                   let seen = packages_in(path, "node_modules", list, recipe, more, mut doubts, mut away)
                   std.sys.Stdio.write_out(std.bytes.of_str("$seen packages, ${doubts.len()} doubts, ${away.len()} not in the cache ${std.text.join(doubts, "; ")} ${std.text.join(away, " ")}\n"))?
+              } else if what == "container" {
+                  std.sys.Stdio.write_out(std.bytes.of_str("${quoted(path)} ${is_in_container(path)}\n"))?
               } else if what == "about" {
                   let (text, how) = about(path, more)
                   std.sys.Stdio.write_out(std.bytes.of_str("$text $how\n"))?
@@ -85,8 +87,8 @@ jobs:
                   let path = "$rel/$name"
                   if name.starts_with("@") && is_folder { seen += packages_in(top, path, list, recipe, cache, mut doubts, mut away); continue }
                   seen += 1
-                  if npm_doubt(list, recipe, path, kind(under(top, std.bytes.of_str(path))) == 0xA000) is .Some(why) { doubts.push(why) }
-                  else if !is_in_npm_cache(cache, list, path) { away.push(path.clone()) }
+                  if npm_doubt(list, recipe, std.bytes.of_str(path), kind(under(top, std.bytes.of_str(path)))) is .Some(why) { doubts.push(why) }
+                  else if !is_in_npm_cache(cache, list, std.bytes.of_str(path)) { away.push(path.clone()) }
                   if is_folder { seen += packages_in(top, "$path/node_modules", list, recipe, cache, mut doubts, mut away) }
               }
               seen
@@ -106,6 +108,19 @@ jobs:
           } > "$work/libSystem.tbd"
           ld64.lld -arch x86_64 -platform_version macos 15.0 15.0 -o "$RUNNER_TEMP/out/probe" "$work/all.o" "$work/libSystem.tbd" -dead_strip
           ls -l "$RUNNER_TEMP/out"
+      # Where Docker and Podman really keep a project that's in an image, a container or a volume.
+      - name: Containers
+        run: |
+          cd "$RUNNER_TEMP/probe" && blood build -o "$RUNNER_TEMP/linux" 2>&1 | tail -1
+          mkdir -p "$RUNNER_TEMP/shop/node_modules" && cd "$RUNNER_TEMP/shop" && echo 1 > node_modules/x
+          printf 'FROM docker.io/library/busybox\nCOPY . /shop\n' > Dockerfile
+          for tool in docker podman "podman --storage-driver vfs --root $RUNNER_TEMP/pods"; do
+            echo "=== $tool"
+            $tool build -q -t shop . && $tool run -d -v shop:/data shop sh -c 'cp -r /shop /data/shop; mkdir -p /new; cp -r /shop /new/shop; sleep 100' || true
+          done
+          sleep 3
+          sudo find /var/lib/docker /var/lib/containerd ~/.local/share/containers "$RUNNER_TEMP/pods" -path '*/shop/node_modules' -prune -print | sort > "$RUNNER_TEMP/found"
+          while read -r p; do "$RUNNER_TEMP/linux" container "$p"; done < "$RUNNER_TEMP/found"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: proofs
