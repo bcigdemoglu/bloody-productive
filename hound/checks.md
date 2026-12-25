@@ -15,6 +15,7 @@ This is the plan for [Hound](../Hound.md). We tried it by hand first, with throw
 | The same holds for the `node_modules` of the project’s parts (its `workspaces`) and of the libraries inside it (`file:./lib`), and none of those is a link. The project isn’t a part of a bigger one itself. | `npm ci` in the project renews them too. A package made by hand in a part was lost, also behind a link, and so was a change in a library. npm reported success. Typed in a part, `npm ci` emptied the main `node_modules` instead. If the bigger project had no recipe from npm, it refused. |
 | Every package in the list has the same checksum in `package-lock.json`, for the same place, and none comes from a local file. Links to the project’s own parts need none. What’s marked as `extraneous` there doesn’t count, because npm hasn’t installed it since version 11. | A package added with `npm install --no-save` was lost. One from a local file that was gone came back only from npm’s cache. |
 | In each package, `package.json` and the newest other file are at most 10 minutes apart, and nothing was written more than 10 minutes after the first file got there, or after npm’s list. | Changes made by hand would be lost. After a `chmod -R`, everything looks as if it had just got there, and only the date of that list still gave two changed files away. After normal installs, the two were never more than 139 seconds apart, even on a slow line. |
+| No folder of a package is more than 10 minutes newer than the package itself, unless npm put or moved something there, or every folder in `node_modules` is new. | An old file that somebody moved into a package only shows in the date of its folder. After another `npm install`, after a `chmod -R`, or once another linked copy (`cp -al`) was gone, Hound didn’t see it any more. And on a Mac, the quick copy with `cp -cR` gives every folder a new date, though nobody changed anything. An `npm install` that failed can look like a change, too, because npm moves some packages away and back. Then the folder stays. |
 
 It goes by itself only if this holds too. Otherwise it goes when you name the project:
 
@@ -80,9 +81,9 @@ On a Mac, Codex’s sandbox keeps Hound from writing into `.git`, so nothing goe
 ## What it can’t see
 
 **Changes**, which would be lost:
-- One made within ten minutes after an install, or one that kept the file’s old date.
-- One in a folder that was copied later without its dates, such as with `cp -r`. Then every file looks equally new.
-- A whole package that somebody replaced by hand, if npm installed something else later. Then npm’s list is newer and names the published one.
+- One made within ten minutes after npm put the package there, or one written right into a file that kept its old date, such as with `cp -p`.
+- One in a folder that was copied later without its dates, such as with `cp -r`. Then every file looks equally new. `cp -cR` on a Mac only does that to folders, so there it’s an old file that somebody had moved in.
+- A whole package that somebody replaced by hand, if another `npm install`, a `chmod -R` or a copy came later, or less than ten minutes before. Then npm’s list still names the published one. The same goes for an old file in a project’s only package, if that has no folders.
 - A file that somebody put into one of Cargo’s own folders that has a code in its name.
 
 **Use.** If Hound misses one of these, a program stops until `npm ci` has run. Only what it writes into the packages at that very moment is lost:
