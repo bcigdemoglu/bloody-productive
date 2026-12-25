@@ -60,6 +60,8 @@ This part comes after npm’s and isn’t built yet. We tried it on 12 known pro
 
 If the move fails, the folder stays, and Hound says why. That happens when `.git` is on another disk or can’t be written, or when the folder came with a container’s image. Deleting it there would free nothing. Only if there’s no room even for the move, which can happen on btrfs and on Macs, Hound first deletes packages in their place, one at a time, until it works. If it’s stopped right then, `npm ci` brings back what’s missing.
 
+On a Mac, Codex’s sandbox keeps Hound from writing into `.git`, so nothing goes there. Claude Code’s lets it, but guards a few names such as `.vscode`. A package that has one stays behind in `.git` until `hound clean` runs outside of the sandbox.
+
 ## What it can’t see
 
 **Changes**, which would be lost:
