@@ -13,35 +13,65 @@ permissions:
   contents: read
 
 jobs:
-  stop:
-    name: Stop (${{ matrix.os }})
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-26]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 35
+  # There's no Blood for Intel Macs, but those come at once. So Linux builds for them.
+  pack:
+    name: Build for Intel
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          # A Mac can take half an hour to get. By then, there may be something newer.
           ref: ${{ github.ref_name }}
-      - name: Install Blood
-        run: sh .github/install-blood.sh
-      - name: Build Hound, and one whose clock is far ahead, because nobody can give files an old date on a Mac
-        env:
-          BLOOD_CPU: generic
-          BLOOD_RELEASE_CC: clang
+      - name: Install Blood and a linker for Macs
         run: |
+          sh .github/install-blood.sh
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends clang-18 llvm-18 lld-18
+      - name: Build Hound, and one whose clock is far ahead, because nobody can give files an old date on a Mac
+        run: |
+          export PATH="/usr/lib/llvm-18/bin:$PATH"
           git log --oneline -1
-          cd hound
-          blood build --opt z -o "$RUNNER_TEMP/honest"
-          for f in *.blood; do case $f in *_tests.blood) ;; *) sed -i '' 's|std.sys.Clock.wall().ns / 1000000000|(std.sys.Clock.wall().ns / 1000000000 + 8000000)|' "$f" ;; esac; done
-          [ "$(cat *.blood | grep -c '1000000000 + 8000000')" -ge 1 ]
-          blood build --opt z -o "$RUNNER_TEMP/ahead"
+          cp -R hound "$RUNNER_TEMP/honest"
+          cp -R hound "$RUNNER_TEMP/ahead"
+          for f in "$RUNNER_TEMP"/ahead/*.blood; do case $f in *_tests.blood) ;; *) sed -i 's|std.sys.Clock.wall().ns / 1000000000|(std.sys.Clock.wall().ns / 1000000000 + 8000000)|' "$f" ;; esac; done
+          [ "$(cat "$RUNNER_TEMP"/ahead/*.blood | grep -c '1000000000 + 8000000')" -ge 1 ]
+          mkdir "$RUNNER_TEMP/out"
+          for package in "$RUNNER_TEMP/honest" "$RUNNER_TEMP/ahead"; do
+            name=$(basename "$package") && work="$RUNNER_TEMP/$name-work" && mkdir "$work" && cd "$package"
+            blood build --target macos-x64 --emit ir -o "$work/ll" | tail -1
+            llvm-link "$work"/ll/*.ll -o "$work/all.bc" 2>/dev/null
+            llvm-dis "$work/all.bc" -o "$work/all.ll"
+            # On Intel, the old names still mean the old layouts.
+            sed -i -E 's/@(getfsstat|statfs|fstat|fstatat|lstat|stat)\(/@"\\01_\1$INODE64"(/g' "$work/all.ll"
+            clang --target=x86_64-apple-macos15.0 -Oz -w -c "$work/all.ll" -o "$work/all.o"
+            {
+              printf -- '--- !tapi-tbd\ntbd-version: 4\ntargets: [ x86_64-macos ]\ninstall-name: /usr/lib/libSystem.B.dylib\ncurrent-version: 1351\ncompatibility-version: 1\nexports:\n  - targets: [ x86_64-macos ]\n    symbols: [ dyld_stub_binder'
+              llvm-nm -u "$work/all.o" | awk 'NF {print $NF}' | sort -u | while read -r s; do printf ", '%s'" "$s"; done
+              printf ' ]\n...\n'
+            } > "$work/libSystem.tbd"
+            ld64.lld -arch x86_64 -platform_version macos 15.0 15.0 -o "$RUNNER_TEMP/out/$name" "$work/all.o" "$work/libSystem.tbd" -dead_strip
+          done
+          ls -l "$RUNNER_TEMP/out"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: stopwatch
+          path: ${{ runner.temp }}/out
+
+  stop:
+    name: Stop (macos-15-intel)
+    needs: pack
+    runs-on: macos-15-intel
+    timeout-minutes: 45
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: stopwatch
+          path: ${{ runner.temp }}/built
       - name: Stop it
         run: |
+          chmod +x "$RUNNER_TEMP"/built/*
+          sw_vers -productVersion; sysctl -n hw.ncpu; python3 --version
           cat > "$RUNNER_TEMP/stop.py" <<'END'
           import collections, ctypes, errno, fcntl, hashlib, json, os, pty, random, re, signal, stat, subprocess, sys, time
           HOUND, HONEST, TEMP, SECONDS, UID, GID, HOME = sys.argv[1], sys.argv[2], sys.argv[3], float(sys.argv[4]), int(sys.argv[5]), int(sys.argv[6]), sys.argv[7]
@@ -328,4 +358,4 @@ jobs:
           if BAD: sys.exit(f'{BAD} cases are odd')
 
           END
-          sudo "$(command -v python3)" -I "$RUNNER_TEMP/stop.py" "$RUNNER_TEMP/ahead" "$RUNNER_TEMP/honest" "$RUNNER_TEMP" 60 "$(id -u)" "$(id -g)" "$HOME"
+          sudo "$(command -v python3)" -I "$RUNNER_TEMP/stop.py" "$RUNNER_TEMP/built/ahead" "$RUNNER_TEMP/built/honest" "$RUNNER_TEMP" 60 "$(id -u)" "$(id -g)" "$HOME"
