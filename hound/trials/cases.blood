@@ -49,7 +49,7 @@ pub const NOT_THERE_YET: [str; 2] = ["npm", "Cargo"]
 /// Whether Hound can't clean projects like this one yet.
 pub fn not_there_yet(name: str) -> bool {
     let i = cases().find_index({ case => case.name == name }) ?? return false
-    let tool = if cases()[i].copy == "tool" { "Cargo" } else { "npm" }
+    let tool = if cases()[i].has_cargo() { "Cargo" } else { "npm" }
     for kind in NOT_THERE_YET { if kind == tool { return true } }
     false
 }
@@ -107,9 +107,14 @@ pub fn cases() -> Vec<Case> {
                 "mkdir -p target/criterion target/dist/build", "cp src/main.rs target/criterion", "cp src/main.rs target/dist/build",
                 // Many projects keep Cargo's list out of git.
                 "git add .", "git rm -q --cached Cargo.lock", "git commit -q -m two",
+                "git worktree add -q ../.codex/worktrees/3f1c/app", "sudo cargo build -q --offline --manifest-path ../.codex/worktrees/3f1c/app/Cargo.toml",
+                "sudo chown -R $OWNER:$OWNER ../.codex/worktrees/3f1c/app",
             ],
             more: ["web/node_modules", "target/release/build", "target/release/incremental", "target/release/deps", "target/release/.fingerprint"],
         },
+        // When Cargo's folders are deleted, the finished programs beside them get a new date. That must not
+        // look as if somebody worked there, or the rest of the project and its main copy stay for a week.
+        Case { name: ".codex/worktrees/3f1c/app", copy: "", goes: .Always, more: ["target/debug/$part" for part in CARGOS] },
         // Claude Code puts the copies that its agents work in into the main copy, and locks them.
         Case {
             name: "main", goes: .Always,
@@ -380,10 +385,16 @@ pub fn Case.build(case: Case) needs { std.sys.Process } fails { Broken } {
     for line in case.change { run(case.place(), line)? }
 }
 
+/// What goes of a `target`. Since version 1.100, Cargo keeps in `build` what used to be in the last two.
+const CARGOS: [str; 4] = ["build", "incremental", "deps", ".fingerprint"]
+
+/// Whether Cargo has built something in here.
+pub fn Case.has_cargo(case: Case) -> bool { case.parts().any({ part => part.starts_with("target/") }) }
+
 /// The folders that go when this project gets cleaned, seen from its own folder. Not all of them have
-/// to be there: since version 1.100, Cargo keeps in `build` what used to be in the last two.
+/// to be there.
 pub fn Case.parts(case: Case) -> Vec<str> {
-    let parts: Vec<str> = if case.copy == "tool" { ["target/debug/$part" for part in ["build", "incremental", "deps", ".fingerprint"] if "target/debug/$part" != case.stays] } else { ["node_modules"] }
+    let parts: Vec<str> = if case.copy == "tool" { ["target/debug/$part" for part in CARGOS if "target/debug/$part" != case.stays] } else { ["node_modules"] }
     std.Vec.append_cloned(mut parts, case.more)
     parts
 }
