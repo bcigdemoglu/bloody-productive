@@ -120,3 +120,6 @@ What turned out differently than we expected, for whoever works here next. Times
 - **2026-12-25 18:42** · Node 24 calls itself `MainThread`, and that’s all that people would have read about their server. The first word of its command line says `node`.
 - **2026-12-25 18:50** · `npm ci` also empties the `node_modules` of every workspace part, even of one outside the project or behind a link. What somebody had put there by hand was gone, and npm said that all went well.
 - **2026-12-25 18:50** · `chmod -R` renews the only date that nobody can set back, in every file. After that, Hound couldn’t tell a changed package from a new one, although nobody had touched a date on purpose. Only npm’s own list still knew when.
+- **2026-12-25 19:05** · Three AI models that had never seen Hound got a full disk and the hint that it’s there. All six sessions went the same way: `hound --help`, `hound`, `hound clean`, done. Each time they typed what Hound’s last line said, and nobody deleted anything else.
+- **2026-12-25 19:05** · Without the hint, none of the three noticed that Hound was installed. Two of them deleted an AI model, and two npm’s cache.
+- **2026-12-25 19:20** · `npm ci` looks upwards. Typed in a workspace part, even one with a `package-lock.json` of its own, it empties the main `node_modules`, puts back only what that part needs, and says that all went well.

@@ -69,6 +69,27 @@ test "copies that share their room count once" {
 }
 
 @target(os: "macos")
+test "copies without any room of their own go, too, and the page says so" {
+    provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        let a = t.path().clone()
+        put("$a/1/file", 1)?
+        make_shop("$a/1", "fallocate -l 9000K node_modules/ms/big; cp -cR ../../1 ../../2")?
+        let now = std.sys.Clock.wall().ns.to_u64()
+        provide { std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Test } {
+            std.sys.Env.TestControl.set("npm_config_cache", "$a/1/cache")
+            std.sys.Clock.TestControl.advance(std.time.nanos(now + (200u64 * 3600 << 30)))
+            let lines = "      0 B  $a/1/shop/node_modules\n      0 B  $a/2/shop/node_modules\n"
+            assert hound(a)?.contains(" deletes these without asking, 0 B.") && hound(a)?.contains(lines)
+            let page = hound("clean $a")?
+            for line in lines.lines() { assert page.contains("$line\n") }
+            assert page.contains(" usable on / now, ") && page.contains(" more.\n")
+        }
+    }
+}
+
+@target(os: "macos")
 test "the inside of a disk image doesn't count on top of the image" {
     provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
         // There, macOS shows parts of itself as folders that are really in files somewhere else.

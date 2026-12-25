@@ -12,7 +12,7 @@ This is the plan for [Hound](../Hound.md). We tried it by hand first, with throw
 | The project’s git has nothing inside it, and nothing inside it is a git project, not even one without files (a bare one). | Some projects keep their packages in git. npm itself does. And a clone in the place of a package can have commits that are nowhere else. |
 | npm’s own list, `.package-lock.json`, is inside. No package is a link into `node_modules` itself, and none is more than ten minutes newer than that list. | After somebody switched from npm to Bun, npm’s list was still there, and what Bun had added was lost. |
 | That list names every package folder, also those that npm put into another package, and nothing else lies beside them. Only names that start with a dot may, because tools put their own things there. | A package folder made by hand was lost for good, and `npm ci` reported success. |
-| The same holds for the `node_modules` of the project’s parts (its `workspaces`) and of the libraries inside it (`file:./lib`), and none of those is a link. | `npm ci` in the project renews them too. A package made by hand in a part was lost, also behind a link, and so was a change in a library. npm reported success. |
+| The same holds for the `node_modules` of the project’s parts (its `workspaces`) and of the libraries inside it (`file:./lib`), and none of those is a link. The project isn’t a part of a bigger one itself. | `npm ci` in the project renews them too. A package made by hand in a part was lost, also behind a link, and so was a change in a library. npm reported success. Typed in a part, `npm ci` emptied the main `node_modules` instead. If the bigger project had no recipe from npm, it refused. |
 | Every package in the list has the same checksum in `package-lock.json`, for the same place, and none comes from a local file. Links to the project’s own parts need none. What’s marked as `extraneous` there doesn’t count, because npm hasn’t installed it since version 11. | A package added with `npm install --no-save` was lost. One from a local file that was gone came back only from npm’s cache. |
 | In each package, `package.json` and the newest other file are at most 10 minutes apart, and nothing was written more than 10 minutes after the first file got there, or after npm’s list. | Changes made by hand would be lost. After a `chmod -R`, everything looks as if it had just got there, and only the date of that list still gave two changed files away. After normal installs, the two were never more than 139 seconds apart, even on a slow line. |
 
@@ -59,6 +59,8 @@ This part comes after npm’s and isn’t built yet. We tried it on 12 known pro
 4. If it’s stopped halfway, the next `hound clean` finishes the rest. It leaves everything alone whose number doesn’t fit its name, and links.
 
 If the move fails, the folder stays, and Hound says why. That happens when `.git` is on another disk or can’t be written, or when the folder came with a container’s image. Deleting it there would free nothing. Only if there’s no room even for the move, which can happen on btrfs and on Macs, Hound first deletes packages in their place, one at a time, until it works. If it’s stopped right then, `npm ci` brings back what’s missing.
+
+On a Mac, Codex’s sandbox keeps Hound from writing into `.git`, so nothing goes there. Claude Code’s lets it, but guards a few names such as `.vscode`. A package that has one stays behind in `.git` until `hound clean` runs outside of the sandbox.
 
 ## What it can’t see
 
