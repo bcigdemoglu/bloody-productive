@@ -14,7 +14,7 @@ sudo env "PATH=$PATH" "RUSTUP_HOME=$HOME/.rustup" /tmp/hound-trials /path/to/hou
 
 If it ends with 0, nothing was lost. Otherwise it says in one line each what was. Hound has to be a static file too, because there’s nothing else on the machine. Without a path, only the traps themselves are tested.
 
-**Your own files are safe.** `hound clean` looks at the whole machine, so the trials never start it on yours. They build a small disk image, and Hound gets it as its root folder, with programs, mounts and a network of its own. Before every single run, a program inside checks that nothing else can be reached. If it can, nothing starts.
+**Your own files are safe.** `hound clean` looks at the whole machine, so the trials never start it on yours. They build a small disk image, and Hound gets it as its root folder, with programs, mounts and a network of its own. Before every single run, a program inside checks that nothing else can be reached. If it can, nothing starts. Your system’s log will show errors on a disk called `loop` with a number: that’s ours, and it has a bad spot on purpose.
 
 ## What Hound has to do
 
