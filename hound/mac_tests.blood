@@ -5,7 +5,8 @@ test "the volumes of a Mac are one disk with the room that df says" {
     provide { std.sys.Host, std.os.Libc, Sys } {
         let all = disks(b"/")
         assert all.len() == 1 && all[0].path == b"/" && all[0].folders[0].0 == b"/" && !all[0].room.is_read_only
-        for (path, _) in all[0].folders { assert path != std.bytes.of_str(DATA) && folder_at(path)?.0 == path.view_of() }
+        // By the paths that people know, and nothing twice.
+        for (path, _) in all[0].folders { assert folder_at(path)?.0 == path.view_of() }
         let agrees = false
         for _n in 0..50 {
             let before = room_at(b"/")
@@ -21,7 +22,7 @@ test "the volumes of a Mac are one disk with the room that df says" {
 @target(os: "macos")
 test "a folder on a Mac has the name that people know" {
     provide { std.os.Libc, Sys } {
-        for (asked, path) in [("/", "/"), ("/Users", "/Users"), ("/uSERS/shared/", "/Users/Shared"), ("/System/Volumes/Data/Users", "/Users"), ("/tmp", "/private/tmp")] {
+        for (asked, path) in [("/", "/"), ("/Users", "/Users"), ("/uSERS/shared/", "/Users/Shared"), ("/System/Volumes/Data/Users", "/Users"), ("/System/Volumes/Data", "/"), ("/tmp", "/private/tmp")] {
             assert folder_at(std.bytes.of_str(asked))?.0 == std.bytes.of_str(path)
         }
     }
@@ -35,14 +36,14 @@ test "guarded folders are left out until somebody names them" {
         let a = t.path().clone()
         put("$a/me/Documents/file", 3000)?
         put("$a/me/Library/Group Containers/file", 2000)?
-        put("$a/you/Desktop/file", 1000)?
+        put("$a/you/Pictures/Fotos-Mediathek.photoslibrary/file", 1000)?
         put("$a/you/shop/Desktop/file", 4000)?
         let start = folder_at(std.bytes.of_str(a))?
         let disk = Disk { path: start.0.clone(), room: room_at(start.0), is_minor: false, folders: [start.clone()], reopened: [], left_out: guarded_in(a) }
         let names: Vec<str> = []
         for (path, _) in disk.left_out { names.push(path.clone().into_str_lossy().replace(a, "")) }
         names.sort()
-        assert names == ["/me/Documents", "/me/Library/Group Containers", "/you/Desktop"]
+        assert names == ["/me/Documents", "/me/Library/Group Containers", "/you/Pictures/Fotos-Mediathek.photoslibrary"]
         assert look([disk.clone()]).places[0].bytes == du("$a/you/shop")?
         let documents = folder_at(std.bytes.of_str("$a/me/Documents"))?
         assert look(disks_for(documents, documents, [disk])).places[0].bytes == du("$a/me/Documents")?
@@ -66,18 +67,25 @@ test "what's only in the cloud isn't opened" {
 @target(os: "macos")
 test "every program says where it works and what it was started with" {
     provide { std.sys.Host, std.os.Libc, Sys } {
-        let t = std.r#test.TempDir.with_prefix("hound")?
-        defer { std.r#test.TempDir.close_quiet(move t) }
-        let number = bash("cd '${t.path()}' && { sleep 60 >/dev/null 2>&1 & echo $$!; }")?.trim().clone()
         let (all, is_hidden) = mac_programs()
-        let _ = bash("kill $number")?
         assert !is_hidden
-        // If it isn't there, that's the first one, and it won't fit.
-        let i = all.find_index({ p => "${p.number}" == number }) ?? 0
-        let folder = folder_at(std.bytes.of_str(t.path()))?.1
-        assert all[i].folder == FileId { dev: folder.dev, ino: folder.ino }
-        assert all[i].file == b"/bin/sleep"
-        assert all[i].words.len() == 2 && all[i].words[0] == b"sleep" && all[i].words[1] == b"60"
+        // This test. If it isn't there, the first one won't fit.
+        let me = all.find_index({ p => p.number == std.os.current_pid() }) ?? 0
+        let (path, here) = folder_at(b".")?
+        assert all[me].path == path.view_of() && all[me].folder == FileId { dev: here.dev, ino: here.ino }
+        assert std.os.exists_bytes(all[me].file)?
+        let words: Vec<str> = []
+        for word in all[me].words { words.push(word.clone().into_str_lossy()) }
+        assert words[1..].to_vec() == std.os.args()
+        assert all.any { p => p.number == all[me].parent }
         assert all.any { p => p.number == 1 && p.file == b"/sbin/launchd" }
     }
+}
+
+test "the words of a program don't have to be there, or to be text" {
+    let raw = b"\x03\0\0\0/bin/x\0\0\0\0x\0\0a \xFF\nb\0HOME=/me\0"
+    let words = words_in(raw)
+    assert words.len() == 3 && words[0] == b"x" && words[1] == b"" && words[2] == b"a \xFF\nb"
+    // Cut off anywhere, it's only less.
+    for i in 0..raw.len { assert words_in(raw[0..i]).len() <= 3 }
 }
