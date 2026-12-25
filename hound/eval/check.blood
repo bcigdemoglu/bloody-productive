@@ -14,17 +14,21 @@ priv struct Line {
     stopped: str = "",
     tokens_in: str = "",
     tokens_out: str = "",
+    /// How many of those were thinking.
+    thinking: str = "",
     seconds: str = "",
     cents: str = "",
+    /// The model that answered, by its own account.
+    answered_by: str = "",
     /// The command it typed, or what went wrong.
     command: str,
 }
 
 priv fn Line.text(l: Line) -> str {
-    let cells: [view str; 7] = [l.model, l.result, l.stopped, l.tokens_in, l.tokens_out, l.seconds, l.cents]
-    let widths: [u64; 7] = [16, 10, 9, 6, 6, 8, 8]
+    let cells: [view str; 9] = [l.model, l.result, l.stopped, l.tokens_in, l.tokens_out, l.thinking, l.seconds, l.cents, l.answered_by]
+    let widths: [u64; 9] = [30, 10, 9, 6, 6, 8, 8, 8, 30]
     let text = ""
-    for i in 0..7 {
+    for i in 0..cells.len() {
         std.text.push_pad_end(mut text, cells[i], widths[i], std.text.Char(' '))
         text.push(" ")
     }
@@ -32,55 +36,56 @@ priv fn Line.text(l: Line) -> str {
     text
 }
 
-/// Asks each model once, one after the other, and prints a line for each. True if all answered.
-pub fn check(gateway: Gateway, models: [Model], mut budget: Budget) -> bool
+/// Asks each model once, one after the other, and prints a line for each. True if every call went
+/// through. A model that has no answer is a result, not a fault.
+pub fn check(gateway: Gateway, models: Vec<Model>, prices: Vec<Price>, mut budget: Budget) -> bool
     needs { http.Client, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
     let header = Line {
         model: "MODEL", result: "RESULT", stopped: "STOPPED", tokens_in: "IN", tokens_out: "OUT",
-        seconds: "SECONDS", cents: "CENTS", command: "COMMAND",
+        thinking: "THINKING", seconds: "SECONDS", cents: "CENTS", answered_by: "ANSWERED BY", command: "COMMAND",
     }
     std.sys.Stdio.write_out("${header.text()}\n")?
-    let all_answered = true
-    for model in models {
-        let line = check_one(gateway, model, mut budget)
-        std.sys.Stdio.write_out("${gateway.safe_line(line.text())}\n")?
-        if line.result != "answered" { all_answered = false }
+    let all_went_through = true
+    for i in 0..models.len() {
+        let line = check_one(gateway, models[i], prices[i], mut budget)
+        std.sys.Stdio.write_out("${line.text()}\n")?
+        if line.tokens_out == "" { all_went_through = false }
     }
     std.sys.Stdio.write_out("Spent at most ${in_cents(budget.spent)} of ${in_cents(budget.cap)} cents.\n")?
-    all_answered
+    all_went_through
 }
 
 /// Asks one model, unless that could pass the cap.
-priv fn check_one(gateway: Gateway, model: Model, mut budget: Budget) -> Line needs { http.Client, std.sys.Clock } {
-    let request = model.request(QUESTION)
-    let worst_case = model.worst_case(request.len())
+priv fn check_one(gateway: Gateway, model: Model, price: Price, mut budget: Budget) -> Line needs { http.Client, std.sys.Clock } {
+    let worst_case = price.worst_case(model.request(QUESTION).len(), model.limit)
     if !budget.reserve(worst_case) {
         let why = "it could cost ${in_cents(worst_case)} cents, which could pass the cap"
         return Line { model: model.id.clone(), result: "not asked", command: why }
     }
     let start = std.sys.Clock.now()
-    let result = try gateway.ask(request)
+    let result = try gateway.ask(model, QUESTION)
     let tenths = (std.sys.Clock.now() - start) / 100_000_000
     let seconds = "${tenths / 10}.${tenths % 10}"
+    let failed = Line { model: model.id.clone(), result: "failed", seconds, cents: "unknown", command: "" }
     match move result {
-        .Err(failed) => Line { model: model.id.clone(), result: "failed", seconds, cents: "unknown", command: failed.why },
-        .Ok(answer) => {
-            let line = Line {
-                model: model.id.clone(),
-                result: if answer.text == "" { "no answer" } else { "answered" },
-                stopped: answer.stop.clone(),
-                seconds,
-                cents: "unknown",
-                command: std.json.encode(answer.text),
+        .Ok(reply) => {
+            let cost = price.cost(reply.usage)
+            budget.settle(worst_case, cost)
+            let thought = match reply.usage.completion_tokens_details { .Some(details) => "${details.reasoning_tokens}", .None => "?" }
+            Line {
+                result: if reply.text == "" { "no answer" } else { "answered" },
+                stopped: reply.ended,
+                tokens_in: "${reply.usage.prompt_tokens}",
+                tokens_out: "${reply.usage.written()}",
+                thinking: thought,
+                cents: in_cents(cost),
+                answered_by: reply.model,
+                command: std.json.encode(reply.text),
+                ..failed
             }
-            if answer.usage is .Some(used) {
-                let cost = model.cost(used)
-                budget.settle(worst_case, cost)
-                line.tokens_in = "${used.prompt_tokens}"
-                line.tokens_out = "${used.written()}"
-                line.cents = in_cents(cost)
-            }
-            line
         },
+        .Err(.SlowDown { seconds: wait }) => Line { command: "too many requests, wait $wait seconds", ..failed },
+        .Err(.Refused { why }) => Line { command: why, ..failed },
+        .Err(.Broken { why }) => Line { command: why, ..failed },
     }
 }

@@ -1,7 +1,7 @@
 namespace hound.eval
 
-/// Where questions go, and the key that pays for them. Neither may ever be printed, because this
-/// repo's workflow logs are public. A `Gateway` has no `Show`, so it can't end up in a string.
+/// Where questions go, and the key that pays for them. Neither may ever be printed or saved, because
+/// this repo and its logs are public. A `Gateway` has no `Show`, so it can't end up in a string.
 pub struct Gateway {
     /// Where to connect, without `https://`.
     priv host: str,
@@ -17,16 +17,23 @@ pub fn Gateway.new(address: str, key: str) -> Option<Gateway> {
     .Some(Gateway { host, key: key.trim() })
 }
 
-/// `text` as one line for a public log, without the key or the address even if a server sent them.
-pub fn Gateway.safe_line(g: Gateway, text: str) -> str {
-    text.replace(g.key, "(key)").replace(g.host, "(gateway)").replace("\n", " ").replace("\r", " ")
+/// `text` without the key or the address, even if a server sent them.
+pub fn Gateway.redact(g: Gateway, text: str) -> str { text.replace(g.key, "(key)").replace(g.host, "(gateway)") }
+
+/// A name that a server sent, such as a model's. Only what names are made of stays, because a public
+/// log could take the rest for a command of its own.
+priv fn Gateway.name(g: Gateway, text: str) -> str {
+    let name = ""
+    for c in g.redact(text).chars() {
+        let plain = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' || c == '/'
+        if plain && name.len() < 60 { std.text.push_scalar(mut name, c) }
+    }
+    name
 }
 
+// What we send in the usual chat format.
 @derive(std.Json)
-priv struct Message { role: str, content: str }
-
-@derive(std.Json)
-priv struct Request {
+priv struct ChatRequest {
     model: str,
     messages: Vec<Message>,
     max_tokens: u64,
@@ -34,14 +41,50 @@ priv struct Request {
     reasoning_effort: Option<str>,
 }
 
-/// The JSON that asks a model one question, with little reasoning if it lets us choose.
+@derive(std.Json)
+priv struct Message { role: str, content: str }
+
+// What we send in Gemini's own format.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct GeminiRequest { contents: Vec<GeminiContent>, generation_config: GeminiConfig }
+
+@derive(std.Json)
+priv struct GeminiContent { role: str = "", parts: Vec<GeminiPart> = [] }
+
+@derive(std.Json)
+priv struct GeminiPart {
+    text: str = "",
+    /// Whether it's thinking and not part of the answer.
+    @std.Json(omit_empty: true)
+    thought: Option<bool> = .None,
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct GeminiConfig { max_output_tokens: u64, thinking_config: GeminiThinking }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct GeminiThinking { thinking_level: str }
+
+/// The JSON that asks a model one question.
 pub fn Model.request(m: Model, question: str) -> str {
-    std.json.encode(Request {
-        model: m.id.clone(),
-        messages: [Message { role: "user", content: question.clone() }],
-        max_tokens: m.limit,
-        reasoning_effort: if m.takes_effort { .Some("low") } else { .None },
-    })
+    match m.format {
+        .Chat => std.json.encode(ChatRequest {
+            model: m.id.clone(),
+            messages: [Message { role: "user", content: question.clone() }],
+            max_tokens: m.limit,
+            reasoning_effort: m.thinking.clone(),
+        }),
+        .Gemini => std.json.encode(GeminiRequest {
+            contents: [GeminiContent { role: "user", parts: [GeminiPart { text: question.clone() }] }],
+            generation_config: GeminiConfig {
+                max_output_tokens: m.limit,
+                thinking_config: GeminiThinking { thinking_level: std.text.upper(m.thinking ?? "high") },
+            },
+        }),
+    }
 }
 
 /// The tokens a call used.
@@ -50,25 +93,84 @@ pub struct Usage {
     pub prompt_tokens: u64,
     pub completion_tokens: u64,
     pub total_tokens: u64 = 0,
+    pub completion_tokens_details: Option<TokenDetails>,
 }
 
-/// Every token the model wrote. Some providers count hidden reasoning only in the total.
+@derive(std.Json, Copy)
+pub struct TokenDetails { pub reasoning_tokens: u64 = 0 }
+
+/// Every token the model wrote. Some providers count hidden thinking only in the total.
 pub fn Usage.written(u: Usage) -> u64 {
     std.num.max(u.completion_tokens, u.total_tokens.saturating_sub(u.prompt_tokens))
 }
 
-// What we read of a reply. The decoder skips every field that isn't named here.
+/// What a model said, and why it stopped.
+pub struct Reply {
+    pub text: str,
+    pub ended: str,
+    /// The model that answered, by its own account.
+    pub model: str,
+    pub usage: Usage,
+}
+
+// What we read of a reply in the chat format. The decoder skips every field that isn't named here.
 @derive(std.Json)
-priv struct Reply { choices: Vec<Choice>, usage: Option<Usage> }
+priv struct ChatReply { model: str = "", choices: Vec<Choice>, usage: Usage }
 
 @derive(std.Json)
-priv struct Choice { message: ReplyMessage, finish_reason: Option<str> }
+priv struct Choice { message: ChoiceMessage, finish_reason: Option<str> }
 
 @derive(std.Json)
-priv struct ReplyMessage { content: Option<std.json.Value> }
+priv struct ChoiceMessage { content: Option<std.json.Value> }
+
+// What we read of a reply in Gemini's format.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct GeminiReply { model_version: str = "", candidates: Vec<Candidate>, usage_metadata: GeminiUsage }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct Candidate { content: Option<GeminiContent>, finish_reason: Option<str> }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct GeminiUsage {
+    prompt_token_count: u64,
+    candidates_token_count: u64 = 0,
+    thoughts_token_count: u64 = 0,
+    total_token_count: u64 = 0,
+}
+
+/// A Gemini reply in the words of the chat format, so that nothing else has to know the difference.
+priv fn GeminiReply.as_chat(r: GeminiReply) -> Option<Reply> {
+    let first = r.candidates.get(0) ?? return .None
+    let parts = match first.content { .Some(content) => [part.text.clone() for part in content.parts if part.thought != .Some(true)], .None => [] }
+    let used = r.usage_metadata
+    .Some(Reply {
+        text: std.text.join(parts, ""),
+        ended: match first.finish_reason { .Some("MAX_TOKENS") => "length", .Some(reason) => std.text.lower(reason), .None => "unknown" },
+        model: r.model_version.clone(),
+        usage: Usage {
+            prompt_tokens: used.prompt_token_count,
+            completion_tokens: used.candidates_token_count + used.thoughts_token_count,
+            total_tokens: used.total_token_count,
+            completion_tokens_details: .Some(TokenDetails { reasoning_tokens: used.thoughts_token_count }),
+        },
+    })
+}
+
+priv fn ChatReply.as_reply(r: ChatReply) -> Option<Reply> {
+    let first = r.choices.get(0) ?? return .None
+    .Some(Reply {
+        text: match first.message.content { .Some(content) => text_of(content), .None => "" },
+        ended: first.finish_reason ?? "unknown",
+        model: r.model.clone(),
+        usage: r.usage,
+    })
+}
 
 /// The text of a message. Some models send a string, others a list of blocks that can also hold
-/// their reasoning.
+/// their thinking.
 priv fn text_of(content: std.json.Value) -> str {
     match content {
         .Str { value } => value.clone(),
@@ -83,35 +185,46 @@ priv fn text_of(content: std.json.Value) -> str {
     }
 }
 
-/// What a model said, and why it stopped.
-pub struct Answer {
-    pub text: str,
-    pub stop: str,
-    pub usage: Option<Usage>,
+/// Why there's no answer. The reasons are in our own words, so they're safe to print and save.
+pub enum CallFailed {
+    /// The gateway wants us to wait this many seconds and ask again. That's free.
+    SlowDown { seconds: u64 },
+    /// The gateway said no, and would say it again. That's free too.
+    Refused { why: str },
+    /// Something broke on the way. The call may have been billed all the same.
+    Broken { why: str },
 }
-
-/// Why a call failed, in words that are safe to print.
-pub struct CallFailed { pub why: str }
 
 /// A chat reply only starts once the model has finished, so every wait gets the full time.
 const TIMEOUT: http.ClientTimeout = http.ClientTimeout { headers_ms: 120_000, total_ms: 120_000, idle_ms: 120_000 }
 
-/// Sends one request and reads the answer. It's sent only once, since a second try could be billed
-/// as well.
-pub fn Gateway.ask(g: Gateway, request: str) -> Answer needs { http.Client } fails { CallFailed } {
-    let post = http.ClientRequest.post("https://${g.host}/v1/chat/completions").with_json_body(request).with_timeout(TIMEOUT)
+/// Asks a model one question. It's sent only once, since a second try could be billed as well.
+pub fn Gateway.ask(g: Gateway, model: Model, question: str) -> Reply needs { http.Client } fails { CallFailed } {
+    let path = match model.format { .Chat => "v1/chat/completions", .Gemini => "gemini/v1beta/models/${model.id}:generateContent" }
+    let post = http.ClientRequest.post("https://${g.host}/$path").with_json_body(model.request(question)).with_timeout(TIMEOUT)
+    let sent = provide { http.Client.Bearer(g.key.clone()) } { try http.Client.execute(post) }
+    let response = match move sent { .Ok(r) => r, .Err(err) => fail .Broken { why: explain(err) } }
+    if response.status != 200 { fail refusal(response) }
     let reply = try {
-        provide { http.Client.Bearer(g.key.clone()) } { http.Client.execute(post)?.filter_status_ok()?.json<Reply>()? }
-    } catch { err => fail CallFailed { why: explain(err) } }
-    let first = reply.choices.get(0) ?? fail CallFailed { why: "the reply had no answer in it" }
-    Answer {
-        text: match first.message.content { .Some(content) => text_of(content).trim(), .None => "" },
-        stop: first.finish_reason ?? "unknown",
-        usage: reply.usage,
-    }
+        match model.format {
+            .Chat => std.json.decode_bytes<ChatReply>(response.body)?.as_reply(),
+            .Gemini => std.json.decode_bytes<GeminiReply>(response.body)?.as_chat(),
+        }
+    } catch { _ => fail .Broken { why: "the reply wasn't the JSON we expected" } }
+    let reply = reply ?? fail .Broken { why: "the reply had no answer in it" }
+    Reply { text: g.redact(reply.text).trim(), ended: g.name(reply.ended), model: g.name(reply.model), usage: reply.usage }
 }
 
-/// The parts of a refusal that we repeat. The rest stays out of the log, because it could name the
+priv fn refusal(response: http.ClientResponse) -> CallFailed {
+    let why = "HTTP ${response.status}${known_reasons(response.body)}"
+    if response.status == 429 && response.headers.get("retry-after") is .Some(wait) {
+        if http.parse_retry_after_secs(wait) is .Some(seconds) { return .SlowDown { seconds } }
+    }
+    // Any other 4xx means that the key, the credit or the request is wrong, or that a limit was hit.
+    if response.status >= 400 && response.status < 500 { .Refused { why } } else { .Broken { why } }
+}
+
+/// The parts of a refusal that we repeat. The rest stays out of the logs, because it could name the
 /// address or the account.
 const KNOWN_REASONS: [str; 9] = [
     "invalid or missing credential",
@@ -125,19 +238,17 @@ const KNOWN_REASONS: [str; 9] = [
     "max_tokens",
 ]
 
+priv fn known_reasons(body: [u8]) -> str {
+    let text = std.text.from_utf8_lossy(body)
+    let known = [reason.clone() for reason in KNOWN_REASONS if text.contains(reason)]
+    if known.is_empty() { "" } else { ", about: ${std.text.join(known, ", ")}" }
+}
+
 /// Puts an error into words of our own. A `ClientError` prints the address it called, so it must
 /// never be printed itself.
 fn explain(err: http.ClientError) -> str {
     match err {
-        .Response { status, body, kind, .. } => match kind {
-            .Status => {
-                let reply = std.text.from_utf8_lossy(body)
-                let known = [reason.clone() for reason in KNOWN_REASONS if reply.contains(reason)]
-                if known.is_empty() { "HTTP $status" } else { "HTTP $status, about: ${std.text.join(known, ", ")}" }
-            },
-            .Decode { detail } => "the reply wasn't the JSON we expected ($detail)",
-            .BodyTooLarge { .. } | .Malformed { .. } => "the reply was too long or broken",
-        },
+        .Response { .. } => "the reply was too long or broken",
         .Request { kind, .. } => match kind {
             .Timeout { phase } => "no reply in time ($phase)",
             .Tls { kind: tls, .. } => "no secure connection ($tls)",

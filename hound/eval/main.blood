@@ -19,37 +19,28 @@ pub struct RunRequest {
     pub cap_cents: u32,
 }
 
-/// A model that isn't in `MODELS`. Without its price, no cap could hold.
-pub struct UnknownModel { pub id: str }
-
-pub fn RunRequest.find_models(r: RunRequest) -> Vec<Model> fails { UnknownModel } {
-    let found: Vec<Model> = []
-    for id in r.models {
-        let at = MODELS.find_index(|m| m.id == id) ?? fail UnknownModel { id: id.clone() }
-        found.push(MODELS[at].clone())
-    }
-    found
-}
-
 priv fn complain(problem: str) -> u8 needs { std.sys.Stdio } {
     std.sys.Stdio.eprintln("hound-eval: $problem")
     2
 }
 
-/// Exits with 0 if every model answered, 1 if one didn't and 2 if nothing could be asked.
+/// Exits with 0 if every call went through, even without an answer, 1 if one didn't and 2 if nothing
+/// could be asked.
 pub fn main() -> u8 {
     provide { http.Client.Host } {
         try {
             let Command.Check { file } = cli.parse<Command>(std.os.args())?
             let request = std.json.decode<RunRequest>(std.sys.Fs.read_text(file)?)?
-            let models = request.find_models()?
+            let models = find_models(request.models)?
+            let prices = todays_prices(models)?
             let address = std.sys.Env.var("NEON_AI_GATEWAY_BASE_URL") ?? ""
             let key = std.sys.Env.var("NEON_AI_GATEWAY_TOKEN") ?? ""
             let gateway = Gateway.new(address, key)
                 ?? return complain("NEON_AI_GATEWAY_BASE_URL has to be an https address, and NEON_AI_GATEWAY_TOKEN its key")
-            if check(gateway, models, mut Budget.of_cents(request.cap_cents))? { 0 } else { 1 }
+            if check(gateway, models, prices, mut Budget.of_cents(request.cap_cents))? { 0 } else { 1 }
         } catch {
-            UnknownModel { id } => complain("no price is known for the model $id"),
+            UnknownModel { id } => complain("models.blood has no model called $id"),
+            NoPrice { id } => complain("today's price of $id isn't known, so nothing was asked"),
             std.json.Bad { .. } => complain("the run request needs `models`, a list of names, and `cap_cents`, a whole number"),
             std.sys.IoError { .. } => complain("can't read the run request"),
             std.Malformed { .. } => complain("the run request isn't text"),
