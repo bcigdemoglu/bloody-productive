@@ -54,12 +54,22 @@ This part comes after npm’s and isn’t built yet. We tried it on 12 known pro
 
 ## How a folder goes
 
-1. Right before, Hound checks the whole project once more, and which programs are running.
-2. It moves the folder directly into the project’s `.git` and names it after the number that the disk gave it, such as `.git/hound-1835021`. So the name proves that it’s the folder that was checked. Making a folder there first would fail on a completely full disk.
-3. It looks once more whether anybody changed something in there meanwhile. If so, it moves it back. Otherwise it deletes it, following no link and entering no other disk.
-4. If it’s stopped halfway, the next `hound clean` finishes the rest. It leaves everything alone whose number doesn’t fit its name, and links.
+1. Right before, Hound asks which programs are running, and checks the whole project once more.
+2. It opens the folder around the packages, and git’s folder. From then on, everything goes through these two and nothing by path. So Hound finds the way back even if somebody renames the project meanwhile.
+3. It moves the packages directly into git’s folder and names them after the number that the disk gave the folder, such as `.git/hound-look-1835021`. So the name proves that it’s the folder that was checked. Making a folder there first would fail on a completely full disk.
+4. From now on, nobody new can get in there. So Hound asks once more which programs are running, and takes a last look. If one works in the project, or if something in there was changed less than an hour before the move, or if Hound can’t see everything, the folder goes back.
+5. If all is fine, the folder gets a second name, such as `.git/hound-1835021`, and Hound deletes it, following no link and entering no other disk.
+6. If Hound is stopped, the next `hound clean` goes on. A folder with the second name had its last look, so it goes at once. One with the first name gets its last look now. If that isn’t fine, it stays there until a person decides, because nobody knows any more what happened. Links stay, too, and everything whose number doesn’t fit its name.
 
-If the move fails, the folder stays, and Hound says why. That happens when `.git` is on another disk or can’t be written. Only if there’s no room even for the move, which can happen on btrfs and on Macs, Hound first deletes packages in their place, one at a time, until it works. If it’s stopped right then, `npm ci` brings back what’s missing.
+Steps 2 to 4 take up to 20 folders at a time, because asking which programs are running takes longer than checking a small project.
+
+A folder that somebody moves into the packages keeps the old dates of its files, but gets a new one itself. That holds on ext4, xfs, btrfs, tmpfs and overlayfs, and on a Mac on APFS. It doesn’t on HFS+, Apple’s older format.
+
+If the move fails, the folder stays, and Hound says why. That happens when `.git` is on another disk or can’t be written. Only if there’s no room even for a new name, which can happen on btrfs and on Macs, Hound first deletes packages in their place, one at a time, until it works. If it’s stopped right then, `npm ci` brings back what’s missing.
+
+On such a completely full disk, two things can be lost:
+- Hound looks at each package right before it deletes it. What somebody saves in there between the two is gone.
+- If two packages share a file, such as esbuild’s program, deleting one of them gives the file a new date. So after that, Hound only goes by the date of what’s in a file. What somebody overwrites with something older right then, such as with `cp -p`, is gone.
 
 On a Mac, Codex’s sandbox keeps Hound from writing into `.git`, so nothing goes there. Claude Code’s lets it, but guards a few names such as `.vscode`. A package that has one stays behind in `.git` until `hound clean` runs outside of the sandbox.
 
