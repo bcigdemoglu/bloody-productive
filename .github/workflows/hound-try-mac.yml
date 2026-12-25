@@ -557,65 +557,26 @@ jobs:
           done < "$RUNNER_TEMP/names"
           echo "$failed failed"
       - continue-on-error: true
-        name: What is inside disk images
-        run: |
-          P=/System/Volumes/Preboot; df -k $P | tail -1
-          for n in "$BEFORE" "$EXTRA"; do "$n" total $P $P/Cryptexes; sudo "$n" total $P $P/Cryptexes $P/*/cryptex1; done; "$HOUND" $P
-          sudo "$HOUND" 2>/dev/null; sudo "$EXTRA" total / 2>/dev/null; df -k /
-      - continue-on-error: true
-        name: What says that a folder is inside a disk image
-        run: |
-          P=/System/Volumes/Preboot/Cryptexes
-          short() { sed -E 's/(changed|ctime|atime|owner|mode|realfsid|linkid)=[0-9]+ ?//g; s/nofirmlink="[^"]*" //' | cut -c1-330; }
-          for p in $P/* $P/Incoming/* /System/Cryptexes/* /Users /System/Library/AssetsV2; do "$PROBE" one "$p" 2>&1 | grep "0x21 " | short; done
-          "$PROBE" bulk $P 0x21 2>&1 | short
-      - continue-on-error: true
         name: Other kinds of disks
         run: |
           cd "$RUNNER_TEMP"
           short() { sed -E 's/(changed|ctime|atime|owner|mode|realfsid|linkid)=[0-9]+ ?//g; s/nofirmlink="[^"]*" //' | cut -c1-330; }
           for fs in ExFAT MS-DOS HFS+ APFS; do
             hdiutil create -quiet -size 200m -fs "$fs" -volname "T$fs" "img$fs"; hdiutil attach -quiet "img$fs.dmg"; T="/Volumes/T$fs"
-            mkdir -p "$T/a/b" "$T/empty"; head -c 5000000 /dev/zero > "$T/a/b/file"; ln "$T/a/b/file" "$T/a/name" 2>/dev/null
-            "$EXTRA" total "$T" "$T/a"; du -sk "$T" "$T/a"; "$PROBE" bulk "$T" 0x21 2>&1 | grep '"a"\|"empty"' | short; "$PROBE" one "$T/a" 2>&1 | grep "0x21 " | short
+            mkdir -p "$T/a/b" "$T/empty"; head -c 5000000 /dev/zero > "$T/a/b/file"; : > "$T/a/b/nothing"; ln "$T/a/b/file" "$T/a/name" 2>/dev/null; ln -s nothing "$T/a/b/link"
+            mount | grep "$T"; "$EXTRA" total "$T" "$T/a" "$T/a/b"; du -sk "$T" "$T/a" "$T/a/b"
+            "$PROBE" bulk "$T" 0x21 2>&1 | short; "$PROBE" bulk "$T/a/b" 0x21 2>&1 | short; "$PROBE" one "$T/a/b/file" 2>&1 | grep "0x21 " | short
           done
-      - continue-on-error: true
-        name: A network drive whose server is long gone
-        run: |
-          # macOS has no `timeout`, and some programs that wait for a server can't even be stopped.
-          within() { local s=$1 p i; shift; echo "\$ $*"; "$@" & p=$!; for i in $(seq 1 $((s * 5))); do kill -0 $p 2>/dev/null || { wait $p; echo "  done after about $((i / 5)) seconds"; return; }; sleep 0.2; done; echo "  NOT DONE after $s seconds"; kill -9 $p; }
-          short() { sed -E 's/(changed|ctime|atime|owner|mode|realfsid|linkid)=[0-9]+ ?//g; s/nofirmlink="[^"]*" //' | cut -c1-330; }
-          mkdir -p "$HOME/export/in/deep" "$HOME/export/empty" "$HOME/nas"; echo hi > "$HOME/export/file"; head -c 3000000 /dev/zero > "$HOME/export/in/deep/big"
-          echo "$HOME/export -alldirs -mapall=$(id -u) localhost" | sudo tee /etc/exports; sudo nfsd enable; sudo nfsd start; sleep 5
-          for i in 1 2 3; do mount | grep nas || { sudo mount -t nfs -o resvport,locallocks "localhost:$HOME/export" "$HOME/nas"; sleep 3; }; done
-          mount | grep nas || exit 1
-          "$EXTRA" total "$HOME/nas"; du -sk "$HOME/nas"; "$PROBE" bulk "$HOME/nas" 0x21 2>&1 | short; "$PROBE" one "$HOME/nas/in" 2>&1 | grep "0x21 " | short
-          (cd "$HOME/nas/in" && exec sleep 900) & stands=$!; sleep 1; within 20 "$EXTRA" programs
-          sudo nfsd stop; sudo nfsd disable; sleep 1; sudo pkill -9 nfsd; sleep 70; within 5 showmount -e localhost
-          echo "One program stands there:"; within 20 "$EXTRA" programs
-          kill $stands; sleep 1; echo "Nobody is there:"; within 20 "$EXTRA" programs
-          (exec cat "$HOME/nas/file") & reads=$!; sleep 1; echo "One was started with a file there:"; within 20 "$EXTRA" programs
-          within 60 "$HOUND" ~; within 100 "$HOUND"; kill -9 $reads
       - continue-on-error: true
         name: A Windows network drive
         run: |
           short() { sed -E 's/(changed|ctime|atime|owner|mode|realfsid|linkid)=[0-9]+ ?//g; s/nofirmlink="[^"]*" //' | cut -c1-330; }
-          word=$(uuidgen); sudo sysadminctl -addUser hare -password "$word" 2>&1 | tail -1
           S=/Users/Shared/smb; mkdir -p $S/in/deep $S/empty "$HOME/smb"; head -c 3000000 /dev/zero > $S/in/deep/big; chmod -R a+rwX $S
-          sudo sharing -a $S -S smb -n smb; sudo launchctl load -w /System/Library/LaunchDaemons/com.apple.smbd.plist; sleep 4
-          mount_smbfs "//hare:$word@localhost/smb" "$HOME/smb" 2>&1 | sed "s/$word/.../"; mount | grep smbfs | sed "s/$word/.../"
-          "$EXTRA" total "$HOME/smb"; du -sk "$HOME/smb"; "$PROBE" bulk "$HOME/smb" 0x21 2>&1 | short; "$PROBE" one "$HOME/smb/in" 2>&1 | grep "0x21 " | short
-      - continue-on-error: true
-        name: What it costs
-        run: |
-          mkdir "$RUNNER_TEMP/shop" && cd "$RUNNER_TEMP/shop" && npm init --yes >/dev/null
-          npm install --silent --ignore-scripts --no-audit --no-fund next gatsby @angular/cli react-scripts expo 2>&1 | tail -3
-          find . | wc -l; find . -type d | wc -l; find . -type d -empty | wc -l; "$BEFORE" total .
-          middle() { sed 's/.* closed, \([0-9]*\) ms.*/\1/' "$1" | sort -n | tr '\n' ' '; echo "middle $(sed 's/.* closed, \([0-9]*\) ms.*/\1/' "$1" | sort -n | sed -n "$2"p) ms, $(cut -d, -f1 "$1" | sort -u | tr '\n' ';')"; }
-          for _ in 1 2 3 4 5 6 7 8 9; do "$BEFORE" total . >> ../shop.before; "$EXTRA" total . >> ../shop.now; done
-          for n in before now; do echo "$n: $(middle ../shop.$n 5)"; done
-          for _ in 1 2 3; do "$BEFORE" total / 2>/dev/null >> ../all.before; "$EXTRA" total / 2>/dev/null >> ../all.now; done
-          for n in before now; do echo "$n: $(middle ../all.$n 2)"; done
+          sudo sysadminctl -smbGuestAccess on 2>&1 | tail -1; sudo sharing -a $S -S smb -n smb -s 001 -g 001
+          sudo launchctl enable system/com.apple.smbd; sudo launchctl bootstrap system /System/Library/LaunchDaemons/com.apple.smbd.plist; sudo launchctl kickstart -k system/com.apple.smbd; sleep 5
+          for host in localhost 127.0.0.1; do mount | grep -q smbfs || mount_smbfs -N "//guest:@$host/smb" "$HOME/smb"; done
+          mount | grep smbfs || exit 1
+          "$EXTRA" total "$HOME/smb"; du -sk "$HOME/smb"; "$PROBE" bulk "$HOME/smb" 0x21 2>&1 | short; "$PROBE" bulk "$HOME/smb/in/deep" 0x21 2>&1 | short; "$PROBE" one "$HOME/smb/in" 2>&1 | grep "0x21 " | short
 
   apple:
     name: Try (${{ matrix.os }})
@@ -1085,26 +1046,23 @@ jobs:
           cd hound && blood lint | tail -1; blood test --slowest 5
           for i in 1 2; do BLOOD_NO_VERDICT_CACHE=1 blood test 2>&1 | grep -v "^skipped" | tail -8; done
       - continue-on-error: true
-        name: What is inside disk images
+        name: Other kinds of disks
         run: |
-          P=/System/Volumes/Preboot; df -k $P | tail -1
-          for n in "$BEFORE" "$EXTRA"; do "$n" total $P $P/Cryptexes; sudo "$n" total $P $P/Cryptexes $P/*/cryptex1; done; "$HOUND" $P
-          sudo "$HOUND" 2>/dev/null; sudo "$EXTRA" total / 2>/dev/null; df -k /
-      - continue-on-error: true
-        name: What says that a folder is inside a disk image
-        run: |
-          P=/System/Volumes/Preboot/Cryptexes
+          cd "$RUNNER_TEMP"
           short() { sed -E 's/(changed|ctime|atime|owner|mode|realfsid|linkid)=[0-9]+ ?//g; s/nofirmlink="[^"]*" //' | cut -c1-330; }
-          for p in $P/* $P/Incoming/* /System/Cryptexes/* /Users /System/Library/AssetsV2; do "$PROBE" one "$p" 2>&1 | grep "0x21 " | short; done
-          "$PROBE" bulk $P 0x21 2>&1 | short
+          for fs in ExFAT MS-DOS HFS+ APFS; do
+            hdiutil create -quiet -size 200m -fs "$fs" -volname "T$fs" "img$fs"; hdiutil attach -quiet "img$fs.dmg"; T="/Volumes/T$fs"
+            mkdir -p "$T/a/b" "$T/empty"; head -c 5000000 /dev/zero > "$T/a/b/file"; : > "$T/a/b/nothing"; ln "$T/a/b/file" "$T/a/name" 2>/dev/null; ln -s nothing "$T/a/b/link"
+            mount | grep "$T"; "$EXTRA" total "$T" "$T/a" "$T/a/b"; du -sk "$T" "$T/a" "$T/a/b"
+            "$PROBE" bulk "$T" 0x21 2>&1 | short; "$PROBE" bulk "$T/a/b" 0x21 2>&1 | short; "$PROBE" one "$T/a/b/file" 2>&1 | grep "0x21 " | short
+          done
       - continue-on-error: true
-        name: What it costs
+        name: A Windows network drive
         run: |
-          mkdir "$RUNNER_TEMP/shop" && cd "$RUNNER_TEMP/shop" && npm init --yes >/dev/null
-          npm install --silent --ignore-scripts --no-audit --no-fund next gatsby @angular/cli react-scripts expo 2>&1 | tail -3
-          find . | wc -l; find . -type d | wc -l; find . -type d -empty | wc -l; "$BEFORE" total .
-          middle() { sed 's/.* closed, \([0-9]*\) ms.*/\1/' "$1" | sort -n | tr '\n' ' '; echo "middle $(sed 's/.* closed, \([0-9]*\) ms.*/\1/' "$1" | sort -n | sed -n "$2"p) ms, $(cut -d, -f1 "$1" | sort -u | tr '\n' ';')"; }
-          for _ in 1 2 3 4 5 6 7 8 9; do "$BEFORE" total . >> ../shop.before; "$EXTRA" total . >> ../shop.now; done
-          for n in before now; do echo "$n: $(middle ../shop.$n 5)"; done
-          for _ in 1 2 3; do "$BEFORE" total / 2>/dev/null >> ../all.before; "$EXTRA" total / 2>/dev/null >> ../all.now; done
-          for n in before now; do echo "$n: $(middle ../all.$n 2)"; done
+          short() { sed -E 's/(changed|ctime|atime|owner|mode|realfsid|linkid)=[0-9]+ ?//g; s/nofirmlink="[^"]*" //' | cut -c1-330; }
+          S=/Users/Shared/smb; mkdir -p $S/in/deep $S/empty "$HOME/smb"; head -c 3000000 /dev/zero > $S/in/deep/big; chmod -R a+rwX $S
+          sudo sysadminctl -smbGuestAccess on 2>&1 | tail -1; sudo sharing -a $S -S smb -n smb -s 001 -g 001
+          sudo launchctl enable system/com.apple.smbd; sudo launchctl bootstrap system /System/Library/LaunchDaemons/com.apple.smbd.plist; sudo launchctl kickstart -k system/com.apple.smbd; sleep 5
+          for host in localhost 127.0.0.1; do mount | grep -q smbfs || mount_smbfs -N "//guest:@$host/smb" "$HOME/smb"; done
+          mount | grep smbfs || exit 1
+          "$EXTRA" total "$HOME/smb"; du -sk "$HOME/smb"; "$PROBE" bulk "$HOME/smb" 0x21 2>&1 | short; "$PROBE" bulk "$HOME/smb/in/deep" 0x21 2>&1 | short; "$PROBE" one "$HOME/smb/in" 2>&1 | grep "0x21 " | short
