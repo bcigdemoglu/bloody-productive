@@ -202,6 +202,14 @@ priv struct Dates {
     priv inner: i64 = 0,
 }
 
+/// Notes the dates of something in there. Its `package.json` is the recipe.
+priv fn note_dates(mut d: Dates, e: Entry, is_recipe: bool) {
+    if e.is_folder { d.inner = std.num.max(d.inner, e.written); d.changed = std.num.max(d.changed, e.changed); return }
+    // Only links have no date for reading. `chmod -R` leaves them out, so they can be older.
+    if e.read != 0 { d.first = std.num.min(d.first, e.changed) }
+    if is_recipe { d.recipe = e.written } else { d.others = std.num.max(d.others, e.written) }
+}
+
 /// Whether somebody changed it after npm put it there. npm wrote its list last, and `listed` is when.
 /// Copies and `chmod -R` renew a date in every folder. So a new one only says something if others are
 /// older, and `written` and `changed` are the oldest ones.
@@ -278,11 +286,7 @@ priv fn Case.look(mut c: Case, m: Machine, project: [u8], folder: [u8], mut u: U
                     next = .In(i, false)
                     // npm puts packages into others, and moves them when the one around them gets another version.
                     if e.is_folder && is_top && name == b"node_modules" { next = .Between(e.written); packages[i].npm = std.num.max(packages[i].npm, e.written) }
-                    else if e.is_folder { packages[i].inner = std.num.max(packages[i].inner, e.written); packages[i].changed = std.num.max(packages[i].changed, e.changed) }
-                    else {
-                        packages[i].first = std.num.min(packages[i].first, e.changed)
-                        if is_top && name == b"package.json" { packages[i].recipe = e.written } else { packages[i].others = std.num.max(packages[i].others, e.written) }
-                    }
+                    else { note_dates(mut packages[i], e, is_top && name == b"package.json") }
                 },
                 .Kept => {},
             }
@@ -291,7 +295,7 @@ priv fn Case.look(mut c: Case, m: Machine, project: [u8], folder: [u8], mut u: U
         if !saw_all { c.no("Hound can't see everything in it") }
     }
     if oldest < born { c.no("came with this container's image, and deleting that frees nothing") }
-    // Without links, because `chmod -R` leaves them out, and without the project's parts, because they may have been left out.
+    // Without the project's parts, because a copy or a `chmod -R` may have left them out.
     for p in packages { if inside(p.path, folder).is_some() { changed = std.num.min(changed, p.first) } }
     for p in packages { if is_changed(p, list.written, written, changed) { c.no("${quoted(p.path.view_range(beside(folder).len, p.path.len()))} was changed after npm put it there") } }
     // With `sudo`, that's the cache of somebody else.
