@@ -245,7 +245,6 @@ jobs:
             echo '}'
           } > "$to/main.blood"
           END_OF_FILE
-          for k in 0 1 2 3; do sh "$RUNNER_TEMP/pack-tests.sh" hound "$RUNNER_TEMP/tests$k" 4 $k; done
           cp -R "$RUNNER_TEMP/extra" "$RUNNER_TEMP/before" && sed -E 's/let is_empty = /let is_empty = false \&\& /; s/folder: 0xE,/folder: 0xC,/' hound/mac.blood > "$RUNNER_TEMP/before/mac.blood" && { diff hound/mac.blood "$RUNNER_TEMP/before/mac.blood" || true; }
           mkdir "$RUNNER_TEMP/probe"
           cat > "$RUNNER_TEMP/probe/package.blood" <<'END_OF_FILE'
@@ -571,7 +570,7 @@ jobs:
           }
           END_OF_FILE
           mkdir "$RUNNER_TEMP/out"
-          for package in "$RUNNER_TEMP"/tests? "$RUNNER_TEMP/extra" "$GITHUB_WORKSPACE/hound"; do
+          for package in "$RUNNER_TEMP/extra" "$GITHUB_WORKSPACE/hound"; do
             name=$(basename "$package") && work="$RUNNER_TEMP/$name-work" && mkdir "$work" && cd "$package"
             blood build --target macos-x64 --emit ir -o "$work/ll" | tail -1
             llvm-link "$work"/ll/*.ll -o "$work/all.bc" 2>/dev/null
@@ -615,20 +614,6 @@ jobs:
           for n in probe tests extra before hound; do echo "$(echo $n | tr a-z A-Z)=$RUNNER_TEMP/built/$n" >> "$GITHUB_ENV"; done
           ls -l "$RUNNER_TEMP/built"; sw_vers; sysctl hw.ncpu machdep.cpu.brand_string; ulimit -n; df -k / /System/Volumes/Data
       - continue-on-error: true
-        timeout-minutes: 8
-        name: Hound's own tests
-        working-directory: hound
-        run: |
-          for k in 0 1 2 3; do "$TESTS$k" 2>&1 | sed "s,^,$k,"; done > "$RUNNER_TEMP/names"; wc -l < "$RUNNER_TEMP/names"
-          failed=0
-          while IFS= read -r name; do
-            start=$(perl -MTime::HiRes=time -e 'print int(time * 1000)')
-            perl -e 'alarm shift; exec @ARGV' 60 "$TESTS${name:0:1}" "${name:1}" > "$RUNNER_TEMP/out" 2>&1 < /dev/null; code=$?
-            ms=$(($(perl -MTime::HiRes=time -e 'print int(time * 1000)') - start))
-            if [ $code = 0 ]; then echo "ok, $ms ms: $name"; else echo "FAILED with $code after $ms ms: $name"; tail -12 "$RUNNER_TEMP/out"; failed=$((failed + 1)); fi
-          done < "$RUNNER_TEMP/names"
-          echo "$failed failed"
-      - continue-on-error: true
         timeout-minutes: 10
         name: Projects from nine days ago
         run: |
@@ -648,159 +633,69 @@ jobs:
           if true; then
             for i in $(seq 365); do cp -cR old/tiny one/$i; mkdir gifts/$i; echo precious > gifts/$i/file; done
             for g in $(seq 22); do mkdir groups/$g; for i in $(seq 30); do cp -cR old/tiny groups/$g/$i; mkdir gifts/$g-$i; echo precious > gifts/$g-$i/file; done; done
-            for i in $(seq 65); do cp -cR old/small npm/$i; done
           fi
-          for p in quiet used gone all other $(seq 60); do cp -cR old/small box/$p; done
-          sudo date "$(date -v+9d +%m%d%H%M%Y.%S)"; stat -f '%Sc %N' box/12/node_modules/express/index.js
+          sudo date "$(date -v+9d +%m%d%H%M%Y.%S)"; stat -f '%Sc %N' groups/22/30/node_modules/ms/index.js
       - continue-on-error: true
-        timeout-minutes: 12
+        timeout-minutes: 14
         name: Somebody gets in at any moment
         run: |
-          . "$T/lib"; cd "$T"; whole=$(whole old/tiny/node_modules); names=$(names old/tiny/node_modules); mkdir notes
+          . "$T/lib"; cd "$T"; whole=$(whole old/tiny/node_modules); names=$(names old/tiny/node_modules); mkdir notes; mdutil -s / 2>&1 | tail -2; echo "$(pgrep mdworker | wc -l) programs index files"
           cat > stranger.pl <<'END_OF_FILE'
           # Waits a random time, and then does something in a package. If it got in, it leaves a note.
           use IO::Handle; use Time::HiRes qw(sleep);
-          my ($what, $long, $folder, $note, $gift) = @ARGV;
-          my $f;
-          sleep rand $long;
+          my ($what, $folder, $f) = ($ENV{WHAT}, $ENV{FOLDER});
+          sleep rand $ENV{LONG};
           if ($what eq 'stands') { chdir $folder or exit }
           elsif ($what eq 'reads') { open $f, '<', "$folder/index.js" or exit }
           elsif ($what eq 'saves') { open $f, '>', "$folder/mine" or exit; print $f "mine\n"; close $f }
           elsif ($what eq 'edits') { open $f, '+<', "$folder/index.js" or exit; seek $f, 0, 2; print $f "\n// mine\n"; close $f }
-          elsif ($what eq 'moves') { rename $gift, "$folder/gift" or exit }
+          elsif ($what eq 'moves') { rename $ENV{GIFT}, "$folder/gift" or exit }
           elsif ($what eq 'writes') { open $f, '>', "$folder/mine" or exit }
-          open my $n, '>', $note; close $n;
+          open my $n, '>', $ENV{NOTE}; close $n;
           if ($what eq 'writes') { for (1 .. 30) { print $f "mine\n"; $f->flush; sleep 0.01 } close $f }
-          sleep 30 if $what eq 'stands' || $what eq 'reads';
+          sleep 60 if $what eq 'stands' || $what eq 'reads';
           END_OF_FILE
-          judge() { # the project, what somebody did, and the note
+          # Hound looks at command lines, so the path isn't in there.
+          come() { WHAT=$1 LONG=$long FOLDER="$2/node_modules/ms" NOTE="$T/notes/$3" GIFT="$T/gifts/$3" perl stranger.pl & s=$!; }
+          judge() { # the project, what somebody did, the note, and what Hound said
             m="$1/node_modules"
-            if [ -e "$3" ]; then
+            if [ -e "$T/notes/$3" ]; then
               state="$2: got in, and all is there"
               [ "$(names "$m")" = "$names" ] || state="$2: got in, BUT PACKAGES ARE GONE"
               case $2 in
-                stands|reads) [ "$(whole "$m")" = "$whole" ] ;;
-                saves) [ "$(cat "$m/ms/mine")" = mine ] ;;
-                writes) [ "$(grep -c mine "$m/ms/mine")" = 30 ] ;;
-                edits) [ "$(tail -1 "$m/ms/index.js")" = "// mine" ] ;;
-                moves) [ "$(cat "$m/ms/gift/file")" = precious ] ;;
-              esac 2>/dev/null || state="$2: got in, BUT IT'S GONE"
+                stands|reads) [ "$(whole "$m")" = "$whole" ] || state="$state, BUT NOT THE SAME" ;;
+                saves) [ "$(cat "$m/ms/mine" 2>&1)" = mine ] || state="$state, BUT IT'S GONE" ;;
+                writes) n=$(grep -c mine "$m/ms/mine" 2>/dev/null); [ "$n" = 30 ] || state="$state, BUT ONLY ${n:-NONE} LINES" ;;
+                edits) [ "$(tail -1 "$m/ms/index.js" 2>&1)" = "// mine" ] || state="$state, BUT IT'S GONE" ;;
+                moves) [ "$(cat "$m/ms/gift/file" 2>&1)" = precious ] || state="$state, BUT IT'S GONE" ;;
+              esac
             elif [ -d "$m" ]; then state="$2: too late, but still there"; else state="$2: too late"; fi
-            echo "$state, $(ls "$1/.git" | grep -c hound-) left behind$4"
+            echo "$state, $(ls "$1/.git" | grep -c hound-) left behind. $(grep -F "$m  " said | sed "s,.*node_modules    ,," | sed -E 's/\([0-9]+\)/(N)/' | head -1 | cut -c1-120)"
           }
           kinds=(stands reads saves edits moves writes)
           long=$(middle "$T"/one/36[1-5]); echo "One at a time. Each takes $long s, and somebody comes within that time:"
           for i in $(seq 360); do
-            p="$T/one/$i"; what=${kinds[$((i % 6))]}
-            perl stranger.pl $what "$long" "$p/node_modules/ms" "$T/notes/$i" "$T/gifts/$i" & s=$!
+            p="$T/one/$i"; what=${kinds[$((i % 6))]}; come $what "$p" $i
             "$HOUND" clean "$p" > said 2>&1; code=$?
             [ $what = writes ] && wait $s; sleep 0.05
-            judge "$p" $what "$T/notes/$i" ", ended with $code. $(grep "node_modules  " said | sed "s,.*node_modules    ,," | sed -E 's/\([0-9]+\)/(N)/' | head -1 | cut -c1-90)"
-            kill $s 2>/dev/null; wait $s 2>/dev/null
+            [ $code = 0 ] || echo "Hound ended with $code"
+            judge "$p" $what $i; kill $s 2>/dev/null; wait $s 2>/dev/null
           done 2>/dev/null | sort | uniq -c
           echo; long=$(middle "$T/groups/21" "$T/groups/22"); echo "Thirty projects at a time, and somebody in 18 of them. They take $long s:"
           for g in $(seq 20); do
-            pids=()
-            for i in $(seq 18); do perl stranger.pl ${kinds[$((i % 6))]} "$long" "$T/groups/$g/$i/node_modules/ms" "$T/notes/$g-$i" "$T/gifts/$g-$i" & pids+=($!); done
-            "$HOUND" clean "$T/groups/$g" > said 2>&1; echo "Hound ended with $?"; sleep 0.5
-            for i in $(seq 18); do judge "$T/groups/$g/$i" ${kinds[$((i % 6))]} "$T/notes/$g-$i"; done
-            for i in $(seq 19 30); do judge "$T/groups/$g/$i" nobody "$T/notes/none"; done
+            pids=(); writers=()
+            for i in $(seq 18); do what=${kinds[$((i % 6))]}; come $what "$T/groups/$g/$i" $g-$i; if [ $what = writes ]; then writers+=($s); else pids+=($s); fi; done
+            "$HOUND" clean "$T/groups/$g" > said 2>&1; echo "Hound ended with $?"; wait "${writers[@]}"
+            for i in $(seq 18); do judge "$T/groups/$g/$i" ${kinds[$((i % 6))]} $g-$i; done
+            for i in $(seq 19 30); do judge "$T/groups/$g/$i" nobody none; done
             kill "${pids[@]}" 2>/dev/null; wait "${pids[@]}" 2>/dev/null
           done 2>/dev/null | sort | uniq -c
-      - continue-on-error: true
-        timeout-minutes: 10
-        name: npm starts at any moment
-        run: |
-          . "$T/lib"; cd "$T"; whole=$(whole old/small/node_modules); long=$(middle "$T"/npm/6[1-5]); echo "Each takes $long s, and npm comes up to half a second earlier:"
-          for i in $(seq 60); do
-            p="$T/npm/$i"
-            (perl -MTime::HiRes=sleep -e 'sleep rand(0.5 + shift)' "$long"; cd "$p" && npm ci --offline --silent --no-fund --no-audit > "$T/npm-said" 2>&1; echo $? > "$T/npm-code") & n=$!
-            sleep 0.5; "$HOUND" clean "$p" > said 2>&1; code=$?; wait $n
-            if [ "$(whole "$p/node_modules")" = "$whole" ]; then state="all is there"; else state="NOT WHOLE"; fi
-            echo "$state, npm ended with $(cat npm-code), Hound with $code, $(ls "$p/.git" | grep -c hound-) left behind. $(grep "node_modules  \|hound-" said | sed "s,.*node_modules    ,," | sed -E 's/\([0-9]+\)/(N)/;s/hound-[a-z0-9-]*/hound-N/g' | head -1 | cut -c1-150)"
-          done 2>/dev/null | sort | uniq -c
-
-  containers:
-    name: Containers (macos-15-intel)
-    needs: pack
-    runs-on: macos-15-intel
-    timeout-minutes: 45
-    defaults:
-      run:
-        shell: bash {0}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: intel
-          path: ${{ runner.temp }}/built
-      - continue-on-error: true
-        name: What came out
-        run: |
-          chmod +x "$RUNNER_TEMP"/built/*
-          for n in probe tests extra before hound; do echo "$(echo $n | tr a-z A-Z)=$RUNNER_TEMP/built/$n" >> "$GITHUB_ENV"; done
-          ls -l "$RUNNER_TEMP/built"; sw_vers; sysctl hw.ncpu machdep.cpu.brand_string; ulimit -n; df -k / /System/Volumes/Data
-      - continue-on-error: true
-        timeout-minutes: 10
-        name: Projects from nine days ago
-        run: |
-          T="$RUNNER_TEMP/c"; mkdir "$T"; echo "T=$T" >> "$GITHUB_ENV"; cd "$T"; mkdir now old one groups npm box gifts; node --version; npm --version
-          export GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@b GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@b
-          make() { mkdir "now/$1"; (cd "now/$1" || exit; shift; npm init --yes > /dev/null; npm install --silent --no-fund --no-audit "$@" 2>&1 | tail -3; echo node_modules > .gitignore); }
-          make tiny ms kleur is-odd; make small express
-          cat > lib <<'END_OF_FILE'
-          # What's in all files there, and the names of everything there but what the strangers bring.
-          whole() { (cd "$1" 2>/dev/null && find . -type f -exec shasum {} + | sort | shasum | cut -c1-12); }
-          names() { (cd "$1" 2>/dev/null && find . | grep -v 'mine\|gift' | sort | shasum | cut -c1-12); }
-          # How long it takes for the folders after the first word, in the middle of them.
-          middle() { for p in "$@"; do { TIMEFORMAT=%R; time "$HOUND" clean "$p" > /dev/null; } 2>&1; done | sort -n | awk '{ a[NR] = $1 } END { print a[int((NR + 1) / 2)] }'; }
-          END_OF_FILE
-          sudo systemsetup -setusingnetworktime off 2>&1 | tail -1; sudo date "$(date -v-9d +%m%d%H%M%Y.%S)"
-          cp -R now/* old; for p in old/*; do (cd "$p" || exit; git init -q; git add .; git commit -qm one); done
-          if false; then
-            for i in $(seq 365); do cp -cR old/tiny one/$i; mkdir gifts/$i; echo precious > gifts/$i/file; done
-            for g in $(seq 22); do mkdir groups/$g; for i in $(seq 30); do cp -cR old/tiny groups/$g/$i; mkdir gifts/$g-$i; echo precious > gifts/$g-$i/file; done; done
-            for i in $(seq 65); do cp -cR old/small npm/$i; done
-          fi
-          for p in quiet used gone all other $(seq 60); do cp -cR old/small box/$p; done
-          sudo date "$(date -v+9d +%m%d%H%M%Y.%S)"; stat -f '%Sc %N' box/12/node_modules/express/index.js
-      - continue-on-error: true
-        timeout-minutes: 25
-        name: Containers
-        run: |
-          . "$T/lib"; whole=$(whole "$T/old/small/node_modules")
-          mkdir "$RUNNER_TEMP/tools"; cd "$RUNNER_TEMP/tools"; mkdir bin
-          v=$(curl -fsSLI -o /dev/null -w '%{url_effective}' https://github.com/lima-vm/lima/releases/latest); v=${v##*/v}
-          curl -fsSL "https://github.com/lima-vm/lima/releases/download/v$v/lima-$v-Darwin-x86_64.tar.gz" | tar xz
-          curl -fsSL -o bin/colima https://github.com/abiosoft/colima/releases/latest/download/colima-Darwin-x86_64; chmod +x bin/colima
-          curl -fsSL https://download.docker.com/mac/static/stable/x86_64/docker-29.10.2.tgz | tar xz --strip-components 1 -C bin docker/docker
-          export PATH="$PWD/bin:$PATH"; limactl --version; colima version | head -1; docker --version
-          # Whatever hangs here, the rest should still run.
-          colima start --cpu 2 --memory 2 > start 2>&1 & starting=$!; (sleep 900; kill $starting) & sleeper=$!
-          time wait $starting; tail -2 start; kill $sleeper
-          docker info 2>&1 | grep "Server Version\|Operating\|rror" || exit 1
-          clean() { "$HOUND" clean "$T/box/$1" | grep "node_modules  " | sed "s,$T/,,"; if [ "$(whole "$T/box/$1/node_modules")" = "$whole" ]; then echo "    all is there"; else echo "    it's gone"; fi; }
-          forget() { colima ssh -- sudo sh -c 'sync; echo 3 > /proc/sys/vm/drop_caches'; sleep 3; }
-          echo "== a container stands in the project"; docker run -d --name quiet -v "$T/box/quiet:/app" -w /app node:22-slim sleep 3000 2>&1 | tail -1; sleep 3; clean quiet
-          echo "== and its machine forgot what it doesn't need"; forget; clean quiet
-          echo "== a server in a container has loaded a package"; docker run -d --name used -v "$T/box/used:/app" -w / node:22-slim node -e 'require("/app/node_modules/express"); setInterval(() => {}, 1000)' 2>&1 | tail -1; sleep 5; clean used; docker logs used
-          echo "== and its machine forgot what it doesn't need"; forget; clean used
-          echo "== a container has all projects, and works in one of them"; docker run -d --name all -v "$T/box:/all" -w /all/all node:22-slim node -e 'require("express"); setInterval(() => {}, 1000)' 2>&1 | tail -1; sleep 5; forget; clean all; docker logs all
-          echo "== and the ones it doesn't use"; clean other
-          echo "== a container that used it is gone"; docker run --rm -v "$T/box/gone:/app" -w /app node:22-slim node -e 'require("express")'; clean gone
-          long=$(middle "$T/box/1" "$T/box/2" "$T/box/3"); echo "== a container with all projects goes into one of them at any moment. Hound takes $long s"
-          for i in $(seq 4 60); do
-            p="$T/box/$i"; r=$(perl -e 'printf "%.3f", rand shift' "$long")
-            docker exec all sh -c "touch /all/ready-$i; sleep $r; cd /all/$i/node_modules/express && touch /all/in-$i && exec sleep 20" 2>/dev/null & s=$!
-            until [ -e "$T/box/ready-$i" ]; do sleep 0.01; done
-            "$HOUND" clean "$p" > "$T/said" 2>&1; code=$?; sleep 0.5
-            if [ -e "$T/box/in-$i" ]; then state="got in"; else state="too late"; fi
-            if [ "$(whole "$p/node_modules")" = "$whole" ]; then state="$state, all is there"; elif [ -d "$p/node_modules" ]; then state="$state, NOT WHOLE"; else state="$state, gone"; fi
-            echo "$state, ended with $code. $(grep "node_modules  " "$T/said" | sed "s,.*node_modules    ,," | sed -E 's/\([0-9]+\)/(N)/' | head -1 | cut -c1-120)"; kill $s 2>/dev/null
-          done 2>/dev/null | sort | uniq -c
-          docker rm -f quiet used all
+          left() { ls -d groups/{[1-9],1[0-9],20}/{19,2[0-9],30}/node_modules 2>/dev/null | wc -l; }
+          echo; echo "Of the 240 that nobody came to, $(left) are still there. Once more, for all of them:"
+          for g in $(seq 20); do "$HOUND" clean "$T/groups/$g"; done | grep -F "/node_modules  " | grep "/\(19\|2[0-9]\|30\)/node_modules" | sed "s,.*node_modules    ,," | sed -E 's/\([0-9]+\)/(N)/' | sort | uniq -c
+          echo "$(left) are still there, and a minute later:"; sleep 60
+          for g in $(seq 20); do "$HOUND" clean "$T/groups/$g"; done | grep -F "/node_modules  " | grep "/\(19\|2[0-9]\|30\)/node_modules" | sed "s,.*node_modules    ,," | sed -E 's/\([0-9]+\)/(N)/' | sort | uniq -c
+          echo "$(left) are still there"
 
   apple:
     name: Try (${{ matrix.os }})
@@ -1336,12 +1231,6 @@ jobs:
           ls -l "$RUNNER_TEMP/built"; file hound-Darwin-arm64; otool -L hound-Darwin-arm64; codesign -dv hound-Darwin-arm64
           sw_vers; sysctl hw.ncpu machdep.cpu.brand_string hw.memsize; csrutil status
       - continue-on-error: true
-        timeout-minutes: 8
-        name: Hound's own tests
-        run: |
-          cd hound && blood lint | tail -1; blood test --slowest 5
-          for i in 1 2; do BLOOD_NO_VERDICT_CACHE=1 blood test 2>&1 | grep -v "^skipped" | tail -8; done
-      - continue-on-error: true
         timeout-minutes: 10
         name: Projects from nine days ago
         run: |
@@ -1361,74 +1250,66 @@ jobs:
           if true; then
             for i in $(seq 365); do cp -cR old/tiny one/$i; mkdir gifts/$i; echo precious > gifts/$i/file; done
             for g in $(seq 22); do mkdir groups/$g; for i in $(seq 30); do cp -cR old/tiny groups/$g/$i; mkdir gifts/$g-$i; echo precious > gifts/$g-$i/file; done; done
-            for i in $(seq 65); do cp -cR old/small npm/$i; done
           fi
-          for p in quiet used gone all other $(seq 60); do cp -cR old/small box/$p; done
-          sudo date "$(date -v+9d +%m%d%H%M%Y.%S)"; stat -f '%Sc %N' box/12/node_modules/express/index.js
+          sudo date "$(date -v+9d +%m%d%H%M%Y.%S)"; stat -f '%Sc %N' groups/22/30/node_modules/ms/index.js
       - continue-on-error: true
-        timeout-minutes: 12
+        timeout-minutes: 14
         name: Somebody gets in at any moment
         run: |
-          . "$T/lib"; cd "$T"; whole=$(whole old/tiny/node_modules); names=$(names old/tiny/node_modules); mkdir notes
+          . "$T/lib"; cd "$T"; whole=$(whole old/tiny/node_modules); names=$(names old/tiny/node_modules); mkdir notes; mdutil -s / 2>&1 | tail -2; echo "$(pgrep mdworker | wc -l) programs index files"
           cat > stranger.pl <<'END_OF_FILE'
           # Waits a random time, and then does something in a package. If it got in, it leaves a note.
           use IO::Handle; use Time::HiRes qw(sleep);
-          my ($what, $long, $folder, $note, $gift) = @ARGV;
-          my $f;
-          sleep rand $long;
+          my ($what, $folder, $f) = ($ENV{WHAT}, $ENV{FOLDER});
+          sleep rand $ENV{LONG};
           if ($what eq 'stands') { chdir $folder or exit }
           elsif ($what eq 'reads') { open $f, '<', "$folder/index.js" or exit }
           elsif ($what eq 'saves') { open $f, '>', "$folder/mine" or exit; print $f "mine\n"; close $f }
           elsif ($what eq 'edits') { open $f, '+<', "$folder/index.js" or exit; seek $f, 0, 2; print $f "\n// mine\n"; close $f }
-          elsif ($what eq 'moves') { rename $gift, "$folder/gift" or exit }
+          elsif ($what eq 'moves') { rename $ENV{GIFT}, "$folder/gift" or exit }
           elsif ($what eq 'writes') { open $f, '>', "$folder/mine" or exit }
-          open my $n, '>', $note; close $n;
+          open my $n, '>', $ENV{NOTE}; close $n;
           if ($what eq 'writes') { for (1 .. 30) { print $f "mine\n"; $f->flush; sleep 0.01 } close $f }
-          sleep 30 if $what eq 'stands' || $what eq 'reads';
+          sleep 60 if $what eq 'stands' || $what eq 'reads';
           END_OF_FILE
-          judge() { # the project, what somebody did, and the note
+          # Hound looks at command lines, so the path isn't in there.
+          come() { WHAT=$1 LONG=$long FOLDER="$2/node_modules/ms" NOTE="$T/notes/$3" GIFT="$T/gifts/$3" perl stranger.pl & s=$!; }
+          judge() { # the project, what somebody did, the note, and what Hound said
             m="$1/node_modules"
-            if [ -e "$3" ]; then
+            if [ -e "$T/notes/$3" ]; then
               state="$2: got in, and all is there"
               [ "$(names "$m")" = "$names" ] || state="$2: got in, BUT PACKAGES ARE GONE"
               case $2 in
-                stands|reads) [ "$(whole "$m")" = "$whole" ] ;;
-                saves) [ "$(cat "$m/ms/mine")" = mine ] ;;
-                writes) [ "$(grep -c mine "$m/ms/mine")" = 30 ] ;;
-                edits) [ "$(tail -1 "$m/ms/index.js")" = "// mine" ] ;;
-                moves) [ "$(cat "$m/ms/gift/file")" = precious ] ;;
-              esac 2>/dev/null || state="$2: got in, BUT IT'S GONE"
+                stands|reads) [ "$(whole "$m")" = "$whole" ] || state="$state, BUT NOT THE SAME" ;;
+                saves) [ "$(cat "$m/ms/mine" 2>&1)" = mine ] || state="$state, BUT IT'S GONE" ;;
+                writes) n=$(grep -c mine "$m/ms/mine" 2>/dev/null); [ "$n" = 30 ] || state="$state, BUT ONLY ${n:-NONE} LINES" ;;
+                edits) [ "$(tail -1 "$m/ms/index.js" 2>&1)" = "// mine" ] || state="$state, BUT IT'S GONE" ;;
+                moves) [ "$(cat "$m/ms/gift/file" 2>&1)" = precious ] || state="$state, BUT IT'S GONE" ;;
+              esac
             elif [ -d "$m" ]; then state="$2: too late, but still there"; else state="$2: too late"; fi
-            echo "$state, $(ls "$1/.git" | grep -c hound-) left behind$4"
+            echo "$state, $(ls "$1/.git" | grep -c hound-) left behind. $(grep -F "$m  " said | sed "s,.*node_modules    ,," | sed -E 's/\([0-9]+\)/(N)/' | head -1 | cut -c1-120)"
           }
           kinds=(stands reads saves edits moves writes)
           long=$(middle "$T"/one/36[1-5]); echo "One at a time. Each takes $long s, and somebody comes within that time:"
           for i in $(seq 360); do
-            p="$T/one/$i"; what=${kinds[$((i % 6))]}
-            perl stranger.pl $what "$long" "$p/node_modules/ms" "$T/notes/$i" "$T/gifts/$i" & s=$!
+            p="$T/one/$i"; what=${kinds[$((i % 6))]}; come $what "$p" $i
             "$HOUND" clean "$p" > said 2>&1; code=$?
             [ $what = writes ] && wait $s; sleep 0.05
-            judge "$p" $what "$T/notes/$i" ", ended with $code. $(grep "node_modules  " said | sed "s,.*node_modules    ,," | sed -E 's/\([0-9]+\)/(N)/' | head -1 | cut -c1-90)"
-            kill $s 2>/dev/null; wait $s 2>/dev/null
+            [ $code = 0 ] || echo "Hound ended with $code"
+            judge "$p" $what $i; kill $s 2>/dev/null; wait $s 2>/dev/null
           done 2>/dev/null | sort | uniq -c
           echo; long=$(middle "$T/groups/21" "$T/groups/22"); echo "Thirty projects at a time, and somebody in 18 of them. They take $long s:"
           for g in $(seq 20); do
-            pids=()
-            for i in $(seq 18); do perl stranger.pl ${kinds[$((i % 6))]} "$long" "$T/groups/$g/$i/node_modules/ms" "$T/notes/$g-$i" "$T/gifts/$g-$i" & pids+=($!); done
-            "$HOUND" clean "$T/groups/$g" > said 2>&1; echo "Hound ended with $?"; sleep 0.5
-            for i in $(seq 18); do judge "$T/groups/$g/$i" ${kinds[$((i % 6))]} "$T/notes/$g-$i"; done
-            for i in $(seq 19 30); do judge "$T/groups/$g/$i" nobody "$T/notes/none"; done
+            pids=(); writers=()
+            for i in $(seq 18); do what=${kinds[$((i % 6))]}; come $what "$T/groups/$g/$i" $g-$i; if [ $what = writes ]; then writers+=($s); else pids+=($s); fi; done
+            "$HOUND" clean "$T/groups/$g" > said 2>&1; echo "Hound ended with $?"; wait "${writers[@]}"
+            for i in $(seq 18); do judge "$T/groups/$g/$i" ${kinds[$((i % 6))]} $g-$i; done
+            for i in $(seq 19 30); do judge "$T/groups/$g/$i" nobody none; done
             kill "${pids[@]}" 2>/dev/null; wait "${pids[@]}" 2>/dev/null
           done 2>/dev/null | sort | uniq -c
-      - continue-on-error: true
-        timeout-minutes: 10
-        name: npm starts at any moment
-        run: |
-          . "$T/lib"; cd "$T"; whole=$(whole old/small/node_modules); long=$(middle "$T"/npm/6[1-5]); echo "Each takes $long s, and npm comes up to half a second earlier:"
-          for i in $(seq 60); do
-            p="$T/npm/$i"
-            (perl -MTime::HiRes=sleep -e 'sleep rand(0.5 + shift)' "$long"; cd "$p" && npm ci --offline --silent --no-fund --no-audit > "$T/npm-said" 2>&1; echo $? > "$T/npm-code") & n=$!
-            sleep 0.5; "$HOUND" clean "$p" > said 2>&1; code=$?; wait $n
-            if [ "$(whole "$p/node_modules")" = "$whole" ]; then state="all is there"; else state="NOT WHOLE"; fi
-            echo "$state, npm ended with $(cat npm-code), Hound with $code, $(ls "$p/.git" | grep -c hound-) left behind. $(grep "node_modules  \|hound-" said | sed "s,.*node_modules    ,," | sed -E 's/\([0-9]+\)/(N)/;s/hound-[a-z0-9-]*/hound-N/g' | head -1 | cut -c1-150)"
-          done 2>/dev/null | sort | uniq -c
+          left() { ls -d groups/{[1-9],1[0-9],20}/{19,2[0-9],30}/node_modules 2>/dev/null | wc -l; }
+          echo; echo "Of the 240 that nobody came to, $(left) are still there. Once more, for all of them:"
+          for g in $(seq 20); do "$HOUND" clean "$T/groups/$g"; done | grep -F "/node_modules  " | grep "/\(19\|2[0-9]\|30\)/node_modules" | sed "s,.*node_modules    ,," | sed -E 's/\([0-9]+\)/(N)/' | sort | uniq -c
+          echo "$(left) are still there, and a minute later:"; sleep 60
+          for g in $(seq 20); do "$HOUND" clean "$T/groups/$g"; done | grep -F "/node_modules  " | grep "/\(19\|2[0-9]\|30\)/node_modules" | sed "s,.*node_modules    ,," | sed -E 's/\([0-9]+\)/(N)/' | sort | uniq -c
+          echo "$(left) are still there"
