@@ -3,7 +3,7 @@ namespace hound
 
 /// What may happen to a folder, and what to say about it.
 pub enum Verdict {
-    /// There's only something to say if it goes because somebody named it.
+    /// Says what brings it back, and what spoke against it if it only goes because somebody named it.
     Goes(str),
     /// It only goes if somebody names it.
     ByName(str),
@@ -29,6 +29,8 @@ pub struct Machine {
     pub named: std.bytes.Bytes,
     /// Links that can lead to another project: those called `node_modules`, and those among packages.
     pub links: Vec<std.bytes.Bytes>,
+    /// Who runs Hound.
+    pub user: u32,
 }
 
 /// Who used a project last.
@@ -100,7 +102,7 @@ pub fn Machine.check(m: Machine, project: [u8], folders: Vec<std.bytes.Bytes>) -
             let user = link.view_range(0, std.bytes.find(link, 0, link.len(), b"/node_modules"))
             if inside(link, project).is_none() && (try std.os.stat_bytes(link)) is .Ok(s) && u.folders.contains(FileId { dev: std.sys.stat_dev(s), ino: std.sys.stat_ino(s) }) { u.look(m, project_of(user) ?? user) }
         }
-        if u.is_ours { reasons.push("you're working in it") }
+        if u.is_ours { reasons.push("whoever started Hound works in there") }
         if !u.saw_all { reasons.push("Hound can't see everything that uses it") }
     }
     let age = m.now.saturating_sub(u.last)
@@ -111,12 +113,14 @@ pub fn Machine.check(m: Machine, project: [u8], folders: Vec<std.bytes.Bytes>) -
     for c in cases {
         let all = c.reasons.clone()
         all.append_cloned(reasons)
+        let why = std.text.join(all, ", ")
         // Whoever would wait for an hour wants to know first if that can't help.
         verdicts.push(if !c.doubt.is_empty() { .Stays(c.doubt.clone()) }
             else if !u.program.is_empty() { .InUse("${u.program} is running in there. A person decides.") }
-            else if age < HOUR { .InUse("used ${ago(age)}, can go after an hour without use") }
-            else if all.is_empty() || project == m.named { .Goes(std.text.join(all, ", ")) }
-            else { .ByName(std.text.join(all, ", ")) })
+            else if age < HOUR { .InUse("used ${ago(age)}, needs an hour without use") }
+            else if why.is_empty() { .Goes("\"npm ci\" next to it brings it back, even offline") }
+            else if project == m.named { .Goes("\"npm ci\" next to it brings it back ($why)") }
+            else { .ByName(why) })
     }
     verdicts
 }
@@ -203,8 +207,14 @@ priv fn Case.look(mut c: Case, m: Machine, project: [u8], folder: [u8], mut u: U
     let .Some(recipe) = npm_list(under(around(folder), b"package-lock.json")) else { c.no("Hound can't read its package-lock.json"); return }
     let (start, owner) = try { (folder_at(folder)?.1, folder_at(project)?.1.owner) } catch { std.os.Errno { .. } => { c.no("Hound can't open it"); return } }
     if start.owner != owner { c.no("belongs to somebody else than its project") }
+    // Anybody who shares the project could move it, but only its owner and root can delete what's in it.
+    if m.user != 0 && m.user != owner { c.no("belongs to somebody else") }
     if start.is_protected { c.no("is protected against changes") }
     u.note(m, start, true)
+    // In a container, what came with its image is older than the container's own top folder, and can't move.
+    let is_layered = (read_plain(b"/proc/self/mountinfo") ?? std.bytes.Bytes.new()).into_str_lossy().lines().any { l => l.contains(" / / ") && l.contains(" - overlay ") }
+    let born = if is_layered && (try folder_at(b"/")) is .Ok((_, top)) && top.id.dev == start.id.dev { top.born } else { 0 }
+    let oldest = start.born
     // In a part of a bigger project, `npm ci` works on that one instead, or refuses if npm has no recipe there.
     for i in 0..around(folder).len {
         let (up, has_parts) = (folder[0..i], folder[i] == '/' && read_plain(under(folder[0..i], b"package.json")) is .Some(own) && std.text.from_utf8_lossy(own).contains("\"workspaces\""))
@@ -235,6 +245,7 @@ priv fn Case.look(mut c: Case, m: Machine, project: [u8], folder: [u8], mut u: U
             // Only a part of the packages could go then.
             if e.is_protected { c.no("${quoted(short)} is protected against changes") }
             if e.is_folder && (e.is_elsewhere || e.id.dev != start.id.dev) { c.no("${quoted(short)} isn't on this disk") }
+            if e.is_folder { oldest = std.num.min(oldest, e.born) }
             // One without files has these two instead.
             if name == b".git" || (name == b"HEAD" && kind(under(here, b"objects")) == FOLDER) { c.no("${quoted(around(short))} is a git project of its own") }
             let next = at
@@ -261,6 +272,7 @@ priv fn Case.look(mut c: Case, m: Machine, project: [u8], folder: [u8], mut u: U
         }
         if !saw_all { c.no("Hound can't see everything in it") }
     }
+    if oldest < born { c.no("came with this container's image, and deleting that frees nothing") }
     for p in packages { if is_changed(p, list.written, list.changed) { c.no("${quoted(p.path.view_range(beside(folder).len, p.path.len()))} was changed after npm put it there") } }
     // With `sudo`, that's the cache of somebody else.
     let has_all = (try folder_at(m.npm_cache)) is .Ok((_, cache)) && cache.owner == owner && is_in_npm_cache(m.npm_cache, recipe, around(folder))
