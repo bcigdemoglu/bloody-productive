@@ -7,7 +7,7 @@ Looked up on December 25, 2026. We also asked 60 Claude Opus agents what they’
 ## What to do, in order
 
 1. **GitHub releases are the source.** GitHub builds the file, [locks it](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases) and [signs](https://docs.github.com/en/actions/concepts/security/artifact-attestations) which commit it came from. Offered six sources, all 6 cloud agents picked this. Other cloud machines can download it directly, using the least space.
-2. **npm for cloud agents.** GitHub submits each version. A person checks it against the GitHub file and [approves it](https://docs.npmjs.com/staged-publishing/) with two-factor login. No tokens, no install script.
+2. **npm for cloud agents.** The owner publishes the very file from the GitHub release, with two-factor login. Once the package exists, GitHub could [submit each version](https://docs.npmjs.com/staged-publishing/), and a person approves it. No tokens, no install script.
 3. **Our own Homebrew tap for Macs.** A tap, a package list we run, [installs in one line](https://docs.brew.sh/Tap-Trust), but Homebrew can’t find it until [someone adds it](https://docs.brew.sh/Taps).
 4. **Homebrew’s main list next.** It wants [225 stars, 90 forks or 90 watchers](https://docs.brew.sh/Package-Acceptance-Policy) and [builds from source](https://docs.brew.sh/Acceptable-Formulae), so Blood probably has to be there first.
 
@@ -60,7 +60,7 @@ npm and pip come installed, though Codex’s and Cursor’s pages don’t say. S
 | [GitHub Actions](https://docs.github.com/en/actions/concepts/runners/private-networking) | Open | A workflow step |
 | [Codespaces](https://docs.github.com/en/codespaces/reference/security-in-github-codespaces) | Open | [`postCreateCommand`](https://docs.github.com/en/codespaces/about-codespaces/deep-dive) |
 
-**Install Hound before the disk fills.** On test disks, a 2.3 MB program needed 2.4 MB as a plain download, 3.7 with pip and 4 with npm. With nothing free, npm worked only with its cache and install folder in memory (Linux’s `/dev/shm`). Homebrew’s package list is 17 MB.
+**Install Hound before the disk fills.** On test disks, a 2.3 MB program needed 2.4 MB as a plain download, 3.7 with pip and 4 with npm. With nothing free, npm worked only with its cache and install folder in memory (Linux’s `/dev/shm`). In Docker, no program can start from there, but root can use `/dev`. On a normal Ubuntu machine it’s the other way round. Homebrew’s package list is 17 MB.
 
 ## What each channel proves
 
@@ -73,7 +73,7 @@ npm and pip come installed, though Codex’s and Cursor’s pages don’t say. S
 
 **Anyone could check our file.** Blood’s own disk tool, built twice on one machine, came out identical. For Linux, use the build that needs no system library.
 
-**No install script is normal.** Biome, Oxlint and OpenAI’s Codex ship one npm package per platform. It breaks when someone [skips optional packages](https://esbuild.github.io/getting-started/). npm 12 [turned scripts off](https://github.blog/changelog/2026-07-08-npm-install-time-security-and-gat-bypass2fa-deprecation), but Claude Code’s machine still has npm 10.
+**No install script is normal.** Biome, Oxlint and OpenAI’s Codex ship one npm package per platform. It breaks when someone [skips optional packages](https://esbuild.github.io/getting-started/). We tried it in 66 ways, with npm 10 to 12, pnpm 9 to 12, Yarn 1, 3 and 4, and Bun: it failed in 15. A single package with every platform’s file never failed, so that’s ours. npm 12 [turned scripts off](https://github.blog/changelog/2026-07-08-npm-install-time-security-and-gat-bypass2fa-deprecation), but Claude Code’s machine still has npm 10.
 
 ## What could go wrong
 
@@ -97,4 +97,3 @@ For anything dangerous, turn on [private reports](https://docs.github.com/en/cod
 - Whether either npm scope is free.
 - Which internet setting Codex starts with.
 - How Homebrew copes with a full disk.
-- Whether npm still [skips platform packages](https://github.com/npm/cli/issues/4828) with some lockfiles (seen in search results only).
