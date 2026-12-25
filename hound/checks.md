@@ -13,7 +13,7 @@ This is the plan for [Hound](../Hound.md). We tried it by hand first, with throw
 | npm’s own list, `.package-lock.json`, is inside. No package is a link into `node_modules` itself, and none is more than ten minutes newer than that list. | After somebody switched from npm to Bun, npm’s list was still there, and what Bun had added was lost. |
 | That list names every package folder, also those that npm put into another package, and nothing else lies beside them. Only names that start with a dot may, because tools put their own things there. | A package folder made by hand was lost for good, and `npm ci` reported success. |
 | Every package in the list has the same checksum in `package-lock.json`, for the same place, and none comes from a local file. Links to the project’s own parts need none. What’s marked as `extraneous` there doesn’t count, because npm hasn’t installed it since version 11. | A package added with `npm install --no-save` was lost. One from a local file that was gone came back only from npm’s cache. |
-| In each package, `package.json` and the newest other file are at most 10 minutes apart, and nothing was written more than 10 minutes after the first file got there. | Changes made by hand would be lost. After normal installs, the two were never more than 139 seconds apart, even on a slow line. |
+| In each package, `package.json` and the newest other file are at most 10 minutes apart, and nothing was written more than 10 minutes after the first file got there, or after npm’s list. | Changes made by hand would be lost. After a `chmod -R`, everything looks as if it had just got there, and only the date of that list still gave two changed files away. After normal installs, the two were never more than 139 seconds apart, even on a slow line. |
 
 It goes by itself only if this holds too. Otherwise it goes when you name the project:
 
@@ -63,6 +63,7 @@ If the move fails, the folder stays, and Hound says why. That happens when `.git
 
 **Changes**, which would be lost:
 - One made within ten minutes after an install, or one that kept the file’s old date.
+- One in a folder that was copied later without its dates, such as with `cp -r`. Then every file looks equally new.
 - A whole package that somebody replaced by hand, if npm installed something else later. Then npm’s list is newer and names the published one.
 - A file that somebody put into one of Cargo’s own folders that has a code in its name.
 

@@ -190,12 +190,12 @@ priv struct Dates {
     priv folders: i64,
 }
 
-/// Whether somebody changed it after npm put it there. `listed` is when npm wrote its list, which it
-/// does last.
-priv fn is_changed(d: Dates, listed: i64) -> bool {
+/// Whether somebody changed it after npm put it there. npm wrote its list last. `listed` is when that
+/// was, and `renewed` the date that nobody can set, but that `chmod` and every copy renew.
+priv fn is_changed(d: Dates, listed: i64, renewed: i64) -> bool {
     // Some tools unpack files with old dates, so only the newest one says something.
     let first = std.num.min(d.first, if d.others == 0 { d.recipe } else { std.num.min(d.recipe, d.others) })
-    d.recipe == 0 || std.num.max(d.recipe, d.others).saturating_sub(first) > TEN_MINUTES || d.folders.saturating_sub(listed) > TEN_MINUTES
+    d.recipe == 0 || std.num.max(d.recipe, d.others).saturating_sub(std.num.min(first, listed)) > TEN_MINUTES || d.folders.saturating_sub(renewed) > TEN_MINUTES
 }
 
 /// Goes through what npm put into `folder`, and also notes who used it.
@@ -206,7 +206,7 @@ priv fn Case.look(mut c: Case, m: Machine, project: [u8], folder: [u8], mut u: U
     if start.owner != owner { c.no("belongs to somebody else than its project") }
     u.note(m, start, true)
     let packages: Vec<Dates> = []
-    let listed: i64 = 0
+    let list = start.clone()
     let buf = std.bytes.Bytes.new()
     let waiting: Vec<(std.bytes.Bytes, Where)> = [(std.bytes.Bytes.from_vec(folder.to_vec()), .Between)]
     while waiting.try_pop() is .Some((here, at)) {
@@ -223,7 +223,7 @@ priv fn Case.look(mut c: Case, m: Machine, project: [u8], folder: [u8], mut u: U
             if name == b".git" || (name == b"HEAD" && kind(under(here, b"objects")) == FOLDER) { c.no("${quoted(around(short))} is a git project of its own") }
             let next = at
             match at {
-                .Between => if short == b"node_modules/.package-lock.json" { listed = e.changed }
+                .Between => if short == b"node_modules/.package-lock.json" { list = e.clone() }
                     else if name[0] == '.' { next = .Kept }
                     // A folder such as `@types` only has packages in it.
                     else if !e.is_folder || name[0] != '@' {
@@ -245,7 +245,7 @@ priv fn Case.look(mut c: Case, m: Machine, project: [u8], folder: [u8], mut u: U
         }
         if !saw_all { c.no("Hound can't see everything in it") }
     }
-    for p in packages { if is_changed(p, listed) { c.no("${quoted(p.path.view_range(beside(folder).len, p.path.len()))} was changed after npm put it there") } }
+    for p in packages { if is_changed(p, list.written, list.changed) { c.no("${quoted(p.path.view_range(beside(folder).len, p.path.len()))} was changed after npm put it there") } }
     // With `sudo`, that's the cache of somebody else.
     let has_all = (try folder_at(m.npm_cache)) is .Ok((_, cache)) && cache.owner == owner && is_in_npm_cache(m.npm_cache, recipe, around(folder))
     if !has_all { c.reasons.push("needs the internet to come back") }
