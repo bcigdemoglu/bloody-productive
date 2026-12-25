@@ -62,3 +62,22 @@ test "what's only in the cloud isn't opened" {
         assert (e.mount != 0) == stays_out
     }
 }
+
+@target(os: "macos")
+test "every program says where it works and what it was started with" {
+    provide { std.sys.Host, std.os.Libc, Sys } {
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        let number = bash("cd '${t.path()}' && { sleep 60 >/dev/null 2>&1 & echo $$!; }")?.trim().clone()
+        let (all, is_hidden) = mac_programs()
+        let _ = bash("kill $number")?
+        assert !is_hidden
+        // If it isn't there, that's the first one, and it won't fit.
+        let i = all.find_index({ p => "${p.number}" == number }) ?? 0
+        let folder = folder_at(std.bytes.of_str(t.path()))?.1
+        assert all[i].folder == FileId { dev: folder.dev, ino: folder.ino }
+        assert all[i].file == b"/bin/sleep"
+        assert all[i].words.len() == 2 && all[i].words[0] == b"sleep" && all[i].words[1] == b"60"
+        assert all.any { p => p.number == 1 && p.file == b"/sbin/launchd" }
+    }
+}
