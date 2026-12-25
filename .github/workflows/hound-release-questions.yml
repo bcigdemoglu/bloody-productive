@@ -1,5 +1,6 @@
-# Answers an open question about the first release: does the line for checking a file work? It goes
-# away once it's answered.
+# Answers an open question about the first release: how to get Hound onto a Mac whose disk is full.
+# It goes away once it's answered. Any Mac will do for this, so it takes an Intel one, because the
+# others are scarce. A tiny program stands in for Hound.
 name: Hound release questions
 
 on:
@@ -12,20 +13,72 @@ permissions:
   contents: read
 
 jobs:
-  # With somebody else's file, because ours don't exist yet.
-  check:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
+  full:
+    runs-on: macos-15-intel
+    timeout-minutes: 25
     steps:
-      - env:
-          GH_TOKEN: ${{ github.token }}
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Get a package and a recipe
+        run: |
+          sw_vers
+          printf '#include <stdio.h>\nint main(void) { puts("Hound stand-in"); }\n' > small.c
+          clang small.c -o hound-Darwin-arm64
+          cp hound-Darwin-arm64 hound/npm/
+          cd hound/npm
+          npm --version
+          npm pkg set version=0.1.0
+          mv "$(npm pack --silent)" "$RUNNER_TEMP/hound.tgz"
+          npx --yes --package="$RUNNER_TEMP/hound.tgz" hound
+          rm -rf "$HOME/.npm/_npx"
+          cd ../..
+          set +e
+          export HOMEBREW_NO_AUTO_UPDATE=1
+          brew --version
+          brew tap-new --no-git bcigdemoglu/tap > /dev/null
+          tap=$(brew --repository bcigdemoglu/tap)
+          rm -r "$tap/Formula"
+          hash=$(shasum -a 256 hound-Darwin-arm64 | cut -d " " -f 1)
+          sed "s/VERSION/0.1.0/; s/SHA256/$hash/" hound/hound.rb > "$tap/hound.rb"
+          echo "== style"; brew style bcigdemoglu/tap/hound
+          echo "== audit"; brew audit --strict --formula bcigdemoglu/tap/hound
+          echo "== install on an Intel Mac"; brew install bcigdemoglu/tap/hound
+          sed -i '' "/arch: :arm64/d; s#https://.*/hound-Darwin-arm64#file://$PWD/hound-Darwin-arm64#" "$tap/hound.rb"
+          echo "== install, without the line that asks for an Apple chip"; time brew install bcigdemoglu/tap/hound
+          "$(brew --prefix)/bin/hound"
+          cmp "$(brew --prefix)/bin/hound" hound-Darwin-arm64 && echo "Homebrew didn't change the file."
+          echo "== uninstall"; brew uninstall bcigdemoglu/tap/hound
+      - name: A completely full disk
         run: |
           set +e
-          file=gh_2.92.0_linux_amd64.tar.gz
-          curl -fsSLO https://github.com/cli/cli/releases/download/v2.92.0/$file
-          gh attestation verify $file --repo cli/cli
-          echo "says $?"
-          echo "== after somebody changed the file"
-          echo >> $file
-          gh attestation verify $file --repo cli/cli
-          echo "says $?"
+          (exec python3 -m http.server 8123 --bind 127.0.0.1) > /dev/null 2>&1 &
+          sleep 2
+          url=http://127.0.0.1:8123/hound-Darwin-arm64
+          said=()
+          within() { perl -e 'alarm shift; exec @ARGV' "$@"; }
+          said+=("before: $(df -m /System/Volumes/Data | tail -1)")
+          SECONDS=0
+          for size in 64m 1m 4k 512; do dd if=/dev/zero of="$HOME/junk-$size" bs=$size 2> /dev/null; done
+          said+=("full after $SECONDS s: $(df -m /System/Volumes/Data | tail -1)")
+          said+=("a word in a file: $( (echo hello > "$HOME/word") 2>&1; wc -c < "$HOME/word" 2>&1)")
+          said+=("curl into the home folder: $(within 60 curl -fsSLo "$HOME/hound" $url 2>&1) -> $(wc -c < "$HOME/hound" 2>&1)")
+          said+=("npx: $(within 60 npx --yes --package="$RUNNER_TEMP/hound.tgz" hound 2>&1 | grep -v '^ *$' | head -4)")
+          said+=("brew: $(HOMEBREW_NO_AUTO_UPDATE=1 within 90 brew install bcigdemoglu/tap/hound 2>&1 | tail -4)")
+          said+=("memory disk: $(within 60 diskutil erasevolume HFS+ Hound $(hdiutil attach -nomount ram://32768) 2>&1 | tail -2)")
+          said+=("curl into memory: $(within 60 curl -fsSLo /Volumes/Hound/hound $url 2>&1 && chmod +x /Volumes/Hound/hound && /Volumes/Hound/hound 2>&1 | head -2)")
+          said+=("npx, cache in memory: $(npm_config_cache=/Volumes/Hound/npm within 60 npx --yes --package="$RUNNER_TEMP/hound.tgz" hound 2>&1 | grep -v '^ *$' | head -4)")
+          said+=("memory used: $(df -k /Volumes/Hound | tail -1)")
+          said+=("still full: $(df -m /System/Volumes/Data | tail -1)")
+          said+=("gone again: $(hdiutil detach /Volumes/Hound 2>&1)")
+          rm -f "$HOME"/junk-* "$HOME/word" "$HOME/hound"
+          printf '%s\n' "${said[@]}"
+      # Exactly what the page says, only with another address.
+      - name: The page's own lines
+        run: |
+          (exec python3 -m http.server 8123 --bind 127.0.0.1) > /dev/null 2>&1 &
+          sleep 2
+          sed -n '/^Mac:/,/^When/p' hound/install.md | sed -n '/^```sh/,/^```$/p' | grep -v '^```' | sed 's#https://.*/hound-Darwin-arm64#http://127.0.0.1:8123/hound-Darwin-arm64#' > lines.sh
+          cat lines.sh
+          bash -e lines.sh
+          zsh -e -c 'hdiutil detach /Volumes/Hound; source lines.sh'
