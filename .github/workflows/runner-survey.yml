@@ -17,9 +17,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: macos-15, part: machine-mac }
-          - { os: macos-15-intel, part: machine-mac }
-          - { os: macos-15-intel, part: mac-docker }
+          - { os: ubuntu-24.04, part: traps-run }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
@@ -595,8 +593,8 @@ jobs:
           truncate -s 500G big.img; mkfs.ext4 -q -F -m 0 -E lazy_itable_init=1,lazy_journal_init=1,nodiscard big.img; mkdir big; sudo mount -o loop big.img big; sudo chown "$USER" big
           timed 'rebuild the files' python3 -I "$S/rebuild.py" mess.gz big/home 4
           python3 -I "$S/record.py" big/home again.gz > /dev/null; python3 -I "$S/compare.py" mess.gz again.gz
-          timed 'rebuild the git state' python3 -I "$S/gitstate.py" rebuild big/standin < state.json
-          python3 -I "$S/gitstate.py" record big/standin main > again.json 2> /dev/null
+          timed 'rebuild the git state' python3 -I "$S/gitstate.py" rebuild "$PWD/big/standin" < state.json
+          python3 -I "$S/gitstate.py" record "$PWD/big/standin" main > again.json 2> /dev/null
           python3 -I -c 'import json; a, b = (json.load(open(f)) for f in ("state.json", "again.json")); [w.pop("busy") for s in (a, b) for w in s["worktrees"]]; print("same git state after rebuilding:", a == b)'
           sudo umount big; rm big.img
           timed 'make the worktrees look 40 days old' sh -c 'find "$HOME/field/excalidraw/.claude" "$HOME/.cursor" "$HOME/.codex" -print0 | xargs -0 touch -h -d "40 days ago"'
@@ -725,11 +723,36 @@ jobs:
           timed 'docker system prune -af' docker system prune -af | tail -2; sync; sleep 10; echo "the Mac got back $(gb "$b-$(used)") GB"
           colima ssh -- sudo fstrim -av; sync; sleep 10; echo "and $(gb "$b-$(used)") GB after telling the Linux machine to hand back unused space"
           END_OF_SCRIPT
+          cat > full-disk.sh <<'END_OF_SCRIPT'
+          #!/bin/bash
+          # A disk with nothing free, and one with no file slots left: which of the usual commands still work?
+          set -u
+          S=$(cd "$(dirname "$0")" && pwd); . "$S/lib.sh"; B=$1; mkdir -p "$B"; cd "$B" || exit 1; SUDO=$(command -v sudo)
+          export GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@example.invalid GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@example.invalid
+          box() { mountpoint -q full && $SUDO umount full; rm -f full.img; truncate -s 2G full.img; mkfs.ext4 -q -F -m 0 $1 full.img; mkdir -p full; $SUDO mount -o loop full.img full; $SUDO chown "$(id -u)" full
+            git init -q -b main full/r; seq 20000 > full/r/a; git -C full/r add a; git -C full/r commit -qm one; for i in 1 2 3; do git -C full/r worktree add -q -b w$i ../w$i; mkdir full/w$i/node_modules; done; }
+          try() { local l=$1 o; shift; if o=$("$@" 2>&1); then echo "   works  $l"; else echo "   FAILS  $l"; fi; }
+          box ''; a=$(now); fallocate -l "$(df -B1 --output=avail full | tail -1)" full/fill 2> /dev/null; n=0; while dd if=/dev/zero of=full/last$((n=n+1)) bs=4k count=64 2> /dev/null; do :; done
+          echo "FULL no bytes free ($(df -h --output=avail full | tail -1 | tr -d ' ') left), filled in $(calc 2 "$(now)-$a") s"
+          try 'git status' git -C full/r status --short
+          try 'git status without its optional locks' git --no-optional-locks -C full/r status --short
+          try 'git commit' git -C full/w1 commit -q --allow-empty -m x
+          try 'git gc' git -C full/r gc -q
+          try 'git worktree remove' git -C full/r worktree remove ../w2
+          try 'rm -rf' rm -rf full/w3
+          box '-N 4000'; a=$(now); n=0; while mkdir full/w1/node_modules/p$n 2> /dev/null; do n=$((n+1)); done
+          echo "FULL no file slots ($(df -h --output=avail full | tail -1 | tr -d ' ') free), filled in $(calc 2 "$(now)-$a") s"
+          try 'git status' git -C full/r status --short
+          try 'git commit' git -C full/w2 commit -q --allow-empty -m x
+          try 'git worktree remove' git -C full/r worktree remove ../w3
+          $SUDO umount full; rm -f full.img
+          END_OF_SCRIPT
           cat > traps-run.sh <<'END_OF_SCRIPT'
           #!/bin/bash
           S=$(cd "$(dirname "$0")" && pwd); . "$S/lib.sh"; uname -sr
           a=$(now); bash "$S/git-traps.sh" "$RUNNER_TEMP/traps" 2>&1 | grep -v Terminated; echo "all git traps took $(calc 1 "$(now)-$a") s"
           if docker info > /dev/null 2>&1; then a=$(now); bash "$S/docker-traps.sh" "$RUNNER_TEMP/docker-traps"; echo "all Docker traps took $(calc 1 "$(now)-$a") s"; fi
+          [ "$(uname)" = Linux ] && bash "$S/full-disk.sh" "$RUNNER_TEMP/full"
           exit 0
           END_OF_SCRIPT
       - name: Measure
