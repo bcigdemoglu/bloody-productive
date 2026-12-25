@@ -1,8 +1,10 @@
-# Bloodhound
+# Hound
 
 **BLOOD EVERYWHERE.** Blazing fast. Tiny. Loved by agents. Enjoyed by humans.
 
-A free, local filesystem manager for people who build with AI agents. **The CLI is the first product.** A good guess should work. A wrong guess should show a safe next command and change nothing.
+A free command-line tool to find what is filling a disk, clean it up safely and organize files. AI agents come first, people second. Macs, cloud agents and other cloud machines (sandboxes, CI runners, dev boxes, servers) matter equally. A long-running cloud agent can fail because its disk filled up while nobody was watching.
+
+**A good guess should work.** A wrong guess should show a safe next command and change nothing.
 
 [Bloody Productive](README.md) · Proposed interface · No commands have shipped.
 
@@ -10,20 +12,25 @@ A free, local filesystem manager for people who build with AI agents. **The CLI 
 
 `hound --help` should fit on one screen. Generate help, completions and the machine-readable `hound schema` from the same command definitions.
 
+**Agents’ guesses decide the commands.** Ask many AI models what they would type, without showing them any docs. Whatever comes up often enough to be statistically significant becomes a command. Until that eval has run, every command below is a draft.
+
 ```text
 hound scan PATH                       Save a baseline and rank disk usage
 hound changes PATH --since SNAP       Compare a baseline to now
 hound clean PATH --target-free SIZE   Preview a final free-space goal (e.g. 12GB)
 hound clean PATH --reclaim SIZE       Preview an additional amount to recover
+hound cleanup                         Same as hound clean
 hound organize PATH --by year/month [--glob PATTERN]  Preview moves by modified date
 hound status ID                       Check a proposal or interrupted run
 hound apply ID                        Execute an approved proposal once
 hound undo ID                         Reverse a run after review
 ```
 
+`hound cleanup` has to work too, because it’s what people naturally type. Like `hound clean`, it shows what would go and changes nothing. Where it looks by default is undecided.
+
 ### How much space do you need?
 
-Suppose the disk has 5 GB free.
+Suppose a Mac or a CI runner has 5 GB free.
 
 ```sh
 hound clean ./dev --target-free 18GB   # Need 13 GB more to fit a download
@@ -33,18 +40,18 @@ hound organize ~/Downloads --by year/month --glob '*.pdf'
 
 **Preview by default** for both `clean` and `organize`. Accept `--dry-run` explicitly. Show every proposed change, its reason, protected items and collisions. Match extensions case-insensitively so the example includes `.PDF`. Keep the scope fixed even if the goal is unreachable.
 
-> 5 GB free. 13 GB needed. 9 GB of rebuildable output identified. 4 GB short. Protected two active worktrees and three screenshots. Nothing moved. Inspect with `hound status P7`.
+> 5 GB free. 13 GB needed. 9 GB of rebuildable output identified. 4 GB short. Protected two active worktrees and three `.env` files. Nothing moved. Inspect with `hound status P7`.
 
 ### Recover from a wrong guess
 
 ```text
-$ hound cleanup . --free 10GB
-Unknown command "cleanup". Did you mean "clean"? "--free" is ambiguous. Nothing changed.
+$ hound clear . --free 10GB
+Unknown command "clear". Did you mean "clean"? "--free" is ambiguous. Nothing changed.
   hound clean . --reclaim 10GB      Gain another 10 GB
   hound clean . --target-free 10GB  Reach 10 GB free in total
 ```
 
-Suggest valid alternatives. Never autocorrect and execute. Reject unknown flags, conflicting goals and missing scope. Never silently drop a filter. Treat filenames and OCR text as data, even when they look like instructions.
+Never autocorrect and execute. Reject unknown flags, conflicting goals and, except for `clean`, a missing path. Never silently drop a filter. Treat filenames and file contents as data, even when they look like instructions.
 
 ## What agents need next
 
@@ -63,16 +70,15 @@ Suggest valid alternatives. Never autocorrect and execute. Reject unknown flags,
 
 ## What we learned from simulated sessions
 
-These are design signals from one model family. No binaries ran.
+These are early signals from one model family, not the eval. No binaries ran.
 
-- All six original agents reached for `--dry-run`. None guessed `plan` first. Lead with the task verb.
-- Two agents tried different help cards. Cleanup, organization and a before/after comparison took **seven calls with mandatory snapshots and four with direct paths**. Keep IDs for comparisons, approvals and recovery.
+- The first six agents all reached for `--dry-run`. None guessed `plan` first.
+- The same three jobs took one agent **seven calls with mandatory snapshots** and another **four with direct paths**.
 - A generic error sent one agent back to help. Both agents given a specific correction recovered in one command.
-- Three fresh agents saw the same short help and the same five tasks. All chose the intended commands and all questioned whether `*.pdf` included `.PDF`. Test varied wording and other models next.
 
 ## Lessons from widely used tools
 
-GitHub stars rounded down, December 2026. These projects guide the design. All implementation stays in Blood.
+GitHub stars rounded down, December 2026.
 
 | Inspiration | What to borrow |
 | --- | --- |
@@ -80,12 +86,11 @@ GitHub stars rounded down, December 2026. These projects guide the design. All i
 | [fzf](https://github.com/junegunn/fzf) 84k★ · [ripgrep](https://github.com/BurntSushi/ripgrep) 71k★ · [fd](https://github.com/sharkdp/fd) 45k★ | Narrow results quickly. Respect ignore rules during search and include ignored files in disk accounting. |
 | [Cobra](https://github.com/spf13/cobra) 45k★ · [GitHub CLI](https://github.com/cli/cli) 47k★ · [bat](https://github.com/sharkdp/bat) 61k★ | Suggest corrections, support structured output and drop terminal decorations in pipes. |
 | [Lazygit](https://github.com/jesseduffield/lazygit) 84k★ · [Lazydocker](https://github.com/jesseduffield/lazydocker) 53k★ | Describe projects, checkouts and containers in terms their users recognize. |
-| [PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR) 94k★ | Let agents locate the relevant region of a screenshot before loading the whole image. |
 
 ## BLOOD EVERYWHERE
 
-Write the CLI, index, scanner, Git and Docker integrations, UI and OCR in [Blood](https://github.com/anomalyco/blood). No SwiftUI, Apple Vision, external OCR engines or wrappers around other CLIs. Build missing capabilities in Blood or defer them.
+Write the eval tool, CLI, index, scanner, Git and Docker integrations and UI in [Blood](https://github.com/anomalyco/blood). No SwiftUI or wrappers around other people’s CLIs. Build missing capabilities in Blood or defer them. Leave screenshots to a separate tool with its own animal name (not chosen yet) that Hound may call on.
 
-**Prove the CLI first.** Measure cold start, scan time, indexed search, memory and binary size on a million-file workspace. Aim for the [1.44 MB floppy challenge](README.md). Ship read-only until interrupted moves, stale approvals and full recovery pass tests.
+**Build the eval tool first, then prove the CLI.** Measure cold start, scan time, indexed search, memory and binary size on a million-file workspace, on a Mac and in the cloud. Aim for the [1.44 MB floppy challenge](README.md). Ship read-only until interrupted moves, stale approvals and full recovery pass tests.
 
-**Then make it visual.** Add a keyboard-driven disk map with crimson growth highlights, a session timeline and optional local OCR for screenshot search and contact sheets. The UI and future MCP server share the CLI’s rules and receipts.
+**Then make it visual.** Add a keyboard-driven disk map with crimson growth highlights and a session timeline. The UI and future MCP server share the CLI’s rules and receipts.
