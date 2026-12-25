@@ -168,7 +168,7 @@ jobs:
                           try {
                               let project = folder_at(std.bytes.of_str(line))?.0
                               let npm_cache = under(std.os.env_bytes("HOME") ?? std.bytes.Bytes.new(), b".npm")
-                              let m = Machine { using: using.clone(), mounts: mounts() ?? [], guarded: [], npm_cache, now: std.sys.Clock.wall().ns / 1000000000 + hours * 3600, full: Set.new(), named: std.bytes.Bytes.new(), links: [] }
+                              let m = Machine { using: using.clone(), mounts: mounts() ?? [], guarded: [], npm_cache, now: std.sys.Clock.wall().ns / 1000000000 + hours * 3600, full: Set.new(), named: std.bytes.Bytes.new(), links: [], user: std.os.current_euid() ?? ~0 }
                               let start = std.sys.Clock.now()
                               let says = match m.decide([under(project, b"node_modules")])[0] { .Goes(why) => "goes$why", .ByName(why) => "by name: $why", .InUse(why) => "in use: $why", .Stays(why) => "stays: $why" }
                               report("  $says    ${since(start)} ms, ${project.clone().into_str_lossy()}")
@@ -596,7 +596,7 @@ jobs:
     name: Try (macos-15-intel)
     needs: pack
     runs-on: macos-15-intel
-    timeout-minutes: 75
+    timeout-minutes: 45
     defaults:
       run:
         shell: bash {0}
@@ -629,12 +629,6 @@ jobs:
           done < "$RUNNER_TEMP/names"
           echo "$failed failed"
       - continue-on-error: true
-        timeout-minutes: 5
-        name: What this Mac is
-        run: |
-          sw_vers; uname -v; sysctl hw.ncpu machdep.cpu.brand_string hw.memsize; csrutil status; mount | cut -c1-150; diskutil apfs list 2>/dev/null | grep -i "volume disk\|capacity in use\|container disk\|not allocated" | head -40
-          "$EXTRA" disks | cut -c1-200; for _ in 1 2 3; do "$EXTRA" programs; "$EXTRA" files | tail -1; done; sudo "$EXTRA" programs; "$EXTRA" often; "$EXTRA" hidden | head -12
-      - continue-on-error: true
         timeout-minutes: 12
         name: Projects that nobody has used for nine days
         run: |
@@ -657,7 +651,7 @@ jobs:
           cd old; for p in busy patched locked stand; do cp -cR tests $p; done
           echo "// mine" >> patched/node_modules/express/index.js; touch -m -t "$(date -v+1d +%Y%m%d%H%M.%S)" patched/node_modules/express/index.js; chflags uchg locked/node_modules/express/index.js
           (cd tests && git worktree add -q ../tree 2> /dev/null && cp -cR node_modules ../tree)
-          cd ..; for i in $(seq 80); do cp -cR old/small many/$i; done; for i in 1 2 3 4; do cp -cR old/tests slow/$i; done
+          cd ..; for i in $(seq 181); do cp -cR old/small many/$i; done; for i in 1 2 3 4; do cp -cR old/tests slow/$i; done
           for n in codex claude; do cp -R old/small box/$n; cp -cR old/small box/$n-clone; done; cp -R old/small box/claude-vscode; mkdir box/claude-vscode/node_modules/express/.vscode; echo "{}" > box/claude-vscode/node_modules/express/.vscode/settings.json; cp -cR old/small box/upper; cp -R old/next box/next; ln box/upper/node_modules/express/index.js box/extra-name
           cp -R old/tests set/0; for i in 1 2 3 4 5; do cp -cR set/0 set/$i; done
           for i in 1 2 3; do for w in hound rm; do mkdir -p speed/$w$i; cp -R old/tests old/vite old/next speed/$w$i; done; done
@@ -690,6 +684,36 @@ jobs:
           done 2>/dev/null | sort | uniq -c
       - continue-on-error: true
         timeout-minutes: 8
+        name: Somebody gets in at any moment
+        run: |
+          . "$T/lib"; cd "$T"; whole=$(cat whole-small); long=$({ TIMEFORMAT=%R; time "$HOUND" clean "$T/many/81" > /dev/null; } 2>&1); echo "it takes $long s"
+          later() { perl -e 'select undef, undef, undef, rand(1.1 * shift)' "$long"; }
+          echo "== somebody starts to work in there"
+          for i in $(seq 82 121); do
+            p="$T/many/$i"; "$HOUND" clean "$p" > "$T/said" 2>&1 & h=$!; later
+            (cd "$p/node_modules/express" 2>/dev/null && exec sleep 20) & s=$!
+            wait $h; code=$?
+            if kill -0 $s 2>/dev/null; then
+              if [ "$(whole "$p/node_modules")" = "$whole" ]; then state="got in, and everything is there"; else state="got in, AND SOMETHING IS GONE"; fi; kill $s
+            elif [ -d "$p/node_modules" ]; then state="didn't get in, still there"; else state="didn't get in, gone"; fi
+            echo "$state; ended with $code, $(ls "$p/.git" | grep -c hound-) left behind, git says $(git -C "$p" status --short | wc -l | tr -d ' '). $(grep "node_modules  " "$T/said" | sed "s,.*node_modules    ,," | sed -E 's/\([0-9]+\)/(N)/' | head -1 | cut -c1-120)"
+          done 2>/dev/null | sort | uniq -c
+          echo "== somebody saves something in there"
+          for i in $(seq 122 161); do
+            p="$T/many/$i"; "$HOUND" clean "$p" > "$T/said" 2>&1 & h=$!; later
+            if echo mine 2>/dev/null > "$p/node_modules/express/mine"; then saved=yes; else saved=no; fi
+            wait $h; code=$?
+            if [ $saved = yes ]; then if [ "$(cat "$p/node_modules/express/mine")" = mine ]; then state="saved, and it's there"; else state="saved, AND IT'S GONE"; fi
+            elif [ -d "$p/node_modules" ]; then state="couldn't save, still there"; else state="couldn't save, gone"; fi
+            echo "$state; ended with $code, $(ls "$p/.git" | grep -c hound-) left behind, git says $(git -C "$p" status --short | wc -l | tr -d ' '). $(grep "node_modules  " "$T/said" | sed "s,.*node_modules    ,," | head -1 | cut -c1-120)"
+          done 2>/dev/null | sort | uniq -c
+          echo "== two Hounds at once"
+          for i in $(seq 162 181); do
+            p="$T/many/$i"; "$HOUND" clean "$p" > "$T/one" 2>&1 & one=$!; perl -e 'select undef, undef, undef, rand(0.3)'; "$HOUND" clean "$p" > "$T/two" 2>&1; b=$?; wait $one; a=$?
+            echo "ended with $a and $b, $(find "$p" -name node_modules -o -name 'hound-*' | grep -c .) left, git says $(git -C "$p" status --short | wc -l | tr -d ' ')"
+          done 2>/dev/null | sort | uniq -c
+      - continue-on-error: true
+        timeout-minutes: 8
         name: Against rm
         run: |
           . "$T/lib"; cd "$T"
@@ -709,82 +733,6 @@ jobs:
           echo "== in capital letters"; "$HOUND" clean "$(echo "$T/box/upper" | tr a-z A-Z)" | tail -8; ls box/upper; ls -l box/extra-name
           echo "== with a snapshot"; sudo tmutil localsnapshot 2>&1 | head -3; tmutil listlocalsnapshots / | tail -2; tmutil listlocalsnapshots /System/Volumes/Data | tail -2; room; "$HOUND" clean "$T/box/next"; echo "ends with $?"; room; sudo tmutil deletelocalsnapshots / | tail -1; sudo tmutil deletelocalsnapshots /System/Volumes/Data | tail -1; sleep 5; room
           echo "== the whole Mac"; time "$HOUND" clean 2>/dev/null; echo "ends with $?"
-      - continue-on-error: true
-        timeout-minutes: 12
-        name: Agents in a project
-        run: |
-          P="$RUNNER_TEMP/projects"; mkdir "$P"; mkdir "$P/one"; cd "$P/one"; npm init --yes > /dev/null; npm install --silent --no-fund --no-audit vite react 2>&1 | tail -3
-          echo node_modules > .gitignore; echo '<script type=module>import "react"</script>' > index.html; npm pkg set scripts.dev=vite; git init -q; git add .; git -c user.name=a -c user.email=a@b commit -qm one
-          for n in claude codex cursor dev; do cp -R "$P/one" "$P/$n"; echo "$P/$n" >> "$P.list"; done
-          "$EXTRA" verdict 200 "$P.list"
-          npm install --silent --global @openai/codex 2>&1 | tail -2; codex --version
-          curl -fsSL https://claude.ai/install.sh | bash > "$RUNNER_TEMP/log" 2>&1; tail -3 "$RUNNER_TEMP/log"
-          curl -fsSL https://cursor.com/install | bash > "$RUNNER_TEMP/log" 2>&1; tail -3 "$RUNNER_TEMP/log"
-          export PATH="$HOME/.local/bin:$PATH"; ls -l "$HOME/.local/bin"; claude --version; cursor-agent --version; tail -5 "$HOME/.local/bin/cursor-agent"
-          start() { cd "$P/$1"; shift; (sleep 90 | script -q "$RUNNER_TEMP/screen" "$@" > /dev/null 2>&1) & }
-          start claude claude; start codex codex; start cursor cursor-agent; start dev npm run dev; sleep 25
-          echo; "$EXTRA" verdict 200 "$P.list"
-          for n in claude codex cursor dev; do echo "== $n"; "$EXTRA" names $(lsof -a -d cwd -Fpn 2>/dev/null | awk -v p="$(cd "$P/$n" && pwd -P)" '/^p/{n=substr($0,2)} $0 == "n" p {print n}'); done
-          cd "$P/dev" && "$HOUND" .
-      - continue-on-error: true
-        timeout-minutes: 6
-        name: A Mac with lots of windows
-        run: |
-          ps -A | wc -l; ps -Aww -o args= | wc -c; "$EXTRA" programs
-          mine=(); for i in 1 2 3 4 5 6 7 8 9 10; do "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" "--user-data-dir=$RUNNER_TEMP/chrome$i" --no-first-run --no-default-browser-check "data:text/html,<h1>$i</h1>" "data:text/html,<h1>and $i</h1>" > /dev/null 2>&1 & mine+=($!); done; sleep 20
-          ps -A | wc -l; ps -Aww -o args= | wc -c; for _ in 1 2 3 4 5; do "$EXTRA" programs; done; "$EXTRA" often; sudo purge; "$EXTRA" programs; "$EXTRA" programs
-          kill "${mine[@]}"; sleep 3; ps -A | wc -l
-      - continue-on-error: true
-        timeout-minutes: 5
-        name: Programs and what they have open
-        run: |
-          for _ in 1 2 3; do "$EXTRA" programs; "$EXTRA" files; sudo "$EXTRA" programs; sudo "$EXTRA" files; done; "$EXTRA" often
-          for rule in "process-info-pidfdinfo" "process-info*"; do echo "without $rule:"; sandbox-exec -p "(version 1)(allow default)(deny $rule)" "$EXTRA" programs; sandbox-exec -p "(version 1)(allow default)(deny $rule)" "$EXTRA" files | tail -1; done
-          echo "like Chrome:"; P='(version 1)(deny default)(allow process-exec)(allow process-fork)(allow signal (target same-sandbox))(allow process-info* (target same-sandbox))(allow file-read*)(allow file-write*)(allow sysctl-read)'
-          sandbox-exec -p "$P" "$EXTRA" programs; sandbox-exec -p "$P" "$EXTRA" files | tail -1
-          npm install --silent --global @openai/codex @anthropic-ai/sandbox-runtime 2>&1 | tail -2; mkdir "$RUNNER_TEMP/agent" && cd "$RUNNER_TEMP/agent" && git init --quiet
-          codex --version; codex sandbox -- "$EXTRA" programs 2>&1 | tail -3; codex sandbox -- "$EXTRA" files 2>&1 | tail -1
-          srt --version; srt "$EXTRA programs" 2>&1 | tail -3; srt "$EXTRA files" 2>&1 | tail -1
-      - continue-on-error: true
-        timeout-minutes: 5
-        name: A project that somebody looks at
-        run: |
-          cat > "$RUNNER_TEMP/projects.sh" <<'END_OF_FILE'
-          make() {
-            mkdir "$D/$1" || return; cd "$D/$1"; echo "$D/$1" >> "$D.list"; shift; npm init --yes > /dev/null; npm install --silent --no-fund --no-audit "$@" > "$D.log" 2>&1 || { echo "  npm failed for $*"; tail -3 "$D.log"; }
-            echo node_modules > .gitignore; git init -q; git add .; git -c user.name=a -c user.email=a@b commit -qm one; cd "$D"
-          }
-          D=$1; mkdir "$D" && cd "$D" || exit 1
-          make vite vite react react-dom typescript @vitejs/plugin-react
-          make tests jest express lodash eslint
-          END_OF_FILE
-          P="$RUNNER_TEMP/projects"; bash "$RUNNER_TEMP/projects.sh" "$P"; "$EXTRA" verdict 200 "$P.list"
-          echo "With a window of Finder on one:"; open "$P/vite"; sleep 8; "$EXTRA" verdict 200 "$P.list"; lsof -c Finder 2>/dev/null | grep "projects" | head -5
-      - continue-on-error: true
-        timeout-minutes: 16
-        name: A container that uses a project
-        run: |
-          P="$RUNNER_TEMP/projects/tests"; echo "$P" > "$RUNNER_TEMP/list"
-          mkdir "$RUNNER_TEMP/box"; cd "$RUNNER_TEMP/box"; mkdir bin
-          v=$(curl -fsSLI -o /dev/null -w '%{url_effective}' https://github.com/lima-vm/lima/releases/latest); v=${v##*/v}
-          curl -fsSL "https://github.com/lima-vm/lima/releases/download/v$v/lima-$v-Darwin-x86_64.tar.gz" | tar xz
-          curl -fsSL -o bin/colima https://github.com/abiosoft/colima/releases/latest/download/colima-Darwin-x86_64; chmod +x bin/colima
-          curl -fsSL https://download.docker.com/mac/static/stable/x86_64/docker-29.10.2.tgz | tar xz --strip-components 1 -C bin docker/docker
-          export PATH="$PWD/bin:$PATH"; limactl --version; colima version | head -1; docker --version
-          # Whatever hangs here, the rest should still run.
-          colima start --cpu 2 --memory 2 > start 2>&1 & starting=$!; (sleep 600; kill $starting) & sleeper=$!
-          time wait $starting; tail -2 start; kill $sleeper
-          docker info 2>&1 | grep "Server Version\|Operating\|rror" || exit 1
-          run() { docker run -d --name "$1" -v "$P:/app" -w /app node:22-slim sh -c "$2" 2>&1 | tail -1; }
-          see() { echo; echo "== $1"; "$EXTRA" verdict 200 "$RUNNER_TEMP/list"; "$EXTRA" programs; "$EXTRA" files | tail -1; for p in $(pgrep -f "Virtualization.VirtualMachine"); do echo "  $(lsof -p $p 2>/dev/null | grep -c "projects/tests") things in the project"; done; }
-          forget() { colima ssh -- sudo sh -c 'sync; echo 3 > /proc/sys/vm/drop_caches'; sleep 3; }
-          see "a Linux machine for containers runs, but no container"
-          run quiet "sleep 3000"; sleep 5; see "a container stands in the project"; forget; see "and its machine forgot what it doesn't need"
-          "$HOUND" "$P"
-          run dev "node -e 'require(\"express\"); setInterval(() => {}, 1000)'"; sleep 8; docker logs dev 2>&1 | tail -3; see "and one has loaded a package"; forget; see "and its machine forgot what it doesn't need"
-          docker rm -f quiet dev; sleep 5; see "all containers are gone"; forget; see "and their machine forgot what it doesn't need"
-          docker run -d --name above -v "$RUNNER_TEMP/projects:/all" -w /all/tests node:22-slim sleep 3000 2>&1 | tail -1; sleep 5; forget; see "a container has all projects, and stands in this one"
-          docker rm -f above
 
   apple:
     name: Try (${{ matrix.os }})
@@ -793,7 +741,7 @@ jobs:
       matrix:
         os: [macos-26, xcode-27]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 80
+    timeout-minutes: 45
     defaults:
       run:
         shell: bash {0}
@@ -950,7 +898,7 @@ jobs:
                           try {
                               let project = folder_at(std.bytes.of_str(line))?.0
                               let npm_cache = under(std.os.env_bytes("HOME") ?? std.bytes.Bytes.new(), b".npm")
-                              let m = Machine { using: using.clone(), mounts: mounts() ?? [], guarded: [], npm_cache, now: std.sys.Clock.wall().ns / 1000000000 + hours * 3600, full: Set.new(), named: std.bytes.Bytes.new(), links: [] }
+                              let m = Machine { using: using.clone(), mounts: mounts() ?? [], guarded: [], npm_cache, now: std.sys.Clock.wall().ns / 1000000000 + hours * 3600, full: Set.new(), named: std.bytes.Bytes.new(), links: [], user: std.os.current_euid() ?? ~0 }
                               let start = std.sys.Clock.now()
                               let says = match m.decide([under(project, b"node_modules")])[0] { .Goes(why) => "goes$why", .ByName(why) => "by name: $why", .InUse(why) => "in use: $why", .Stays(why) => "stays: $why" }
                               report("  $says    ${since(start)} ms, ${project.clone().into_str_lossy()}")
@@ -1320,17 +1268,6 @@ jobs:
           ls -l "$RUNNER_TEMP/built"; file hound-Darwin-arm64; otool -L hound-Darwin-arm64; codesign -dv hound-Darwin-arm64
           sw_vers; sysctl hw.ncpu machdep.cpu.brand_string hw.memsize; csrutil status
       - continue-on-error: true
-        timeout-minutes: 5
-        name: What this Mac is
-        run: |
-          sw_vers; uname -v; sysctl hw.ncpu machdep.cpu.brand_string hw.memsize; csrutil status; mount | cut -c1-150; diskutil apfs list 2>/dev/null | grep -i "volume disk\|capacity in use\|container disk\|not allocated" | head -40
-          "$EXTRA" disks | cut -c1-200; for _ in 1 2 3; do "$EXTRA" programs; "$EXTRA" files | tail -1; done; sudo "$EXTRA" programs; "$EXTRA" often; "$EXTRA" hidden | head -12
-      - continue-on-error: true
-        timeout-minutes: 6
-        name: The first look
-        run: |
-          df -k / /System/Volumes/Data /System/Volumes/Preboot; time "$HOUND"; df -k /
-      - continue-on-error: true
         timeout-minutes: 8
         name: Hound's own tests
         run: |
@@ -1359,7 +1296,7 @@ jobs:
           cd old; for p in busy patched locked stand; do cp -cR tests $p; done
           echo "// mine" >> patched/node_modules/express/index.js; touch -m -t "$(date -v+1d +%Y%m%d%H%M.%S)" patched/node_modules/express/index.js; chflags uchg locked/node_modules/express/index.js
           (cd tests && git worktree add -q ../tree 2> /dev/null && cp -cR node_modules ../tree)
-          cd ..; for i in $(seq 80); do cp -cR old/small many/$i; done; for i in 1 2 3 4; do cp -cR old/tests slow/$i; done
+          cd ..; for i in $(seq 181); do cp -cR old/small many/$i; done; for i in 1 2 3 4; do cp -cR old/tests slow/$i; done
           for n in codex claude; do cp -R old/small box/$n; cp -cR old/small box/$n-clone; done; cp -R old/small box/claude-vscode; mkdir box/claude-vscode/node_modules/express/.vscode; echo "{}" > box/claude-vscode/node_modules/express/.vscode/settings.json; cp -cR old/small box/upper; cp -R old/next box/next; ln box/upper/node_modules/express/index.js box/extra-name
           cp -R old/tests set/0; for i in 1 2 3 4 5; do cp -cR set/0 set/$i; done
           for i in 1 2 3; do for w in hound rm; do mkdir -p speed/$w$i; cp -R old/tests old/vite old/next speed/$w$i; done; done
@@ -1392,6 +1329,36 @@ jobs:
           done 2>/dev/null | sort | uniq -c
       - continue-on-error: true
         timeout-minutes: 8
+        name: Somebody gets in at any moment
+        run: |
+          . "$T/lib"; cd "$T"; whole=$(cat whole-small); long=$({ TIMEFORMAT=%R; time "$HOUND" clean "$T/many/81" > /dev/null; } 2>&1); echo "it takes $long s"
+          later() { perl -e 'select undef, undef, undef, rand(1.1 * shift)' "$long"; }
+          echo "== somebody starts to work in there"
+          for i in $(seq 82 121); do
+            p="$T/many/$i"; "$HOUND" clean "$p" > "$T/said" 2>&1 & h=$!; later
+            (cd "$p/node_modules/express" 2>/dev/null && exec sleep 20) & s=$!
+            wait $h; code=$?
+            if kill -0 $s 2>/dev/null; then
+              if [ "$(whole "$p/node_modules")" = "$whole" ]; then state="got in, and everything is there"; else state="got in, AND SOMETHING IS GONE"; fi; kill $s
+            elif [ -d "$p/node_modules" ]; then state="didn't get in, still there"; else state="didn't get in, gone"; fi
+            echo "$state; ended with $code, $(ls "$p/.git" | grep -c hound-) left behind, git says $(git -C "$p" status --short | wc -l | tr -d ' '). $(grep "node_modules  " "$T/said" | sed "s,.*node_modules    ,," | sed -E 's/\([0-9]+\)/(N)/' | head -1 | cut -c1-120)"
+          done 2>/dev/null | sort | uniq -c
+          echo "== somebody saves something in there"
+          for i in $(seq 122 161); do
+            p="$T/many/$i"; "$HOUND" clean "$p" > "$T/said" 2>&1 & h=$!; later
+            if echo mine 2>/dev/null > "$p/node_modules/express/mine"; then saved=yes; else saved=no; fi
+            wait $h; code=$?
+            if [ $saved = yes ]; then if [ "$(cat "$p/node_modules/express/mine")" = mine ]; then state="saved, and it's there"; else state="saved, AND IT'S GONE"; fi
+            elif [ -d "$p/node_modules" ]; then state="couldn't save, still there"; else state="couldn't save, gone"; fi
+            echo "$state; ended with $code, $(ls "$p/.git" | grep -c hound-) left behind, git says $(git -C "$p" status --short | wc -l | tr -d ' '). $(grep "node_modules  " "$T/said" | sed "s,.*node_modules    ,," | head -1 | cut -c1-120)"
+          done 2>/dev/null | sort | uniq -c
+          echo "== two Hounds at once"
+          for i in $(seq 162 181); do
+            p="$T/many/$i"; "$HOUND" clean "$p" > "$T/one" 2>&1 & one=$!; perl -e 'select undef, undef, undef, rand(0.3)'; "$HOUND" clean "$p" > "$T/two" 2>&1; b=$?; wait $one; a=$?
+            echo "ended with $a and $b, $(find "$p" -name node_modules -o -name 'hound-*' | grep -c .) left, git says $(git -C "$p" status --short | wc -l | tr -d ' ')"
+          done 2>/dev/null | sort | uniq -c
+      - continue-on-error: true
+        timeout-minutes: 8
         name: Against rm
         run: |
           . "$T/lib"; cd "$T"
@@ -1411,141 +1378,3 @@ jobs:
           echo "== in capital letters"; "$HOUND" clean "$(echo "$T/box/upper" | tr a-z A-Z)" | tail -8; ls box/upper; ls -l box/extra-name
           echo "== with a snapshot"; sudo tmutil localsnapshot 2>&1 | head -3; tmutil listlocalsnapshots / | tail -2; tmutil listlocalsnapshots /System/Volumes/Data | tail -2; room; "$HOUND" clean "$T/box/next"; echo "ends with $?"; room; sudo tmutil deletelocalsnapshots / | tail -1; sudo tmutil deletelocalsnapshots /System/Volumes/Data | tail -1; sleep 5; room
           echo "== the whole Mac"; time "$HOUND" clean 2>/dev/null; echo "ends with $?"
-      - continue-on-error: true
-        timeout-minutes: 12
-        name: Agents in a project
-        run: |
-          P="$RUNNER_TEMP/projects"; mkdir "$P"; mkdir "$P/one"; cd "$P/one"; npm init --yes > /dev/null; npm install --silent --no-fund --no-audit vite react 2>&1 | tail -3
-          echo node_modules > .gitignore; echo '<script type=module>import "react"</script>' > index.html; npm pkg set scripts.dev=vite; git init -q; git add .; git -c user.name=a -c user.email=a@b commit -qm one
-          for n in claude codex cursor dev; do cp -R "$P/one" "$P/$n"; echo "$P/$n" >> "$P.list"; done
-          "$EXTRA" verdict 200 "$P.list"
-          npm install --silent --global @openai/codex 2>&1 | tail -2; codex --version
-          curl -fsSL https://claude.ai/install.sh | bash > "$RUNNER_TEMP/log" 2>&1; tail -3 "$RUNNER_TEMP/log"
-          curl -fsSL https://cursor.com/install | bash > "$RUNNER_TEMP/log" 2>&1; tail -3 "$RUNNER_TEMP/log"
-          export PATH="$HOME/.local/bin:$PATH"; ls -l "$HOME/.local/bin"; claude --version; cursor-agent --version; tail -5 "$HOME/.local/bin/cursor-agent"
-          start() { cd "$P/$1"; shift; (sleep 90 | script -q "$RUNNER_TEMP/screen" "$@" > /dev/null 2>&1) & }
-          start claude claude; start codex codex; start cursor cursor-agent; start dev npm run dev; sleep 25
-          echo; "$EXTRA" verdict 200 "$P.list"
-          for n in claude codex cursor dev; do echo "== $n"; "$EXTRA" names $(lsof -a -d cwd -Fpn 2>/dev/null | awk -v p="$(cd "$P/$n" && pwd -P)" '/^p/{n=substr($0,2)} $0 == "n" p {print n}'); done
-          cd "$P/dev" && "$HOUND" .
-      - continue-on-error: true
-        timeout-minutes: 6
-        name: A Mac with lots of windows
-        run: |
-          ps -A | wc -l; ps -Aww -o args= | wc -c; "$EXTRA" programs
-          mine=(); for i in 1 2 3 4 5 6 7 8 9 10; do "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" "--user-data-dir=$RUNNER_TEMP/chrome$i" --no-first-run --no-default-browser-check "data:text/html,<h1>$i</h1>" "data:text/html,<h1>and $i</h1>" > /dev/null 2>&1 & mine+=($!); done; sleep 20
-          ps -A | wc -l; ps -Aww -o args= | wc -c; for _ in 1 2 3 4 5; do "$EXTRA" programs; done; "$EXTRA" often; sudo purge; "$EXTRA" programs; "$EXTRA" programs
-          kill "${mine[@]}"; sleep 3; ps -A | wc -l
-      - continue-on-error: true
-        timeout-minutes: 10
-        name: What Hound decides about real projects
-        run: |
-          cat > "$RUNNER_TEMP/projects.sh" <<'END_OF_FILE'
-          # Real projects with npm and git, and what Hound decides about them, as if nobody touched them for 200 hours.
-          make() {
-            mkdir "$D/$1" || return; cd "$D/$1"; echo "$D/$1" >> "$D.list"; shift; npm init --yes > /dev/null; npm install --silent --no-fund --no-audit "$@" > "$D.log" 2>&1 || { echo "  npm failed for $*"; tail -3 "$D.log"; }
-            echo node_modules > .gitignore; git init -q; git add .; git -c user.name=a -c user.email=a@b commit -qm one; cd "$D"
-          }
-          D=$1; mkdir "$D" && cd "$D" || exit 1
-          make vite vite react react-dom typescript @vitejs/plugin-react
-          make next next react react-dom tailwindcss
-          make tests jest express lodash eslint
-          make native better-sqlite3 sharp esbuild cpu-features
-          make phone expo
-          make old react-scripts
-          echo "As if nobody touched them for 200 hours:"; "$EXTRA" verdict 200 "$D.list"
-          echo "Right now:"; "$EXTRA" verdict 0 "$D.list"
-          END_OF_FILE
-
-          P="$RUNNER_TEMP/projects"; node --version; npm --version; bash "$RUNNER_TEMP/projects.sh" "$P" 2>&1 | cut -c1-200
-          cd "$HOME"; time "$HOUND" "$P"
-          (cd "$P/next/node_modules" && exec sleep 600) & a=$!
-          (cd / && exec node -e 'setInterval(() => {}, 1000)' "$P/tests/node_modules/express/index.js") & b=$!
-          sleep 1; echo "With somebody standing in next, and node with a file of tests:"; "$EXTRA" verdict 200 "$P.list"; kill $a $b
-      - continue-on-error: true
-        timeout-minutes: 8
-        name: Hound against du on a big project
-        run: |
-          mkdir "$RUNNER_TEMP/shop" && cd "$RUNNER_TEMP/shop" && npm init --yes > /dev/null
-          npm install --silent --ignore-scripts --no-audit --no-fund next gatsby @angular/cli react-scripts expo 2>&1 | tail -3
-          find . | wc -l
-          for _ in 1 2 3 4 5; do "$EXTRA" total .; /usr/bin/time -p "$HOUND" . 2>&1 > "$RUNNER_TEMP/page" | grep real; /usr/bin/time -p du -sk . 2>&1 | tr '\n' ' '; echo; done
-          cat "$RUNNER_TEMP/page"
-      - continue-on-error: true
-        timeout-minutes: 5
-        name: Who started this shell
-        run: |
-          T="$RUNNER_TEMP/t"; mkdir "$T"; echo "T=$T" >> "$GITHUB_ENV"
-          for x in /Applications/Xcode*.app; do if [ ! -L "$x" ]; then echo "$x"; fi; done > "$T/trees"; cat "$T/trees"
-          { echo "T='$T'"; echo "HOUND='$HOUND'"; echo "TREE='$(head -1 "$T/trees")'"; echo "BIG='$(tail -1 "$T/trees")'"; echo "OTHER='$(sed -n 2p "$T/trees")'"; } > "$T/env"
-          cat > "$T/tier" <<'END_OF_FILE'
-          # What macOS grants a program and whatever started it. Only names, because words can have secrets.
-          p=$1
-          while [ "${p:-0}" -gt 0 ]; do
-            echo "  $(ps -o pid=,pri=,nice=,ucomm= -p "$p")"
-            sudo taskinfo "$p" 2>&1 | grep -i "apptype\|iotier\|io tier\|clamp\|ceiling\|darwin bg:" | sed 's/^[[:space:]]*/        /; s/[[:space:]][[:space:]]*/ /g'
-            if [ "$2" ]; then break; fi
-            p=$(ps -o ppid= -p "$p" | tr -d ' ')
-          done
-          END_OF_FILE
-          cat > "$T/timed" <<'END_OF_FILE'
-          # timed SECONDS PROGRAM WORDS: how long it takes, or that it took longer.
-          use Time::HiRes 'time'; my $most = shift; my $start = time; my $p = fork;
-          if (!$p) { open STDOUT, '>', '/dev/null'; open STDERR, '>', '/dev/null'; exec @ARGV; exit 1 }
-          $SIG{ALRM} = sub { kill 'KILL', $p }; alarm $most; waitpid $p, 0;
-          my $how = $? & 127 ? ' and NOT DONE' : ''; $ARGV[0] =~ s,.*/,,; printf "  %6.1f s%s  %s\n", time - $start, $how, join ' ', @ARGV;
-          END_OF_FILE
-          cat > "$T/lib" <<'END_OF_FILE'
-          . "$T/env"
-          # job NAME FILE KIND: lets launchd start it, as it starts everybody's services.
-          job() {
-            local more=""; if [ "$3" = interactive ]; then more="<key>ProcessType</key><string>Interactive</string>"; fi
-            echo "<?xml version=\"1.0\" encoding=\"UTF-8\"?><!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\"><plist version=\"1.0\"><dict><key>Label</key><string>$1</string>$more<key>ProgramArguments</key><array><string>/bin/bash</string><string>$2</string></array><key>RunAtLoad</key><true/></dict></plist>" > "$T/$1.plist"
-            launchctl bootstrap "gui/$(id -u)" "$T/$1.plist" || launchctl bootstrap "user/$(id -u)" "$T/$1.plist"
-          }
-          # by WHOM WORDS: runs them in a shell that somebody else started, and shows what came out.
-          by() {
-            local whom=$1 n="by$RANDOM"; shift
-            if [ $whom = terminal ] && [ -e "$T/no-terminal" ]; then echo "  Terminal didn't come before"; return; fi
-            printf '#!/bin/bash\n. "%s/env"\n{ %s; } > "%s/%s.out" 2>&1\ntouch "%s/%s.done"\n' "$T" "$*" "$T" "$n" "$T" "$n" > "$T/$n.command"; chmod +x "$T/$n.command"
-            case $whom in runner) bash "$T/$n.command";; terminal) open -a Terminal "$T/$n.command";; *) job "$n" "$T/$n.command" "$whom";; esac
-            for _ in $(seq 1 420); do if [ -e "$T/$n.done" ]; then break; fi; sleep 0.5; done
-            cat "$T/$n.out" || { echo "  nothing came"; if [ $whom = terminal ]; then touch "$T/no-terminal"; screencapture -x "$T/screen.png" && ls -l "$T/screen.png"; fi; }
-          }
-          # Who reads and writes how much right now. The letters say how: T1 to T3 have to wait for the others.
-          disk() {
-            sudo fs_usage -w -f diskio -t "$1" > "$T/disk" 2>/dev/null; sed -n '1p;2p' "$T/disk" | cut -c1-190
-            awk '{who=$NF; sub(/\.[0-9]+$/, "", who); k=$2 " " who; n[k]++; for (i=NF-1; i>2; i--) if ($i ~ /^[0-9]+\.[0-9]+$/) {t[k]+=$i; break}} END {for (k in n) printf "  %7d times, %8.2f ms each  %s\n", n[k], 1000*t[k]/n[k], k}' "$T/disk" | sort -rn | head -14
-          }
-          # How much of its time a program waits because macOS wants it to.
-          waits() {
-            sudo spindump "$1" 2 20 -onlyTarget -noBinary -stdout > "$T/stacks" 2>/dev/null
-            awk '/^  Thread /{all+=$3} /throttle_lowpri_io/{x=$1; gsub(/[^0-9]/, "", x); n+=x} END {printf "  %d of %d samples in throttle_lowpri_io\n", n, all}' "$T/stacks"
-            grep "^  Thread " "$T/stacks" | sed 's/.*samples ([0-9-]*) *//; s/ *cpu time.*//' | sort | uniq -c | sort -rn | head -3
-          }
-          END_OF_FILE
-          echo; sudo taskinfo $$ 2>&1 | head -75 | cut -c1-130; echo; bash "$T/tier" $$
-          top=$$; while [ "$(ps -o ppid= -p "$top" | tr -d ' ')" -gt 1 ]; do top=$(ps -o ppid= -p "$top" | tr -d ' '); done
-          echo; echo "launchd says about $(ps -o ucomm= -p "$top"):"; sudo launchctl procinfo "$top" 2>&1 | grep -i "spawn type\|spawn role\|nice\|low priority\|qos" | head
-          sysctl debug 2>/dev/null | grep -i "lowpri_throttle"; atos -o /System/Library/Kernels/kernel -offset 2397751 1157909 1149488 3316787 2>&1 | head -4
-      - continue-on-error: true
-        timeout-minutes: 15
-        name: Finding out what's running
-        run: |
-          . "$T/lib"; echo "EXTRA='$EXTRA'" >> "$T/env"; ls -l "$EXTRA"
-          printf '#!/bin/bash\n. "%s/env"\nwhile true; do find "$BIG" -type f -print0 | xargs -0 cat > /dev/null 2>&1; done\n' "$T" > "$T/busy.command"
-          ask='for i in 1 2 3 4 5; do if [ $i != 5 ]; then sudo purge; fi; "$EXTRA" programs; done'
-          for whom in runner interactive terminal; do echo; echo "== started by $whom, quiet: four times with an empty memory, then once more"; by $whom "$ask"; done
-          job busy "$T/busy.command" interactive; sleep 2
-          for whom in runner launchd interactive terminal; do echo; echo "== started by $whom, and somebody reads a lot"; by $whom "$ask"; done
-          echo; echo "== started by runner, but nobody has to wait"; sudo sysctl debug.lowpri_throttle_enabled=0; by runner "$ask"; sudo sysctl debug.lowpri_throttle_enabled=1
-          launchctl bootout "gui/$(id -u)/busy" || launchctl bootout "user/$(id -u)/busy"; ps -A | wc -l
-      - continue-on-error: true
-        timeout-minutes: 22
-        name: Hound against du on the whole disk
-        run: |
-          for i in 1 2 3 4 5; do
-            sync; sudo purge; for how in emptied "right after"; do /usr/bin/time -p "$HOUND" 2>&1 > "$RUNNER_TEMP/page" | grep real; echo "  Hound, $how"; done
-            if [ $i -le 3 ]; then sudo purge; /usr/bin/time -p du -skx / 2>&1 | grep "real\|	/$"; fi
-          done
-          cat "$RUNNER_TEMP/page"; df -k / /System/Volumes/Data
