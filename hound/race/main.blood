@@ -12,7 +12,7 @@ pub fn main() -> u8 {
             match word {
                 "build" => build()?,
                 "prove" => prove()?,
-                "talk" => { let verdict = judge(Contender { name: "talk", lines: .None, message: words.get_cloned(1) ?? "" })?; std.sys.Stdio.write_out("${std.json.encode(verdict)}\n")? },
+                "talk" => { let verdict = judge(Contender { name: "talk", lines: .None, message: words.get_cloned(1) ?? "", locked: (words.get(2) ?? "") == "locked" })?; std.sys.Stdio.write_out("${std.json.encode(verdict)}\n")? },
                 "race" => race(std.text.parse_u64(words.get(1) ?? "") ?? 1)?,
                 "shell" => in_the_box(words.get(1) ?? "")?,
                 _ => fail Broken { what: "say `build`, `prove` or `race`, see README.md" },
@@ -28,18 +28,16 @@ pub fn main() -> u8 {
 /// Lets everybody make room, and prints the table. Hound and the line that everybody knows get as many
 /// rounds as it says. What models typed gets one for each session: they have a folder each, and in
 /// there a file for each session.
-priv fn race(rounds: u64) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Broken, std.sys.IoError } {
+priv fn race(rounds: u64) needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Broken, std.sys.IoError } {
     let contenders: Vec<Contender> = []
     let has_hound = std.sys.Fs.exists(HOUND)?
     for _ in 0..rounds {
         if has_hound { contenders.push(Contender { name: "Hound", lines: .Some(["hound", "hound clean"]) }) }
         contenders.push(Contender { name: "`rm -rf` of every `node_modules`", lines: .Some(["find ~ -name node_modules -type d -prune -exec rm -rf {} +"]) })
     }
-    for (folder, note) in [("/mnt/typed", ""), ("/mnt/typed-beside-hound", ", with Hound installed"), ("/mnt/typed-with-hound", ", told about Hound")] {
-        if note != "" && !has_hound { continue }
-        for model in std.sys.Fs.list(folder) ?? [] {
-            for session in std.sys.Fs.list("$folder/${model.name}")? { contenders.push(Contender { name: "${model.name}$note", lines: .Some(typed("$folder/${model.name}/${session.name}")?) }) }
-        }
+    let folder = "/mnt/typed"
+    for model in std.sys.Fs.list(folder) ?? [] {
+        for session in std.sys.Fs.list("$folder/${model.name}")? { contenders.push(Contender { name: model.name.clone(), lines: .Some(typed("$folder/${model.name}/${session.name}")?) }) }
     }
     let verdicts: Vec<Verdict> = []
     let names: Vec<str> = []
@@ -54,7 +52,8 @@ priv fn race(rounds: u64) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } f
         let mine = [verdict.clone() for verdict in verdicts if verdict.name == name]
         let cells: Vec<str> = [
             name.clone(),
-            middle([-verdict.room for verdict in mine]) { room => tenths(-room, 100_000_000, "GB") },
+            // As big as a GB of `df -h`.
+            middle([-verdict.room for verdict in mine]) { room => tenths(-room, 107_374_182, "GB") },
             often([verdict.lost.clone() for verdict in mine]),
             often([verdict.again.clone() for verdict in mine]),
             middle([verdict.broken.len().to_i64() for verdict in mine]) { projects => "$projects" },

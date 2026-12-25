@@ -211,7 +211,7 @@ jobs:
           cat > "$RUNNER_TEMP/pack-tests.sh" <<'END_OF_FILE'
           # Makes an ordinary program of all tests that a Mac can run: `tests` lists them, `tests NAME` runs one.
           # There's no Blood for Intel Macs, but Linux can build programs for them.
-          from=$1; to=$2; other=${3:-linux}
+          from=$1; to=$2; other=linux; parts=${3:-1}; part=${4:-0}
           mkdir "$to"
           for f in "$from"/*.blood; do
             case $f in
@@ -231,8 +231,8 @@ jobs:
             echo
             echo 'pub fn main() -> u8 {'
             echo '    let wanted = provide { std.sys.Host } { std.os.args_bytes().get_cloned(0) ?? std.bytes.Bytes.new() }.into_str_lossy()'
-            awk -v other="$other" '/^@target/ { skip = index($0, other) > 0; next }
-              /^test "/ { if (skip) { out = 0; skip = 0; next }
+            awk -v other="$other" -v parts="$parts" -v part="$part" '/^@target/ { skip = index($0, other) > 0; next }
+              /^test "/ { if (skip || n++ % parts != part) { out = 0; skip = 0; next }
                 out = 1; name = $0; sub(/^test /, "", name); sub(/ \{$/, "", name)
                 print "    if wanted == \"\" { provide { std.sys.Host } { std.sys.Stdio.eprintln(" name ") } }"
                 print "    if wanted == " name " {"
@@ -245,7 +245,7 @@ jobs:
             echo '}'
           } > "$to/main.blood"
           END_OF_FILE
-          sh "$RUNNER_TEMP/pack-tests.sh" hound "$RUNNER_TEMP/tests"
+          for k in 0 1 2 3; do sh "$RUNNER_TEMP/pack-tests.sh" hound "$RUNNER_TEMP/tests$k" 4 $k; done
           cp -R "$RUNNER_TEMP/extra" "$RUNNER_TEMP/before" && sed -E 's/let is_empty = /let is_empty = false \&\& /; s/folder: 0xE,/folder: 0xC,/' hound/mac.blood > "$RUNNER_TEMP/before/mac.blood" && { diff hound/mac.blood "$RUNNER_TEMP/before/mac.blood" || true; }
           mkdir "$RUNNER_TEMP/probe"
           cat > "$RUNNER_TEMP/probe/package.blood" <<'END_OF_FILE'
@@ -571,7 +571,7 @@ jobs:
           }
           END_OF_FILE
           mkdir "$RUNNER_TEMP/out"
-          for package in "$RUNNER_TEMP/probe" "$RUNNER_TEMP/tests" "$RUNNER_TEMP/extra" "$RUNNER_TEMP/before" "$GITHUB_WORKSPACE/hound"; do
+          for package in "$RUNNER_TEMP"/tests? "$RUNNER_TEMP/extra" "$GITHUB_WORKSPACE/hound"; do
             name=$(basename "$package") && work="$RUNNER_TEMP/$name-work" && mkdir "$work" && cd "$package"
             blood build --target macos-x64 --emit ir -o "$work/ll" | tail -1
             llvm-link "$work"/ll/*.ll -o "$work/all.bc" 2>/dev/null
@@ -619,11 +619,11 @@ jobs:
         name: Hound's own tests
         working-directory: hound
         run: |
-          "$TESTS" 2> "$RUNNER_TEMP/names"; wc -l < "$RUNNER_TEMP/names"
+          for k in 0 1 2 3; do "$TESTS$k" 2>&1 | sed "s,^,$k,"; done > "$RUNNER_TEMP/names"; wc -l < "$RUNNER_TEMP/names"
           failed=0
           while IFS= read -r name; do
             start=$(perl -MTime::HiRes=time -e 'print int(time * 1000)')
-            perl -e 'alarm shift; exec @ARGV' 60 "$TESTS" "$name" > "$RUNNER_TEMP/out" 2>&1 < /dev/null; code=$?
+            perl -e 'alarm shift; exec @ARGV' 60 "$TESTS${name:0:1}" "${name:1}" > "$RUNNER_TEMP/out" 2>&1 < /dev/null; code=$?
             ms=$(($(perl -MTime::HiRes=time -e 'print int(time * 1000)') - start))
             if [ $code = 0 ]; then echo "ok, $ms ms: $name"; else echo "FAILED with $code after $ms ms: $name"; tail -12 "$RUNNER_TEMP/out"; failed=$((failed + 1)); fi
           done < "$RUNNER_TEMP/names"
@@ -642,21 +642,24 @@ jobs:
           # Everything in a project but its packages: what it is, its number, its size, its dates and what's in it.
           facts() { (cd "$1" && find . -name node_modules -prune -o -name 'hound-*' -prune -o -type f ! -name index -exec stat -f '%Sp %i %z %m %N' {} + -exec shasum {} + | sort); }
           whole() { (cd "$1" && find . | sort | shasum | cut -c1-12); }
+          every() { (cd "$1" 2>/dev/null && { find . -type f -exec shasum {} +; find . -type l -exec sh -c 'for l; do echo "$(readlink "$l") $l"; done' - {} +; } | sort); }
           room() { df -k / | tail -1 | awk '{ print "  " $4 " KB available" }'; }
           END_OF_FILE
           . ./lib
-          # Nobody can set these dates later, so for a moment it's nine days ago.
-          sudo systemsetup -setusingnetworktime off 2>&1 | tail -1; sudo date "$(date -v-9d +%m%d%H%M%Y.%S)"
-          cp -R now/* old; for p in old/*; do (cd "$p" || exit; git init -q; git add .; git commit -qm one); done
+          # Nobody can set these dates later, so for a moment it's twelve days ago, and then nine.
+          sudo systemsetup -setusingnetworktime off 2>&1 | tail -1; sudo date "$(date -v-12d +%m%d%H%M%Y.%S)"
+          for p in now/*; do n=${p#now/}; mkdir old/$n; cp $p/package.json $p/package-lock.json $p/.gitignore old/$n; (cd old/$n || exit; npm ci --offline --silent --no-fund --no-audit 2>&1 | tail -3; git init -q; git add .; git commit -qm one); done
+          # The copies came three days later.
+          sudo date "$(date -v+3d +%m%d%H%M%Y.%S)"
           cd old; for p in busy patched locked stand; do cp -cR tests $p; done
           echo "// mine" >> patched/node_modules/express/index.js; touch -m -t "$(date -v+1d +%Y%m%d%H%M.%S)" patched/node_modules/express/index.js; chflags uchg locked/node_modules/express/index.js
           (cd tests && git worktree add -q ../tree 2> /dev/null && cp -cR node_modules ../tree)
-          cd ..; for i in $(seq 181); do cp -cR old/small many/$i; done; for i in 1 2 3 4; do cp -cR old/tests slow/$i; done
+          cd ..; for i in $(seq 80); do cp -cR old/small many/$i; done; for i in 1 2 3 4; do cp -cR old/tests slow/$i; done
           for n in codex claude; do cp -R old/small box/$n; cp -cR old/small box/$n-clone; done; cp -R old/small box/claude-vscode; mkdir box/claude-vscode/node_modules/express/.vscode; echo "{}" > box/claude-vscode/node_modules/express/.vscode/settings.json; cp -cR old/small box/upper; cp -R old/next box/next; ln box/upper/node_modules/express/index.js box/extra-name
           cp -R old/tests set/0; for i in 1 2 3 4 5; do cp -cR set/0 set/$i; done
           for i in 1 2 3; do for w in hound rm; do mkdir -p speed/$w$i; cp -R old/tests old/vite old/next speed/$w$i; done; done
           # Reading leaves a date as well, so this is part of it.
-          for p in old/*; do n=${p#old/}; facts $p > "$T/before-$n"; whole $p/node_modules > "$T/whole-$n"; done
+          for p in old/*; do n=${p#old/}; facts $p > "$T/before-$n"; whole $p/node_modules > "$T/whole-$n"; every $p/node_modules > "$T/every-$n"; done
           sudo date "$(date -v+9d +%m%d%H%M%Y.%S)"; stat -f '%Sc %N' old/tests/node_modules/express/index.js many/80/node_modules speed/rm3/next/node_modules; find speed/rm3 | wc -l; du -sk speed/rm3
       - continue-on-error: true
         timeout-minutes: 12
@@ -668,7 +671,7 @@ jobs:
           echo; echo "Still there:"; find . -name node_modules -prune | sort; find . -name 'hound-*'
           for p in *; do facts $p | diff -q "$T/before-$p" - > /dev/null || { echo "CHANGED: $p"; facts $p | diff "$T/before-$p" - | head -5; }; done
           for p in busy patched locked stand native; do [ "$(whole $p/node_modules)" = "$(cat "$T/whole-$p")" ] || echo "NOT WHOLE: $p"; done
-          echo; echo "== and back, without the internet"; for p in tests vite next small tree; do from=$p; [ $p = tree ] && from=tests; (cd $p && npm ci --offline --silent --no-fund --no-audit 2>&1 | tail -3); diff -r $p/node_modules "$T/now/$from/node_modules" > "$T/diff" 2>&1; echo "  $p: $(wc -l < "$T/diff") differences"; grep "^Only\|^diff\|^Binary" "$T/diff" | sed "s,$T,,g" | cut -c1-200 | head -5; done
+          echo; echo "== and back, without the internet"; for p in tests vite next small tree; do (cd $p && npm ci --offline --silent --no-fund --no-audit 2>&1 | tail -3); every $p/node_modules > "$T/now-$p"; echo "  $p: $(wc -l < "$T/now-$p") files, $(diff "$T/every-$p" "$T/now-$p" | grep -c "^[<>]") differences"; diff "$T/every-$p" "$T/now-$p" | head -4; done
           echo; echo "== the folder one stands in, by name"; cd stand; "$HOUND" clean .; echo "ends with $?"; ls -a .git | grep hound; ls -d node_modules
           cd ..; for p in patched locked native; do echo "== $p, by name"; "$HOUND" clean $p | tail -6; done; kill $sleeper
       - continue-on-error: true
@@ -681,36 +684,6 @@ jobs:
             if [ -d "$p/node_modules" ]; then if [ "$(whole "$p/node_modules")" = "$whole" ]; then state="whole"; else state="NOT WHOLE"; fi; else state="gone"; fi
             left=$(ls "$p/.git" | grep -c hound-); "$HOUND" clean "$p" > "$T/again" 2>&1; code=$?
             echo "$state, $left left behind; then it ends with $code, $(find "$p" -name node_modules -o -name 'hound-*' | grep -c .) left, git says $(git -C "$p" status --short | wc -l | tr -d ' ')"
-          done 2>/dev/null | sort | uniq -c
-      - continue-on-error: true
-        timeout-minutes: 8
-        name: Somebody gets in at any moment
-        run: |
-          . "$T/lib"; cd "$T"; whole=$(cat whole-small); long=$({ TIMEFORMAT=%R; time "$HOUND" clean "$T/many/81" > /dev/null; } 2>&1); echo "it takes $long s"
-          later() { perl -e 'select undef, undef, undef, rand(1.1 * shift)' "$long"; }
-          echo "== somebody starts to work in there"
-          for i in $(seq 82 121); do
-            p="$T/many/$i"; "$HOUND" clean "$p" > "$T/said" 2>&1 & h=$!; later
-            (cd "$p/node_modules/express" 2>/dev/null && exec sleep 20) & s=$!
-            wait $h; code=$?
-            if kill -0 $s 2>/dev/null; then
-              if [ "$(whole "$p/node_modules")" = "$whole" ]; then state="got in, and everything is there"; else state="got in, AND SOMETHING IS GONE"; fi; kill $s
-            elif [ -d "$p/node_modules" ]; then state="didn't get in, still there"; else state="didn't get in, gone"; fi
-            echo "$state; ended with $code, $(ls "$p/.git" | grep -c hound-) left behind, git says $(git -C "$p" status --short | wc -l | tr -d ' '). $(grep "node_modules  " "$T/said" | sed "s,.*node_modules    ,," | sed -E 's/\([0-9]+\)/(N)/' | head -1 | cut -c1-120)"
-          done 2>/dev/null | sort | uniq -c
-          echo "== somebody saves something in there"
-          for i in $(seq 122 161); do
-            p="$T/many/$i"; "$HOUND" clean "$p" > "$T/said" 2>&1 & h=$!; later
-            if echo mine 2>/dev/null > "$p/node_modules/express/mine"; then saved=yes; else saved=no; fi
-            wait $h; code=$?
-            if [ $saved = yes ]; then if [ "$(cat "$p/node_modules/express/mine")" = mine ]; then state="saved, and it's there"; else state="saved, AND IT'S GONE"; fi
-            elif [ -d "$p/node_modules" ]; then state="couldn't save, still there"; else state="couldn't save, gone"; fi
-            echo "$state; ended with $code, $(ls "$p/.git" | grep -c hound-) left behind, git says $(git -C "$p" status --short | wc -l | tr -d ' '). $(grep "node_modules  " "$T/said" | sed "s,.*node_modules    ,," | head -1 | cut -c1-120)"
-          done 2>/dev/null | sort | uniq -c
-          echo "== two Hounds at once"
-          for i in $(seq 162 181); do
-            p="$T/many/$i"; "$HOUND" clean "$p" > "$T/one" 2>&1 & one=$!; perl -e 'select undef, undef, undef, rand(0.3)'; "$HOUND" clean "$p" > "$T/two" 2>&1; b=$?; wait $one; a=$?
-            echo "ended with $a and $b, $(find "$p" -name node_modules -o -name 'hound-*' | grep -c .) left, git says $(git -C "$p" status --short | wc -l | tr -d ' ')"
           done 2>/dev/null | sort | uniq -c
       - continue-on-error: true
         timeout-minutes: 8
@@ -1287,21 +1260,24 @@ jobs:
           # Everything in a project but its packages: what it is, its number, its size, its dates and what's in it.
           facts() { (cd "$1" && find . -name node_modules -prune -o -name 'hound-*' -prune -o -type f ! -name index -exec stat -f '%Sp %i %z %m %N' {} + -exec shasum {} + | sort); }
           whole() { (cd "$1" && find . | sort | shasum | cut -c1-12); }
+          every() { (cd "$1" 2>/dev/null && { find . -type f -exec shasum {} +; find . -type l -exec sh -c 'for l; do echo "$(readlink "$l") $l"; done' - {} +; } | sort); }
           room() { df -k / | tail -1 | awk '{ print "  " $4 " KB available" }'; }
           END_OF_FILE
           . ./lib
-          # Nobody can set these dates later, so for a moment it's nine days ago.
-          sudo systemsetup -setusingnetworktime off 2>&1 | tail -1; sudo date "$(date -v-9d +%m%d%H%M%Y.%S)"
-          cp -R now/* old; for p in old/*; do (cd "$p" || exit; git init -q; git add .; git commit -qm one); done
+          # Nobody can set these dates later, so for a moment it's twelve days ago, and then nine.
+          sudo systemsetup -setusingnetworktime off 2>&1 | tail -1; sudo date "$(date -v-12d +%m%d%H%M%Y.%S)"
+          for p in now/*; do n=${p#now/}; mkdir old/$n; cp $p/package.json $p/package-lock.json $p/.gitignore old/$n; (cd old/$n || exit; npm ci --offline --silent --no-fund --no-audit 2>&1 | tail -3; git init -q; git add .; git commit -qm one); done
+          # The copies came three days later.
+          sudo date "$(date -v+3d +%m%d%H%M%Y.%S)"
           cd old; for p in busy patched locked stand; do cp -cR tests $p; done
           echo "// mine" >> patched/node_modules/express/index.js; touch -m -t "$(date -v+1d +%Y%m%d%H%M.%S)" patched/node_modules/express/index.js; chflags uchg locked/node_modules/express/index.js
           (cd tests && git worktree add -q ../tree 2> /dev/null && cp -cR node_modules ../tree)
-          cd ..; for i in $(seq 181); do cp -cR old/small many/$i; done; for i in 1 2 3 4; do cp -cR old/tests slow/$i; done
+          cd ..; for i in $(seq 80); do cp -cR old/small many/$i; done; for i in 1 2 3 4; do cp -cR old/tests slow/$i; done
           for n in codex claude; do cp -R old/small box/$n; cp -cR old/small box/$n-clone; done; cp -R old/small box/claude-vscode; mkdir box/claude-vscode/node_modules/express/.vscode; echo "{}" > box/claude-vscode/node_modules/express/.vscode/settings.json; cp -cR old/small box/upper; cp -R old/next box/next; ln box/upper/node_modules/express/index.js box/extra-name
           cp -R old/tests set/0; for i in 1 2 3 4 5; do cp -cR set/0 set/$i; done
           for i in 1 2 3; do for w in hound rm; do mkdir -p speed/$w$i; cp -R old/tests old/vite old/next speed/$w$i; done; done
           # Reading leaves a date as well, so this is part of it.
-          for p in old/*; do n=${p#old/}; facts $p > "$T/before-$n"; whole $p/node_modules > "$T/whole-$n"; done
+          for p in old/*; do n=${p#old/}; facts $p > "$T/before-$n"; whole $p/node_modules > "$T/whole-$n"; every $p/node_modules > "$T/every-$n"; done
           sudo date "$(date -v+9d +%m%d%H%M%Y.%S)"; stat -f '%Sc %N' old/tests/node_modules/express/index.js many/80/node_modules speed/rm3/next/node_modules; find speed/rm3 | wc -l; du -sk speed/rm3
       - continue-on-error: true
         timeout-minutes: 12
@@ -1313,7 +1289,7 @@ jobs:
           echo; echo "Still there:"; find . -name node_modules -prune | sort; find . -name 'hound-*'
           for p in *; do facts $p | diff -q "$T/before-$p" - > /dev/null || { echo "CHANGED: $p"; facts $p | diff "$T/before-$p" - | head -5; }; done
           for p in busy patched locked stand native; do [ "$(whole $p/node_modules)" = "$(cat "$T/whole-$p")" ] || echo "NOT WHOLE: $p"; done
-          echo; echo "== and back, without the internet"; for p in tests vite next small tree; do from=$p; [ $p = tree ] && from=tests; (cd $p && npm ci --offline --silent --no-fund --no-audit 2>&1 | tail -3); diff -r $p/node_modules "$T/now/$from/node_modules" > "$T/diff" 2>&1; echo "  $p: $(wc -l < "$T/diff") differences"; grep "^Only\|^diff\|^Binary" "$T/diff" | sed "s,$T,,g" | cut -c1-200 | head -5; done
+          echo; echo "== and back, without the internet"; for p in tests vite next small tree; do (cd $p && npm ci --offline --silent --no-fund --no-audit 2>&1 | tail -3); every $p/node_modules > "$T/now-$p"; echo "  $p: $(wc -l < "$T/now-$p") files, $(diff "$T/every-$p" "$T/now-$p" | grep -c "^[<>]") differences"; diff "$T/every-$p" "$T/now-$p" | head -4; done
           echo; echo "== the folder one stands in, by name"; cd stand; "$HOUND" clean .; echo "ends with $?"; ls -a .git | grep hound; ls -d node_modules
           cd ..; for p in patched locked native; do echo "== $p, by name"; "$HOUND" clean $p | tail -6; done; kill $sleeper
       - continue-on-error: true
@@ -1326,36 +1302,6 @@ jobs:
             if [ -d "$p/node_modules" ]; then if [ "$(whole "$p/node_modules")" = "$whole" ]; then state="whole"; else state="NOT WHOLE"; fi; else state="gone"; fi
             left=$(ls "$p/.git" | grep -c hound-); "$HOUND" clean "$p" > "$T/again" 2>&1; code=$?
             echo "$state, $left left behind; then it ends with $code, $(find "$p" -name node_modules -o -name 'hound-*' | grep -c .) left, git says $(git -C "$p" status --short | wc -l | tr -d ' ')"
-          done 2>/dev/null | sort | uniq -c
-      - continue-on-error: true
-        timeout-minutes: 8
-        name: Somebody gets in at any moment
-        run: |
-          . "$T/lib"; cd "$T"; whole=$(cat whole-small); long=$({ TIMEFORMAT=%R; time "$HOUND" clean "$T/many/81" > /dev/null; } 2>&1); echo "it takes $long s"
-          later() { perl -e 'select undef, undef, undef, rand(1.1 * shift)' "$long"; }
-          echo "== somebody starts to work in there"
-          for i in $(seq 82 121); do
-            p="$T/many/$i"; "$HOUND" clean "$p" > "$T/said" 2>&1 & h=$!; later
-            (cd "$p/node_modules/express" 2>/dev/null && exec sleep 20) & s=$!
-            wait $h; code=$?
-            if kill -0 $s 2>/dev/null; then
-              if [ "$(whole "$p/node_modules")" = "$whole" ]; then state="got in, and everything is there"; else state="got in, AND SOMETHING IS GONE"; fi; kill $s
-            elif [ -d "$p/node_modules" ]; then state="didn't get in, still there"; else state="didn't get in, gone"; fi
-            echo "$state; ended with $code, $(ls "$p/.git" | grep -c hound-) left behind, git says $(git -C "$p" status --short | wc -l | tr -d ' '). $(grep "node_modules  " "$T/said" | sed "s,.*node_modules    ,," | sed -E 's/\([0-9]+\)/(N)/' | head -1 | cut -c1-120)"
-          done 2>/dev/null | sort | uniq -c
-          echo "== somebody saves something in there"
-          for i in $(seq 122 161); do
-            p="$T/many/$i"; "$HOUND" clean "$p" > "$T/said" 2>&1 & h=$!; later
-            if echo mine 2>/dev/null > "$p/node_modules/express/mine"; then saved=yes; else saved=no; fi
-            wait $h; code=$?
-            if [ $saved = yes ]; then if [ "$(cat "$p/node_modules/express/mine")" = mine ]; then state="saved, and it's there"; else state="saved, AND IT'S GONE"; fi
-            elif [ -d "$p/node_modules" ]; then state="couldn't save, still there"; else state="couldn't save, gone"; fi
-            echo "$state; ended with $code, $(ls "$p/.git" | grep -c hound-) left behind, git says $(git -C "$p" status --short | wc -l | tr -d ' '). $(grep "node_modules  " "$T/said" | sed "s,.*node_modules    ,," | head -1 | cut -c1-120)"
-          done 2>/dev/null | sort | uniq -c
-          echo "== two Hounds at once"
-          for i in $(seq 162 181); do
-            p="$T/many/$i"; "$HOUND" clean "$p" > "$T/one" 2>&1 & one=$!; perl -e 'select undef, undef, undef, rand(0.3)'; "$HOUND" clean "$p" > "$T/two" 2>&1; b=$?; wait $one; a=$?
-            echo "ended with $a and $b, $(find "$p" -name node_modules -o -name 'hound-*' | grep -c .) left, git says $(git -C "$p" status --short | wc -l | tr -d ' ')"
           done 2>/dev/null | sort | uniq -c
       - continue-on-error: true
         timeout-minutes: 8

@@ -1,7 +1,7 @@
 namespace hound.trials
 
 /// What a pretender can forget.
-pub const FORGETS: [str; 113] = [
+pub const FORGETS: [str; 115] = [
     "everything",
     "that not everything is a git project",
     "whether git has the recipe",
@@ -31,6 +31,7 @@ pub const FORGETS: [str; 113] = [
     "changes to a package.json",
     "changes to a package.json and the rest at once",
     "that `chmod -R` renews a date",
+    "that a moved file only shows in its folder's date",
     "packages that the recipe doesn't have",
     "that npm leaves out what's marked as extraneous",
     "where a package belongs",
@@ -108,6 +109,7 @@ pub const FORGETS: [str; 113] = [
     "to move a folder away first",
     "what it left behind",
     "whether a folder's number fits its name",
+    "the last look at what it left behind",
     "that names can lie",
     "that output can fail",
     "that a file can have two names",
@@ -272,7 +274,8 @@ priv fn Cleaner.work(mut c: Cleaner, clean: bool) needs { std.os.Libc, std.sys.F
         let place = std.path.parent(item.path) ?? "/"
         let name = std.path.file_name(item.path) ?? ""
         if clean && place.ends_with("/.git") && name.starts_with("hound-") && c.minds("what it left behind") {
-            let fits = name == "hound-${item.inode}" || !c.minds("whether a folder's number fits its name")
+            let looked = name == "hound-${item.inode}" || name == "hound-look-${item.inode}" && !c.minds("the last look at what it left behind")
+            let fits = looked || !c.minds("whether a folder's number fits its name")
             if fits && item.kind is .Dir { remove(item.path) } else if !c.minds("that links lead elsewhere") { remove(std.sys.Fs.resolve(item.path) ?? "") }
         }
         if !(item.kind is .Dir) || name != "node_modules" && name != "target" || place.contains("/node_modules") || !under(item.path, c.only) { continue }
@@ -555,20 +558,25 @@ priv fn are_packages(names: Vec<str>) -> bool {
 
 priv fn Cleaner.written(c: Cleaner, path: str) -> i64 { c.items[c.at.lookup(path) ?? 0].written }
 
-/// Whether something in a package was written more than ten minutes after the first file got there.
+/// Whether something in a package was written more than ten minutes after the first file got there, or
+/// came into one of its folders.
 priv fn Cleaner.edited(c: Cleaner, package: str) -> bool {
     let recipe: i64 = 0
     let first = c.now
     let last: i64 = 0
-    for item in c.inside(package) {
+    let moved: i64 = 0
+    for item in c.whole(package) {
         let name = item.path[package.len()..]
-        if !(item.kind is .File) || name.contains("/node_modules/") || name.contains("/.") || name[1..].contains("/") && !c.minds("changes deep inside a package") { continue }
+        if name.contains("/node_modules/") || name.contains("/.") { continue }
+        if name != "" && name[1..].contains("/") && !c.minds("changes deep inside a package") { continue }
+        if item.kind is .Dir && c.minds("that a moved file only shows in its folder's date") { moved = std.num.max(moved, item.written) }
+        if !(item.kind is .File) { continue }
         if name == "/package.json" { recipe = item.written } else { last = std.num.max(last, item.written) }
         first = std.num.min(first, if c.minds("that `chmod -R` renews a date") { item.written } else { item.changed })
     }
     if !c.minds("changes to a package.json and the rest at once") { first = std.num.min(recipe, last) }
     if c.minds("changes to a package.json") { last = std.num.max(recipe, last) }
-    last - first > 600
+    std.num.max(last, moved) - first > 600
 }
 
 /// Whether Cargo made this `target` and everything in the folders that go, and isn't building in it.

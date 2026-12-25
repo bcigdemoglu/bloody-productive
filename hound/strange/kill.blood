@@ -40,15 +40,19 @@ priv fn goes() -> Vec<(str, str)> {
     [("home/me/shop/node_modules", "home/me/shop/.git"), ("home/me/shop/web/node_modules", "home/me/shop/.git"), ("home/me/tree/node_modules", "home/me/shop/.git/worktrees/tree"), ("home/me/other/node_modules", "home/me/other/.git")]
 }
 
-/// Something that gets in Hound's way. `N` stands for the number of the folder in `shop`.
-priv struct Obstacle { priv about: str, priv build: str, priv says: str, priv code: u64, priv end: str }
+/// Something that gets in Hound's way, or that a stopped one has left. `N` stands for the number of the folder in
+/// `shop`, and `stays` says whether something is still there afterwards.
+priv struct Obstacle { priv about: str, priv image: str = "old.img", priv build: str, priv says: str, priv code: u64, priv stays: bool = true, priv end: str }
 
 priv fn obstacles() -> Vec<Obstacle> {
     [
-        Obstacle { about: "a file that nobody may delete, in what a killed Hound left behind", build: "mv now/home/me/shop/node_modules now/home/me/shop/.git/hound-N; chattr +i now/home/me/shop/.git/hound-N/p2/index.js", says: "/home/me/shop/.git/hound-N    except /home/me/shop/.git/hound-N/p2 (Operation not permitted)\n", code: 1, end: "chattr -i now/home/me/shop/.git/hound-N/p2/index.js" },
+        Obstacle { about: "a file that nobody may delete, in what a killed Hound left behind", build: "mv now/home/me/shop/node_modules now/home/me/shop/.git/hound-N; chattr +i now/home/me/shop/.git/hound-N/p2/index.js", says: "/home/me/shop/.git/hound-N    couldn't be deleted completely: /home/me/shop/.git/hound-N/p2 (Operation not permitted)\n", code: 1, end: "chattr -i now/home/me/shop/.git/hound-N/p2/index.js" },
         // Its numbers don't tell that it's somebody's own folder, because it's on the same disk.
-        Obstacle { about: "somebody's own folder, mounted in there", build:"mv now/home/me/shop/node_modules now/home/me/shop/.git/hound-N; mount --bind now/home/me/mine now/home/me/shop/.git/hound-N/p2/lib", says: "/home/me/shop/.git/hound-N    except /home/me/shop/.git/hound-N/p2 (Device or resource busy)\n", code: 1, end: "umount now/home/me/shop/.git/hound-N/p2/lib" },
-        Obstacle { about: "an old folder that somebody moved in right before Hound was killed", build: "mv now/home/me/native/node_modules/p1 now/home/me/shop/node_modules/p2/lib; mv now/home/me/shop/node_modules now/home/me/shop/.git/hound-look-N", says: "/home/me/shop/.git/hound-look-N    Hound was stopped there, or somebody changed something at the last moment. A person decides.\n", code: 0, end: "mv now/home/me/shop/.git/hound-look-N now/home/me/shop/.git/hound-N" },
+        Obstacle { about: "somebody's own folder, mounted in there", build:"mv now/home/me/shop/node_modules now/home/me/shop/.git/hound-N; mount --bind now/home/me/mine now/home/me/shop/.git/hound-N/p2/lib", says: "/home/me/shop/.git/hound-N    couldn't be deleted completely: /home/me/shop/.git/hound-N/p2 (Device or resource busy)\n", code: 1, end: "umount now/home/me/shop/.git/hound-N/p2/lib" },
+        Obstacle { about: "an old folder that somebody moved in right before Hound was killed", build: "mv now/home/me/native/node_modules/p1 now/home/me/shop/node_modules/p2/lib; mv now/home/me/shop/node_modules now/home/me/shop/.git/hound-look-N", says: "/home/me/shop/.git/hound-look-N    packages of /home/me/shop, left by a stopped \"hound clean\" and maybe changed since. \"npm ci\" brings back clean ones. A person decides.\n", code: 0, end: "mv now/home/me/shop/.git/hound-look-N now/home/me/shop/.git/hound-N" },
+        Obstacle { about: "what a Hound was just deleting to make room when it was killed", image: "full.img", build: "find now/home/me/shop/node_modules/.cache/tool now/home/me/shop/node_modules/@types/p8 -delete", says: "  /home/me/shop/node_modules    \"npm ci\" next to it brings it back, even offline\n", code: 0, stays: false, end: "true" },
+        // `twin.js` in p4 has a new date after that.
+        Obstacle { about: "what a Hound had moved after it made room for that, when it was killed", image: "full.img", build: "find now/home/me/shop/node_modules/p1* now/home/me/shop/node_modules/p3 -delete; mv now/home/me/shop/node_modules now/home/me/shop/.git/hound-look-N", says: "  /home/me/shop/.git/hound-look-N    a stopped \"hound clean\" left it\n", code: 0, stays: false, end: "true" },
         Obstacle { about: "a sandbox in which git's folder is read-only", build: "mount --bind now/home/me/shop/.git now/home/me/shop/.git; mount -o remount,bind,ro now/home/me/shop/.git", says: "/home/me/shop/node_modules    Hound isn't allowed to write into /home/me/shop/.git. A person decides.\n", code: 0, end: "umount now/home/me/shop/.git" },
     ]
 }
@@ -118,12 +122,14 @@ priv fn kill_often(dir: str, image: str, times: u64, mut faults: Vec<str>) -> st
 
 /// What's wrong when Hound cleans with this in its way, and once more without it.
 priv fn check_with(it: Obstacle, dir: str) -> Vec<str> needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
-    let (_, moves) = whole(dir, "old.img")?
+    let (_, moves) = whole(dir, it.image)?
     let number = moves[0].0.split("hound-")[1].clone()
-    let answer = on_a_copy(dir, "old.img", "set -e; ${it.build.replace("N", number)}; set +e; list; clean; echo code $$?; echo ----; list; set -e; ${it.end.replace("N", number)}; set +e; clean; echo code $$?; echo ----; list")?
+    let answer = on_a_copy(dir, it.image, "set -e; ${it.build.replace("N", number)}; set +e; list; clean; echo code $$?; echo ----; list; set -e; ${it.end.replace("N", number)}; set +e; clean; echo code $$?; echo ----; list")?
     let before = facts_in(answer[0], moves)
     let wrong = compare(before, facts_in(answer[2], moves), false, mut [])
-    if !answer[1].contains(it.says.replace("N", number)) || !answer[1].ends_with("\ncode ${it.code}\n") { wrong.push(answer[1].clone()) }
+    // Whatever is still there may not stand under "Deleted".
+    let told = answer[1].split("\nHound leaves these alone")
+    if it.stays != (told.len() == 2) || !told[told.len() - 1].contains(it.says.replace("N", number)) || !answer[1].ends_with("\ncode ${it.code}\n") { wrong.push(answer[1].clone()) }
     if !answer[3].ends_with("\ncode 0\n") { wrong.push("the next one says: ${answer[3]}") }
     wrong.append_move(what_stays(before, facts_in(answer[4], moves), []))
     wrong
