@@ -81,3 +81,6 @@ What turned out differently than we expected, for whoever works here next. Times
 - **2026-12-25 14:20** · A dev server lives on after its packages are gone. Its front page still came up, and only a page that nobody had opened yet failed.
 - **2026-12-25 14:20** · You don’t need to wait or touch a clock to get an old machine. `debugfs` set 400,000 dates on a disk image in 0.6 seconds, even the one that nobody can set (`ctime`).
 - **2026-12-25 14:20** · A model’s guess can hit something. `hound clean docker` was harmless, until one of our traps put a folder called `docker` in the home folder.
+- **2026-12-25 15:01** · Hound found that a program was using every project that somebody named. It was Hound: the folder was on its own command line. After we fixed that, it still was, because a second thread looks like another program in `/proc/thread-self`.
+- **2026-12-25 15:01** · npm makes a package’s commands executable at the very end of an install. So the date that nobody can set back was up to 16 seconds newer than the file, in packages that nobody had touched.
+- **2026-12-25 15:01** · npm’s recipe can name packages that `npm ci` never installs. They’re marked as `extraneous`, and they made whole projects look as if they couldn’t come back offline.
