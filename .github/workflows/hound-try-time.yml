@@ -1,0 +1,270 @@
+# Temporary. Measures `hound clean` against `rm -rf` of the same folders, on fresh copies of throwaway
+# disk images, and tries disks on which somebody's quota is used up. It goes away once that's written down.
+name: Hound try time
+
+on:
+  push:
+    branches-ignore: [main]
+    paths:
+      - .github/workflows/hound-try-time.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hound-try-time-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  time:
+    name: ${{ matrix.fs }}, ${{ matrix.shape }} (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04]
+        fs: [ext4]
+        shape: [one, ten, many, huge]
+        include:
+          - { os: ubuntu-24.04, fs: xfs, shape: one }
+          - { os: ubuntu-24.04, fs: xfs, shape: many }
+          - { os: ubuntu-24.04, fs: btrfs, shape: one }
+          - { os: ubuntu-24.04, fs: btrfs, shape: many }
+          - { os: ubuntu-24.04-arm, fs: ext4, shape: one }
+          - { os: ubuntu-24.04-arm, fs: ext4, shape: many }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Blood
+        run: sh .github/install-blood.sh
+      - name: Build Hound, with a clock that's 60 days ahead
+        working-directory: hound
+        env:
+          BLOOD_CPU: generic
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends musl-dev btrfs-progs xfsprogs
+          mkdir "$RUNNER_TEMP/try"
+          sed -i 's|std.sys.Clock.wall().ns / 1000000000,|std.sys.Clock.wall().ns / 1000000000 + 5184000,|' clean.blood
+          grep -q 5184000 clean.blood
+          blood build --target "$(uname -m)-unknown-linux-musl" --opt z -o "$RUNNER_TEMP/try/hound"
+      - name: Measure
+        run: |
+          cd "$RUNNER_TEMP/try"
+          cat > init.c <<'END_OF_FILE'
+          /* The first program in the box. `init [in DIR] [open FILE] [run DIR NAME] ... -- CMD ARGS...`
+             Starts a helper for each, waits until they're ready, runs CMD, and ends with its exit code. */
+          #define _GNU_SOURCE
+          #include <unistd.h>
+          #include <fcntl.h>
+          #include <stdio.h>
+          #include <string.h>
+          #include <stdlib.h>
+          #include <sys/wait.h>
+          int main(int c, char **v) {
+              int i = 1, ready[2];
+              char b;
+              while (i < c && strcmp(v[i], "--")) {
+                  char *what = v[i], *where = v[i + 1];
+                  i += 2;
+                  if (pipe(ready)) return 97;
+                  if (!fork()) {
+                      close(ready[0]);
+                      if (!strcmp(what, "in") && chdir(where)) { perror(where); _exit(9); }
+                      if (!strcmp(what, "open") && open(where, O_RDONLY) < 0) { perror(where); _exit(9); }
+                      char *args[] = { "server", !strcmp(what, "says") ? where : 0, 0 };
+                      /* Ready means that it is already the other program. */
+                      fcntl(ready[1], F_SETFD, FD_CLOEXEC);
+                      if (getenv("WAITING")) _exit(9);
+                      setenv("WAITING", "1", 1);
+                      execv("/wait", args);
+                      _exit(9);
+                  }
+                  close(ready[1]);
+                  if (read(ready[0], &b, 1) < 0) return 98;
+                  close(ready[0]);
+              }
+              i++;
+              pid_t p = fork();
+              if (!p) { execv(v[i], v + i); perror(v[i]); _exit(96); }
+              int s;
+              while (waitpid(p, &s, 0) != p);
+              return WIFEXITED(s) ? WEXITSTATUS(s) : 128 + WTERMSIG(s);
+          }
+          END_OF_FILE
+          cat > wait.c <<'END_OF_FILE'
+          #include <unistd.h>
+          int main(void) { for (;;) pause(); }
+          END_OF_FILE
+          cat > bench.py <<'END_OF_FILE'
+          """Measures `hound clean` against `rm -rf` of the same folders, on fresh copies of the same disk image.
+          usage: bench.py DIR HOUND INIT FS SCENARIO REPEATS CORES,CORES... PROGRAMS   (as root, in mounts of its own)"""
+          import json, os, random, resource, shutil, statistics, subprocess, sys, time
+
+          DIR, HOUND, INIT, FS, SCENARIO, REPEATS, CORES, PROGRAMS = sys.argv[1:9]
+          REPEATS, PROGRAMS = int(REPEATS), int(PROGRAMS)
+          FACT = {'version': '2.1.3', 'resolved': 'https://server/x.tgz', 'integrity': 'sha1-MrePUkTdcFkcKxDlJz9+YEq02Bc='}
+          ENV = {'PATH': os.environ['PATH'], 'HOME': '/nonexistent', 'GIT_CONFIG_NOSYSTEM': '1', 'GIT_AUTHOR_NAME': 'a', 'GIT_AUTHOR_EMAIL': 'a@b', 'GIT_COMMITTER_NAME': 'a', 'GIT_COMMITTER_EMAIL': 'a@b'}
+
+          def sh(cmd, check=True):
+              r = subprocess.run(['bash', '-c', cmd], capture_output=True, text=True)
+              if check and r.returncode: raise RuntimeError(cmd + r.stdout + r.stderr)
+              return r.stdout
+
+          def write(path, data):
+              with open(path, 'wb') as f: f.write(data)
+
+          r = random.Random(1)
+          BLOB = bytes(r.randrange(32, 127) for _ in range(70000))
+          def install(folder, packages, files):
+              m = folder + '/node_modules'
+              os.makedirs(m); listed = {}
+              for p in range(packages):
+                  name = f'@types/p{p}' if p % 8 == 0 else f'p{p}'
+                  d = f'{m}/{name}'; os.makedirs(d)
+                  write(d + '/package.json', b'{}\n')
+                  here = d
+                  for i in range(files - 1):
+                      if i % 9 == 0: here = d + r.choice(['/lib', '/dist', '/dist/esm', '/src', '/dist/cjs', '/lib/util']) + str(i // 40); os.makedirs(here, exist_ok=True)
+                      write(f'{here}/{i}.js', BLOB[:r.choice([200, 700, 1500, 1500, 3000, 6000, 12000])])
+                  listed['node_modules/' + name] = FACT
+              write(folder + '/package.json', b'{}\n')
+              write(folder + '/package-lock.json', json.dumps({'packages': {'': {}, **listed}}).encode())
+              write(m + '/.package-lock.json', json.dumps({'packages': listed}).encode())
+              write(folder + '/.gitignore', b'node_modules\n')
+              sh(f'cd {folder} && git init -q && git add . && git -c user.name=a -c user.email=a@b commit -qm one')
+
+          SHAPES = {'one': (1, 1000, 35, 700), 'ten': (10, 700, 30, 2200), 'many': (500, 20, 10, 1500), 'huge': (1, 3000, 100, 2600), 'small': (3, 100, 10, 300)}
+          projects, packages, files, mb = SHAPES[SCENARIO]
+          os.makedirs(DIR + '/m', exist_ok=True)
+          base, copy, at = f'{DIR}/base-{FS}-{SCENARIO}', f'{DIR}/copy-{FS}-{SCENARIO}', DIR + '/m'
+
+          def mount(image, direct):
+              for _ in range(50):
+                  try:
+                      loop = sh(f'losetup --show -f {"--direct-io=on" if direct else ""} {image}').strip()
+                      break
+                  except RuntimeError: time.sleep(.1)
+              sh(f'mount -t {FS} {loop} {at} && losetup -d {loop}')
+
+          def build():
+              if os.path.exists(base): os.unlink(base)
+              sh(f'truncate -s {mb + (300 if FS == "btrfs" else 0)}M {base} && mkfs.{FS} -q {"-F -N 400000" if FS == "ext4" else "-f"} {base}')
+              mount(base, False)
+              for d in ('proc', 'tmp', 'home/ada', 'root/.npm/_cacache/content-v2/sha1/32/b7'): os.makedirs(f'{at}/{d}', exist_ok=True)
+              write(f'{at}/root/.npm/_cacache/content-v2/sha1/32/b7/8f5244dd70591c2b10e5273f7e604ab4d817', b'hound\n')
+              write(f'{at}/mark', b'bench')
+              shutil.copy(HOUND, at + '/hound'); shutil.copy(INIT, at + '/init'); shutil.copy(os.path.dirname(INIT) + '/wait', at + '/wait')
+              for i in range(projects): install(f'{at}/home/ada/p{i}', packages, files) if os.makedirs(f'{at}/home/ada/p{i}') is None else 0
+              n = int(sh(f'find {at}/home/ada -path "*/node_modules/*" | wc -l')); size = sh(f'du -sh {at}/home/ada').split()[0]
+              sh(f'umount {at}'); sh('sync')
+              return n, size
+
+          def run(tool, cores, warm):
+              sh(f'cp --sparse=always {base} {copy} && sync {copy}')
+              mount(copy, True)
+              assert open(at + '/mark').read() == 'bench' and os.stat(at).st_dev != os.stat('/').st_dev
+              folders = [f'{at}/home/ada/p{i}/node_modules' for i in range(projects)]
+              if DROP: sh('echo 3 > /proc/sys/vm/drop_caches')
+              if warm: sh(f'du -s {at}; find {at} -type f -size -1 > /dev/null')
+              pin = ['taskset', '-c', '0' if cores == '1' else f'0-{int(cores) - 1}']
+              box = ['unshare', '--mount', '--pid', '--fork', '--kill-child', '--mount-proc', '--net', '--root=' + at, '--wd=/']
+              if tool == 'rm': cmd = pin + ['rm', '-rf', *folders]
+              else: cmd = pin + box + ['/init', *(['in', '/'] * PROGRAMS), '--', '/hound', *(['clean'] if tool == 'clean' else [])]
+              env = {'PATH': os.environ['PATH'], 'HOME': '/root', 'AHEAD': '5184000'}
+              before = resource.getrusage(resource.RUSAGE_CHILDREN)
+              t = time.perf_counter()
+              p = subprocess.run(cmd, capture_output=True, text=True, env=env)
+              t = time.perf_counter() - t
+              after = resource.getrusage(resource.RUSAGE_CHILDREN)
+              left = sum(os.path.exists(f) for f in folders)
+              if tool != 'look' and (left or p.returncode): print('PROBLEM', tool, left, p.returncode, p.stdout[-600:], p.stderr[-300:])
+              sh(f'umount {at}'); os.unlink(copy)
+              return t, after.ru_utime + after.ru_stime - before.ru_utime - before.ru_stime, p.stdout
+
+          DROP = os.environ.get('DROP', '1') == '1'
+          n, size = build()
+          print(f'## {FS}, {SCENARIO}: {projects} projects, {n} files and folders in their packages, {size}; {PROGRAMS} programs running; {os.cpu_count()} cores here, load {os.getloadavg()[0]:.1f}', flush=True)
+          print('cores | disk | rm -rf | hound clean | hound alone | clean/rm | processor: rm, clean', flush=True)
+          for cores in CORES.split(','):
+              if int(cores) > os.cpu_count(): continue
+              for warm in (True, False):
+                  got = {t: [] for t in ('rm', 'clean', 'look')}
+                  for _ in range(REPEATS):
+                      for tool in got: got[tool].append(run(tool, cores, warm))
+                  m = {t: statistics.median(x[0] for x in v) for t, v in got.items()}
+                  c = {t: statistics.median(x[1] for x in v) for t, v in got.items()}
+                  spread = ', '.join(f'{t} {min(x[0] for x in v):.2f}-{max(x[0] for x in v):.2f}' for t, v in got.items())
+                  print(f'{cores} | {"warm" if warm else "cold"} | {m["rm"]:.2f} | {m["clean"]:.2f} | {m["look"]:.2f} | {m["clean"] / m["rm"]:.2f} | {c["rm"]:.2f}, {c["clean"]:.2f}   ({spread})', flush=True)
+          page = got['clean'][-1][2].split('\n')
+          print('\n'.join(page[:4] + ['…'] + [l for l in page if ' now, ' in l]), flush=True)
+          os.unlink(base)
+          END_OF_FILE
+          gcc -static -O1 -o init init.c
+          gcc -static -O1 -o wait wait.c
+          lscpu | grep -e 'Model name' -e '^CPU(s)'
+          df -h / /mnt
+          sudo mkdir -p /mnt/try || true
+          d=/mnt/try; [ "$(df --output=avail -k /mnt | tail -1)" -gt 12000000 ] || d="$RUNNER_TEMP/try"
+          sudo unshare --mount --propagation private python3 bench.py "$d" "$PWD/hound" "$PWD/init" ${{ matrix.fs }} ${{ matrix.shape }} 3 1,2,4 200 | tee "$RUNNER_TEMP/result"
+          cat "$RUNNER_TEMP/result" >> "$GITHUB_STEP_SUMMARY"
+
+  quota:
+    name: A quota that's used up
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Blood
+        run: sh .github/install-blood.sh
+      - name: Build Hound, with a clock that's 60 days ahead
+        working-directory: hound
+        env:
+          BLOOD_CPU: generic
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends musl-dev xfsprogs quota "linux-modules-extra-$(uname -r)"
+          mkdir "$RUNNER_TEMP/try"
+          sed -i 's|std.sys.Clock.wall().ns / 1000000000,|std.sys.Clock.wall().ns / 1000000000 + 5184000,|' clean.blood
+          blood build --target "$(uname -m)-unknown-linux-musl" --opt z -o "$RUNNER_TEMP/try/hound"
+      - name: Try
+        run: |
+          cat > "$RUNNER_TEMP/try/quota.sh" <<'END_OF_FILE'
+          cd /srv/try
+          export GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@b GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@b
+          fact='"version":"2.1.3","resolved":"https://server/x.tgz","integrity":"sha1-MrePUkTdcFkcKxDlJz9+YEq02Bc="'
+          fill() {
+              d=m/home/ada/shop; list=
+              mkdir -p m/proc m/home/ada/.npm/_cacache/content-v2/sha1/32/b7 $d
+              echo hound > m/home/ada/.npm/_cacache/content-v2/sha1/32/b7/8f5244dd70591c2b10e5273f7e604ab4d817
+              for p in $(seq 200); do
+                  mkdir -p $d/node_modules/p$p/lib; echo {} > $d/node_modules/p$p/package.json; head -c 100000 /dev/urandom > $d/node_modules/p$p/lib/x.js
+                  list="$list,\"node_modules/p$p\":{$fact}"
+              done
+              echo {} > $d/package.json; echo node_modules > $d/.gitignore
+              echo "{\"packages\":{\"\":{}$list}}" > $d/package-lock.json; echo "{\"packages\":{${list#,}}}" > $d/node_modules/.package-lock.json
+              (cd $d; git init -q; git add .; git commit -qm one)
+              cp hound m/hound; chown -R 1000:1000 m/home/ada; sync
+          }
+          box() { env -i HOME=/home/ada "PATH=$PATH" unshare --mount --pid --fork --kill-child --mount-proc --net --root=/srv/try/m --wd=/home/ada --setgid=1000 --setuid=1000 /hound "$@"; echo "code $?"; }
+          writes() { setpriv --reuid=1000 --regid=1000 --clear-groups sh -c 'head -c 50000 /dev/urandom > m/home/ada/new && echo "this user can write" || echo "this user can not write"; rm -f m/home/ada/new'; }
+          for fs in ext4 xfs; do
+              for what in space files; do
+                  rm -f disk; truncate -s 1G disk; mkdir -p m
+                  if [ $fs = ext4 ]; then mkfs.ext4 -q -O quota -E quotatype=usrquota disk; mount -o loop,usrquota disk m; else mkfs.xfs -q disk; mount -o loop,uquota disk m; fi
+                  fill
+                  if [ $what = space ]; then b=1000 i=0; else b=0 i=10; fi
+                  if [ $fs = ext4 ]; then setquota -u 1000 0 $b 0 $i m; else xfs_quota -x -c "limit bhard=${b}k ihard=$i 1000" m; fi
+                  echo "=== $fs, no more $what for this user"; writes
+                  box; time box clean; writes
+                  ls -A m/home/ada/shop m/home/ada/shop/.git | grep -e node_modules -e hound-
+                  umount m
+              done
+          done
+          END_OF_FILE
+          sudo mkdir -p /srv/try; sudo cp "$RUNNER_TEMP/try/hound" /srv/try; sudo modprobe quota_v2 || true
+          sudo bash "$RUNNER_TEMP/try/quota.sh"
