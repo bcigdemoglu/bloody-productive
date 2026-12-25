@@ -32,3 +32,4 @@ Our guiding principle: when in doubt, pick what would have helped these people.
 - `hound/research/`: real cases, and why loved tools stick (`what-sticks.md`)
 - `hound/eval/`: models’ guesses
 - `hound/ideas/`: open ideas
+- `diary.md`: what surprised us, short and dated. Read it before you start, and add yours.
