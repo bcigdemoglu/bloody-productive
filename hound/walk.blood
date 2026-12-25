@@ -99,8 +99,9 @@ priv struct Next { priv folder: Seen, priv around: u32, priv dev: u64 }
 @derive(Copy)
 priv struct Shared { priv bytes: u64, priv missing: u64, priv around: u32, priv is_apart: bool }
 
+/// The two numbers that belong to one file or folder.
 @derive(Copy, Eq, Hash)
-priv struct FileId { priv dev: u64, priv ino: u64 }
+pub struct FileId { pub dev: u64, pub ino: u64 }
 
 /// What the workers do together.
 priv struct Work {
@@ -116,8 +117,9 @@ priv struct Plan {
     priv workers: u64,
     /// How many folders one may go down before it hands over. It keeps them all open.
     priv deep: u64,
-    /// The mounts to enter.
+    /// The mounts to enter, and the folders not to enter.
     priv reopened: Vec<u64>,
+    priv left_out: Vec<FileId>,
     /// Counts what's waiting.
     priv ready: std.sync.Semaphore,
 }
@@ -133,11 +135,13 @@ priv struct Folder {
 }
 
 /// Adds up what's in the folders of `disks`.
-pub fn look(disks: Vec<Disk>) -> Found needs { std.os.Libc, std.tasks.Tasks } {
+pub fn look(disks: Vec<Disk>) -> Found needs { std.os.Libc, Sys, std.tasks.Tasks } {
     let waiting: Vec<Next> = []
     let reopened: Vec<u64> = []
+    let left_out: Vec<FileId> = []
     for d in disks {
         reopened.append_copy(d.reopened)
+        for (_, id) in d.left_out { left_out.push(id) }
         for (path, e) in d.folders {
             // The root folder has no name but its slash, and every folder gets that.
             let name = if path.len() == 1 { std.bytes.Bytes.new() } else { path.clone() }
@@ -149,7 +153,7 @@ pub fn look(disks: Vec<Disk>) -> Found needs { std.os.Libc, std.tasks.Tasks } {
     let deep = std.num.min(std.os.nofile_soft_limit().saturating_sub(24 + workers) / workers, 24)
     // Without any folder, all workers can go home at once.
     let ready = std.sync.Semaphore.new(if waiting.is_empty() { workers } else { waiting.len() })
-    let plan = Plan { workers, deep, reopened, ready }
+    let plan = Plan { workers, deep, reopened, left_out, ready }
     let work = std.sync.Mutex.new(Work {
         found: Found { places: [Place { around: 0, name_at: 0, bytes: 0 }], names: std.bytes.Bytes.new(), closed: 0, closed_at: std.bytes.Bytes.new() },
         shared: Map.new(),
@@ -181,7 +185,7 @@ pub fn look(disks: Vec<Disk>) -> Found needs { std.os.Libc, std.tasks.Tasks } {
 }
 
 /// Reads what's waiting until there's nothing left.
-priv fn help(work: std.sync.Mutex<Work>, plan: Plan) needs { std.os.Libc } {
+priv fn help(work: std.sync.Mutex<Work>, plan: Plan) needs { std.os.Libc, Sys } {
     let buf = std.bytes.Bytes.new()
     let path = std.bytes.Bytes.new()
     while true {
@@ -212,11 +216,11 @@ priv fn Work.take(mut w: Work, mut path: std.bytes.Bytes) -> Option<Next> {
 }
 
 /// Reads `folder` and everything in it. Answers whether another worker has nothing to do.
-priv fn visit(work: std.sync.Mutex<Work>, plan: Plan, folder: std.os.DirFd, it: Next, depth: u64, mut buf: std.bytes.Bytes) -> bool needs { std.os.Libc } {
+priv fn visit(work: std.sync.Mutex<Work>, plan: Plan, folder: std.os.DirFd, it: Next, depth: u64, mut buf: std.bytes.Bytes) -> bool needs { std.os.Libc, Sys } {
     let f = Folder { bytes: it.folder.bytes, folders: [], files: [], shared: [], shared_bytes: 0 }
     let saw_all = read_folder(folder, mut buf) { name, e =>
         // In a container, a file can name another disk than the folder it's in. Folders don't.
-        if (e.mount != 0 && !plan.reopened.contains(e.mount)) || (e.is_folder && e.dev != it.dev) { return }
+        if (e.mount != 0 && !plan.reopened.contains(e.mount)) || (e.is_folder && (e.dev != it.dev || plan.left_out.contains(FileId { dev: e.dev, ino: e.ino }))) { return }
         if e.is_folder { f.folders.push(Seen.new(name, e.bytes)) }
         else if e.links > 1 {
             f.shared.push((FileId { dev: e.dev, ino: e.ino }, Shared { bytes: e.bytes, missing: e.links, around: 0, is_apart: false }))

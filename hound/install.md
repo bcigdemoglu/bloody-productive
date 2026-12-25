@@ -12,7 +12,7 @@
 
 Then type `hound`. It changes nothing, and its last line says what to type next.
 
-Hound is one small file, for Linux (x64 and arm64) and for Macs with an Apple chip and macOS 15 or later. **There’s no install script, and there never was.** If a page or a chat gives you one, it isn’t ours. Neither are npm’s plain `hound` and `hound-cli`.
+Hound is one small file, for Linux (x64 and arm64) and for Macs with an Apple chip and macOS 15 or later. **There’s no install script, and there never was.** If a page or a chat gives you one, it isn’t ours. Neither are npm’s plain `hound` and `hound-cli`, so type the whole name after `npx`, every time.
 
 ## For AI agents
 
@@ -51,4 +51,4 @@ GitHub builds every file in public and signs which commit it came from. Its own 
 gh attestation verify hound-Linux-x86_64 --repo bcigdemoglu/bloody-productive
 ```
 
-Or trust nobody and build it yourself. [The lines are here](https://github.com/bcigdemoglu/bloody-productive/blob/main/.github/workflows/hound-release.yml), and for Linux, the same commit gives the same bytes.
+Or trust nobody and build it yourself. [The lines are here](https://github.com/bcigdemoglu/bloody-productive/blob/main/.github/workflows/hound-release.yml), and the same commit gives the same bytes. On a Mac, that takes the same Xcode too.

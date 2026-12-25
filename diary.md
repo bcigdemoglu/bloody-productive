@@ -33,12 +33,23 @@ What turned out differently than we expected, for whoever works here next. Times
 - **2026-12-25 10:45** · In a container that’s locked down (`docker run --read-only`), Hound found no disk to look at and waited forever. All tests on normal machines were green. Try the strange machines first.
 - **2026-12-25 10:45** · gVisor, a sandbox for agents, says that 8192 PB are free, and `df` believes it. An endless disk means that nobody knows.
 - **2026-12-25 10:49** · Stop a test run at its time limit, and its children live on. One of ours kept a core busy for five minutes, and a race came out wrong because of it.
-- **2026-12-25 10:53** · One commit, two machines, two different files. Blood picks the newest LLVM on the machine, and a bit of the newest GCC. With both pinned, GitHub’s machine, an empty container and ours made the same bytes.
+- **2026-12-25 10:53** · One commit, two machines, two different files. Blood picks the newest LLVM on the machine, and a bit of the newest GCC. With both pinned, GitHub’s machine, an empty container and ours made the same bytes. On Macs, it takes the same Xcode.
 - **2026-12-25 10:53** · Cargo 1.100 has no `target/debug/deps` and no `.fingerprint` any more. GitHub’s machines have it already, and our trials stopped there before they began. With 1.99 they ran.
 - **2026-12-25 10:53** · GitHub gives up when no Mac comes within 15 minutes, and calls the run failed. An Intel Mac came at once.
 - **2026-12-25 10:53** · Yarn 3 and 4 run a shell script as JavaScript if it’s called `hound.sh`, but not if it’s called `hound.bin`. And Yarn 4 installs nothing that’s younger than a day.
 - **2026-12-25 10:53** · One outdated line in a recipe, and Homebrew refuses the whole tap, on Linux too, though the recipe is for Macs.
 - **2026-12-25 11:08** · A completely full Mac still says in `df` that 116 MB are free, and not even 20 KB fit. We filled one twice, and both times it was 116.
-- **2026-12-25 11:15** · Silence looks like permission. We showed our screen to agents who had never heard of Hound. The most dangerous line was a big folder without a note.
-- **2026-12-25 11:15** · “Ask the owner” doesn’t stop an agent that thinks it’s the owner. “A person decides” does.
-- **2026-12-25 11:15** · Our most helpful tip was our worst trap. Clearing npm’s cache is safe, until you’ve deleted a `node_modules` that comes back from there.
+- **2026-12-25 11:12** · Silence looks like permission. We showed our screen to agents who had never heard of Hound. The most dangerous line was a big folder without a note.
+- **2026-12-25 11:12** · “Ask the owner” doesn’t stop an agent that thinks it’s the owner. “A person decides” does.
+- **2026-12-25 11:12** · Our most helpful tip was our worst trap. Clearing npm’s cache is safe, until you’ve deleted a `node_modules` that comes back from there.
+- **2026-12-25 11:22** · npm takes `files/hound.tgz` for a repo on GitHub, and only `./files/hound.tgz` for a file. Rehearse the last step too: this would have failed on release day.
+- **2026-12-25 11:36** · A box isn’t closed if you can see a program from outside in it. `/proc/1/root` leads right out of a `chroot`. Our box for Hound’s trials had that hole for an hour. Now it looks at every program’s root folder before anything starts.
+- **2026-12-25 11:36** · Cargo only shares its lock while it builds. Ask for a shared lock too, and you get it in the middle of a build. Only an exclusive one finds out.
+- **2026-12-25 11:36** · A crate in Cargo’s cache isn’t enough to build without the internet. Its entry in Cargo’s index has to be there too.
+- **2026-12-25 11:36** · Delete Cargo’s `deps`, and the finished program beside it gets a new date, because both are the same file with two names. From then on the project looks as if somebody had just used it.
+- **2026-12-25 11:36** · A cleaner that reads npm’s own list leaves a trace: from then on that file looks read, and so the packages look used.
+- **2026-12-25 11:36** · `strace --seccomp-bpf` is fast, but it kills too late. With a kill at the 40th deletion, the other threads went on deleting.
+- **2026-12-25 11:36** · Blood’s `Fs.list` leaves out names that aren’t UTF-8 and doesn’t say so. `Fs.list_lossless` has them.
+- **2026-12-25 12:29** · A tool that ignores whoever started it can take the packages from under the agent that uses it: the agent works in the project, but typed `cd / && hound clean`. Even the careful cleaner that we test our traps with got this wrong.
+- **2026-12-25 12:29** · A checksum can be in `package-lock.json` and still be wrong: the same package is often in there twice, in two versions for two places.
+- **2026-12-25 12:29** · You don’t need a broken disk to test one. `debugfs` can clear a file’s inode (`clri`), and from then on its name is there, but nobody can look at it.

@@ -14,7 +14,7 @@ priv fn look_in(path: str) -> Found needs { std.os.Libc, Sys, std.tasks.Tasks } 
 
 /// What `du` says about it, in bytes.
 priv fn du(path: str) -> u64 needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero, std.Malformed, std.Overflow } {
-    std.num.parse_u64(bash("du -sx -B1 '$path' 2>/dev/null | cut -f1")?.trim())?
+    std.num.parse_u64(bash("du -skx '$path' 2>/dev/null | cut -f1")?.trim())? * 1024
 }
 
 /// What the place at `path` has in it. 0 if it has no place.
@@ -32,8 +32,9 @@ test "everything counts with what it takes on disk, just like in du" {
         put("$a/big", 5000)?
         put("$a/deep/er/and/deeper/big", 1500)?
         std.sys.Fs.make_dir_all("$a/empty/too")?
-        // One that claims to have 64 MB and takes nothing, and a name that isn't UTF-8.
-        let _ = bash("cd '$a' && truncate -s 64M sparse && mkdir $$'\\377\\n\\'' && head -c 3000000 /dev/zero > $$'\\377\\n\\''/inside")?
+        // One that claims to have 64 MB and takes next to nothing, and a name that isn't UTF-8.
+        let odd = if std.os.target() is .MacOs { "$$'\\n\\''" } else { "$$'\\377\\n\\''" }
+        let _ = bash("cd '$a' && dd if=/dev/zero of=sparse bs=1 count=1 seek=67108863 && mkdir $odd && head -c 3000000 /dev/zero > $odd/inside")?
         let found = look_in(a)?
         assert found.places[0].bytes == du(a)?
         assert found.closed == 0
@@ -114,7 +115,7 @@ test "thousands of folders inside each other are no problem" {
         let t = std.r#test.TempDir.with_prefix("hound")?
         defer { std.r#test.TempDir.close_quiet(move t) }
         // Together, their path is far too long to be opened in one go.
-        let _ = bash("cd '${t.path()}' && for i in 1 2 3 4; do mkdir -p ${"d/".repeat(1000)} && cd -P ${"d/".repeat(1000)}; done && head -c 2000000 /dev/zero > end")?
+        let _ = bash("cd '${t.path()}' && for i in {1..8}; do mkdir -p ${"d/".repeat(500)} && cd -P ${"d/".repeat(500)}; done && head -c 2000000 /dev/zero > end")?
         let found = look_in(t.path())?
         assert found.places[0].bytes == du(t.path())?
         // The big file is at the end of it, but nobody could do anything with that name.
