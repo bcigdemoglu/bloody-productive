@@ -1,0 +1,95 @@
+/// Shows what macOS says about programs while they start and while they end, because Hound sometimes can't
+/// find out then which programs are running. This is only here until we know.
+namespace hound.why
+
+/// For how long, in nanoseconds.
+priv const LONG: u64 = 60_000_000_000
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, MacSys } {
+        let folder = std.sys.Env.var("RUNNER_TEMP") ?? "/none"
+        for i in 0..4 { let _ = try std.sys.write_text("$folder/why$i.c", "int main(void) { return 0; }\n") }
+        let begin = std.sys.Clock.now()
+        let starts = std.sync.Atomic.new(0u64)
+        let pages = std.tasks.for_n_bounded(5, 5) { i =>
+            if i == 4 { return watch(begin) }
+            while std.sys.Clock.now() - begin < LONG {
+                for line in ["cc -o $folder/why$i $folder/why$i.c", "$folder/why$i", "git --version", "node --version", "bash -c true", "sleep 0.01"] {
+                    let _ = try std.sys.Process.run_status(std.sys.argv_command(line.split(" ")))
+                    let _ = starts.fetch_add(1, .Relaxed)
+                }
+            }
+            ""
+        }
+        std.sys.Stdio.eprintln("${std.sync.Atomic.into_inner(move starts)} programs started beside this, and they started more")
+        std.sys.Stdio.eprintln(pages[4])
+        0
+    }
+}
+
+/// Asks about every new program until it's complete or gone, and counts the ways that took.
+priv fn watch(begin: u64) -> str needs { MacSys, std.sys.Clock } {
+    let me = std.os.current_euid() ?? 0
+    let buf = std.bytes.Bytes.zeroed(1 << 20)
+    let list = [0i32; 16384]
+    let known: Set<i32> = Set.new()
+    let ways: Map<str, Vec<u64>> = Map.new()
+    let all = 0u64
+    while std.sys.Clock.now() - begin < LONG {
+        let count = std.num.max(MacSys.proc_listallpids(mut list, 65536), 0).to_u64()
+        for number in list[0..count].to_vec() {
+            if number == 0 || !known.insert(number) { continue }
+            all += 1
+            let start = std.sys.Clock.now()
+            let way = ""
+            let last = ""
+            let took = 0u64
+            while took < 3_000_000_000 {
+                let (says, is_over) = ask(number, me, mut buf)
+                took = std.sys.Clock.now() - start
+                if says != last { way.push(" > $says"); last = says }
+                if is_over { break }
+            }
+            let times = ways.get_cloned(way) ?? []
+            times.push(took)
+            ways.insert(way, times)
+        }
+    }
+    let page = "$all programs seen\n"
+    for (way, times) in ways.entries() {
+        let sorted = times.clone()
+        sorted.sort()
+        page.push("${sorted.len()} times, middle ${sorted[sorted.len() / 2] / 1000} us, most ${sorted[sorted.len() - 1] / 1000} us:$way\n")
+    }
+    page
+}
+
+/// What macOS says about a program right now, and whether that's all there is to say.
+priv fn ask(number: i32, me: u32, mut buf: std.bytes.Bytes) -> (str, bool) needs { MacSys } {
+    let name: [i32; 3] = [1, 49, number]
+    let len = buf.len()
+    let words: [u8] = buf.slice_mut(0, len)
+    let has_words = match (try MacSys.sysctl(mut name, mut words, mut len, 0, 0)) { .Ok(_) => "", .Err(e) => e.name() }
+    let folder: [u8] = buf.slice_mut(0, 2352)
+    let has_folder = match (try MacSys.info(2, number, 9, 0, mut folder)) { .Ok(n) => if n == 2352 { "" } else { "$n bytes" }, .Err(e) => e.name() }
+    let id: [u8] = buf.slice_mut(0, 64)
+    let has_id = match (try MacSys.info(2, number, 13, 0, mut id)) { .Ok(n) => if n == 64 { "" } else { "$n bytes" }, .Err(e) => e.name() }
+    let (status, flags, user) = (std.bytes.load_u32_le(buf, 12), std.bytes.load_u32_le(buf, 32), std.bytes.load_u32_le(buf, 36))
+    let is_there = match (try MacSys.getpgid(number)) { .Ok(_) => "", .Err(e) => e.name() }
+    if is_there == "ESRCH" && has_id == "ESRCH" { return ("gone", true) }
+    let is_mine = has_id != "" || user == me
+    let says = "words ${if has_words == "" { "ok" } else { has_words }}, folder ${if has_folder == "" { "ok" } else { has_folder }}, id ${if has_id == "" { "ok, status $status, ending ${flags & 4 != 0}" } else { has_id }}, there ${if is_there == "" { "ok" } else { is_there }}"
+    if !is_mine { return ("somebody else's", true) }
+    (says, has_words == "" && has_folder == "" && has_id == "")
+}
+
+priv shareable extern service MacSys {
+    @target(os: "macos")
+    fn proc_listallpids(@ptr mut numbers: [i32], bytes: i32) -> i32 = "proc_listallpids";
+    @target(os: "macos")
+    fn info(call: i32, number: i32, what: i32, which: u64, mut answer: [u8]) -> i32 fails { std.os.Errno } = "__proc_info";
+    @target(os: "macos")
+    fn sysctl(mut name: [i32], @ptr mut answer: [u8], mut len: u64, change: u64, change_len: u64) -> i32 fails { std.os.Errno } = "sysctl";
+    @target(os: "macos")
+    fn getpgid(number: i32) -> i32 fails { std.os.Errno } = "getpgid";
+}
