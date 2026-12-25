@@ -30,45 +30,50 @@ pub fn mac_in_use(hound: i32) -> Option<Map<FileId, str>> needs { MacSys } {
         above = std.bytes.load_u32_le(buf, 4).to_i32()
     }
     let list = [0i32; 16384]
-    let count = std.num.max(MacSys.proc_listallpids(mut list, 65536), 0).to_u64()
-    let others = list[0..count].to_vec()
-    // This program is running, so it has to be there. And if the list is full, there can be more.
-    if count == list.len() || !others.contains(std.os.current_pid().to_i32()) { return .None }
-    // Hound itself comes first, and then usually whatever started first. So what writes into a pipe
-    // comes before what reads it.
-    others.sort()
-    let numbers: Vec<i32> = [hound]
-    numbers.append_copy(others)
     let all: Map<FileId, str> = Map.new()
     let outputs: Vec<u64> = []
     let far = volumes()
-    for number in numbers {
-        // That's macOS itself.
-        if number == 0 { continue }
-        // What it was started with comes first, because that takes the longest to be there.
-        let words = started_with(number, mut buf)
-        let has_folder = says(number, 9, 2352, mut buf)
-        let id = if has_folder { FileId { dev: std.bytes.load_u32_le(buf, 0).to_u64(), ino: std.bytes.load_u64_le(buf, 8) } } else { FileId { dev: 0, ino: 0 } }
-        let folder = if has_folder { text_at(buf, 152).to_vec() } else { [] }
-        let is_known = says(number, 13, 64, mut buf)
-        let is_mine = me == 0 || std.bytes.load_u32_le(buf, 36) == me
-        let name = std.text.from_utf8_lossy(text_at(buf.view_range(0, 32), 16))
-        if !is_known || (is_mine && (!has_folder || words.is_none())) {
-            // If it's gone by now, there was nothing to hide.
-            if (try MacSys.getpgid(number)) is .Err(std.os.Errno { code: 3 }) { continue }
-            return .None
+    let known: Set<i32> = Set.new()
+    // Again until nobody is new, as on Linux.
+    for _n in 0..50 {
+        let count = std.num.max(MacSys.proc_listallpids(mut list, 65536), 0).to_u64()
+        let others = list[0..count].to_vec()
+        // This program is running, so it has to be there. And if the list is full, there can be more.
+        if count == list.len() || !others.contains(std.os.current_pid().to_i32()) { return .None }
+        // Hound itself comes first, and then usually whatever started first. So what writes into a pipe
+        // comes before what reads it.
+        others.sort()
+        let numbers: Vec<i32> = [hound]
+        numbers.append_copy(others)
+        // Zero is macOS itself.
+        let news = numbers.filter({ number => number != 0 && known.insert(number) })
+        if news.is_empty() { break }
+        for number in news {
+            // What it was started with comes first, because that takes the longest to be there.
+            let words = started_with(number, mut buf)
+            let has_folder = says(number, 9, 2352, mut buf)
+            let id = if has_folder { FileId { dev: std.bytes.load_u32_le(buf, 0).to_u64(), ino: std.bytes.load_u64_le(buf, 8) } } else { FileId { dev: 0, ino: 0 } }
+            let folder = if has_folder { text_at(buf, 152).to_vec() } else { [] }
+            let is_known = says(number, 13, 64, mut buf)
+            let is_mine = me == 0 || std.bytes.load_u32_le(buf, 36) == me
+            let name = std.text.from_utf8_lossy(text_at(buf.view_range(0, 32), 16))
+            if !is_known || (is_mine && (!has_folder || words.is_none())) {
+                // If it's gone by now, whatever it started is on the next list.
+                if (try MacSys.getpgid(number)) is .Err(std.os.Errno { code: 3 }) { continue }
+                return .None
+            }
+            let reads = pipe_of(number, 0, mut buf).0
+            let is_ours = ours.contains(number) || (reads != 0 && outputs.contains(reads))
+            if is_ours { outputs.push(pipe_of(number, 1, mut buf).1) }
+            let answer: [u8] = buf.slice_mut(0, 4096)
+            let file = if MacSys.proc_pidpath(number, mut answer, 4096) > 0 { text_at(buf, 0).to_vec() } else { [] }
+            // This name isn't cut off after 15 letters.
+            name = std.path.file_name(std.text.from_utf8_lossy(file)) ?? name
+            let used: Vec<FileId> = [id_at(file, far)]
+            // What a Hound has open is only what it's looking at.
+            if number != hound && name != "hound" { used.append_move(opened_by(number, mut buf)) }
+            note(mut all, name, "$number", is_ours, words ?? std.bytes.Bytes.new(), folder, used) { path => if path.is_empty() { id } else { id_at(under(folder, path), far) } }
         }
-        let reads = pipe_of(number, 0, mut buf).0
-        let is_ours = ours.contains(number) || (reads != 0 && outputs.contains(reads))
-        if is_ours { outputs.push(pipe_of(number, 1, mut buf).1) }
-        let answer: [u8] = buf.slice_mut(0, 4096)
-        let file = if MacSys.proc_pidpath(number, mut answer, 4096) > 0 { text_at(buf, 0).to_vec() } else { [] }
-        // This name isn't cut off after 15 letters.
-        name = std.path.file_name(std.text.from_utf8_lossy(file)) ?? name
-        let used: Vec<FileId> = [id_at(file, far)]
-        // What a Hound has open is only what it's looking at.
-        if number != hound && name != "hound" { used.append_move(opened_by(number, mut buf)) }
-        note(mut all, name, "$number", is_ours, words ?? std.bytes.Bytes.new(), folder, used) { path => if path.is_empty() { id } else { id_at(under(folder, path), far) } }
     }
     .Some(all)
 }

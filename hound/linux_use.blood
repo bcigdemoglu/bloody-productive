@@ -38,29 +38,35 @@ pub fn in_use(move hound: str) -> Option<Map<FileId, str>> needs { std.os.Libc, 
         let proc = std.os.DirFd.open_dir("/proc")?
         defer std.os.DirFd.close_quiet(move proc)
         let outputs: Vec<FileId> = []
-        // Hound itself comes first, and then usually whatever started first. So what writes into a pipe
-        // comes before what reads it.
-        for e in proc.list_dir()? {
-            // That's only a part of Hound, and it has a number of its own.
-            if e.name == "thread-self" { continue }
-            let .Some(p) = program(e.name) else { continue }
-            let (input, kind) = at(proc, std.bytes.of_str("${e.name}/fd/0"))
-            let is_ours = ours.contains(p.0) || (kind == PIPE && outputs.contains(input))
-            if is_ours { outputs.push(at(proc, std.bytes.of_str("${e.name}/fd/1")).0) }
-            // Of other people's programs, Linux shows only their command line and what's mounted for them.
-            let words = read_plain(std.bytes.of_str("/proc/${e.name}/cmdline")) ?? std.bytes.Bytes.new()
-            let used: Vec<FileId> = [at(proc, std.bytes.of_str("${e.name}/exe")).0]
-            // What a Hound has open is only what it's looking at.
-            let open = if p.0 == ours[0] || p.1 == "hound" { [] } else { std.os.list_dir("/proc/${e.name}/fd") catch { std.os.Errno { .. } => [] } }
-            for o in open { let (id, kind) = at(proc, std.bytes.of_str("${e.name}/fd/${o.name}")); if kind is FOLDER | PLAIN { used.push(id) } }
-            // A container has other names for the folders that it was given. All its programs have the same
-            // list of them, and no other list starts with the same number.
-            let first = [0u8; 64]
-            let _ = try { let list = proc.open_file_at("${e.name}/mountinfo")?; defer std.os.close_quiet(move list); list.read(mut first)? } catch { std.os.Errno { .. } => 0 }
-            let theirs = if seen.insert(first.to_vec()) { mounts_of(e.name) ?? [] } else { [] }
-            for t in theirs { for o in here { if o.0 == t.0 && !here.contains(t) && inside(t.1, o.1) is .Some(rest) { used.push(at(proc, under(o.2, rest)).0) } } }
-            let len = try { std.os.readlinkat(proc, "${e.name}/cwd", mut buf)? } catch { std.os.Errno { .. } => 0 }
-            note(mut all, p.1, p.0, is_ours, words, buf[0..len], used) { path => at(proc, under(std.bytes.of_str("/proc/${e.name}/cwd"), path)).0 }
+        let known: Set<str> = Set.new()
+        // Before Hound gets to a program, that can start another one and end. So Hound reads the list again
+        // until nobody on it is new. Where programs start all the time, somebody always is.
+        for _n in 0..50 {
+            // `thread-self` is only a part of Hound, and it has a number of its own.
+            let news = std.os.list_dir("/proc")?.filter({ e => e.name != "thread-self" && known.insert(e.name.clone()) })
+            if news.is_empty() { break }
+            // Hound itself comes first, and then usually whatever started first. So what writes into a pipe
+            // comes before what reads it.
+            for e in news {
+                let .Some(p) = program(e.name) else { continue }
+                let (input, kind) = at(proc, std.bytes.of_str("${e.name}/fd/0"))
+                let is_ours = ours.contains(p.0) || (kind == PIPE && outputs.contains(input))
+                if is_ours { outputs.push(at(proc, std.bytes.of_str("${e.name}/fd/1")).0) }
+                // Of other people's programs, Linux shows only their command line and what's mounted for them.
+                let words = read_plain(std.bytes.of_str("/proc/${e.name}/cmdline")) ?? std.bytes.Bytes.new()
+                let used: Vec<FileId> = [at(proc, std.bytes.of_str("${e.name}/exe")).0]
+                // What a Hound has open is only what it's looking at.
+                let open = if p.0 == ours[0] || p.1 == "hound" { [] } else { std.os.list_dir("/proc/${e.name}/fd") catch { std.os.Errno { .. } => [] } }
+                for o in open { let (id, kind) = at(proc, std.bytes.of_str("${e.name}/fd/${o.name}")); if kind is FOLDER | PLAIN { used.push(id) } }
+                // A container has other names for the folders that it was given. All its programs have the same
+                // list of them, and no other list starts with the same number.
+                let first = [0u8; 64]
+                let _ = try { let list = proc.open_file_at("${e.name}/mountinfo")?; defer std.os.close_quiet(move list); list.read(mut first)? } catch { std.os.Errno { .. } => 0 }
+                let theirs = if seen.insert(first.to_vec()) { mounts_of(e.name) ?? [] } else { [] }
+                for t in theirs { for o in here { if o.0 == t.0 && !here.contains(t) && inside(t.1, o.1) is .Some(rest) { used.push(at(proc, under(o.2, rest)).0) } } }
+                let len = try { std.os.readlinkat(proc, "${e.name}/cwd", mut buf)? } catch { std.os.Errno { .. } => 0 }
+                note(mut all, p.1, p.0, is_ours, words, buf[0..len], used) { path => at(proc, under(std.bytes.of_str("/proc/${e.name}/cwd"), path)).0 }
+            }
         }
         .Some(all)
     } catch { std.os.Errno { .. } => .None }
