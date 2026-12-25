@@ -39,7 +39,7 @@ It goes by itself only if this holds too. Otherwise it goes when you name the pr
 | Nobody wrote a file in the project for a week, by the date that nobody can set back, and nobody read the packages. If you name the project, or the disk is nearly full, an hour is enough. | A tool that was started from its git clone now and then didn’t start any more. |
 | No program that Hound can see works in the project. It looks at working folders, program files and command lines, and follows links. | A program in a container sees the same folder under another name. |
 | A main copy also waits until all of its worktrees are quiet. | A worktree can use the main copy’s packages, by looking upwards or through a link. |
-| Git hasn’t locked the copy, unless you name it. | Claude Code locks the copies that its agents work in. When an agent dies, the lock stays, so it can’t protect the copy forever. |
+| Git hasn’t locked the copy, unless you name it. | Claude Code locks the copies that its agents work in. When an agent dies, the lock [can stay behind](https://github.com/anthropics/claude-code/issues/57765), so it can’t protect a copy forever. |
 | You aren’t standing in it, unless you name it. | An agent would lose the packages it’s working with. |
 
 ## How a folder goes

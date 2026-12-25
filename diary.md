@@ -13,4 +13,10 @@ What turned out differently than we expected, for whoever works here next. Times
 - **2026-12-25 05:55** · Looking for running programs hardly finds the agents. In two busy worktrees it hit in 2 of 60 looks, in an earlier try in 15 of 20.
 - **2026-12-25 05:55** · Just asking `git` about a stranger's project can run that project's code, through `core.fsmonitor`.
 - **2026-12-25 06:04** · A lockfile says what to install, not that this machine can still download it. That's why models from 6 of 9 makers would leave such packages alone.
+- **2026-12-25 06:14** · Deleting pnpm’s or Bun’s `node_modules` frees almost nothing, 4 to 15% of its size. The files live on in the shared store.
+- **2026-12-25 07:10** · npm’s own mark in a folder doesn’t mean that npm can bring it back. A package folder made by hand was lost for good, and `npm ci` reported success.
+- **2026-12-25 07:10** · A device number doesn’t show every mount. A library that was mounted from the same disk lost its own files in our test.
+- **2026-12-25 07:11** · Cargo’s lock works for others too. Take `.cargo-lock`, and a new build waits politely until you’re done.
+- **2026-12-25 07:31** · Delete the copies and keep the cache, not the other way round. The caches of npm and Yarn brought six projects back without the internet.
+- **2026-12-25 07:43** · Go’s build cache isn’t only a cache. It also held 29 test inputs that a machine had found and that existed nowhere else.
 - **2026-12-25 08:00** · Nobody types `--json`: 0 of 348 commands. 48 had `--dry-run`, from models of 7 makers.
