@@ -57,6 +57,21 @@ jobs:
                           .None => report("  something is hidden, ${since(start)} ms"),
                       }
                   }
+                  if what == "hidden" {
+                      // Which programs of this user don't say everything, and what's missing.
+                      let list = [0i32; 16384]
+                      let count = std.num.max(MacSys.proc_listallpids(mut list, 65536), 0).to_u64()
+                      let buf = std.bytes.Bytes.zeroed(1 << 20)
+                      for number in list[0..count].to_vec() {
+                          let folder = says(number, 9, 2352, mut buf)
+                          let place = if folder { std.text.from_utf8_lossy(text_at(buf, 152)) } else { "no folder" }
+                          let words = started_with(number, mut buf).is_some()
+                          let known = says(number, 13, 64, mut buf)
+                          if !known || std.bytes.load_u32_le(buf, 36) != (std.os.current_euid() ?? 0) { continue }
+                          let name = std.text.from_utf8_lossy(text_at(buf.view_range(0, 32), 16))
+                          if !folder || !words || name == "sleep" { report("  $name ($number): $place, words $words") }
+                      }
+                  }
                   if what == "often" {
                       let start = std.sys.Clock.now()
                       let hidden: u64 = 0
@@ -156,8 +171,10 @@ jobs:
           } > "$to/main.blood"
           END_OF_FILE
           sh "$RUNNER_TEMP/pack-tests.sh" hound "$RUNNER_TEMP/tests"
+          # As on a person's Mac: this one can't open the folder that says whether everything is allowed.
+          cp -R hound "$RUNNER_TEMP/guarded" && sed -i 's/com.apple.TCC/com.apple.NONE/' "$RUNNER_TEMP/guarded/mac.blood" && grep -c 'com.apple.NONE' "$RUNNER_TEMP/guarded/mac.blood"
           mkdir "$RUNNER_TEMP/out"
-          for package in "$RUNNER_TEMP/tests" "$RUNNER_TEMP/extra" "$GITHUB_WORKSPACE/hound"; do
+          for package in "$RUNNER_TEMP/tests" "$RUNNER_TEMP/extra" "$RUNNER_TEMP/guarded" "$GITHUB_WORKSPACE/hound"; do
             name=$(basename "$package") && work="$RUNNER_TEMP/$name-work" && mkdir "$work" && cd "$package"
             blood build --target macos-x64 --emit ir -o "$work/ll" | tail -1
             llvm-link "$work"/ll/*.ll -o "$work/all.bc" 2>/dev/null
@@ -198,7 +215,7 @@ jobs:
         name: What came out
         run: |
           chmod +x "$RUNNER_TEMP"/built/*
-          for n in tests extra hound; do echo "$(echo $n | tr a-z A-Z)=$RUNNER_TEMP/built/$n" >> "$GITHUB_ENV"; done
+          for n in tests extra guarded hound; do echo "$(echo $n | tr a-z A-Z)=$RUNNER_TEMP/built/$n" >> "$GITHUB_ENV"; done
           ls -l "$RUNNER_TEMP/built"; sw_vers; sysctl hw.ncpu machdep.cpu.brand_string; ulimit -n; df -k / /System/Volumes/Data
       - continue-on-error: true
         name: Hound's own tests
@@ -214,35 +231,26 @@ jobs:
           done < "$RUNNER_TEMP/names"
           echo "$failed failed"
       - continue-on-error: true
-        name: The first look
+        name: Programs in folders that are gone
         run: |
-          df -k / /System/Volumes/Data
-          time "$HOUND"; echo "ended with $?"
-          "$HOUND" ~; "$HOUND" clean | tail -4; "$EXTRA" disks
+          cd "$RUNNER_TEMP"; mkdir gone; "$EXTRA" programs; "$EXTRA" hidden
+          (cd gone && exec sleep 100) & sleep 1; rmdir gone; "$EXTRA" programs; "$EXTRA" hidden
+          hdiutil create -size 20m -fs APFS -volname TPULL pull.dmg; hdiutil attach pull.dmg
+          (cd /Volumes/TPULL && exec sleep 100) & sleep 1; hdiutil detach /Volumes/TPULL -force; "$EXTRA" programs; "$EXTRA" hidden
       - continue-on-error: true
-        name: Hound against du on a big project
+        name: As on a person's Mac
         run: |
-          mkdir "$RUNNER_TEMP/shop" && cd "$RUNNER_TEMP/shop" && npm init --yes >/dev/null
-          npm install --silent --ignore-scripts --no-audit --no-fund next gatsby @angular/cli react-scripts expo 2>&1 | tail -3
-          find . | wc -l
-          for _ in 1 2 3 4 5; do "$EXTRA" total .; /usr/bin/time -p du -sk . 2>&1 | tr '\n' ' '; echo; done
-          "$HOUND" .
-          mkdir ../two && cp -c -R . ../two/first && cp -c -R . ../two/second; "$EXTRA" total ../two; du -sk ../two; "$HOUND" ../two
-      - continue-on-error: true
-        name: Hound against du on the whole disk
-        run: |
-          for i in 1 2 3 4 5; do
-            sync; sudo purge; "$EXTRA" total /; "$EXTRA" total /
-            sudo purge; /usr/bin/time -p du -skx / 2> "$RUNNER_TEMP/err"; tail -3 "$RUNNER_TEMP/err" | tr '\n' ' '; echo
-          done
-          sudo "$EXTRA" total /; sudo du -skx /; sudo "$HOUND"; df -k / /System/Volumes/Data
+          "$EXTRA" disks
+          touch "$HOME/Documents/mine"; mkdir -p "$HOME/Library/Containers/com.docker.docker" && mkfile 3g "$HOME/Library/Containers/com.docker.docker/Docker.raw"
+          "$GUARDED"; "$GUARDED" ~; "$GUARDED" ~/Library; "$GUARDED" ~/Library/Containers; cd ~/Documents && "$GUARDED" . | tail -4
+          mkfile 2g "$HOME/Desktop/film"; "$HOUND" ~ | head -4; "$GUARDED" ~ | head -4
 
   apple:
     name: Try (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, macos-26]
+        os: [macos-15]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     defaults:
@@ -288,6 +296,21 @@ jobs:
                               report("  ${all.len()} files and folders in use, $strangers of them by others, ${since(start)} ms")
                           },
                           .None => report("  something is hidden, ${since(start)} ms"),
+                      }
+                  }
+                  if what == "hidden" {
+                      // Which programs of this user don't say everything, and what's missing.
+                      let list = [0i32; 16384]
+                      let count = std.num.max(MacSys.proc_listallpids(mut list, 65536), 0).to_u64()
+                      let buf = std.bytes.Bytes.zeroed(1 << 20)
+                      for number in list[0..count].to_vec() {
+                          let folder = says(number, 9, 2352, mut buf)
+                          let place = if folder { std.text.from_utf8_lossy(text_at(buf, 152)) } else { "no folder" }
+                          let words = started_with(number, mut buf).is_some()
+                          let known = says(number, 13, 64, mut buf)
+                          if !known || std.bytes.load_u32_le(buf, 36) != (std.os.current_euid() ?? 0) { continue }
+                          let name = std.text.from_utf8_lossy(text_at(buf.view_range(0, 32), 16))
+                          if !folder || !words || name == "sleep" { report("  $name ($number): $place, words $words") }
                       }
                   }
                   if what == "often" {
