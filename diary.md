@@ -109,3 +109,7 @@ What turned out differently than we expected, for whoever works here next. Times
 - **2026-12-25 16:34** · Backups that change nothing make a project look busy. Every night, `rsync` and `restic` read where the links in `node_modules/.bin` lead, and that renews a date.
 - **2026-12-25 17:05** · Ask Blood where a path really leads, with `std.sys.Fs.resolve`, and it answers even if nothing is there. One of our traps seemed fine only because a careless cleaner spared a project for the sake of a folder that didn’t exist.
 - **2026-12-25 17:05** · If a program’s root folder gets unmounted with `umount -l`, the program lives on, but its list of mounts is empty. So the container in our box didn’t look like one.
+- **2026-12-25 17:15** · A completely full disk of a Mac lets you delete files and change their rights, but not move a folder, although that only takes a new name. It worked after 25 of 823 packages were gone. btrfs does the same. On ext4 and xfs, moving always worked.
+- **2026-12-25 17:15** · On a completely full btrfs, even deleting can fail for lack of room, if several threads do it at once. Alone, the same thing worked a moment later.
+- **2026-12-25 17:15** · If a sandbox makes `.git` read-only, moving a folder in there fails with “Invalid cross-device link”, and not with “Read-only file system”.
+- **2026-12-25 17:15** · Whoever asks where a link leads reads it, and the disk writes that down. So Hound’s own first look made every project with npm workspaces look used just now, and none of them would ever have gone.
