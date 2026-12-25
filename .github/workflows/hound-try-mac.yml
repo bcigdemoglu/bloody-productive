@@ -231,189 +231,31 @@ jobs:
           done < "$RUNNER_TEMP/names"
           echo "$failed failed"
       - continue-on-error: true
-        name: Programs in folders that are gone
+        name: How much room new files take
         run: |
-          cd "$RUNNER_TEMP"; mkdir gone; "$EXTRA" programs; "$EXTRA" hidden
-          (cd gone && exec sleep 100) & sleep 1; rmdir gone; "$EXTRA" programs; "$EXTRA" hidden
-          hdiutil create -size 20m -fs APFS -volname TPULL pull.dmg; hdiutil attach pull.dmg
-          (cd /Volumes/TPULL && exec sleep 100) & sleep 1; hdiutil detach /Volumes/TPULL -force; "$EXTRA" programs; "$EXTRA" hidden
-      - continue-on-error: true
-        name: As on a person's Mac
-        run: |
-          "$EXTRA" disks
-          touch "$HOME/Documents/mine"; mkdir -p "$HOME/Library/Containers/com.docker.docker" && mkfile 3g "$HOME/Library/Containers/com.docker.docker/Docker.raw"
-          "$GUARDED"; "$GUARDED" ~; "$GUARDED" ~/Library; "$GUARDED" ~/Library/Containers; cd ~/Documents && "$GUARDED" . | tail -4
-          mkfile 2g "$HOME/Desktop/film"; "$HOUND" ~ | head -4; "$GUARDED" ~ | head -4
-
-  apple:
-    name: Try (${{ matrix.os }})
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-15]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
-    defaults:
-      run:
-        shell: bash {0}
-    env:
-      BLOOD_CPU: generic
-      BLOOD_RELEASE_CC: clang
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - continue-on-error: true
-        name: Install Blood
-        run: sh .github/install-blood.sh
-      - continue-on-error: true
-        name: Build
-        run: |
-          (cd hound && blood build --opt z -o ../hound-Darwin-arm64)
-          mkdir "$RUNNER_TEMP/extra"
-          cp hound/*.blood "$RUNNER_TEMP/extra"
-          rm "$RUNNER_TEMP"/extra/*_tests.blood
-          sed '/^pub fn main() -> u8 {/,/^}/d' hound/main.blood > "$RUNNER_TEMP/extra/main.blood"
-          cat > "$RUNNER_TEMP/extra/extra.blood" <<'END_OF_FILE'
-          /// Calls parts of Hound that nobody can reach from outside. Only for trying them out.
-          namespace hound
-
-          priv fn report(text: str) needs { std.sys.Stdio } { let _ = std.sys.Stdio.write_out(std.bytes.of_str("$text\n")) catch { std.sys.IoError { .. } => () } }
-
-          /// How long it took, in milliseconds.
-          priv fn since(start: u64) -> u64 needs { std.sys.Clock } { (std.sys.Clock.now() - start) / 1000000 }
-
-          pub fn main() -> u8 {
-              provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
-                  let words = std.os.args_bytes()
-                  let what = words[0].clone().into_str_lossy()
-                  if what == "programs" {
-                      let start = std.sys.Clock.now()
-                      match mac_in_use(std.os.current_pid().to_i32()) {
-                          .Some(all) => {
-                              let strangers: u64 = 0
-                              for who in all.values_view() { if !who.is_empty() { strangers += 1 } }
-                              report("  ${all.len()} files and folders in use, $strangers of them by others, ${since(start)} ms")
-                          },
-                          .None => report("  something is hidden, ${since(start)} ms"),
-                      }
-                  }
-                  if what == "hidden" {
-                      // Which programs of this user don't say everything, and what's missing.
-                      let list = [0i32; 16384]
-                      let count = std.num.max(MacSys.proc_listallpids(mut list, 65536), 0).to_u64()
-                      let buf = std.bytes.Bytes.zeroed(1 << 20)
-                      for number in list[0..count].to_vec() {
-                          let folder = says(number, 9, 2352, mut buf)
-                          let place = if folder { std.text.from_utf8_lossy(text_at(buf, 152)) } else { "no folder" }
-                          let words = started_with(number, mut buf).is_some()
-                          let known = says(number, 13, 64, mut buf)
-                          if !known || std.bytes.load_u32_le(buf, 36) != (std.os.current_euid() ?? 0) { continue }
-                          let name = std.text.from_utf8_lossy(text_at(buf.view_range(0, 32), 16))
-                          if !folder || !words || name == "sleep" { report("  $name ($number): $place, words $words") }
-                      }
-                  }
-                  if what == "often" {
-                      let start = std.sys.Clock.now()
-                      let hidden: u64 = 0
-                      for _i in 0..300 { if mac_in_use(std.os.current_pid().to_i32()).is_none() { hidden += 1 } }
-                      report("  300 looks, $hidden times something hidden, ${since(start)} ms")
-                  }
-                  if what == "who" {
-                      // Who uses what's in this folder, as seen by the program with that number.
-                      let all = mac_in_use((std.num.parse_u64(words[1].clone().into_str_lossy()) ?? 0).to_i32()) ?? Map.new()
-                      for name in ["above", "next", "last", "here", "file", "app", "pipe"] {
-                          try {
-                              let e = facts_about(under(words[2], std.bytes.of_str(name)), 0)?.1
-                              report("  $name: ${match all.get_view(e.id) { .Some(who) => quoted(std.bytes.of_str(who)), .None => "nobody" }}")
-                          } catch { std.os.Errno { code } => report("  error $code $name") }
-                      }
-                  }
-                  if what == "mounts" { for m in mac_mounts() ?? [] { report("  ${m.clone().into_str_lossy()}") } }
-                  if what == "paths" {
-                      // Whether an open folder says the name that leads there.
-                      for i in 1..words.len() {
-                          match (try std.os.DirFd.open_path_bytes(words[i], false)) {
-                              .Ok(f) => {
-                                  let real = path_of(f) ?? std.bytes.Bytes.new()
-                                  report("  ${if real == words[i].view_of() { "same" } else { "OTHER ${quoted(real)}" }} ${quoted(words[i])}")
-                                  std.os.DirFd.close_quiet(move f)
-                              },
-                              .Err(e) => report("  error ${e.code} ${quoted(words[i])}"),
-                          }
-                      }
-                  }
-                  if what == "total" {
-                      for i in 1..words.len() {
-                          try {
-                              let f = folder_at(words[i])?
-                              let d = Disk { path: f.0.clone(), room: room_at(f.0), is_minor: false, folders: [f.clone()] }
-                              let start = std.sys.Clock.now()
-                              let found = look([d])
-                              report("  ${found.places[0].bytes / 1024} KB, ${found.closed.len()} closed, ${since(start)} ms, ${f.0.clone().into_str_lossy()}")
-                          } catch { std.os.Errno { code } => report("  error $code ${words[i].clone().into_str_lossy()}") }
-                      }
-                  }
-                  if what == "disks" {
-                      for d in disks() {
-                          report("  ${d.path.clone().into_str_lossy()} usable ${d.room.usable / 1024} KB, used ${d.room.used / 1024} KB, read-only ${d.room.is_read_only}")
-                          for (path, e) in d.folders { report("    looks at ${path.clone().into_str_lossy()} ${e.id.dev} ${e.id.ino}") }
-                          for (path, id) in d.left_out { report("    leaves out ${path.clone().into_str_lossy()} ${id.ino}") }
-                      }
-                      for (path, id) in guarded_in("/Users") { report("    guarded ${path.clone().into_str_lossy()} ${id.ino}") }
-                  }
-                  if what == "page" {
-                      // What Hound shows where macOS does guard these folders.
-                      let all = disks()
-                      all[0].left_out = guarded_in("/Users")
-                      let start = std.sys.Clock.now()
-                      let found = look(all)
-                      report("  ${found.places[0].bytes / 1024} KB, ${found.closed.len()} closed, ${since(start)} ms, ${all[0].left_out.len()} left out")
-                  }
-                  0
-              }
-          }
-          END_OF_FILE
-          mkdir "$RUNNER_TEMP/built" && cp hound-Darwin-arm64 "$RUNNER_TEMP/built/hound"
-          for n in extra; do (cd "$RUNNER_TEMP/$n" && blood build --opt z -o "$RUNNER_TEMP/built/$n"); done
-          for n in extra hound; do echo "$(echo $n | tr a-z A-Z)=$RUNNER_TEMP/built/$n" >> "$GITHUB_ENV"; done
-          ls -l "$RUNNER_TEMP/built"; file hound-Darwin-arm64; otool -L hound-Darwin-arm64; codesign -dv hound-Darwin-arm64
-          sw_vers; sysctl hw.ncpu machdep.cpu.brand_string hw.memsize; csrutil status
-      - continue-on-error: true
-        name: Hound's own tests
-        run: cd hound && blood lint | tail -3; time blood test --slowest 12
-      - continue-on-error: true
-        name: The first look
-        run: |
-          df -k / /System/Volumes/Data; df -h /
-          time "$HOUND"; echo "ended with $?"
-          df -k /
-          "$HOUND" ~; "$HOUND" clean | tail -4; "$EXTRA" disks
-      - continue-on-error: true
-        name: What the release does
-        run: |
-          set -x; VERSION=$(sed -n 's/.*version: "\(.*\)".*/\1/p' hound/package.blood); FILE=hound-$(uname -s)-$(uname -m)
-          "./$FILE" --help | grep "^Hound $VERSION "; "./$FILE" hound; ls -l "$FILE"
-          cd hound/npm && cp "../../$FILE" . && npm pkg set version="$VERSION" && npm install --global "$(npm pack)" && hound --help
-      - continue-on-error: true
-        name: Who uses what
-        run: |
-          "$EXTRA" programs; sudo "$EXTRA" programs
-          (for i in $(seq 1 6000); do /usr/bin/true; done) & "$EXTRA" often; wait
-      - continue-on-error: true
-        name: Hound against du on a big project
-        run: |
-          mkdir "$RUNNER_TEMP/shop" && cd "$RUNNER_TEMP/shop" && npm init --yes >/dev/null
-          npm install --silent --ignore-scripts --no-audit --no-fund next gatsby @angular/cli react-scripts expo 2>&1 | tail -3
-          find . | wc -l
-          for _ in 1 2 3 4 5; do "$EXTRA" total .; /usr/bin/time -p du -sk . 2>&1 | tr '\n' ' '; echo; done
-          "$HOUND" .
-          mkdir ../two && cp -c -R . ../two/first && cp -c -R . ../two/second; "$EXTRA" total ../two; du -sk ../two; "$HOUND" ../two
-      - continue-on-error: true
-        name: Hound against du on the whole disk
-        run: |
-          for i in 1 2 3 4 5; do
-            sync; sudo purge; "$EXTRA" total /; "$EXTRA" total /
-            sudo purge; /usr/bin/time -p du -skx / 2> "$RUNNER_TEMP/err"; tail -3 "$RUNNER_TEMP/err" | tr '\n' ' '; echo
+          mkdir "$RUNNER_TEMP/s" && cd "$RUNNER_TEMP/s"; mkdir -p shop/node_modules shop/src
+          mkfile 90500k shop/node_modules/x; mkfile 4000k shop/src/x; mkfile 2000k file; "$HOUND" . | tail -6
+          sizes() { stat -f '%b' shop/node_modules/x shop/src/x file | tr '\n' ' '; echo "$1"; }
+          sizes "at once"; sleep 1; sizes "after a second"; sync; sizes "after sync"; sleep 5; sizes "after five more"; "$HOUND" . | tail -6
+          for n in 1 2 3; do
+            mkfile 90500k a$n; head -c 92672000 /dev/zero > b$n; dd if=/dev/zero of=c$n bs=1024 count=90500 2>/dev/null; dd if=/dev/zero of=d$n bs=92672000 count=1 2>/dev/null; perl -e 'print "x" x 92672000' > e$n
+            echo "wanted 181000, mkfile $(stat -f %b a$n), head $(stat -f %b b$n), dd in small steps $(stat -f %b c$n), dd in one $(stat -f %b d$n), perl $(stat -f %b e$n)"
           done
-          sudo "$EXTRA" total /; sudo du -skx /; sudo "$HOUND"; df -k / /System/Volumes/Data
+          sync; stat -f %b a? b? c? d? e? | tr '\n' ' '
+          mkdir one two; head -c 3072000 /dev/urandom > one/file; cp -c one/file two/first; cp -c one/file two/second; "$EXTRA" total . one two; du -sk . one two; echo x >> two/second; "$EXTRA" total . one two; du -sk . one two two/second
+      - continue-on-error: true
+        name: A program that ended and that nobody asks about
+        run: |
+          (exec perl -e 'if (!fork) { exit } sleep 60') & sleep 1; ps -axo stat,pid,ppid,comm | grep '^Z'; "$EXTRA" programs; "$EXTRA" hidden
+      - continue-on-error: true
+        name: A network drive whose server is long gone
+        run: |
+          # macOS has no `timeout`, and some programs that wait for a server can't even be stopped.
+          within() { local s=$1 p i; shift; echo "\$ $*"; "$@" & p=$!; for i in $(seq 1 $((s * 5))); do kill -0 $p 2>/dev/null || { wait $p; echo "  done after about $((i / 5)) seconds"; return; }; sleep 0.2; done; echo "  NOT DONE after $s seconds"; kill -9 $p; }
+          mkdir "$HOME/export" "$HOME/export/in" "$HOME/nas"; echo hi > "$HOME/export/file"
+          echo "$HOME/export -alldirs -mapall=$(id -u) localhost" | sudo tee /etc/exports; sudo nfsd enable; sudo nfsd start; sleep 3
+          within 20 sudo mount -t nfs -o resvport,nolocks "localhost:$HOME/export" "$HOME/nas"; mount | grep nas; within 10 ls "$HOME/nas"; nfsstat -m
+          (cd "$HOME/nas/in" && exec sleep 900) & (exec tail -f "$HOME/nas/file") & sleep 1
+          within 60 "$EXTRA" programs
+          sudo nfsd stop; sudo nfsd disable; sleep 1; sudo pkill -9 nfsd; sleep 70; within 5 showmount -e localhost
+          within 20 "$EXTRA" mounts; within 30 "$EXTRA" programs; within 60 "$HOUND" ~; within 20 df -k; within 100 "$HOUND"; within 20 ls -l "$HOME/nas"; within 30 "$EXTRA" programs
