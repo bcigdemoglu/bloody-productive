@@ -1,5 +1,5 @@
-# Answers open questions about the first release: strangers' machines, Homebrew, a full disk, two Macs.
-# It goes away once they're answered. The eval's tool stands in for Hound on Macs.
+# Answers open questions about the first release: the trials on GitHub's machines, a tap without
+# folders, and npm on Alpine. It goes away once they're answered.
 name: Hound release questions
 
 on:
@@ -16,159 +16,65 @@ env:
   BLOOD_RELEASE_CC: clang
 
 jobs:
-  stranger:
-    name: Does a stranger's machine make the same file? (${{ matrix.os }})
+  linux:
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04, ubuntu-24.04-arm]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Build Hound on an empty Ubuntu 24.04
+      - name: Build Hound
         run: |
-          docker run --rm --volume "$PWD:/repo:ro" ubuntu:24.04 bash -e -c '
-            apt-get update -qq
-            apt-get install -qq --yes --no-install-recommends ca-certificates curl perl clang lld binutils musl-dev libgcc-14-dev > /dev/null 2>&1
-            mkdir -p /somewhere/else /tmp/get
-            cp -r /repo/hound /repo/.github /somewhere/else/
-            cd /somewhere/else/hound
-            GITHUB_PATH=/dev/null RUNNER_TEMP=/tmp/get sh ../.github/install-blood.sh
-            PATH=/tmp/get/blood:$PATH
-            export BLOOD_CPU=generic BLOOD_RELEASE_CC=clang
-            blood build --target $(uname -m)-unknown-linux-musl --opt z -o ../hound-Linux-$(uname -m)
-            strip --remove-section=.comment ../hound-Linux-$(uname -m)
-            cd ..
-            ls -l hound-Linux-*
-            sha256sum hound-Linux-*'
-      - name: What does Homebrew say on Linux?
+          sh .github/install-blood.sh
+          PATH=$RUNNER_TEMP/blood:$PATH
+          sudo apt-get update -qq
+          sudo apt-get install -qq --yes --no-install-recommends musl-dev libgcc-14-dev strace
+          file=hound-Linux-$(uname -m)
+          cd hound
+          blood build --target "$(uname -m)-unknown-linux-musl" --opt z -o "../$file"
+          cd ..
+          strip --remove-section=.comment "$file"
+          sha256sum "$file"
+          cp "$file" hound.static
+          cp "$file" hound/npm/
+          cd hound/npm
+          npm pkg set version=0.1.0
+          mv "$(npm pack --silent)" ../../hound.tgz
+      - name: npm on Alpine, and as somebody who isn't root
+        run: |
+          set +e
+          for image in node:22-alpine node:22; do
+            for user in 0 1000; do
+              echo "== $image as $user"
+              docker run --rm --user "$user" --volume "$PWD:/w:ro" "$image" sh -c '
+                export HOME=/tmp/home; mkdir $HOME; cd $HOME
+                npm install --silent --global --prefix $HOME/g /w/hound.tgz && $HOME/g/bin/hound --help | head -1
+                npx --yes --package=/w/hound.tgz hound --help | head -1'
+            done
+          done
+      - name: A tap with the recipe right on top, not in a folder
         if: matrix.os == 'ubuntu-24.04'
         run: |
           set +e
           eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)"
           export HOMEBREW_NO_AUTO_UPDATE=1
           brew tap-new --no-git bcigdemoglu/tap > /dev/null
-          sed "s/VERSION/0.1.0/; s/SHA256/$(printf %064d 0)/" hound/hound.rb > "$(brew --repository bcigdemoglu/tap)/Formula/hound.rb"
+          tap=$(brew --repository bcigdemoglu/tap)
+          rm -r "$tap/Formula"
+          sed "s/VERSION/0.1.0/; s/SHA256/$(printf %064d 0)/" hound/hound.rb > "$tap/hound.rb"
+          ls "$tap"
+          brew info bcigdemoglu/tap/hound
           brew install bcigdemoglu/tap/hound
-          brew readall --os=all --arch=all bcigdemoglu/tap && echo "Other systems can load the tap."
-
-  mac:
-    runs-on: macos-15
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Build the same file again, also in another folder
+          brew readall --os=all --arch=all bcigdemoglu/tap && echo "Every system can load the tap."
+      - name: Do the traps themselves work here?
+        working-directory: hound/trials
         run: |
-          sh .github/install-blood.sh
           PATH=$RUNNER_TEMP/blood:$PATH
-          xcodebuild -version
-          clang --version | head -1
-          mkdir -p "$RUNNER_TEMP/another/folder" "$RUNNER_TEMP/out"
-          cp -R hound/eval "$RUNNER_TEMP/another/folder/"
-          cd hound/eval
-          blood build --opt z -o "$RUNNER_TEMP/hound-eval"
-          cd "$RUNNER_TEMP/another/folder/eval"
-          BLOOD_OBJ_CACHE=0 blood build --opt z -o "$RUNNER_TEMP/out/hound-eval"
-          cd "$RUNNER_TEMP"
-          shasum -a 256 hound-eval out/hound-eval
-          ls -l hound-eval
-          gzip -9 < hound-eval | wc -c
-          file hound-eval
-          otool -L hound-eval
-          otool -l hound-eval | grep -A 4 LC_BUILD_VERSION
-          codesign --display --verbose=2 hound-eval
-          codesign --verify --strict --verbose=2 hound-eval
-          cp hound-eval "$GITHUB_WORKSPACE/hound-Darwin-arm64"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: for-the-newer-mac
-          path: hound-Darwin-arm64
-      - name: npm 10, 11 and 12, and the launcher under Rosetta
-        run: |
-          set +e
-          cp hound-Darwin-arm64 hound/npm/
-          cd hound/npm
-          npm pkg set version=0.1.0
-          mv "$(npm pack --silent)" "$RUNNER_TEMP/hound.tgz"
-          cd "$RUNNER_TEMP"
-          for v in 10 11 12; do
-            npm install --silent --prefix "npm$v" "npm@$v"
-            echo "== npm $("npm$v/node_modules/.bin/npm" --version)"
-            "npm$v/node_modules/.bin/npm" install --silent --global --prefix "$RUNNER_TEMP/global$v" "$RUNNER_TEMP/hound.tgz"
-            "global$v/bin/hound" --help | head -2
-            "npm$v/node_modules/.bin/npx" --yes --package="$RUNNER_TEMP/hound.tgz" hound --help | head -2
-          done
-          echo "== under Rosetta, this machine says it's $(arch -x86_64 uname -m)"
-          arch -x86_64 /bin/sh global12/bin/hound --help | head -2
-      - name: Homebrew, with a local file
-        run: |
-          set +e
-          export HOMEBREW_NO_AUTO_UPDATE=1
-          brew --version
-          brew tap-new --no-git bcigdemoglu/tap > /dev/null
-          recipe=$(brew --repository bcigdemoglu/tap)/Formula/hound.rb
-          hash=$(shasum -a 256 hound-Darwin-arm64 | cut -d " " -f 1)
-          sed "s/VERSION/0.1.0/; s/SHA256/$hash/" hound/hound.rb > "$recipe"
-          echo "== style";  brew style bcigdemoglu/tap/hound
-          echo "== audit";  brew audit --strict --formula bcigdemoglu/tap/hound
-          sed -i '' "s#https://.*/hound-Darwin-arm64#file://$PWD/hound-Darwin-arm64#" "$recipe"
-          echo "== install"; time brew install bcigdemoglu/tap/hound
-          "$(brew --prefix)/bin/hound" --help | head -2
-          cmp "$(brew --prefix)/bin/hound" hound-Darwin-arm64 && echo "Homebrew didn't change the file."
-          echo "== test"; brew test bcigdemoglu/tap/hound
-          echo "== uninstall"; brew uninstall bcigdemoglu/tap/hound
-      - name: A file that came from a browser
-        run: |
-          set +e
-          cp hound-Darwin-arm64 "$RUNNER_TEMP/from-a-browser"
-          cd "$RUNNER_TEMP"
-          xattr -w com.apple.quarantine "0083;$(printf %x "$(date +%s)");Safari;" from-a-browser
-          spctl --status
-          spctl --assess --type execute --verbose=2 from-a-browser
-          perl -e 'alarm 20; exec @ARGV' ./from-a-browser --help | head -2
-          echo "ended with ${PIPESTATUS[0]}"
-          xattr -d com.apple.quarantine from-a-browser
-          ./from-a-browser --help | head -2
-      - name: A completely full disk
-        run: |
-          set +e
-          (exec python3 -m http.server 8123 --bind 127.0.0.1) > /dev/null 2>&1 &
-          sleep 2
-          url=http://127.0.0.1:8123/hound-Darwin-arm64
-          said=()
-          within() { perl -e 'alarm shift; exec @ARGV' "$@"; }
-          said+=("before: $(df -m /System/Volumes/Data | tail -1)")
-          SECONDS=0
-          for size in 64m 1m 4k 512; do dd if=/dev/zero of="$HOME/junk-$size" bs=$size 2> /dev/null; done
-          said+=("full after $SECONDS s: $(df -m /System/Volumes/Data | tail -1)")
-          said+=("a word in a file: $( (echo hello > "$HOME/word") 2>&1; wc -c < "$HOME/word" 2>&1)")
-          said+=("curl into the home folder: $(within 60 curl -fsSLo "$HOME/hound" $url 2>&1) -> $(wc -c < "$HOME/hound" 2>&1)")
-          said+=("npx: $(within 60 npx --yes --package="$RUNNER_TEMP/hound.tgz" hound --help 2>&1 | grep -v '^ *$' | head -4)")
-          said+=("brew: $(HOMEBREW_NO_AUTO_UPDATE=1 within 90 brew install bcigdemoglu/tap/hound 2>&1 | tail -4)")
-          said+=("memory disk: $(within 60 diskutil erasevolume HFS+ Hound $(hdiutil attach -nomount ram://32768) 2>&1 | tail -2)")
-          said+=("curl into memory: $(within 60 curl -fsSLo /Volumes/Hound/hound $url 2>&1 && chmod +x /Volumes/Hound/hound && /Volumes/Hound/hound --help 2>&1 | head -2)")
-          said+=("npx, cache in memory: $(npm_config_cache=/Volumes/Hound/npm within 60 npx --yes --package="$RUNNER_TEMP/hound.tgz" hound --help 2>&1 | grep -v '^ *$' | head -4)")
-          said+=("memory used: $(df -k /Volumes/Hound | tail -1)")
-          said+=("still full: $(df -m /System/Volumes/Data | tail -1)")
-          said+=("gone again: $(hdiutil detach /Volumes/Hound 2>&1)")
-          rm -f "$HOME"/junk-* "$HOME/word" "$HOME/hound"
-          printf '%s\n' "${said[@]}"
-
-  newer-mac:
-    needs: mac
-    runs-on: macos-26
-    timeout-minutes: 10
-    steps:
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: for-the-newer-mac
-      - run: |
-          sw_vers
-          chmod +x hound-Darwin-arm64
-          ./hound-Darwin-arm64 --help | head -2
-          codesign --verify --strict --verbose=2 hound-Darwin-arm64
+          blood build --target "$(uname -m)-unknown-linux-musl" -o "$RUNNER_TEMP/trials"
+          time sudo env "PATH=$PATH" "$RUNNER_TEMP/trials"
+      - name: Does Hound get through them?
+        run: time sudo env "PATH=$PATH" "$RUNNER_TEMP/trials" "$PWD/hound.static"
