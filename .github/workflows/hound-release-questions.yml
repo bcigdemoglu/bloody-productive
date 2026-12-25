@@ -1,4 +1,4 @@
-# Answers open questions about the first release: a full disk, Homebrew, Docker, two kinds of Macs.
+# Answers open questions about the first release: strangers' machines, Homebrew, a full disk, two Macs.
 # It goes away once they're answered. The eval's tool stands in for Hound on Macs.
 name: Hound release questions
 
@@ -16,64 +16,42 @@ env:
   BLOOD_RELEASE_CC: clang
 
 jobs:
-  linux:
-    runs-on: ubuntu-24.04
+  stranger:
+    name: Does a stranger's machine make the same file? (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Build Hound on a second machine
+      - name: Build Hound on an empty Ubuntu 24.04
         run: |
-          sh .github/install-blood.sh
-          PATH=$RUNNER_TEMP/blood:$PATH
-          sudo apt-get update -qq
-          sudo apt-get install -qq --yes --no-install-recommends musl-dev
-          cd hound
-          blood build --target x86_64-unknown-linux-musl --opt z -o ../hound-Linux-x86_64
-          cd ..
-          strip --remove-section=.comment hound-Linux-x86_64
-          sha256sum hound-Linux-x86_64
-          cp hound-Linux-x86_64 hound/npm/
-          cd hound/npm
-          npm pkg set version=0.1.0
-          mv "$(npm pack --silent)" ../../hound.tgz
-      - name: Which memory folders can start a program on a normal machine?
-        run: |
-          mount | grep -E ' /dev(/shm)? '
-          cp hound-Linux-x86_64 /dev/shm/hound
-          /dev/shm/hound --help | head -1
-          sudo cp hound-Linux-x86_64 /dev/hound
-          sudo /dev/hound --help | head -1
-      - name: And in Docker, where nothing can be written to the disk at all?
-        run: |
-          set +e
-          for image in node:22 alpine:3 ubuntu:24.04; do
-            docker pull --quiet "$image"
-            for user in 0 1000; do
-              echo "== $image as $user"
-              docker run --rm --read-only --user "$user" --volume "$PWD:/w:ro" "$image" sh -c '
-                mount | grep -E " /dev(/shm)? "
-                for place in /dev/shm /dev /tmp; do
-                  echo "-- $place"
-                  cp /w/hound-Linux-x86_64 $place/hound && chmod +x $place/hound && $place/hound --help | head -1
-                done
-                if command -v npx > /dev/null; then
-                  for place in /dev/shm /dev; do
-                    echo "-- npx, cache in $place"
-                    npm_config_cache=$place/npm npx --yes --package=/w/hound.tgz hound --help 2>&1 | head -3
-                  done
-                fi'
-            done
-          done
+          docker run --rm --volume "$PWD:/repo:ro" ubuntu:24.04 bash -e -c '
+            apt-get update -qq
+            apt-get install -qq --yes --no-install-recommends ca-certificates curl perl clang lld binutils musl-dev libgcc-14-dev > /dev/null 2>&1
+            mkdir -p /somewhere/else /tmp/get
+            cp -r /repo/hound /repo/.github /somewhere/else/
+            cd /somewhere/else/hound
+            GITHUB_PATH=/dev/null RUNNER_TEMP=/tmp/get sh ../.github/install-blood.sh
+            PATH=/tmp/get/blood:$PATH
+            export BLOOD_CPU=generic BLOOD_RELEASE_CC=clang
+            blood build --target $(uname -m)-unknown-linux-musl --opt z -o ../hound-Linux-$(uname -m)
+            strip --remove-section=.comment ../hound-Linux-$(uname -m)
+            cd ..
+            ls -l hound-Linux-*
+            sha256sum hound-Linux-*'
       - name: What does Homebrew say on Linux?
+        if: matrix.os == 'ubuntu-24.04'
         run: |
           set +e
           eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)"
           export HOMEBREW_NO_AUTO_UPDATE=1
           brew tap-new --no-git bcigdemoglu/tap > /dev/null
-          hash=$(sha256sum hound-Linux-x86_64 | cut -d " " -f 1)
-          sed "s/VERSION/0.1.0/; s/SHA256/$hash/; s#https://.*/hound-Darwin-arm64#file://$PWD/hound-Linux-x86_64#" hound/hound.rb > "$(brew --repository bcigdemoglu/tap)/Formula/hound.rb"
+          sed "s/VERSION/0.1.0/; s/SHA256/$(printf %064d 0)/" hound/hound.rb > "$(brew --repository bcigdemoglu/tap)/Formula/hound.rb"
           brew install bcigdemoglu/tap/hound
           brew readall --os=all --arch=all bcigdemoglu/tap && echo "Other systems can load the tap."
 
