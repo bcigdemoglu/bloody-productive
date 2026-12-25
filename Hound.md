@@ -29,7 +29,7 @@ Two kinds of folders so far: npm’s `node_modules`, and what Cargo keeps for it
 
 ## What stays
 
-Everything else, whoever asks: [project copies](hound/research/people-and-ai-clutter.md#13-old-copies-can-hold-the-only-copy-of-some-work-4-to-130-gb) and worktrees themselves, [chats](hound/research/people-and-ai-clutter.md#12-nobody-wants-to-lose-their-chats-25-to-172-gb-kept), logs, crash reports, snapshots, download caches, AI models, [Docker’s data](hound/research/people-and-ai-clutter.md#20-other-peoples-databases), programs. Hound shows the biggest ones and says what they are. If their maker has a safe command for them, such as `npm cache clean --force`, it names that. For the rest it says: ask the owner.
+Everything else, whoever asks: [project copies](hound/research/people-and-ai-clutter.md#13-old-copies-can-hold-the-only-copy-of-some-work-4-to-130-gb) and worktrees themselves, [chats](hound/research/people-and-ai-clutter.md#12-nobody-wants-to-lose-their-chats-25-to-172-gb-kept), logs, crash reports, snapshots, download caches, AI models, [Docker’s data](hound/research/people-and-ai-clutter.md#20-other-peoples-databases), programs. Hound shows the biggest ones and says what they are. If their maker has [a safe command](hound/research/known-folders.md) for them, such as `uv cache clean`, it names that. For the rest it says: ask the owner.
 
 On a Mac, Hound doesn’t enter the folders for which macOS would put a question on the screen, such as Documents, unless you name them. It says which ones it left out.
 
