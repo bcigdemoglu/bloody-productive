@@ -84,7 +84,7 @@ On a Mac, Codex’s sandbox keeps Hound from writing into `.git`, so nothing goe
 - Somebody who saves a file in the project between its check and its move, usually within a second, if no program stays there. The file itself is safe.
 - Programs outside of its own container or sandbox, and on Linux also those of other machines that share a network drive.
 - Programs in an overlay, such as a sandbox that puts a folder for its changes on top of the project. They read the packages below, and that leaves no trace there.
-- On a Mac, containers run in a Linux machine of their own, and what they use shows only in the files that this machine has open. That works with Colima. We haven’t tried Docker Desktop, OrbStack or Podman. And even when the containers are gone, their machine can keep a project open. Then it stays although nobody uses it.
+- On a Mac, containers run in a Linux machine of their own, and what they use shows only in the files that this machine has open. That works with Colima. And even when the containers are gone, their machine can keep a project open. Then it stays although nobody uses it.
 - Much about other people’s programs, unless it runs as root. It only sees their command lines and, on Linux, whether a container was given the project. If the container was given a folder further up, Hound doesn’t know which project it works in.
 - A program that stands somewhere else and doesn’t say where it comes from. Some change their own name, get the path only through `NODE_PATH` or `NODE_OPTIONS`, or load `../lib` or a git submodule. Hound doesn’t read those two variables, because keys are often kept in the same place.
 - A program that comes from the packages of a copy inside the project, but stands somewhere else.
@@ -96,6 +96,19 @@ On a Mac, Codex’s sandbox keeps Hound from writing into `.git`, so nothing goe
 - Whether the recipe still fits. If `npm ci` refuses because `package.json` was changed since, `npm install` helps.
 
 If a network drive’s server is gone and git’s folder or npm’s cache is on there, Hound waits, as every other program does.
+
+## What nobody has tried yet
+
+**Tricking Hound on purpose.** Everything we tried could also happen by accident. But somebody on the same machine could wait for the right moment and put a link where a folder was. Hound works through folders that it holds open and follows no links, so that shouldn’t get them anywhere, but nobody has tested it. So on a machine that you share with people you don’t trust, don’t run Hound as root.
+
+**Systems that we never had.** Nobody has typed `hound clean` on any of these yet:
+- Windows with WSL 2. `hound` alone could look around there. WSL 1 is too old for it.
+- A Mac where containers run in Docker Desktop, OrbStack or Podman. Colima is the only one we know.
+- A Mac that asks on its screen before a program may open `Documents`, or one with iCloud Drive, Dropbox or OneDrive. GitHub’s Macs have none of that.
+- Older systems: macOS before 15, and Linux before 6.18. Hound needs at least Linux 4.11.
+- Network drives on Linux, and folders that a virtual machine gets from the computer around it.
+
+If you have one of them, try it in a throwaway folder and [tell us how it went](https://github.com/bcigdemoglu/bloody-productive/issues), also if it went well.
 
 ## Break it
 
