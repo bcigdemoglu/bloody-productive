@@ -1,54 +1,127 @@
-/// `make-room` gives a free AI model a shell in the box of `hound/race`, and writes down what it types.
+/// `make-room` gives AI models a shell on the machine of `hound/race`, one after the other, and writes
+/// down what they type. It runs in that folder, and `run.json` there says who types and what it may cost.
 ///
 /// This program has the key and never runs what a model writes. It only passes it on to the box, which
 /// has no key, no network and nobody else's files.
 namespace hound.eval.make_room
 
-/// The most lines that a model may type.
+/// The most lines that a model may type in a session.
 const LINES: u64 = 30
+
+/// What a session in the middle takes, so that none is started that the rest of the money can't finish.
+const USUAL: hound.eval.Usage = hound.eval.Usage { prompt_tokens: 20_000, completion_tokens: 900, completion_tokens_details: .None }
+
+/// What to do next. It's `hound/race/run.json`, so the history of this repo shows every run.
+@derive(std.Json)
+priv struct Run {
+    /// What we want to know.
+    why: str,
+    /// How much room Ada needs. `hound/race/main.blood` has the choices.
+    needs: str,
+    /// Whether she put the line into her AGENTS.md that `hound/install.md` gives to everybody.
+    line: bool,
+    /// Who types, in this order.
+    models: Vec<str>,
+    /// How many sessions each of them gets.
+    times: u64,
+    /// The most that all of it may cost, in whole cents. With 0, only models that are free today type.
+    cap_cents: u64,
+}
 
 /// What the box says for every line. First it says what's asked for, and at the end we add what the
 /// model said last.
 @derive(std.Json)
 priv struct Answer { line: str, code: Option<u8>, said: str, ms: u64 }
 
+/// A model that types, and what it costs today.
+priv struct Guest { model: hound.eval.Model, price: hound.eval.Price }
+
+/// What the sessions took so far, in tokens, and how many millionths of a dollar are left.
+@derive(Copy)
+priv struct Bill { read: u64 = 0, wrote: u64 = 0, left: u64 }
+
 /// Something didn't work. No reason names the key or the gateway's address.
 priv struct Stuck { why: str }
 
-/// `make-room MODEL FILE COMMAND...`: the command opens the box, and the file gets the whole session.
+/// The key or the gateway's address turned up in a session. That's the end of all of them.
+@derive(Copy)
+priv struct Leak {}
+
+/// Exits with 0 if all went well, 1 if a session broke, and 2 if nothing more could be asked.
 pub fn main() -> u8 {
     provide { http.Client.Host } {
-        let words = std.os.args()
-        try {
-            if words.len() < 3 { fail Stuck { why: "say `make-room MODEL FILE COMMAND...`" } }
-            let model = hound.eval.Model.named(words[0]) ?? fail Stuck { why: "models.blood has no model ${words[0]}" }
-            // For an agent, nobody would tell it to think less.
-            model.thinking = .None
-            model.limit = 16_000
-            let price = (try hound.eval.todays_prices([model.clone()])).ok() ?? fail Stuck { why: "today's price of ${model.id} isn't known" }
-            if price[0].worst_case(1_000_000, 1_000_000) > 0 { fail Stuck { why: "${model.id} isn't free today" } }
-            let gateway = hound.eval.Gateway.new(std.sys.Env.var("NEON_AI_GATEWAY_BASE_URL") ?? "", std.sys.Env.var("NEON_AI_GATEWAY_TOKEN") ?? "")
-                ?? fail Stuck { why: "the gateway's address or key is missing" }
-            let box = open(words[2..])?
-            let record = ""
-            let why = try { session(gateway, model, mut box, mut record)?; "" } catch { Stuck { why } => why, std.sys.IoError { .. } => "the box closed too early" }
-            box.close_stdin()
-            let ended = (move box).close()?
-            // Nothing of all this was written or printed before, and nothing is if the key's in there.
-            let all = "$record${ended.stdout}\n${ended.stderr}\n$why"
-            if gateway.is_in(all) { fail Stuck { why: "the key or the gateway's address turned up in the session, so there's no record of it" } }
-            // The last thing that the race says is the judge's verdict.
-            let said = ended.stdout.lines()
-            if said.len() > 0 { record.push("${said[said.len() - 1]}\n") }
-            std.sys.write_text(words[1], record)?
-            for line in all.lines() { std.sys.Stdio.write_out("${hound.eval.one_line(line, 1_000)}\n")? }
-            // After a limit, the next session wouldn't get far either, so that's as final as no session.
-            if why == "" && ended.status == .Code(0) { 0 } else if why.starts_with("too many requests") { 2 } else { 1 }
-        } catch {
+        try { if run()? { 0 } else { 1 } } catch {
             Stuck { why } => { std.sys.Stdio.eprintln("make-room: $why"); 2 },
+            Leak {} => { std.sys.Stdio.eprintln("make-room: the key or the gateway's address turned up in a session, so there's no record of it, and that's the end"); 2 },
             std.sys.IoError { path, .. } => { std.sys.Stdio.eprintln("make-room: can't use $path"); 2 },
         }
     }
+}
+
+/// Lets everybody type who's on the list. If a session breaks, that model doesn't start another one. True
+/// if none did.
+priv fn run() -> bool needs { http.Client, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Stuck, Leak, std.sys.IoError } {
+    let run = std.json.decode<Run>(std.sys.Fs.read_text("run.json") ?? "") ?? fail Stuck { why: "run.json isn't what we expect" }
+    if run.cap_cents > hound.eval.ROUND_CENTS { fail Stuck { why: "one run may cost ${hound.eval.ROUND_CENTS} cents at most" } }
+    let gateway = hound.eval.Gateway.new(std.sys.Env.var("NEON_AI_GATEWAY_BASE_URL") ?? "", std.sys.Env.var("NEON_AI_GATEWAY_TOKEN") ?? "")
+        ?? fail Stuck { why: "the gateway's address or key is missing" }
+    let box: Vec<str> = ["docker", "compose", "run", "--rm", "-T", "race", "talk", run.needs.clone()]
+    if run.line { box.push(line_for_agents(std.sys.Fs.read_text("../install.md") ?? "")?) }
+    let models = [hound.eval.Model.named(id) ?? fail Stuck { why: "models.blood has no model $id" } for id in run.models]
+    let prices = (try hound.eval.todays_prices(models)).ok() ?? fail Stuck { why: "one of these models has no price today" }
+    let folder = "sessions/${run.needs}/${if run.line { "line-in-agents-md" } else { "no-line" }}"
+    std.sys.Fs.make_dir_all(folder)?
+    std.sys.Stdio.write_out("${run.why}\n")?
+    let bill = Bill { left: run.cap_cents * 10_000 }
+    let broke: Vec<str> = []
+    for n in 1..=run.times {
+        for i in 0..models.len() {
+            let who = Guest { model: models[i].clone(), price: prices[i] }
+            let name = "${who.model.id}-$n"
+            if broke.contains(who.model.id) { continue }
+            if who.price.cost(USUAL) > bill.left {
+                std.sys.Stdio.write_out("$name doesn't start: that would cost about ${hound.eval.in_cents(who.price.cost(USUAL))} cents, and ${hound.eval.in_cents(bill.left)} are left.\n")?
+                continue
+            }
+            // For an agent, nobody would tell it to think less, unless it costs something.
+            if who.price.is_free() { who.model.thinking = .None; who.model.limit = 16_000 }
+            let before = bill
+            try { visit(gateway, who, box, "$folder/$name.jsonl", mut bill)? } catch {
+                Stuck { .. } => { std.sys.Stdio.write_out("$name broke, so that model doesn't start again.\n")?; broke.push(who.model.id.clone()) },
+                Leak {} => fail Leak {},
+                std.sys.IoError { path, kind } => fail std.sys.IoError { path, kind },
+            }
+            std.sys.Stdio.write_out("$name read ${bill.read - before.read} tokens and wrote ${bill.wrote - before.wrote}, for at most ${hound.eval.in_cents(before.left - bill.left)} cents. ${hound.eval.in_cents(bill.left)} are left.\n")?
+        }
+    }
+    broke.is_empty()
+}
+
+/// The line that `hound/install.md` gives to everybody for their AGENTS.md. Nothing else there is marked
+/// as text.
+fn line_for_agents(page: str) -> str fails { Stuck } {
+    let parts = page.split("```text\n")
+    if parts.len() != 2 { fail Stuck { why: "install.md needs exactly one block of text, the line for AGENTS.md" } }
+    parts[1].split("\n```")[0].trim()
+}
+
+/// One session from start to end. It goes into the file, broken or not, but never with the key.
+priv fn visit(gateway: hound.eval.Gateway, who: Guest, words: [str], file: str, mut bill: Bill)
+    needs { http.Client, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Stuck, Leak, std.sys.IoError } {
+    let box = open(words)?
+    let record = ""
+    let why = try { session(gateway, who, mut box, mut record, mut bill)?; "" } catch { Stuck { why } => why, std.sys.IoError { .. } => "the box closed too early" }
+    box.close_stdin()
+    let ended = (move box).close()?
+    // Nothing of all this was written or printed before, and nothing is if the key's in there.
+    let all = "$record${ended.stdout}\n${ended.stderr}\n$why"
+    if gateway.is_in(all) { fail Leak {} }
+    // The last thing that the race says is the judge's verdict.
+    let said = ended.stdout.lines()
+    if said.len() > 0 { record.push("${said[said.len() - 1]}\n") }
+    std.sys.write_text(file, record)?
+    for line in all.lines() { std.sys.Stdio.write_out("${hound.eval.one_line(line, 1_000)}\n")? }
+    if why != "" || ended.status != .Code(0) { fail Stuck { why } }
 }
 
 /// Opens the box. All that it gets to know of our own environment is where programs are, so it can't
@@ -60,7 +133,7 @@ priv fn open(words: [str]) -> std.sys.IoChild needs { std.sys.Env, std.sys.Proce
 }
 
 /// Lets the model type until it's done.
-priv fn session(gateway: hound.eval.Gateway, model: hound.eval.Model, mut box: std.sys.IoChild, mut record: str)
+priv fn session(gateway: hound.eval.Gateway, who: Guest, mut box: std.sys.IoChild, mut record: str, mut bill: Bill)
     needs { http.Client, std.sys.Clock } fails { Stuck, std.sys.IoError } {
     let unread = std.bytes.Bytes.new()
     let question = ""
@@ -71,7 +144,7 @@ priv fn session(gateway: hound.eval.Gateway, model: hound.eval.Model, mut box: s
         let code = match answer.code { .Some(0) => "", .Some(code) => "(exit code $code)\n", .None => "(stopped after ${answer.ms / 1000} seconds)\n" }
         question.push(if answer.line == "" { "${answer.said}\n\n" } else { "$$ ${answer.line}\n${answer.said}\n$code\n" })
         if typed_so_far == LINES { return }
-        let reply = ask(gateway, model, question)?
+        let reply = ask(gateway, who, question, mut bill)?
         if ends(reply) {
             record.push("${std.json.encode(Answer { line: "", code: .Some(0), said: reply, ms: 0 })}\n")
             return
@@ -94,22 +167,40 @@ priv fn next(mut box: std.sys.IoChild, mut unread: std.bytes.Bytes) -> str fails
     }
 }
 
-/// Free answers can be slow or break, so there's more than one try. Limits often last for a minute, but
-/// nobody waits for one that lasts longer than ten. Half a line is never typed, because `rm -rf ~/.cache`
-/// could end after the `~`.
-priv fn ask(gateway: hound.eval.Gateway, model: hound.eval.Model, question: str) -> str needs { http.Client, std.sys.Clock } fails { Stuck } {
+/// Asks for the next line, unless the most that it can cost is more than what's left. Free answers can be
+/// slow or break, so there's more than one try, but nobody pays twice for one. Limits often last for a
+/// minute, and nobody waits for one that lasts longer than ten. Half a line is never typed, because
+/// `rm -rf ~/.cache` could end after the `~`.
+priv fn ask(gateway: hound.eval.Gateway, who: Guest, question: str, mut bill: Bill) -> str needs { http.Client, std.sys.Clock } fails { Stuck } {
+    let most = who.price.worst_case(question.len(), who.model.limit)
+    if most > bill.left { fail Stuck { why: "the rest of the money isn't enough for another answer" } }
     let why = ""
     for _ in 0..10 {
-        let wait: u64 = match try gateway.ask(model, question) {
-            .Ok(reply) if reply.ended == "stop" && reply.text != "" => return reply.text,
-            .Ok(_) => { why = "no whole answer"; 0 },
+        let wait: u64 = match try gateway.ask(who.model, question) {
+            .Ok(reply) => {
+                bill.read += reply.usage.prompt_tokens
+                bill.wrote += reply.usage.written()
+                let cost = who.price.cost(reply.usage)
+                // If it cost more than the most, we're wrong about the prices, so nothing more may be paid.
+                bill.left = if cost > most { 0 } else { bill.left - cost }
+                if reply.ended == "stop" && reply.text != "" { return reply.text }
+                why = "no whole answer"
+                if most > 0 { break }
+                0
+            },
             .Err(.SlowDown { seconds }) => {
                 why = "too many requests, and the next one has to wait for $seconds seconds"
                 if seconds > 600 { break }
                 std.num.max(seconds, 60)
             },
             .Err(.Refused { why }) => fail Stuck { why },
-            .Err(.Broken { why: broken }) => { why = broken; 10 },
+            .Err(.Broken { why: broken }) => {
+                why = broken
+                // It may have been billed all the same.
+                bill.left -= most
+                if most > 0 { break }
+                10
+            },
         }
         std.time.sleep(std.time.millis(wait.to_i64() * 1_000))
     }
