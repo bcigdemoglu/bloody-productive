@@ -43,13 +43,10 @@ What turned out differently than we expected, for whoever works here next. Times
 - **2026-12-25 11:12** · “Ask the owner” doesn’t stop an agent that thinks it’s the owner. “A person decides” does.
 - **2026-12-25 11:12** · Our most helpful tip was our worst trap. Clearing npm’s cache is safe, until you’ve deleted a `node_modules` that comes back from there.
 - **2026-12-25 11:22** · npm takes `files/hound.tgz` for a repo on GitHub, and only `./files/hound.tgz` for a file. Rehearse the last step too: this would have failed on release day.
-- **2026-12-25 11:15** · Silence looks like permission. We showed our screen to agents who had never heard of Hound. The most dangerous line was a big folder without a note.
-- **2026-12-25 11:15** · “Ask the owner” doesn’t stop an agent that thinks it’s the owner. “A person decides” does.
-- **2026-12-25 11:15** · Our most helpful tip was our worst trap. Clearing npm’s cache is safe, until you’ve deleted a `node_modules` that comes back from there.
-- **2026-12-25 11:36** · A box isn't closed if you can see a program from outside in it. `/proc/1/root` leads right out of a `chroot`. Our box for Hound's trials had that hole for an hour. Now it looks at every program's root folder before anything starts.
+- **2026-12-25 11:36** · A box isn’t closed if you can see a program from outside in it. `/proc/1/root` leads right out of a `chroot`. Our box for Hound’s trials had that hole for an hour. Now it looks at every program’s root folder before anything starts.
 - **2026-12-25 11:36** · Cargo only shares its lock while it builds. Ask for a shared lock too, and you get it in the middle of a build. Only an exclusive one finds out.
-- **2026-12-25 11:36** · A crate in Cargo's cache isn't enough to build without the internet. Its entry in Cargo's index has to be there too.
-- **2026-12-25 11:36** · Delete Cargo's `deps`, and the finished program beside it gets a new date, because both are the same file with two names. From then on the project looks as if somebody had just used it.
-- **2026-12-25 11:36** · A cleaner that reads npm's own list leaves a trace: from then on that file looks read, and so the packages look used.
+- **2026-12-25 11:36** · A crate in Cargo’s cache isn’t enough to build without the internet. Its entry in Cargo’s index has to be there too.
+- **2026-12-25 11:36** · Delete Cargo’s `deps`, and the finished program beside it gets a new date, because both are the same file with two names. From then on the project looks as if somebody had just used it.
+- **2026-12-25 11:36** · A cleaner that reads npm’s own list leaves a trace: from then on that file looks read, and so the packages look used.
 - **2026-12-25 11:36** · `strace --seccomp-bpf` is fast, but it kills too late. With a kill at the 40th deletion, the other threads went on deleting.
-- **2026-12-25 11:36** · Blood's `Fs.list` leaves out names that aren't UTF-8 and doesn't say so. `Fs.list_lossless` has them.
+- **2026-12-25 11:36** · Blood’s `Fs.list` leaves out names that aren’t UTF-8 and doesn’t say so. `Fs.list_lossless` has them.
