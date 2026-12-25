@@ -57,3 +57,8 @@ What turned out differently than we expected, for whoever works here next. Times
 - **2026-12-25 12:22** · Nobody needs a network to try that. Mount a FUSE folder that no program serves, and a plain `stat` hangs there.
 - **2026-12-25 12:22** · Even looking leaves a trace. Linux writes down when a folder was last read, once a day. For 100,000 folders that was 116 MB, and old ones in `/tmp` looked freshly used.
 - **2026-12-25 12:22** · Biggest first isn’t always what helps. `/` was full, and the list only named things on another disk with lots of room.
+- **2026-12-25 12:47** · Install with npm over a `node_modules` of pnpm, Deno or vlt, and npm’s recipe has only links to their hidden folder. Once that’s gone, `npm ci` reports success, and the links lead nowhere.
+- **2026-12-25 12:47** · npm stops trusting its own list in `node_modules` once a package folder there is newer (`assertNoNewer` in its code). The same look finds what Bun or pnpm changed there later.
+- **2026-12-25 12:47** · A package can be in npm’s cache and still need the internet. If `package-lock.json` doesn’t say where it came from, `npm ci --offline` fails. 710 of 31,248 packages in 268 real ones don’t.
+- **2026-12-25 12:47** · One `tail -f` on a network drive whose server is gone is enough: a tool that looks up which files other programs were started with never comes back either.
+- **2026-12-25 13:01** · One call can weigh more than a whole file of code. In Blood 0.0.22, the first `str.replace` added 16 KB to our program, and `hex_str` 33 KB. Plain ways to do the same cost next to nothing.

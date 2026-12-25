@@ -1,0 +1,142 @@
+/// What git knows about a project. Hound reads git's own files for it, because just asking git can
+/// run code that a stranger put into the project.
+namespace hound
+
+/// The project that `folder` belongs to: the nearest folder that has a `.git`, from there upwards.
+pub fn project_of(folder: [u8]) -> Option<[u8]> from { folder } needs { std.os.Libc } {
+    let end = folder.len
+    while end > 0 {
+        let here = folder[0..end]
+        if kind(under(here, b".git")) != 0 { return .Some(here) }
+        end = beside(here).len.saturating_sub(1)
+    }
+    .None
+}
+
+/// The folder that git keeps for the project in `folder`. That's its `.git`, or what a file of that
+/// name points to, as in a worktree.
+pub fn git_folder(folder: [u8]) -> Option<std.bytes.Bytes> needs { std.os.Libc } {
+    let git = under(folder, b".git")
+    if kind(git) == FOLDER { return .Some(git) }
+    let text = read_plain(git)?
+    if !text.view_of().starts_with(b"gitdir: ") { return .None }
+    .Some(under(folder, std.bytes.trim_ascii_end(text.view_range(8, text.len()))))
+}
+
+/// The folders of all worktrees that belong to a main copy, by the folder that git keeps for it.
+/// `None` if Hound can't tell.
+pub fn worktrees(git: [u8]) -> Option<Vec<std.bytes.Bytes>> needs { std.os.Libc, Sys } {
+    let list = under(git, b"worktrees")
+    let folder = match (try std.os.DirFd.open_dir_bytes(list)) {
+        .Ok(f) => f,
+        .Err(e) => return if e.code == std.os.ENOENT { .Some([]) } else { .None },
+    }
+    defer std.os.DirFd.close_quiet(move folder)
+    let all: Vec<std.bytes.Bytes> = []
+    let can_tell = true
+    let buf = std.bytes.Bytes.new()
+    let saw_all = read_folder(folder, mut buf) { name, _ =>
+        let own = under(list, name)
+        // It says where the worktree's own `.git` is.
+        match read_plain(under(own, b"gitdir")) {
+            .Some(text) => all.push(under(own, beside(text))),
+            .None => can_tell = false,
+        }
+    }
+    if saw_all && can_tell { .Some(all) } else { .None }
+}
+
+/// What speaks against git bringing back the `recipe` beside `folder`, a path in the project. Nothing
+/// that git has may be in the folder itself. `names` is what `git_names` found.
+pub fn git_doubt(names: [u8], folder: [u8], recipe: [str]) -> Option<str> {
+    // On a Mac, `Node_Modules` is the same folder.
+    let small_names = small(names)
+    if has_name(small_names, small(folder), 0) || has_name(small_names, small(folder), '/') { return .Some("git has files in it") }
+    for file in recipe {
+        let path = std.bytes.Bytes.new()
+        path.push_bytes(beside(folder))
+        path.push_str(file)
+        if !has_name(names, path, 0) { return .Some("git doesn't have ${quoted(path)}") }
+    }
+    .None
+}
+
+/// The same with only small letters.
+priv fn small(name: [u8]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(name.len)
+    for b in name { out.push_byte(std.text.ascii_lower(b)) }
+    out
+}
+
+/// Whether `name` is in there with `next` after it.
+priv fn has_name(names: [u8], name: [u8], next: u8) -> bool {
+    let word = std.bytes.Bytes.new()
+    word.push_byte(0)
+    word.push_bytes(name)
+    word.push_byte(next)
+    std.bytes.find(names, 0, names.len, word) < names.len
+}
+
+/// Every name in git's list of files, with a zero byte before and after it. `None` if Hound doesn't
+/// understand the whole list, or git keeps some names elsewhere.
+pub fn git_names(list: [u8]) -> Option<std.bytes.Bytes> {
+    // The list doesn't say how long its checksums are, but only one of the two makes sense.
+    if names_with(list, 20) is .Some(names) { .Some(names) } else { names_with(list, 32) }
+}
+
+priv fn names_with(list: [u8], checksum: u64) -> Option<std.bytes.Bytes> {
+    // Version 4 leaves out how a name starts. Git only writes it if somebody asks for it.
+    if list.len < 12 + checksum || list[0..4] != b"DIRC" || std.bytes.load_u32_be(list, 4) > 3 { return .None }
+    let end = list.len - checksum
+    let names = std.bytes.Bytes.new()
+    names.push_byte(0)
+    let at: u64 = 12
+    for _n in 0..std.bytes.load_u32_be(list, 8) {
+        // Ten numbers, the checksum and two bytes of marks. One mark says that two more follow.
+        let start = at
+        at += 42 + checksum
+        if at + 2 > end { return .None }
+        let marks = std.bytes.load_u16_be(list, at - 2)
+        if (marks & 0x4000) != 0 { at += 2 }
+        let stop = std.bytes.find_byte(list, at, end, 0)
+        // Git also writes down how long the name is, if that's less than 4095. It only fits if the
+        // checksums are as long as we think.
+        if (marks & 0xFFF).to_u64() != std.num.min(stop - at, 0xFFF) { return .None }
+        names.push_bytes(list[at..stop + 1])
+        at = start + ((stop - start) / 8 + 1) * 8
+    }
+    // What follows is extra. But if its name starts with a small letter, the names here aren't all.
+    while at + 8 <= end && list[at] < 'a' { at += 8 + std.bytes.load_u32_be(list, at + 4).to_u64() }
+    if at == end { .Some(names) } else { .None }
+}
+
+/// What's in the file at `path`, or `None` if it isn't an ordinary one. Others can make Hound wait
+/// forever.
+pub fn read_plain(path: [u8]) -> Option<std.bytes.Bytes> needs { std.os.Libc } {
+    if kind(path) != PLAIN { return .None }
+    let text = std.bytes.Bytes.new()
+    try { std.os.read_file_bytes(path, mut text)?; .Some(text) } catch { std.os.Errno { .. } => .None }
+}
+
+/// What kind of thing `path` is itself, or 0 if there's nothing.
+pub fn kind(path: [u8]) -> u16 needs { std.os.Libc } {
+    try { std.sys.stat_mode(std.os.lstat_bytes(path)?) & 0xF000 } catch { std.os.Errno { .. } => 0 }
+}
+
+pub const FOLDER: u16 = 0x4000
+pub const PLAIN: u16 = 0x8000
+pub const LINK: u16 = 0xA000
+
+/// How the names beside `path` start: everything up to its last slash.
+pub fn beside(path: [u8]) -> [u8] from { path } { path[0..match std.bytes.rfind_byte(path, '/') { .Some(i) => i + 1, .None => 0 }] }
+
+/// Where `path` is, seen from `folder`.
+pub fn under(folder: [u8], path: [u8]) -> std.bytes.Bytes {
+    let full = std.bytes.Bytes.new()
+    if path.is_empty() || path[0] != '/' {
+        full.push_bytes(folder)
+        full.push_byte('/')
+    }
+    full.push_bytes(path)
+    full
+}

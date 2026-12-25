@@ -1,0 +1,59 @@
+/// What npm can make again.
+namespace hound
+
+/// npm keeps two lists of packages, both written the same way. `package-lock.json` is the recipe,
+/// and `node_modules/.package-lock.json` says what npm put there. They call a package by its path,
+/// such as `node_modules/a/node_modules/b`.
+@derive(std.Json)
+pub struct NpmList { packages: Map<str, Package> }
+
+@derive(std.Json, std.Eq)
+pub struct Package {
+    /// An address, a path, or nothing if the package came inside another one.
+    resolved: str = "",
+    /// The checksum, such as `sha512-…`.
+    integrity: str = "",
+    link: bool = false,
+    @std.Json(rename: "inBundle") is_inside: bool = false,
+}
+
+/// The list in the file at `path`, if it's one.
+pub fn npm_list(path: [u8]) -> Option<NpmList> needs { std.os.Libc } {
+    try { .Some(std.json.decode<NpmList>(read_plain(path)?.into_str()?)?) } catch { std.json.Bad { .. } | std.Malformed { .. } => .None }
+}
+
+/// What speaks against npm bringing back what's at `path` now, a file, a folder or a link. Only what's
+/// there matters, because npm lists some packages that it never installed.
+pub fn npm_doubt(installed: NpmList, recipe: NpmList, path: [u8], kind: u16) -> Option<str> {
+    let name = std.text.from_utf8_lossy(path)
+    let .Some(p) = installed.packages.get_view(name) else { return .Some("npm didn't put ${quoted(path)} there") }
+    // pnpm and Deno link to a hidden folder in here. If npm installs over it, its recipe has only the
+    // links, and the next time they lead nowhere.
+    if kind != (if p.link { LINK } else { FOLDER }) || p.resolved.starts_with("node_modules/") { return .Some("something else than npm put ${quoted(path)} there") }
+    if recipe.packages.get_view(name) != .Some(p) { return .Some("package-lock.json doesn't have the same ${quoted(path)}") }
+    // A link to a part of the project comes back, and what's inside another package comes with that.
+    if p.link || (p.is_inside && p.resolved.is_empty()) { return .None }
+    // From git, npm doesn't look at the checksum. Without an address, it asks its usual server.
+    let is_from_a_server = p.resolved.is_empty() || p.resolved.starts_with("http")
+    if is_from_a_server && !p.integrity.is_empty() { .None } else { .Some("${quoted(path)} may exist nowhere else") }
+}
+
+/// Whether npm can bring this package back without the internet, from its cache. That's usually
+/// `~/.npm`.
+pub fn is_in_npm_cache(cache: [u8], installed: NpmList, path: [u8]) -> bool needs { std.os.Libc } {
+    let .Some(p) = installed.packages.get_view(std.text.from_utf8_lossy(path)) else { return false }
+    // A link, or a package inside another one, needs nothing of its own.
+    if p.integrity.is_empty() { return true }
+    // Without an address, npm asks its server first.
+    if p.resolved.is_empty() { return false }
+    // The file's name is the checksum, but in hex and with a slash after the first and second byte.
+    let dash = p.integrity.find("-") ?? 0
+    let file = under(cache, std.bytes.of_str("_cacache/content-v2/${p.integrity[..dash]}/"))
+    let sum = std.enc.base64_decode_vec(std.bytes.of_str(p.integrity[dash + 1..]), .Standard) ?? []
+    for i in 0..sum.len() {
+        if i == 1 || i == 2 { file.push_byte('/') }
+        file.push_hex(sum[i].to_u64(), 2, .Lower)
+    }
+    // A computer that lost its power can leave an empty file.
+    kind(file) == PLAIN && (try { std.sys.stat_size(std.os.lstat_bytes(file)?) > 0 } catch { std.os.Errno { .. } => false })
+}

@@ -1,0 +1,80 @@
+namespace hound
+
+/// Entries that npm wrote into real lists, without the parts that Hound doesn't read.
+priv const REAL: str = "
+\"node_modules/ms\":{\"version\":\"2.1.3\",\"resolved\":\"https://registry.npmjs.org/ms/-/ms-2.1.3.tgz\",\"integrity\":\"sha512-6FlzubTLZG3J2a/NVCAleEhjzq5oxgHyaCU9yYXvcLsvoVaHJq/s5xXI6/XXP6tz7R9xAOtHnSO/tXtF3WRTlA==\",\"dev\":true},
+\"node_modules/no-address\":{\"version\":\"6.0.0\",\"integrity\":\"sha512-Wu1VHeILBK8KAWJUAiSZQX94GmOE45Rg6/538fKwiloUu21KncEkYGPqob2oSZ5mUT73vLGrHQjKw3KMPwfDzg==\"},
+\"node_modules/ansi-styles\":{\"version\":\"4.3.0\",\"dev\":true,\"license\":\"MIT\"},
+\"node_modules/our-part\":{\"resolved\":\"packages/part\",\"link\":true}, \"packages/part\":{\"version\":\"1.0.0\",\"dependencies\":{\"ms\":\"2.1.3\"}},
+\"node_modules/npm/node_modules/@gar/promise-retry\":{\"version\":\"1.0.3\",\"inBundle\":true,\"engines\":{\"node\":\"^20.17.0 || >=22.9.0\"}},
+\"node_modules/copied\":{\"version\":\"1.0.0\",\"resolved\":\"file:../part\"},
+\"node_modules/packed\":{\"version\":\"1.0.0\",\"resolved\":\"file:../part/part-1.0.0.tgz\",\"integrity\":\"sha512-nfDy1cF1wqcFLjAO2DesUc+qYjo1R8wPQiUNu3j57baFMY5tXKavsxmMAdrLV3BFjbk+6n6ttL8bPdZ6QAvpVQ==\"},
+\"node_modules/from-git\":{\"version\":\"0.0.8\",\"resolved\":\"git+ssh://git@github.com/substack/minimist.git#3754568bfd43a841d2d72d7fb54598635aea8fa4\",\"integrity\":\"sha512-dYEyruIho8J+fbL60i3+R+9WbvX0YIN2uomWgCr06hT0AHu9O6BhIl5z5FRiJUgykJ1dzb092eR/FjBtnKEb8w==\"},
+\"node_modules/bundled\":{\"version\":\"1.0.0\",\"resolved\":\"file:../part\",\"inBundle\":true,\"dependencies\":{\"ms\":\"2.1.3\"}},
+\"node_modules/from-deno\":{\"resolved\":\"node_modules/.deno/ms@2.1.3/node_modules/ms\",\"link\":true}"
+
+priv fn list_with(folder: str, entries: str) -> NpmList needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError, std.NotFound } {
+    std.sys.Fs.write("$folder/list", std.bytes.of_str("{\"lockfileVersion\":3,\"packages\":{$entries}}"))?
+    match npm_list(std.bytes.of_str("$folder/list")) { .Some(list) => list, .None => fail std.NotFound {} }
+}
+
+test "a package comes back if both lists say the same and it came from somewhere else" {
+    provide { std.sys.Host, std.os.Libc } {
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        let added = "\"node_modules/added\":{\"resolved\":\"https://registry.npmjs.org/depd/-/depd-2.0.0.tgz\",\"integrity\":\"sha512-g7nH6P6dyDioJogAAGprGpCtVImJhpPk/roCzdb3fIh61/s/nPsfR6onyMwkCAR/OlC3yBC0lESvUoQEAssIrw==\"}"
+        let newer = "\"node_modules/newer\":{\"version\":\"4.4.3\",\"resolved\":\"https://registry.npmjs.org/debug/-/debug-4.4.3.tgz\",\"integrity\":\"sha512-RGwwWnwQvkVfavKVt22FGLw+xYSdzARwm0ru6DhTVA3umU5hZc28V3kO4stgYryrTlLpuvgI9GiijltAjNbcqA==\"}"
+        let installed = list_with(t.path(), "$added,$newer,$REAL")?
+        let recipe = list_with(t.path(), "${newer.replace("RGww", "Rgww")},$REAL")?
+        for (path, kind, doubt) in [
+            ("ms", FOLDER, ""), ("no-address", FOLDER, ""), ("our-part", LINK, ""), ("npm/node_modules/@gar/promise-retry", FOLDER, ""),
+            ("mine", FOLDER, "npm didn't put node_modules/mine there"), ("ms/node_modules/ms", FOLDER, "npm didn't put node_modules/ms/node_modules/ms there"),
+            ("ms", LINK, "something else than npm put node_modules/ms there"), ("our-part", FOLDER, "something else than npm put node_modules/our-part there"),
+            // A single file in the place of a package or a link.
+            ("ms", PLAIN, "something else than npm put node_modules/ms there"), ("our-part", PLAIN, "something else than npm put node_modules/our-part there"),
+            ("from-deno", LINK, "something else than npm put node_modules/from-deno there"),
+            ("added", FOLDER, "package-lock.json doesn't have the same node_modules/added"), ("newer", FOLDER, "package-lock.json doesn't have the same node_modules/newer"),
+            ("copied", FOLDER, "node_modules/copied may exist nowhere else"), ("packed", FOLDER, "node_modules/packed may exist nowhere else"),
+            ("from-git", FOLDER, "node_modules/from-git may exist nowhere else"), ("bundled", FOLDER, "node_modules/bundled may exist nowhere else"),
+            ("ansi-styles", FOLDER, "node_modules/ansi-styles may exist nowhere else"),
+        ] { assert (npm_doubt(installed, recipe, std.bytes.of_str("node_modules/$path"), kind) ?? "") == doubt }
+        assert npm_doubt(installed, recipe, b"node_modules/caf\xe9", FOLDER) == .Some("npm didn't put $$'node_modules/caf\\351' there")
+    }
+}
+
+test "only a list that npm wrote is one" {
+    provide { std.sys.Host, std.os.Libc } {
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        for text in ["", "{", "[]", "{\"packages\":[]}", "{\"packages\":{\"a\":1}}", "{\"packages\":{\"a\":{\"link\":\"yes\"}}}", "{\"lockfileVersion\":1,\"dependencies\":{}}"] {
+            std.sys.Fs.write("${t.path()}/list", std.bytes.of_str(text))?
+            assert npm_list(std.bytes.of_str("${t.path()}/list")) is .None
+        }
+        // Somebody waits forever if they read this one.
+        let _ = bash("mkfifo '${t.path()}/pipe'")?
+        for file in ["pipe", "none", ""] { assert npm_list(std.bytes.of_str("${t.path()}/$file")) is .None }
+    }
+}
+
+test "a package is in npm's cache if there's something in the file with its checksum" {
+    provide { std.sys.Host, std.os.Libc } {
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        // The word `hound`, by `sha1sum` and `sha512sum`.
+        for file in [
+            "sha1/32/b7/8f5244dd70591c2b10e5273f7e604ab4d817",
+            "sha512/dd/d6/f8b8c5999b4ee191d225566e803c16fb9fad73af9aa11c68260c9a20d5eafcab57e166add290805d0eb098e840f2ea606d9fe8da83391f9d27c68470f76c",
+        ] { put("${t.path()}/_cacache/content-v2/$file", 1)? }
+        put("${t.path()}/_cacache/content-v2/sha256/58/fc/07e995e1e6088dadc87755b86214336d2f7736aba12b345cc3f168a5365f", 0)?
+        for (integrity, is_there) in [
+            ("sha1-MrePUkTdcFkcKxDlJz9+YEq02Bc=", true), ("sha512-3db4uMWZm07hkdIlVm6APBb7n61zr5qhHGgmDJog1er8q1fhZq3SkIBdDrCY6EDy6mBtn+jagzkfnSfGhHD3bA==", true), ("", true),
+            // The file is empty, or it's another one.
+            ("sha256-WPwH6ZXh5giNrch3VbhiFDNtL3c2q6ErNFzD8WilNl8=", false), ("sha1-MrePUkTdcFkcKxDlJz9+YEq02Bg=", false),
+            ("sha512-", false), ("sha512", false), ("-", false), ("sha512-*", false), ("sha1-Mg==", false),
+        ] {
+            let list = list_with(t.path(), "\"a\":{\"resolved\":\"https://server/a.tgz\",\"integrity\":\"$integrity\"}, \"no-address\":{\"integrity\":\"$integrity\"}")?
+            assert is_in_npm_cache(std.bytes.of_str(t.path()), list, b"a") == is_there
+            assert is_in_npm_cache(std.bytes.of_str(t.path()), list, b"no-address") == integrity.is_empty()
+        }
+    }
+}

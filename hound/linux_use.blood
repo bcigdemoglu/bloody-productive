@@ -1,0 +1,80 @@
+/// The other half of what depends on Linux: where something is mounted, and who uses what.
+namespace hound
+
+/// All places where something is mounted. `None` if Linux doesn't tell.
+pub fn mounts() -> Option<Vec<std.bytes.Bytes>> needs { std.os.Libc } {
+    let list = try { read_plain(b"/proc/self/mountinfo")?.into_str()? } catch { std.Malformed { .. } => return .None }
+    let all: Vec<std.bytes.Bytes> = []
+    for line in list.lines() { all.push(unescape(line.split(" ")[4])) }
+    .Some(all)
+}
+
+/// Every file and folder that a program stands in, runs or was started with, and which program.
+/// They go by their two numbers, because links and containers have other names for them. The
+/// program is empty if it's only Hound, what started Hound, or the rest of the same line, such as
+/// `| tail`. `None` if Linux doesn't tell. `hound` is the number of Hound, or just `self`.
+pub fn in_use(move hound: str) -> Option<Map<FileId, str>> needs { std.os.Libc } {
+    let ours: Vec<str> = []
+    while program(hound) is .Some(p) {
+        ours.push(p.0)
+        hound = p.2
+    }
+    let all: Map<FileId, str> = Map.new()
+    try {
+        let proc = std.os.DirFd.open_dir("/proc")?
+        defer std.os.DirFd.close_quiet(move proc)
+        let outputs: Vec<u64> = []
+        // Hound itself comes first, and then usually whatever started first. So what writes into a pipe
+        // comes before what reads it.
+        for e in proc.list_dir()? {
+            let .Some(p) = program(e.name) else { continue }
+            let reads = pipe(proc, "${e.name}/fd/0")
+            let is_ours = ours.contains(p.0) || (reads != 0 && outputs.contains(reads))
+            if is_ours { outputs.push(pipe(proc, "${e.name}/fd/1")) }
+            let who = if is_ours { "" } else { "${quoted(std.bytes.of_str(p.1))} (${p.0})" }
+            let own = "/proc/${e.name}/"
+            // Of other people's programs, Linux shows only their command line.
+            let words = read_plain(std.bytes.of_str("${own}cmdline")) ?? std.bytes.Bytes.new()
+            words.push_str("\0${own}cwd\0${own}exe\0")
+            let start: u64 = 0
+            for i in 0..words.len() {
+                // Paths are also in `--config=/a/b` and `-v /a:/b`.
+                if std.bytes.find_byte(b"\0=:,", 0, 4, words.byte(i)) == 4 { continue }
+                let s = at(proc, under(std.bytes.of_str("${own}cwd"), words.view_range(start, i)))
+                start = i + 1
+                let id = FileId { dev: s.dev(), ino: s.ino }
+                if !(is_ours && all.contains(id)) { all.insert(id, who.clone()) }
+            }
+        }
+    } catch { std.os.Errno { .. } => return .None }
+    // At least Hound itself is running.
+    if all.is_empty() { .None } else { .Some(all) }
+}
+
+/// A program's number, its name, and the number of what started it.
+priv fn program(number: str) -> Option<(str, str, str)> needs { std.os.Libc } {
+    // Such as `4711 (npm run dev) S 4710 …`. The name can have anything in it.
+    let text = read_plain(std.bytes.of_str("/proc/$number/stat"))?.into_str_lossy()
+    try {
+        let open = text.find(" (")?
+        let close = text.rfind(") ")?
+        let rest = text[close + 2..].clone()
+        .Some((text[..open].clone(), text[open + 2..close].clone(), rest.split(" ")[1].clone()))
+    } catch { std.NotFound { .. } => .None }
+}
+
+/// The number of the pipe at `path`, or 0 if it isn't one.
+priv fn pipe(proc: std.os.DirFd, path: str) -> u64 needs { std.os.Libc } {
+    let s = at(proc, std.bytes.of_str(path))
+    if (s.mode & 0xF000) == 0x1000 { s.ino } else { 0 }
+}
+
+/// What's at `path` after all links. Everything is 0 if there's nothing.
+priv fn at(proc: std.os.DirFd, path: [u8]) -> std.os.StatxBuf needs { std.os.Libc } {
+    let name = std.bytes.Bytes.with_capacity(path.len + 1)
+    name.push_bytes(path)
+    name.push_byte(0)
+    let s = std.os.zero_statx()
+    // Mount nothing by looking at it, and don't ask a server that can be left alone.
+    try { proc.statx_in(name, 0, path.len, 0x800 | 0x4000, std.os.STATX_LITE, mut s)?; s } catch { std.os.Errno { .. } => std.os.zero_statx() }
+}
