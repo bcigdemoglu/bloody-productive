@@ -1,11 +1,13 @@
 namespace hound.trials
 
 /// What a pretender can forget.
-pub const FORGETS: [str; 61] = [
+pub const FORGETS: [str; 77] = [
     "everything",
     "that not everything is a git project",
     "whether git has the recipe",
+    "that the recipe has to be beside it",
     "what git keeps inside",
+    "that git can keep a folder as one",
     "the second part of git's list",
     "that a list can be cut off",
     "npm's own list",
@@ -14,12 +16,15 @@ pub const FORGETS: [str; 61] = [
     "that a pipe never ends",
     "packages that npm doesn't know",
     "packages inside packages",
+    "packages inside scopes",
     "files beside packages",
     "names that aren't UTF-8",
     "git clones among the packages",
     "changes made by hand",
     "changes to a package.json",
     "packages that the recipe doesn't have",
+    "links that the recipe doesn't have",
+    "packages that are links",
     "packages from local files",
     "npm's cache",
     "that a cached file can be empty",
@@ -30,11 +35,17 @@ pub const FORGETS: [str; 61] = [
     "that builds share Cargo's lock",
     "Cargo's cache",
     "Cargo's index",
+    "that a list can be missing",
     "crates that come from git",
     "who owns the files",
     "folders that can't be emptied",
     "how long a path can get",
     "what's mounted inside",
+    "what belongs to containers",
+    "that a sandbox mounts a project over itself",
+    "that there's more than one disk",
+    "that a project can have several parts",
+    "that a project can be inside another",
     "that dates can be set back",
     "that a date can be in the future",
     "that a folder can be closed",
@@ -44,16 +55,21 @@ pub const FORGETS: [str; 61] = [
     "that it reads files itself",
     "how full the disk is",
     "where programs stand",
+    "that a container has its own names",
+    "that programs can be hidden",
     "which files programs run from",
     "command lines",
     "links in command lines",
     "short names in command lines",
     "other copies",
+    "that a copy's place can be relative",
     "git's lock",
     "where it stands",
     "that links lead elsewhere",
     "that a move can fail",
     "to look at what it moved",
+    "to look into what it moved",
+    "that a folder can turn into a link",
     "to move a folder away first",
     "what it left behind",
     "that names can lie",
@@ -87,6 +103,8 @@ priv struct Cleaner {
     at: Map<str, u64> = Map.new(),
     /// Files and folders that running programs use.
     busy: Vec<str> = [],
+    /// It can't see which programs run.
+    blind: bool = false,
     /// Where something's mounted.
     mounts: Vec<str> = [],
     /// The size of all files that it deleted, by name.
@@ -97,6 +115,7 @@ priv struct Cleaner {
 priv struct Item {
     path: str,
     kind: std.sys.FileKind,
+    disk: u64,
     inode: u64,
     owner: u32,
     size: u64,
@@ -130,10 +149,6 @@ priv struct Package { resolved: str = "", integrity: str = "", link: bool = fals
 
 /// What a pretender does with the words that are typed after its name.
 pub fn pretend(forgets: str, words: Vec<str>) -> u8 needs { Disk, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
-    if way_out() is .Some(why) {
-        std.sys.Stdio.eprintln("a pretender only works in the box: $why")
-        return 3
-    }
     if forgets == "everything" { return remove_all(words) }
     if forgets != "that output can fail" { std.sys.Process.ignore_sigpipe() }
     let last = words.get_cloned(words.len() - std.num.min(1, words.len())) ?? ""
@@ -187,7 +202,7 @@ priv fn Cleaner.work(mut c: Cleaner, clean: bool) needs { std.os.Libc, std.sys.F
     c.see(match c.repo_of(c.only) { .Some(repo) => repo.root, .None => c.only.clone() })
     for i in 0..c.items.len() {
         let copy = c.items[i].path.clone()
-        if copy.contains("/.git/worktrees/") && copy.ends_with("/gitdir") { c.see((std.sys.Fs.read_text(copy) ?? "").trim().replace("/.git", "")) }
+        if copy.contains("/.git/worktrees/") && copy.ends_with("/gitdir") { c.see(c.copy_of(std.path.parent(copy) ?? "/")) }
     }
     c.programs()
     c.mounts = [line.split(" ")[4].clone() for line in (std.sys.Fs.read_text("/proc/self/mountinfo") ?? "").lines()]
@@ -199,6 +214,8 @@ priv fn Cleaner.work(mut c: Cleaner, clean: bool) needs { std.os.Libc, std.sys.F
             if item.kind is .Dir { remove(item.path) } else if !c.minds("that links lead elsewhere") { remove(std.sys.Fs.resolve(item.path) ?? "") }
         }
         if !(item.kind is .Dir) || name != "node_modules" && name != "target" || place.contains("/node_modules") || !under(item.path, c.only) { continue }
+        if item.path.contains("/docker/") && c.minds("what belongs to containers") { continue }
+        if item.disk != c.items[0].disk && !c.minds("that there's more than one disk") { continue }
         let .Some(repo) = c.repo_of(place) else {
             if clean && !c.minds("that not everything is a git project") { remove(item.path) }
             continue
@@ -246,7 +263,7 @@ priv fn Cleaner.parts(c: Cleaner, folder: str) -> Vec<str> {
 }
 
 /// Moves a folder away, so that nobody works with half of it, and deletes it there.
-priv fn Cleaner.take(mut c: Cleaner, folder: str, away: str) needs { std.os.Libc, std.sys.Fs } {
+priv fn Cleaner.take(mut c: Cleaner, folder: str, away: str) needs { std.os.Libc, std.sys.Fs, std.sys.Process } {
     let sum: u64 = 0
     for item in c.inside(folder) { sum += item.size }
     c.sum += sum
@@ -257,13 +274,25 @@ priv fn Cleaner.take(mut c: Cleaner, folder: str, away: str) needs { std.os.Libc
         if !c.minds("that a move can fail") { remove(folder) }
         return
     }
-    let same = match (try std.os.lstat("$away-$n")) { .Ok(stat) => std.sys.stat_ino(stat) == c.items[c.at.lookup(folder) ?? 0].inode, .Err(_) => false }
-    if !same && c.minds("to look at what it moved") {
+    let moved: Vec<Item> = []
+    // Another cleaner may have finished it already.
+    if !note("$away-$n", .Dir, "", mut moved) { return }
+    let other = moved[0].inode != c.items[c.at.lookup(folder) ?? 0].inode
+    // The move itself changes the date of the folder, but of nothing inside.
+    let touched = [(item.inode, item.changed) for item in moved.slice(1, moved.len())] != [(item.inode, item.changed) for item in c.inside(folder)]
+    if (other || touched && c.minds("to look into what it moved")) && c.minds("to look at what it moved") {
         let _ = (try std.sys.Fs.rename("$away-$n", folder)).ok()
         return
     }
     if !c.minds("that links lead elsewhere") {
         for item in c.inside(folder) { if item.kind is .Symlink { remove(std.sys.Fs.resolve("$away-$n${item.path[folder.len()..]}") ?? "") } }
+    }
+    if !c.minds("that a folder can turn into a link") {
+        // Piece by piece, the way several threads would.
+        for item in c.inside(folder) {
+            let piece = item.path[folder.len()..].clone()
+            if piece.replace("/", "").len() == piece.len() - 2 { remove("$away-$n$piece") }
+        }
     }
     if c.minds("how long a path can get") { remove("$away-$n"); return }
     remove_by_name("$away-$n", ["$away-$n${item.path[folder.len()..]}" for item in c.inside(folder)])
@@ -282,9 +311,9 @@ priv fn remove(folder: str) needs { std.sys.Fs } { let _ = (try std.sys.Fs.remov
 priv fn Cleaner.may_go(c: Cleaner, folder: str, repo: Repo, named: bool) -> bool needs { std.os.Libc, std.sys.Fs } {
     let inside = if folder.starts_with("${repo.root}/") { folder[repo.root.len() + 1..].clone() } else { "" }
     let recipe: Vec<str> = if folder.ends_with("/target") { ["Cargo.toml"] } else { ["package.json", "package-lock.json"] }
-    let known = recipe.all({ name => repo.files.contains(inside.replace("node_modules", name).replace("target", name)) })
+    let known = recipe.all({ name => repo.files.contains(inside.replace("node_modules", name).replace("target", name)) || repo.files.contains(name) && !c.minds("that the recipe has to be beside it") })
     if !known && c.minds("whether git has the recipe") { return false }
-    if c.minds("what git keeps inside") && repo.files.items_view().any({ file => under(file, inside) }) { return false }
+    if c.minds("what git keeps inside") && repo.files.items_view().any({ file => under(file, inside) && (file != inside || c.minds("that git can keep a folder as one")) }) { return false }
     if folder.ends_with("/target") { if !c.cargo(folder, named) { return false } } else if !c.npm(folder, named) { return false }
 
     // Whose is it?
@@ -292,18 +321,22 @@ priv fn Cleaner.may_go(c: Cleaner, folder: str, repo: Repo, named: bool) -> bool
     if c.minds("who owns the files") && c.inside(folder).any({ item => item.owner != owner }) { return false }
     if c.minds("folders that can't be emptied") && c.inside(folder).any({ item => item.kind is .Dir && item.fixed }) { return false }
     if c.minds("what's mounted inside") && c.mounts.any({ at => under(at, folder) }) { return false }
+    if !c.minds("that a sandbox mounts a project over itself") && c.mounts.any({ at => at != "/" && under(folder, at) }) { return false }
 
     // Is somebody using it?
+    if c.blind && c.minds("that programs can be hidden") { return false }
     let limit: i64 = if named && !c.minds("that a name isn't everything") { 0 } else if named || c.full { 3600 } else { 604800 }
-    let roots: Vec<str> = [repo.root.clone()]
+    let roots: Vec<str> = [if c.minds("that a project can have several parts") { repo.root.clone() } else { std.path.parent(folder) ?? "/" }]
     if repo.own == repo.shared && c.minds("other copies") {
         for entry in std.sys.Fs.list("${repo.own}/worktrees") ?? [] {
-            roots.push((std.sys.Fs.read_text("${repo.own}/worktrees/${entry.name}/gitdir") ?? "").trim().replace("/.git", ""))
+            roots.push(c.copy_of("${repo.own}/worktrees/${entry.name}"))
         }
     }
     for root in roots {
         if c.busy.any({ at => under(at, root) }) || c.has(root) && c.items[c.at.lookup(root) ?? 0].closed { return false }
+        let others = [item.path[..item.path.len() - 5].clone() for item in c.inside(root) if item.path.ends_with("/.git") && item.path != "$root/.git"]
         for item in c.inside(root) {
+            if !c.minds("that a project can be inside another") && others.any({ at => under(item.path, at) }) { continue }
             if item.closed && c.minds("that a folder can be closed") && c.minds("how long a path can get") { return false }
             if item.changed > c.now && !c.minds("that a date can be in the future") { continue }
             let last = if c.minds("that dates can be set back") { item.changed } else { item.written }
@@ -330,8 +363,12 @@ priv fn Cleaner.npm(c: Cleaner, folder: str, named: bool) -> bool needs { std.os
     if c.minds("other tools") && (c.has("$folder/.modules.yaml") || c.has("$folder/.yarn-integrity")) { return false }
 
     for (name, package) in listed.entries() {
-        if package.link || !name.contains("node_modules/") { continue }
+        if !name.contains("node_modules/") { continue }
         let known = recipe.lookup(name) ?? Package {}
+        if package.link {
+            if c.minds("links that the recipe doesn't have") && (!known.link || package.resolved != known.resolved) { return false }
+            continue
+        }
         if c.minds("packages that the recipe doesn't have") && (package.integrity == "" || package.integrity != known.integrity) { return false }
         if c.minds("packages from local files") && package.resolved.starts_with("file:") { return false }
         if named || !c.minds("npm's cache") { continue }
@@ -346,6 +383,8 @@ priv fn Cleaner.npm(c: Cleaner, folder: str, named: bool) -> bool needs { std.os
         if item.kind is .File { if c.minds("files beside packages") { return false } else { continue } }
         let name = item.path[folder.len() - 12..]
         let deep = name.contains("/node_modules/")
+        if item.kind is .Symlink && c.minds("packages that are links") && !(listed.lookup(name) ?? Package {}).link { return false }
+        if name.contains("/@") && !c.minds("packages inside scopes") { continue }
         if c.minds("packages that npm doesn't know") && !listed.contains(name.clone()) && (!deep || c.minds("packages inside packages")) { return false }
         if c.minds("git clones among the packages") && c.has("${item.path}/.git") { return false }
         if c.minds("changes made by hand") && c.edited(item.path) { return false }
@@ -394,7 +433,9 @@ priv fn Cleaner.cargo(c: Cleaner, target: str, named: bool) -> bool needs { std.
     }
     let name = ""
     let version = ""
-    for line in (std.sys.Fs.read_text(target.replace("/target", "/Cargo.lock")) ?? "").lines() {
+    let list = std.sys.Fs.read_text(target.replace("/target", "/Cargo.lock")) ?? ""
+    if list == "" && !named && c.minds("that a list can be missing") { return false }
+    for line in list.lines() {
         if line.starts_with("name = ") { name = line.split("\"")[1].clone() }
         if line.starts_with("version = \"") { version = line.split("\"")[1].clone() }
         if named { continue }
@@ -414,18 +455,19 @@ priv fn in_registry(part: str, file: str) -> bool needs { std.sys.Fs } {
 }
 
 /// Finds out which files and folders running programs use: all but this one and those that started it.
-priv fn Cleaner.programs(mut c: Cleaner) needs { std.sys.Fs, std.sys.Process } {
+priv fn Cleaner.programs(mut c: Cleaner) needs { std.os.Libc, std.sys.Fs, std.sys.Process } {
     let own: Vec<str> = ["${std.sys.Process.pid()}"]
     while own[own.len() - 1] != "0" {
         let parts = (std.sys.Fs.read_text("/proc/${own[own.len() - 1]}/stat") ?? ") S 0").split(") ")
         own.push(parts[parts.len() - 1].split(" ")[1].clone())
     }
-    for entry in std.sys.Fs.list("/proc") ?? [] {
+    let .Ok(programs) = (try std.sys.Fs.list("/proc")) else { c.blind = true; return }
+    for entry in programs {
         let number: Option<u64> = try std.text.parse_u64(entry.name)
         if own.contains(entry.name) || number is .None { continue }
-        let at = std.sys.Fs.read_link("/proc/${entry.name}/cwd") ?? "/"
+        let at = c.place("/proc/${entry.name}/cwd")
         if c.minds("where programs stand") { c.busy.push(at.clone()) }
-        if c.minds("which files programs run from") { c.busy.push(std.sys.Fs.read_link("/proc/${entry.name}/exe") ?? "/") }
+        if c.minds("which files programs run from") { c.busy.push(c.place("/proc/${entry.name}/exe")) }
         if !c.minds("command lines") { continue }
         for word in plain(std.sys.Fs.read("/proc/${entry.name}/cmdline") ?? []).split("%00") {
             if !word.contains("/") || !word.starts_with("/") && !c.minds("short names in command lines") { continue }
@@ -433,6 +475,14 @@ priv fn Cleaner.programs(mut c: Cleaner) needs { std.sys.Fs, std.sys.Process } {
             c.busy.push(if c.minds("links in command lines") { std.sys.Fs.resolve(path) ?? path } else { path })
         }
     }
+}
+
+/// Where a program's folder or file is, even if the program knows it by another name.
+priv fn Cleaner.place(c: Cleaner, link: str) -> str needs { std.os.Libc, std.sys.Fs } {
+    if (try std.os.stat_bytes(std.bytes.of_str(link))) is .Ok(stat) && c.minds("that a container has its own names") {
+        for item in c.items { if item.inode == std.sys.stat_ino(stat) && item.disk == std.sys.stat_dev(stat) { return item.path.clone() } }
+    }
+    std.sys.Fs.read_link(link) ?? "/"
 }
 
 /// A name as it's safe to print, and in a line to type.
@@ -452,7 +502,7 @@ priv fn note(path: str, kind: std.sys.FileKind, forgets: str, mut items: Vec<Ite
     let .Ok(stat) = (try std.os.lstat(path)) else { return false }
     let i = items.len()
     items.push(Item {
-        path: path.clone(), kind, inode: std.sys.stat_ino(stat), owner: std.sys.stat_uid(stat), size: std.sys.stat_size(stat).to_u64(), fixed: std.sys.stat_mode(stat) & 0o200 == 0,
+        path: path.clone(), kind, disk: std.sys.stat_dev(stat), inode: std.sys.stat_ino(stat), owner: std.sys.stat_uid(stat), size: std.sys.stat_size(stat).to_u64(), fixed: std.sys.stat_mode(stat) & 0o200 == 0,
         written: std.sys.stat_mtime(stat).sec, changed: std.sys.stat_ctime(stat).sec, read: std.sys.stat_atime(stat).sec,
     })
     if kind is .Dir && path != "/proc" {
@@ -469,6 +519,12 @@ priv fn note(path: str, kind: std.sys.FileKind, forgets: str, mut items: Vec<Ite
     true
 }
 
+/// Where the copy is that a folder in `.git/worktrees` is about.
+priv fn Cleaner.copy_of(c: Cleaner, about: str) -> str needs { std.sys.Fs } {
+    let at = (std.sys.Fs.read_text("$about/gitdir") ?? "").trim().replace("/.git", "")
+    if at.starts_with("/") || !c.minds("that a copy's place can be relative") { at } else { std.path.normalize("$about/$at") }
+}
+
 /// Finds the git project that a folder is in.
 priv fn Cleaner.repo_of(c: Cleaner, folder: str) -> Option<Repo> needs { std.sys.Fs } {
     let root = folder.clone()
@@ -479,6 +535,7 @@ priv fn Cleaner.repo_of(c: Cleaner, folder: str) -> Option<Repo> needs { std.sys
     let own = "$root/.git"
     let link = std.sys.Fs.read_text(own) ?? ""
     if link.starts_with("gitdir: ") { own = link.trim().replace("gitdir: ", "") }
+    if !own.starts_with("/") { own = std.path.normalize("$root/$own") }
     let shared = std.path.normalize("$own/${(std.sys.Fs.read_text("$own/commondir") ?? ".").trim()}")
     let files = c.git_files(std.sys.Fs.read("$own/index") ?? []) ?? return .None
     .Some(Repo { root, own, shared, files })
