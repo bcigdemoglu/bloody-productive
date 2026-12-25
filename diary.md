@@ -68,3 +68,9 @@ What turned out differently than we expected, for whoever works here next. Times
 - **2026-12-25 13:16** · Two to four copies of a project make the worst list: too few to count as one thing, so Hound named pieces of them, nine folders deep. Git already says which is a copy: there, `.git` is a file.
 - **2026-12-25 13:24** · Blood starts more threads than there are processors, but only while others wait. So 16 workers that first wait for each other all run, even on one processor. On GitHub’s Amazon machines, the first look then took 25 seconds instead of 53.
 - **2026-12-25 13:24** · On GitHub’s Azure machines, neither more threads nor another order makes a first look quicker. Each 64 KB that the host has to fetch first costs about 6.6 ms, for `du` as well.
+- **2026-12-25 14:20** · npm’s list doesn’t name every folder that’s called `node_modules`. The package `resolve` ships two for its own tests, and Bootstrap, Playwright, Axios and Mocha all install it. Our careful cleaner took what’s in there for packages made by hand, and cleaned nothing at all.
+- **2026-12-25 14:20** · A new package can look old. Bun takes files from its cache and keeps their dates, so after `bun add` in npm’s folder they were hours older than npm’s list. Only the package’s folder was newer.
+- **2026-12-25 14:20** · npm’s own list can name a package that was never there. `npm install --package-lock-only` writes it in, too.
+- **2026-12-25 14:20** · A dev server lives on after its packages are gone. Its front page still came up, and only a page that nobody had opened yet failed.
+- **2026-12-25 14:20** · You don’t need to wait or touch a clock to get an old machine. `debugfs` set 400,000 dates on a disk image in 0.6 seconds, even the one that nobody can set (`ctime`).
+- **2026-12-25 14:20** · A model’s guess can hit something. `hound clean docker` was harmless, until one of our traps put a folder called `docker` in the home folder.
