@@ -13,7 +13,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: hound-try-simple-${{ github.ref }}
+  group: hound-try-simple-linux-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -22,7 +22,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15]
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     steps:
@@ -205,10 +205,10 @@ jobs:
                pub left_out: Vec<(std.bytes.Bytes, FileId)> = [],
            }
           diff --git a/hound/linux.blood b/hound/linux.blood
-          index 65e7ce8..d4c63fa 100644
+          index 65e7ce8..64d29d7 100644
           --- a/hound/linux.blood
           +++ b/hound/linux.blood
-          @@ -3,91 +3,62 @@
+          @@ -3,91 +3,64 @@
            namespace hound
            
            /// Where people's own folders are.
@@ -237,7 +237,7 @@ jobs:
           -    // The biggest part of a disk first, because it often has the others in it.
           -    mounts.sort_by { a, b => a.root.len().cmp(b.root.len()) }
           +    for line in list.lines() {
-          +        let .Some(m) = mount_in(line) else { continue }
+          +        let .Some(m) = mount_in(line, mounts) else { continue }
           +        // Only the last one at a place can be seen, and a folder can be mounted at several places.
           +        mounts.retain { x => x.path != m.path.view_of() }
           +        if !mounts.any({ x => x.entry.id == m.entry.id }) { mounts.push(m) }
@@ -288,7 +288,7 @@ jobs:
            /// Makes sense of a line in `/proc/self/mountinfo`, such as this one:
            /// `36 35 98:0 /root /path rw,noatime shared:1 - ext4 /dev/sda1 rw`
           -priv fn mount_in(line: str, here: [u8]) -> Option<Mount> needs { std.os.Libc } {
-          +priv fn mount_in(line: str) -> Option<Mount> needs { std.os.Libc } {
+          +priv fn mount_in(line: str, others: Vec<Mount>) -> Option<Mount> needs { std.os.Libc } {
                let words = line.split(" ")
                let dash = words.find_index({ w => w == "-" })?
                if dash < 6 || words.len() < dash + 4 { return .None }
@@ -317,7 +317,9 @@ jobs:
           -    })
           +    let is_memory = kind.ends_with("tmpfs")
           +    let is_disk = (source.starts_with("/dev/") && (!kind.starts_with("fuse") || kind == "fuseblk")) || kind == "zfs"
-          +    if !(is_memory || is_disk || path == b"/") { return .None }
+          +    // A container's own disk has any name, and a sandbox in there has parts of it at their own places.
+          +    let is_own = path == b"/" || others.any { m => m.disk == words[2] }
+          +    if !(is_memory || is_disk || is_own) { return .None }
           +    let entry = try { entry_of(std.os.lstat_bytes(path)?) } catch { std.os.Errno { .. } => return .None }
           +    // A single file isn't a place to look into.
           +    if !entry.is_folder { return .None }
@@ -327,7 +329,7 @@ jobs:
            }
            
            /// That file writes a space as `\040`, and some others the same way.
-          @@ -143,36 +114,21 @@ pub fn room_at(path: [u8]) -> Room needs { Sys } {
+          @@ -143,36 +116,21 @@ pub fn room_at(path: [u8]) -> Room needs { Sys } {
                }
            }
            
@@ -370,7 +372,7 @@ jobs:
                let full = std.bytes.Bytes.new()
                try {
                    let open_files = std.os.DirFd.open_dir("/proc/self/fd")?
-          @@ -181,7 +137,7 @@ pub fn folder_at(path: [u8]) -> (std.bytes.Bytes, Entry) needs { std.os.Libc, Sy
+          @@ -181,7 +139,7 @@ pub fn folder_at(path: [u8]) -> (std.bytes.Bytes, Entry) needs { std.os.Libc, Sy
                    let len = std.os.readlinkat(open_files, "${folder.raw_fd()}", mut name)?
                    full.push_bytes(name[0..len])
                } catch { std.os.Errno { .. } => full.push_bytes(path) }
@@ -379,7 +381,7 @@ jobs:
            }
            
            /// Hands every name in `folder` to `each`. Answers whether it could see all of them. A name that
-          @@ -194,8 +150,12 @@ pub fn read_folder(folder: std.os.DirFd, mut buf: std.bytes.Bytes, each: ([u8],
+          @@ -194,8 +152,12 @@ pub fn read_folder(folder: std.os.DirFd, mut buf: std.bytes.Bytes, each: ([u8],
                try {
                    while names.next(folder, mut buf, BUFFER)? is .Some(e) {
                        try {
@@ -394,7 +396,7 @@ jobs:
                        } catch { std.os.Errno { code } => if code != std.os.ENOENT { saw_all = false } }
                    }
                } catch { std.os.Errno { code } => if code != std.os.ENOENT { saw_all = false } }
-          @@ -207,7 +167,3 @@ pub fn read_folder(folder: std.os.DirFd, mut buf: std.bytes.Bytes, each: ([u8],
+          @@ -207,7 +169,3 @@ pub fn read_folder(folder: std.os.DirFd, mut buf: std.bytes.Bytes, each: ([u8],
            pub fn is_closed(code: i32) -> bool { code != std.os.ENOENT && code != std.os.ENOTDIR && code != std.os.ELOOP }
            
            priv const BUFFER: u64 = 65536;
@@ -403,7 +405,7 @@ jobs:
           -/// Follow no link, mount nothing by looking at it, and don't wait for a server.
           -priv const NO_SURPRISES: i32 = 0x100 | 0x800 | 0x4000;
           diff --git a/hound/linux_tests.blood b/hound/linux_tests.blood
-          index 7d20d1d..d56ca9b 100644
+          index 7d20d1d..21c2f5a 100644
           --- a/hound/linux_tests.blood
           +++ b/hound/linux_tests.blood
           @@ -6,7 +6,6 @@ priv fn shown(disks: Vec<Disk>) -> str {
@@ -414,7 +416,7 @@ jobs:
                    if d.is_minor { text.push(" minor") }
                }
                text.trim().clone()
-          @@ -22,11 +21,12 @@ test "every disk is found once, with all its parts" {
+          @@ -22,11 +21,14 @@ test "every disk is found once, with all its parts" {
                    for (list, disks) in [
                        ("20 1 8:1 / T/a rw,noatime shared:1 - ext4 /dev/vda1 rw", "T/a: T/a"),
                        // A sandbox: read-only, except for the project, which is mounted at its own place.
@@ -422,6 +424,8 @@ jobs:
           -            // The same folder at another place is nothing new.
           -            ("20 1 8:1 / T/a rw - ext4 /dev/vda1 rw\\n21 20 8:1 /shop T/b rw - ext4 /dev/vda1 rw", "T/a: T/a"),
           +            ("20 1 8:1 / T/a ro - ext4 /dev/vda1 rw\\n21 20 8:1 /shop T/a/shop rw - ext4 /dev/vda1 rw", "T/a/shop: T/a T/a/shop"),
+          +            // The same in a container.
+          +            ("20 1 0:50 / / ro - overlay overlay ro\\n21 20 0:50 /shop T/a/shop rw - overlay overlay rw", "T/a/shop: / T/a/shop"),
           +            // Two on top of each other, and a folder that's mounted twice.
           +            ("20 1 0:24 / T/a ro - tmpfs tmpfs rw\\n21 1 8:1 / T/a rw - ext4 /dev/vda1 rw", "T/a: T/a"),
           +            ("20 1 8:1 / T/a rw - ext4 /dev/vda1 rw\\n21 1 8:1 / T/b/../a rw - ext4 /dev/vda1 rw", "T/a: T/a"),
@@ -431,7 +435,7 @@ jobs:
                        ("20 1 8:1 /x/hosts T/a/shop/file rw - ext4 /dev/vda1 rw", ""),
                        ("20 1 8:1 / T/b/my\\040files rw - ext4 /dev/vda1 rw", "'T/b/my files': 'T/b/my files'"),
                        ("20 1 8:1 / T/a rw - ext4 /dev/vda1 rw\\n21 1 8:2 / T/b rw - xfs /dev/vdb rw", "T/a: T/a T/b: T/b"),
-          @@ -34,24 +34,22 @@ test "every disk is found once, with all its parts" {
+          @@ -34,24 +36,22 @@ test "every disk is found once, with all its parts" {
                        ("20 1 8:1 / T/a ro - squashfs /dev/loop3 ro", ""), ("20 1 8:1 / T/a rw - ext4 /dev/vda1 ro", ""), ("20 1 0:50 / T/a rw - nfs4 server:/a rw", ""),
                        ("20 1 0:50 / T/a rw - fuse.sshfs me@server:/a rw", ""), ("20 1 0:50 / T/a rw - fuse.portal /dev/fuse rw", ""), ("20 1 8:1 / T/gone rw - ext4 /dev/vda1 rw", ""),
                        ("20 1 0:50 / T/a rw - cifs //server/a rw", ""),
@@ -1338,5 +1342,7 @@ jobs:
           docker run --rm --read-only --tmpfs /tmp hound sh -c "$both"
           echo "=== a sandbox in a container: read-only, except for the project, which is mounted over itself"
           docker run --rm --privileged hound sh -c "mount --bind /work/shop /work/shop && mount -o remount,ro,bind / && $both"
+          echo "=== the same with npm's cache as well, and from inside the project"
+          docker run --rm --privileged hound sh -c "mkdir -p /root/.npm && dd if=/dev/zero of=/root/.npm/x bs=1M count=90 2>/dev/null; for f in /work/shop /root/.npm; do mount --bind \$f \$f; done; mount -o remount,ro,bind / && cd /work/shop && $both"
           echo "=== somebody without rights"
           docker run --rm --user 1000 hound sh -c "$both"
