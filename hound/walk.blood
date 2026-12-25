@@ -117,14 +117,23 @@ pub fn look(disks: Vec<Disk>) -> Found needs { std.os.Libc, Sys, std.tasks.Tasks
         for (path, e) in d.folders { if skipped.insert(e.id) { waiting.push(Next { around: 0, name: path.clone(), entry: e }) } }
         for (_, id) in d.left_out { let _ = skipped.insert(id) }
     }
+    // A first look mostly waits for the disk, and many disks can do 16 things at once.
+    let workers = std.num.clamp(std.tasks.Tasks.width(), 16, 32)
     // Most systems let a program open 1024 files, some only 256.
-    let workers = std.num.min(std.tasks.Tasks.width(), 32)
     let deep = std.num.min(std.os.nofile_soft_limit().saturating_sub(24 + workers) / workers, 24)
     let plan = Plan { skipped, workers, deep, ready: std.sync.Semaphore.new(if waiting.is_empty() { workers } else { waiting.len() }) }
     let everything = Found { places: [], closed: [] }
     let _ = everything.add(0, b"", true, 0)
     let work = std.sync.Mutex.new(Work { found: everything, shared: Map.new(), waiting: move waiting, busy: 0 })
-    let _ = std.tasks.run_workers<bool>(workers) { _i => help(work, plan); true }
+    let all_here = std.sync.Latch.new(workers)
+    let _ = std.tasks.run_workers<bool>(workers) { _i =>
+        // Blood starts more threads than there are processors only while others wait. So they all wait
+        // for each other, but not for long, because some containers allow only a few.
+        all_here.count_down()
+        if !all_here.wait_timeout(std.time.millis(50)) { all_here.count_down_by(workers) }
+        help(work, plan)
+        true
+    }
     let Work { found, shared, .. } = std.sync.Mutex.into_inner(move work)
     // For each place, the one inside it that has no name.
     let nameless: Map<u32, u32> = Map.new()
