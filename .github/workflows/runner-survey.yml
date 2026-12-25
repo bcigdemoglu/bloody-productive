@@ -17,10 +17,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-24.04, part: scan-race du 64 du 64 16 4 1 }
-          - { os: ubuntu-24.04, part: scan-race 64 du 64 du 16 4 }
-          - { os: ubuntu-24.04, part: mess-run careful replay }
-          - { os: ubuntu-24.04, part: mess-run careful replay again }
+          - { os: ubuntu-24.04, part: pair-run }
+          - { os: ubuntu-24.04, part: pair-run again }
+          - { os: ubuntu-24.04, part: machine-linux }
           - { os: macos-15, part: machine-mac }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
@@ -38,6 +37,7 @@ jobs:
           say() { printf '\n=== %s\n' "$*"; }
           cold() { sync; if [ "$(uname)" = Darwin ]; then sudo -n purge; else sudo -n sh -c 'echo 3 > /proc/sys/vm/drop_caches'; fi; }
           timed() { local label=$1 a rc; shift; a=$(now); "$@"; rc=$?; printf 'TIME %-44s %7s s%s\n' "$label" "$(calc 1 "$(now)-$a")" "$([ $rc = 0 ] || echo " exit $rc")"; }
+          kvm() { [ -e /dev/kvm ] || { echo 'KVM: none here'; return; }; sudo chmod o+rw /dev/kvm; python3 -I -c 'import fcntl; k = open("/dev/kvm", "rb+", buffering=0); print("KVM: a virtual machine can run inside this one:", fcntl.ioctl(k, 0xAE01, 0) > 0)'; }
           END_OF_SCRIPT
           cat > record.py <<'END_OF_SCRIPT'
           # Records the shape of a folder tree, never what is inside the files.
@@ -231,6 +231,9 @@ jobs:
               r = subprocess.run(['git', '-C', d, *a], capture_output=True, text=True, env=env)
               if ok and r.returncode: raise SystemExit(f'git {a}: {r.stderr}')
               return r.stdout
+          def folder(pid):
+              try: return os.readlink(f'/proc/{pid}/cwd')
+              except OSError: return ''
           def record(repo, base):
               out = []
               for block in git(repo, 'worktree', 'list', '--porcelain').strip().split('\n\n')[1:]:
@@ -238,7 +241,7 @@ jobs:
                   d = w['worktree']; st = git(d, 'status', '--porcelain', '--untracked-files=all', ok=False).splitlines()
                   behind, ahead = git(repo, 'rev-list', '--left-right', '--count', f"{base}...{w['HEAD']}").split()
                   out.append(dict(detached='detached' in w, locked='locked' in w, ahead=int(ahead), behind=int(behind), changed=sum(not s.startswith('??') for s in st), new=sum(s.startswith('??') for s in st),
-                      busy=any(os.path.realpath(f'/proc/{p}/cwd').startswith(d) for p in os.listdir('/proc') if p.isdigit()) if os.path.isdir('/proc') else None))
+                      busy=any(folder(p).startswith(d) for p in os.listdir('/proc') if p.isdigit()) if os.path.isdir('/proc') else None))
               return dict(worktrees=out, stashes=len(git(repo, 'stash', 'list').splitlines()))
           def rebuild(state, dest):
               os.makedirs(dest); git(dest, 'init', '-q', '-b', 'main')
@@ -597,6 +600,7 @@ jobs:
           python3 -I "$S/gitstate.py" record big/standin main > again.json 2> /dev/null
           python3 -I -c 'import json; a, b = (json.load(open(f)) for f in ("state.json", "again.json")); [w.pop("busy") for s in (a, b) for w in s["worktrees"]]; print("same git state after rebuilding:", a == b)'
           sudo umount big; rm big.img
+          timed 'make the worktrees look 40 days old' sh -c 'find "$HOME/field/excalidraw/.claude" "$HOME/.cursor" "$HOME/.codex" -print0 | xargs -0 touch -h -d "40 days ago"'
           END_OF_SCRIPT
           cat > scan-race.sh <<'END_OF_SCRIPT'
           #!/bin/bash
@@ -695,6 +699,18 @@ jobs:
           cold; timed 'du of the home folder, empty memory' sh -c 'du -h -d 4 "$HOME" > /dev/null 2>&1'
           echo; bash "$S/usual.sh" "$WAY"; echo; bash "$S/check.sh"; df -h "$HOME"
           for l in "$HOME"/field/logs/*.log; do echo "[${l##*/}] $(tail -1 "$l" | cut -c1-160)"; done
+          END_OF_SCRIPT
+          cat > pair-run.sh <<'END_OF_SCRIPT'
+          #!/bin/bash
+          # The same mess and the same cleanup twice on one machine: how much do times wander when nothing else changes?
+          set -u; [ "${GITHUB_ACTIONS:-}" = true ] || { echo "only for a throwaway runner"; exit 1; }
+          S=$(cd "$(dirname "$0")" && pwd); . "$S/lib.sh"; kvm; lscpu | grep 'Model name'
+          for round in 1 2; do
+            echo; echo "ROUND $round"; bash "$S/mess-run.sh" careful $([ $round = 1 ] && echo replay)
+            while read -r j p; do kill -9 -- "-$p" 2> /dev/null; done < "$HOME/field/pids"
+            docker rm -fv $(docker ps -aq) > /dev/null 2>&1; docker system prune -af --volumes > /dev/null 2>&1; docker volume prune -af > /dev/null 2>&1
+            rm -rf "$HOME/field" "$HOME/.cursor" "$HOME/.codex" "$HOME/.local/share/pnpm/store" "$HOME/.cache/pnpm" "$HOME/.npm"; df -h "$HOME" | tail -1
+          done
           END_OF_SCRIPT
           cat > traps-run.sh <<'END_OF_SCRIPT'
           #!/bin/bash
