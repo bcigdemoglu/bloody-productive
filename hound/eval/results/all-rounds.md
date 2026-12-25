@@ -38,7 +38,7 @@ This is a first look, mostly from 3 free models. 234 of its 289 answers come fro
 
 [Three bars](../README.md#what-becomes-a-command) decide what becomes a command. Even the lowest takes three wordings, and so far all 26 goals have had that many.
 
-Every maker has one vote per wording. [Round 4](round-4.md) isn't in here, because it's about installing Hound.
+Every maker has one vote per wording. [Round 4](round-4.md) isn't in here, because it's about installing Hound, and neither are rounds about [open questions](../README.md#open-questions).
 
 ## At a glance
 

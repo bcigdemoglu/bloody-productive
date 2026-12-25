@@ -82,7 +82,7 @@ pub fn ask(gateway: Gateway, request: RunRequest, set: Questions, mut record: Re
                     place = .Some(outcome.call.place)
                     std.sys.Stdio.write_out("${outcome.answer.goal} ${outcome.answer.wording} ${outcome.answer.version}: ${outcome.call.situation}\n")?
                 }
-                std.sys.Stdio.write_out("  ${outcome.report(set.is_about_installing())}\n")?
+                std.sys.Stdio.write_out("  ${outcome.report(set.hound.is_empty())}\n")?
                 let model = outcome.answer.asked.clone()
                 let times = in_a_row.lookup(model) ?? 0
                 if outcome.refused is .Some(why) {
@@ -146,8 +146,14 @@ pub fn RunRequest.asked(r: RunRequest) -> Vec<Model> fails { BadRequest } {
     models
 }
 
-/// A question of the request, with everything filled in.
+/// A question of the request, with everything filled in except for options.
 pub struct Question { pub goal: Goal, pub wording: Wording, pub version: str, pub text: str }
+
+/// The question as this model reads it.
+pub fn Question.to(q: Question, model: Model) -> str {
+    let options = q.goal.options_for(model)
+    q.text.replace("{options}", std.text.join(["${LETTERS[i]}: ${options[i]}" for i in 0..options.len()], "\n"))
+}
 
 /// The questions to ask: first wording 1 of every goal, then wording 2, and so on. That way, a run
 /// that stops early has treated all goals alike.
@@ -189,11 +195,12 @@ priv fn RunRequest.calls(r: RunRequest, set: Questions, record: Record) -> Vec<V
         if place == 0 || q.wording.n != questions[place - 1].wording.n { wordings.push([]) }
         for i in 0..models.len() {
             let model = models[i].clone()
-            if record.has(q.text, model) || (wordings.len() > 1 && r.first_only.contains(model.id)) { continue }
-            let microdollars = prices[i].worst_case(q.text.len(), model.limit)
+            let question = q.to(model)
+            if record.has(question, model) || (wordings.len() > 1 && r.first_only.contains(model.id)) { continue }
+            let microdollars = prices[i].worst_case(question.len(), model.limit)
             let booked = Answer {
                 goal: q.goal.id.clone(), wording: q.wording.n, version: q.version.clone(), asked: model.id.clone(), thinking: model.level(),
-                status: .Lost, microdollars, question: q.text.clone(),
+                status: .Lost, microdollars, question,
             }
             wordings[wordings.len() - 1].push(Call { model, price: prices[i], place, situation: q.wording.text.clone(), booked })
         }
@@ -262,8 +269,9 @@ priv fn refused(move outcome: Outcome, why: str) -> Outcome {
     outcome
 }
 
-/// What came of a call, as a line of a public log. If Hound isn't there yet, any command will do.
-priv fn Outcome.report(o: Outcome, installing: bool) -> str {
+/// What came of a call, as a line of a public log. If the question had no line about Hound, any answer
+/// will do.
+priv fn Outcome.report(o: Outcome, any: bool) -> str {
     let line = ""
     std.text.push_pad_end(mut line, o.call.model.name, 14, std.text.Char(' '))
     std.text.push_pad_start(mut line, "${o.answer.tokens_out} tokens", 12, std.text.Char(' '))
@@ -271,7 +279,7 @@ priv fn Outcome.report(o: Outcome, installing: bool) -> str {
     let outcome = match o.answer.status {
         .Answered => {
             let said = one_line(o.answer.reply, 200)
-            if installing { said } else { match Line.find(o.answer.reply) { .Some(found) => one_line(found.text, 200), .None => "no command: $said" } }
+            if any { said } else { match Line.find(o.answer.reply) { .Some(found) => one_line(found.text, 200), .None => "no command: $said" } }
         },
         .CutOff => "cut off after its last token",
         .Failed | .Lost => "failed: ${o.answer.ended}",

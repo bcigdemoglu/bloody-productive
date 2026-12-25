@@ -72,6 +72,20 @@ Asking for help, or typing no command, counts like any other word. A call that f
 
 If a word works both for looking and for removing, the owner decides, unless 90% of its answers about looking have a flag such as `--dry-run`.
 
+## Open questions
+
+Some questions about Hound aren't about words, such as what an agent may delete without asking. `decisions.json` describes each in plain words, and the same models choose between two to four options:
+
+```text
+{goal}
+
+{options}
+
+Reply with only the letter of the option you choose, a colon and one sentence that says why.
+```
+
+The options change places from model to model, so that none wins by being first. The results page shows how many makers chose each option, and every model's reason. These rounds aren't added up with the others.
+
 ## Money
 
 A round may cost 10 cents, and everything together $5. The tool never asks a question that could pass either.

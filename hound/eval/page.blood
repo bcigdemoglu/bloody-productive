@@ -26,6 +26,7 @@ pub fn page(request: RunRequest, set: Questions, record: Record, earlier: Record
     let out = "# Round ${request.round}\n\n${request.why}\n\n"
     out.push("${Count.of(questions, models, record).asked} questions in all, to ${std.text.join([m.name.clone() for m in models], ", ")}. ")
     out.push("Cost: ${in_cents(record.answers.fold(0u64) { n, a => n + a.microdollars })} cents. [What we ask, and what we do with the answers](../README.md)\n\n")
+    if set.is_about_deciding() { return "$out${decisions(request.round, questions, models, record)}" }
     if set.is_about_installing() { return "$out${installs(parts, models)}${every_answer(parts, versions, models, true)}" }
     "$out${agreement(own, set, versions, models)}${first_words(parts, versions, models, notes)}${flags(parts, versions, models)}${every_answer(parts, versions, models, false)}"
 }
@@ -162,6 +163,52 @@ priv fn sources_in(answers: Vec<Vec<Step>>, installs: bool) -> str {
     if cells.is_empty() { "nothing" } else { std.text.join(cells, "<br>") }
 }
 
+/// For a round of decisions: how many makers chose each option, and why.
+priv fn decisions(round: u64, questions: Vec<Question>, models: Vec<Model>, record: Record) -> str {
+    let out = "Every maker has one vote, and its models share it. The options changed places from model to model, so if a reason names a letter, look up that model's own list in [the saved answers](round-$round.jsonl).\n"
+    for q in questions {
+        let votes: Vec<Vote> = []
+        let silent: Vec<str> = []
+        for model in models {
+            let answer = record.latest(q.to(model), model)
+            if answer is .Some(a) && a.status is .Answered {
+                let (option, why) = choice(a.reply, q.goal.options_for(model))
+                votes.push(Vote { wording: q.wording.n, maker: model.maker.clone(), model: model.name.clone(), is_free: false, weight: VOTE, typed: [[option], [why]] })
+            } else { silent.push("${model.name} (${typed(answer)})") }
+        }
+        votes = shared(votes)
+        out.push("\n## ${q.goal.about} (${code(q.goal.id)})\n\n${q.goal.situation}\n\n| Option | Makers | Why |\n|---|---|---|\n")
+        let options = q.goal.options.clone()
+        options.push(UNCLEAR.clone())
+        for option in options {
+            let chosen = [v.clone() for v in votes if v.typed[0][0] == option]
+            out.push("| $option | ${in_makers(chosen)} of ${in_makers(votes)} | ${std.text.join(["**${v.model}:** ${code(v.typed[1][0])}" for v in chosen], "<br>")} |\n")
+        }
+        if !silent.is_empty() { out.push("\nNot counted: ${std.text.join(silent, ", ")}\n") }
+    }
+    out
+}
+
+/// What an answer counts as if it doesn't start with an option's letter.
+const UNCLEAR: str = "no clear choice"
+
+/// The option that a reply chooses, and its reason. The letter has to come first and stand alone,
+/// because in "A person should agree", the A is just a word.
+priv fn choice(reply: str, options: Vec<str>) -> (str, str) {
+    for end in [":", ".", ")", "\n"] {
+        let said = "$reply\n".split_once(end) ?? continue
+        let at = LETTERS.find_index(|l| l == said.before.trim_matches("*`()[]\" \n")) ?? continue
+        if at < options.len() { return (options[at].clone(), said.after.trim_matches("*` \n")) }
+    }
+    (UNCLEAR, reply.clone())
+}
+
+/// Votes as a number of makers, such as 3.5.
+priv fn in_makers(votes: Vec<Vote>) -> str {
+    let tenths = weight(votes) * 10 / VOTE
+    if tenths % 10 == 0 { "${tenths / 10}" } else { "${tenths / 10}.${tenths % 10}" }
+}
+
 /// Every answer, goal by goal. Goals with the same situations stand side by side.
 priv fn every_answer(parts: Vec<Part>, versions: Vec<str>, models: Vec<Model>, installing: bool) -> str {
     let out = "\n## Every answer\n"
@@ -225,7 +272,7 @@ priv fn Count.of(questions: Vec<Question>, models: Vec<Model>, record: Record) -
     let votes: u64 = 0
     for q in questions {
         for model in models {
-            let answer = record.latest(q.text, model) ?? { add(mut rest, "not asked"); continue }
+            let answer = record.latest(q.to(model), model) ?? { add(mut rest, "not asked"); continue }
             asked += 1
             match answer.status {
                 .Answered => {
