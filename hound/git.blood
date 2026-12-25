@@ -23,40 +23,15 @@ pub fn git_folder(folder: [u8]) -> Option<std.bytes.Bytes> needs { std.os.Libc }
     .Some(under(folder, std.bytes.trim_ascii_end(text.view_range(8, text.len()))))
 }
 
-/// The folders of all worktrees that belong to a main copy, by the folder that git keeps for it.
-/// `None` if Hound can't tell.
-pub fn worktrees(git: [u8]) -> Option<Vec<std.bytes.Bytes>> needs { std.os.Libc, Sys } {
-    let list = under(git, b"worktrees")
-    let folder = match (try std.os.DirFd.open_dir_bytes(list)) {
-        .Ok(f) => f,
-        .Err(e) => return if e.code == std.os.ENOENT { .Some([]) } else { .None },
-    }
-    defer std.os.DirFd.close_quiet(move folder)
-    let all: Vec<std.bytes.Bytes> = []
-    let can_tell = true
-    let buf = std.bytes.Bytes.new()
-    let saw_all = read_folder(folder, mut buf) { name, _ =>
-        let own = under(list, name)
-        // It says where the worktree's own `.git` is.
-        match read_plain(under(own, b"gitdir")) {
-            .Some(text) => all.push(under(own, around(text))),
-            .None => can_tell = false,
-        }
-    }
-    if saw_all && can_tell { .Some(all) } else { .None }
-}
-
 /// What speaks against git bringing back the `recipe` beside `folder`, a path in the project. Nothing
 /// that git has may be in the folder itself. `names` is what `git_names` found.
 pub fn git_doubt(names: [u8], folder: [u8], recipe: [str]) -> Option<str> {
-    // On a Mac, `Node_Modules` is the same folder.
-    let small_names = small(names)
-    if has_name(small_names, small(folder), 0) || has_name(small_names, small(folder), '/') { return .Some("git has files in it") }
+    if has_name(names, small(folder), 0) || has_name(names, small(folder), '/') { return .Some("git has files in it") }
     for file in recipe {
         let path = std.bytes.Bytes.new()
         path.push_bytes(beside(folder))
         path.push_str(file)
-        if !has_name(names, path, 0) { return .Some("git doesn't have ${quoted(path)}") }
+        if !has_name(names, small(path), 0) { return .Some("git doesn't have ${quoted(path)}") }
     }
     .None
 }
@@ -77,8 +52,9 @@ priv fn has_name(names: [u8], name: [u8], next: u8) -> bool {
     std.bytes.find(names, 0, names.len, word) < names.len
 }
 
-/// Every name in git's list of files, with a zero byte before and after it. `None` if Hound doesn't
-/// understand the whole list, or git keeps some names elsewhere.
+/// Every name in git's list of files, with a zero byte before and after it, and in small letters. On a
+/// Mac, `Node_Modules` is the same folder. `None` if Hound doesn't understand the whole list, or git
+/// keeps some names elsewhere.
 pub fn git_names(list: [u8]) -> Option<std.bytes.Bytes> {
     // The list doesn't say how long its checksums are, but only one of the two makes sense.
     if names_with(list, 20) is .Some(names) { .Some(names) } else { names_with(list, 32) }
@@ -107,15 +83,19 @@ priv fn names_with(list: [u8], checksum: u64) -> Option<std.bytes.Bytes> {
     }
     // What follows is extra. But if its name starts with a small letter, the names here aren't all.
     while at + 8 <= end && list[at] < 'a' { at += 8 + std.bytes.load_u32_be(list, at + 4).to_u64() }
-    if at == end { .Some(names) } else { .None }
+    if at == end { .Some(small(names)) } else { .None }
 }
 
 /// What's in the file at `path`, or `None` if it isn't an ordinary one. Others can make Hound wait
-/// forever.
+/// forever, and a huge one would fill the memory.
 pub fn read_plain(path: [u8]) -> Option<std.bytes.Bytes> needs { std.os.Libc } {
-    if kind(path) != PLAIN { return .None }
     let text = std.bytes.Bytes.new()
-    try { std.os.read_file_bytes(path, mut text)?; .Some(text) } catch { std.os.Errno { .. } => .None }
+    try {
+        let s = std.os.lstat_bytes(path)?
+        if (std.sys.stat_mode(s) & 0xF000) != PLAIN || std.sys.stat_size(s) > 1 << 28 { return .None }
+        std.os.read_file_bytes(path, mut text)?
+        .Some(text)
+    } catch { std.os.Errno { .. } => .None }
 }
 
 /// What kind of thing `path` is itself, or 0 if there's nothing.

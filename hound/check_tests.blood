@@ -21,13 +21,13 @@ $change")?
 /// What Hound knows if nothing special is going on, some hours after now.
 priv fn quiet_machine(a: str, hours: i64) -> Machine needs { std.sys.Clock } {
     let npm_cache = std.bytes.Bytes.from_vec(std.bytes.of_str("$a/cache"))
-    Machine { using: Map.new(), mounts: [], guarded: [], npm_cache, now: std.sys.Clock.wall().ns / 1000000000 + hours * 3600, full: Set.new(), named: std.bytes.Bytes.new(), known: Map.new() }
+    Machine { using: Map.new(), mounts: [], guarded: [], npm_cache, now: std.sys.Clock.wall().ns / 1000000000 + hours * 3600, full: Set.new(), named: std.bytes.Bytes.new(), links: [std.bytes.Bytes.from_vec(std.bytes.of_str("$a/linked/node_modules"))] }
 }
 
 /// What it says about the packages of the project in `$a/$project`.
 priv fn Machine.says(m: Machine, a: str, project: str) -> str needs { std.os.Libc, Sys } {
     let folder = std.bytes.Bytes.from_vec(std.bytes.of_str("$a/$project/node_modules"))
-    match m.check(std.bytes.of_str("$a/$project"), [folder]).0[0] { .Goes(why) => "goes$why", .ByName(why) => "by name: $why", .InUse(why) => why.clone(), .Stays(why) => "$why. A person decides." }
+    match m.check(std.bytes.of_str("$a/$project"), [folder])[0] { .Goes(why) => "goes$why", .ByName(why) => "by name: $why", .InUse(why) => why.clone(), .Stays(why) => "$why. A person decides." }
 }
 
 test "a folder goes if nothing speaks against it, and one thing is enough to keep it" {
@@ -38,6 +38,7 @@ test "a folder goes if nothing speaks against it, and one thing is enough to kee
             ("git rm -q --cached package-lock.json", "git doesn't have package-lock.json"), ("git add -f node_modules/ms/index.js", "git has files in it"),
             ("echo > .git/index", "Hound can't read what git has"), ("rm -rf .git; echo > .git", "Hound can't read what git has"),
             ("git init -q node_modules/ms", "node_modules/ms is a git project of its own"), ("git init -q node_modules/.cache/tool", "node_modules/.cache/tool is a git project of its own"),
+            ("git init -q --bare node_modules/.cache/bare", "node_modules/.cache/bare is a git project of its own"),
             // What npm put there.
             ("rm node_modules/.package-lock.json", "npm's own list isn't in it"), ("echo > node_modules/.package-lock.json", "Hound can't read npm's own list"), ("echo > package-lock.json", "Hound can't read its package-lock.json"),
             ("mkdir node_modules/mine", "npm didn't put node_modules/mine there"), ("echo > node_modules/notes", "npm didn't put node_modules/notes there"), ("echo > node_modules/@types/notes", "npm didn't put node_modules/@types/notes there"),
@@ -72,29 +73,31 @@ priv fn id_of(path: str) -> FileId needs { std.os.Libc } fails { std.os.Errno } 
 priv const STRANGER: str = "node (4711) is running in there. A person decides."
 priv const YOU: str = "by name: you're working in it"
 
-test "a folder goes only after nobody has used the project or its copies for a while" {
+test "a folder goes only after nobody has used it for a while" {
     provide { std.sys.Host, std.os.Libc, Sys } {
         let t = std.r#test.TempDir.with_prefix("hound")?
         defer { std.r#test.TempDir.close_quiet(move t) }
         let a = t.path().clone()
-        make_shop(a, "git worktree add -q ../tree 2> /dev/null; git worktree add -q inner/copy 2> /dev/null; cp -R node_modules ../tree; git worktree lock ../tree; mkdir ../other")?
-        for (hours, is_full, answer) in [
-            (0i64, true, "used 0 minutes ago, can go after an hour without use"), (3, true, "goes"), (3, false, "by name: used 3 hours ago"), (24 * 6, false, "by name: used 6 days ago"), (24 * 8, false, "goes"),
+        // Two copies use the packages of `shop`, and `tree` has its own.
+        make_shop(a, "for copy in inner/copy ../linked ../tree; do git worktree add -q $$copy 2> /dev/null; done; ln -s ../shop/node_modules ../linked; cp -R node_modules ../tree; mkdir ../other")?
+        for (hours, is_full, locked, answer) in [
+            (0i64, true, "", "used 0 minutes ago, can go after an hour without use"), (3, true, "", "goes"), (3, false, "", "by name: used 3 hours ago"), (24 * 6, false, "", "by name: used 6 days ago"), (24 * 8, false, "", "goes"),
             // The clock was set back.
-            (-5, true, "used 0 minutes ago, can go after an hour without use"),
+            (-5, true, "", "used 0 minutes ago, can go after an hour without use"),
+            (3, true, "tree", "goes"), (3, true, "linked", "by name: used 3 hours ago, and git has locked a copy"), (24 * 8, true, "copy", "goes"),
         ] {
             let m = quiet_machine(a, hours)
             if is_full { let _ = m.full.insert(id_of(a)?.dev) }
+            if !locked.is_empty() { put("$a/shop/.git/worktrees/$locked/locked", 0)? }
             assert m.says(a, "shop") == answer
         }
-        assert quiet_machine(a, 200).says(a, "tree") == "by name: git has locked this copy"
 
         for (project, path, for_stranger, for_you) in [
-            ("shop", "shop", STRANGER, YOU), ("shop", "shop/src", STRANGER, YOU), ("shop", "shop/src/../.git", STRANGER, YOU), ("shop", "shop/node_modules", STRANGER, YOU),
+            ("shop", "shop", STRANGER, YOU), ("shop", "shop/src", STRANGER, YOU), ("shop", "shop/node_modules", STRANGER, YOU),
             ("shop", "shop/node_modules/ms/index.js", STRANGER, "something in there is running Hound right now. A person decides."),
-            // Its copies can use its packages. But not the other way round.
-            ("shop", "shop/inner/copy/src", STRANGER, YOU), ("shop", "tree/src", STRANGER, YOU), ("shop", "tree/node_modules/ms", STRANGER, YOU),
-            ("tree", "shop/src", "by name: git has locked this copy", "by name: git has locked this copy"), ("tree", "shop/.git/worktrees/tree", STRANGER, "by name: you're working in it, git has locked this copy"),
+            ("shop", "shop/inner/copy/src", STRANGER, YOU), ("shop", "linked/src", STRANGER, YOU), ("shop", "tree/src", "goes", "goes"), ("tree", "shop/src", "goes", "goes"),
+            // Of what git keeps, this is what changes when somebody works there.
+            ("shop", "shop/.git", STRANGER, YOU), ("shop", "shop/.git/index", STRANGER, YOU), ("shop", "shop/.git/logs/HEAD", STRANGER, YOU), ("shop", "shop/.git/worktrees/linked/HEAD", STRANGER, YOU), ("shop", "shop/.git/config", "goes", "goes"),
             ("shop", "other", "goes", "goes"), ("shop", ".", "goes", "goes"),
         ] {
             let m = quiet_machine(a, 200)
@@ -104,25 +107,16 @@ test "a folder goes only after nobody has used the project or its copies for a w
             }
         }
 
-        // What Hound knows about a copy already, it doesn't look at again.
-        let m = quiet_machine(a, 200)
-        m.known.insert(id_of("$a/tree")?, Use { last: m.now - 7 * 3600 })
-        assert m.says(a, "shop") == "by name: used 7 hours ago"
-        for (guarded, answer) in [("shop/src", "Hound can't see everything in the project. A person decides."), ("tree", "by name: Hound can't see all of its worktrees"), ("shop/.git", "Hound can't read what git has. A person decides."), ("other", "goes")] {
-            m = quiet_machine(a, 200)
+        for (guarded, answer) in [("shop/src", "Hound can't see everything in the project. A person decides."), ("linked", "by name: Hound can't see everything that uses it"), ("shop/.git", "Hound can't read what git has. A person decides."), ("tree", "goes")] {
+            let m = quiet_machine(a, 200)
             m.guarded.push(std.bytes.Bytes.from_vec(std.bytes.of_str("$a/$guarded")))
             assert m.says(a, "shop") == answer
         }
         for (mounted, answer) in [("shop/node_modules", "something is mounted in it. A person decides."), ("shop/node_modules/ms/x", "something is mounted in it. A person decides."), ("shop", "goes"), ("shop/node_modules_2", "goes")] {
-            m = quiet_machine(a, 200)
+            let m = quiet_machine(a, 200)
             m.mounts.push(std.bytes.Bytes.from_vec(std.bytes.of_str("$a/$mounted")))
             assert m.says(a, "shop") == answer
         }
-        // A copy that nobody can find any more is quiet. One that Hound can't look for isn't.
-        let _ = bash("rm -r '$a/tree'")?
-        assert quiet_machine(a, 200).says(a, "shop") == "goes"
-        let _ = bash("rm '$a/shop/.git/worktrees/tree/gitdir'")?
-        assert quiet_machine(a, 200).says(a, "shop") == "by name: Hound can't see all of its worktrees"
     }
 }
 
