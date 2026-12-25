@@ -25,7 +25,7 @@ priv fn mac_disks() -> Vec<Disk> needs { std.os.Libc, MacSys } {
         .Err(_) => guarded_in("/Users"),
     }
     for v in volumes {
-        if v.is_read_only || v.path == DATA { continue }
+        if v.is_read_only || v.path == "/" || v.path == DATA { continue }
         if v.container == container { paths.push(v.path.clone()) }
         else if !v.is_hidden { left_out.push((std.bytes.Bytes.from_vec(std.bytes.of_str(v.path)), FileId { dev: 0, ino: 0 })) }
     }
@@ -161,8 +161,9 @@ priv fn mac_read_folder(folder: std.os.DirFd, mut buf: std.bytes.Bytes, each: ([
 priv struct Wanted { priv count: u16, priv zero: u16, priv common: u32, priv volume: u32, priv folder: u32, priv file: u32, priv fork: u32 }
 
 /// The name, the disk, what it is, its flags and its number there. For a folder, whether something
-/// is mounted on it, for a file, how many names and copies it has, and for both, what they take.
-priv const OF_EVERY_NAME: Wanted = Wanted { count: 5, zero: 0, common: 0xA204000B, volume: 0, folder: 0xC, file: 0x5, fork: 0x1100 }
+/// is mounted on it, for a file, how many names it has and what it was copied from, and for both,
+/// what they take.
+priv const OF_EVERY_NAME: Wanted = Wanted { count: 5, zero: 0, common: 0xA204000B, volume: 0, folder: 0xC, file: 0x5, fork: 0x300 }
 
 /// What one answer says, and an error if it doesn't. It starts with what's in it, because not
 /// every disk knows everything.
@@ -185,14 +186,14 @@ priv fn entry_in(raw: [u8], at: u64) -> ([u8], Entry, i32) from { raw } {
     let links = next(raw, mut here, file & 1, 4)
     bytes += next(raw, mut here, file & 4, 8)
     let original = next(raw, mut here, copy & 0x100, 8)
-    let copies = next(raw, mut here, copy & 0x1000, 4)
-    // On a Mac, a copy shares its room with the original until one of them changes. So they count
-    // once, like the names of one file. A number of its own keeps them apart from those.
-    if copies > 1 { links = std.num.max(links, copies); ino = ~original }
+    let room = ino
+    // As long as a copy shares all of its room, they count once, like the names of one file. No file
+    // has that number itself.
+    if (next(raw, mut here, copy & 0x200, 8) & 0x40) != 0 { links = std.num.max(links, 2); room = ~original }
     // A folder that's only in the cloud takes nothing, and a look inside would download it.
     let is_elsewhere = mounted != 0 || (is_folder && (flags & 0x40000000) != 0)
     // No file takes more than 512 TB, but a broken disk can say anything.
-    (text_at(raw, name), Entry { is_folder, mount: if is_elsewhere { 1 } else { 0 }, bytes: std.num.min(bytes, 1 << 49), links, dev, ino }, code)
+    (text_at(raw, name), Entry { is_folder, mount: if is_elsewhere { 1 } else { 0 }, bytes: std.num.min(bytes, 1 << 49), links, dev, ino, room }, code)
 }
 
 /// The next number in an answer, or 0 if it isn't there.
@@ -230,6 +231,8 @@ priv shareable extern service MacSys {
     fn proc_listallpids(@ptr mut numbers: [i32], bytes: i32) -> i32 = "proc_listallpids";
     @target(os: "macos")
     fn proc_pidinfo(number: i32, what: i32, which: u64, mut answer: [u8]) -> i32 = "proc_pidinfo";
+    @target(os: "macos")
+    fn proc_pidfdinfo(number: i32, place: i32, what: i32, mut answer: [u8]) -> i32 = "proc_pidfdinfo";
     @target(os: "macos")
     fn proc_pidpath(number: i32, @ptr mut answer: [u8], bytes: u32) -> i32 = "proc_pidpath";
     @target(os: "macos")
