@@ -46,7 +46,7 @@ This part comes after npm’s and isn’t built yet. We tried it on 12 known pro
 | It isn’t in `/var/lib`, unless you name it. | Services keep their own things there. But so do build machines: 30 Buildkite agents [filled one disk](https://github.com/buildkite/elastic-ci-stack-for-aws/issues/1255) with their projects. |
 | Nobody wrote a file in the project for a week, by the date that nobody can set back, and nobody read the packages. If you name the project, or the disk is nearly full, an hour is enough. A date in the future counts as right now. In git’s own folder, only `index`, `HEAD` and `logs/HEAD` count. | A tool that was started from its git clone now and then didn’t start any more. And a `git fetch` in the background would keep a project forever. |
 | No program that Hound can see works in the project. It looks at working folders, program files and command lines, and follows links. If a network drive whose server is gone holds that up, nothing goes. | A program in a container sees the same folder under another name. |
-| The same holds for whatever else uses these packages: everything inside the project, and every folder whose `node_modules` is a link to them. If Hound can’t see all of that, they go only by name. | Copies for agents often share one `node_modules`, through a link or by looking upwards. A server in one of them lost its packages. |
+| The same holds for whatever else uses these packages: everything inside the project, and every folder whose `node_modules` is a link to them. And for each running program, Hound looks which packages Node would find from where it stands. If Hound can’t see all of that, they go only by name. | Copies for agents often share one `node_modules`, through a link or by looking upwards. A server in one of them lost its packages. |
 | If git has locked the copy, or another one that uses these packages, it takes a quiet week, even on a nearly full disk. Unless you name it. | Claude Code locks the copies that its agents work in. When an agent dies, the lock [can stay behind](https://github.com/anthropics/claude-code/issues/57765), so it can’t protect a copy forever. |
 | You aren’t standing in it or in one of its worktrees, and the program that started Hound isn’t either, unless you name it. | An agent would lose the packages it’s working with, even after `cd /`. |
 
@@ -65,7 +65,8 @@ If the move fails, the folder stays, and Hound says why. That happens when `.git
 - A whole package that somebody replaced by hand, if npm installed something else later. Then npm’s list is newer and names the published one.
 - Reading, on disks that don’t record it, and a second reading on the same day on most Linux disks. A Mac records only the first reading after a change, so there, “nobody read the packages” proves nothing.
 - Other people’s programs, unless it runs as root, and programs outside of its own container or sandbox. On a Mac, those in containers too, because they run in a Linux machine of their own.
-- A link to the packages from somewhere else, if you only ask about one folder.
+- A link to the packages from somewhere else, if you only ask about one folder and no program stands there.
+- A program that comes from the packages of a copy inside the project, but stands somewhere else.
 - What’s on a network drive whose server is gone. If git’s folder or npm’s cache is there, Hound waits, as every other program does.
 - What a package’s own install script wants from the internet. 13 of 18 well-known projects had such a package when we looked, mostly `esbuild`.
 - A finished Rust program that loads a library from `target/debug/build`. It starts again after the next `cargo build`.
