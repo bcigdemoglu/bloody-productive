@@ -1,6 +1,5 @@
-# Temporary. Compares the room that Hound says came back with what `df` says right after that and half a
-# minute later, on disks of several sizes, with room and completely full. It goes away once that's
-# written down.
+# Temporary. Compares the room that Hound says came back with what really did, after real npm packages went,
+# on disks with room and completely full. It goes away once that's written down.
 name: Hound try time
 
 on:
@@ -17,19 +16,20 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  truth:
-    name: The last line on ${{ matrix.fs }}, ${{ matrix.gb }} GB
+  real:
+    name: Real packages on ${{ matrix.fs }} ${{ matrix.options }}, ${{ matrix.gb }} GB
     strategy:
       fail-fast: false
       matrix:
-        fs: [btrfs]
-        gb: [4, 8, 16, 30]
         include:
-          - { fs: zfs, gb: 8 }
-          - { fs: xfs, gb: 8 }
-          - { fs: ext4, gb: 8 }
+          - { fs: btrfs, gb: 8, options: "" }
+          - { fs: btrfs, gb: 8, options: "compress=zstd:1" }
+          - { fs: btrfs, gb: 40, options: "" }
+          - { fs: zfs, gb: 8, options: "" }
+          - { fs: xfs, gb: 8, options: "" }
+          - { fs: ext4, gb: 8, options: "" }
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -80,145 +80,67 @@ jobs:
       - name: Measure
         run: |
           cd "$RUNNER_TEMP/try"; df -h / /mnt
-          cat > init.c <<'END_OF_FILE'
-          /* The first program in the box. `init [in DIR] [open FILE] [run DIR NAME] ... -- CMD ARGS...`
-             Starts a helper for each, waits until they're ready, runs CMD, and ends with its exit code. */
-          #define _GNU_SOURCE
-          #include <unistd.h>
-          #include <fcntl.h>
-          #include <stdio.h>
-          #include <string.h>
-          #include <stdlib.h>
-          #include <sys/wait.h>
-          int main(int c, char **v) {
-              int i = 1, ready[2];
-              char b;
-              while (i < c && strcmp(v[i], "--")) {
-                  char *what = v[i], *where = v[i + 1];
-                  i += 2;
-                  if (pipe(ready)) return 97;
-                  if (!fork()) {
-                      close(ready[0]);
-                      if (!strcmp(what, "in") && chdir(where)) { perror(where); _exit(9); }
-                      if (!strcmp(what, "open") && open(where, O_RDONLY) < 0) { perror(where); _exit(9); }
-                      char *args[] = { "server", !strcmp(what, "says") ? where : 0, 0 };
-                      /* Ready means that it is already the other program. */
-                      fcntl(ready[1], F_SETFD, FD_CLOEXEC);
-                      if (getenv("WAITING")) _exit(9);
-                      setenv("WAITING", "1", 1);
-                      execv("/wait", args);
-                      _exit(9);
-                  }
-                  close(ready[1]);
-                  if (read(ready[0], &b, 1) < 0) return 98;
-                  close(ready[0]);
-              }
-              i++;
-              pid_t p = fork();
-              if (!p) { execv(v[i], v + i); perror(v[i]); _exit(96); }
-              int s;
-              while (waitpid(p, &s, 0) != p);
-              return WIFEXITED(s) ? WEXITSTATUS(s) : 128 + WTERMSIG(s);
-          }
-          END_OF_FILE
-          cat > wait.c <<'END_OF_FILE'
-          #include <unistd.h>
-          int main(void) { for (;;) pause(); }
-          END_OF_FILE
-          cat > truth.py <<'END_OF_FILE'
-          """Is the room that Hound says came back really there, right after and half a minute later? On disks of
-          several sizes, with room and completely full. Hound measures only once here, without waiting.
-          usage: truth.py DIR HOUND INIT FS SIZE_IN_GB SHAPES FILLS   (as root, in mounts of its own)"""
-          import fcntl, json, os, random, re, shutil, subprocess, sys, time
+          cat > real.py <<'END_OF_FILE'
+          """Real npm packages: what does Hound say came back, and what really did? Hound measures only once here.
+          usage: real.py DIR HOUND FS OPTIONS SIZE_IN_GB ROUNDS   (as root, in mounts of its own)"""
+          import fcntl, os, shutil, subprocess, sys, time
 
-          DIR, HOUND, INIT, FS, GB, SHAPES, FILLS = sys.argv[1:8]
-          GB = int(GB); AFTER = int(os.environ.get('AFTER', '36'))
-          FACT = {'version': '2.1.3', 'resolved': 'https://server/x.tgz', 'integrity': 'sha1-MrePUkTdcFkcKxDlJz9+YEq02Bc='}
+          DIR, HOUND, FS, OPTIONS, GB, ROUNDS = sys.argv[1:7]
+          PROJECTS = {'vite': 'vite @vitejs/plugin-react react react-dom typescript vitest eslint',
+                      'next': 'next react react-dom typescript eslint eslint-config-next tailwindcss @types/node @types/react',
+                      'ai': '@huggingface/transformers express',
+                      'browser': 'playwright-core pdfjs-dist monaco-editor typescript esbuild @swc/core'}
           def sh(cmd, check=True):
               r = subprocess.run(['bash', '-c', cmd], capture_output=True, text=True)
               if check and r.returncode: raise RuntimeError(cmd + r.stdout + r.stderr)
               return r.stdout
-          def write(path, data):
-              with open(path, 'wb') as f: f.write(data)
-          r = random.Random(1)
-          BLOB = bytes(r.randrange(32, 127) for _ in range(70000))
-          def install(folder, packages, files, big):
-              m = folder + '/node_modules'; os.makedirs(m); listed = {}
-              for p in range(packages):
-                  name = f'p{p}'; d = f'{m}/{name}'; os.makedirs(d); write(d + '/package.json', b'{}\n')
-                  here = d
-                  for i in range(files - 1):
-                      if i % 9 == 0: here = d + r.choice(['/lib', '/dist', '/dist/esm', '/src']) + str(i // 40); os.makedirs(here, exist_ok=True)
-                      write(f'{here}/{i}.js', BLOB[:r.choice([200, 700, 1500, 1500, 3000, 6000, 12000])])
-                  if big:
-                      with open(d + '/big', 'wb') as x:
-                          for _ in range(big): x.write(os.urandom(1 << 20))
-                  listed['node_modules/' + name] = FACT
-              write(folder + '/package.json', b'{}\n'); write(folder + '/.gitignore', b'node_modules\n')
-              write(folder + '/package-lock.json', json.dumps({'packages': {'': {}, **listed}}).encode())
-              write(m + '/.package-lock.json', json.dumps({'packages': listed}).encode())
-              sh(f'cd {folder} && git init -q && git add . && git -c user.name=a -c user.email=a@b commit -qm one')
-          # Projects, packages, files in each, and MB of one more file in each.
-          KINDS = {'small': (1, 1000, 35, 0), 'big': (1, 30, 10, 40), 'many': (100, 20, 10, 0), 'usual': (3, 300, 30, 1)}
-          image, at = f'{DIR}/truth-{FS}-{GB}', DIR + '/truth-m'
+          image, at = f'{DIR}/real-{FS}', DIR + '/real-m'
           os.makedirs(at, exist_ok=True)
           def mount():
               if FS == 'zfs': return sh(f'mount -t zfs tank {at}')
               for _ in range(50):
                   try: loop = sh(f'losetup --show -f {image}').strip(); break
                   except RuntimeError: time.sleep(.1)
-              sh(f'mount -t {FS} {loop} {at} && losetup -d {loop}')
+              sh(f'mount -t {FS} {"-o " + OPTIONS if OPTIONS else ""} {loop} {at} && losetup -d {loop}')
           def df():
               s = os.statvfs(at); return s.f_bavail * s.f_frsize >> 20, (s.f_blocks - s.f_bfree) * s.f_frsize >> 20
-          print(f'## {FS}, {GB} GB. Usable and used in MB', flush=True)
-          for shape in SHAPES.split(','):
-              for fill in FILLS.split(','):
-                  projects, packages, files, big = KINDS[shape]
-                  if os.path.exists(image): os.unlink(image)
-                  sh(f'truncate -s {GB}G {image}')
-                  if FS == 'zfs': sh(f'zpool create -f -m legacy tank {image}')
-                  else: sh(f'mkfs.{FS} -q {"-F" if FS == "ext4" else "-f"} {image}')
-                  mount()
-                  for d in ('proc', 'tmp', 'home/ada', 'root/.npm/_cacache/content-v2/sha1/32/b7'): os.makedirs(f'{at}/{d}', exist_ok=True)
-                  write(f'{at}/root/.npm/_cacache/content-v2/sha1/32/b7/8f5244dd70591c2b10e5273f7e604ab4d817', b'hound\n')
-                  write(f'{at}/mark', b'truth'); shutil.copy(HOUND, at + '/hound'); shutil.copy(INIT, at + '/init'); shutil.copy(os.path.dirname(INIT) + '/wait', at + '/wait')
-                  for i in range(projects): os.makedirs(f'{at}/home/ada/p{i}'); install(f'{at}/home/ada/p{i}', packages, files, big)
-                  folders = [f'{at}/home/ada/p{i}/node_modules' for i in range(projects)]
-                  size = int(sh(f'du -sc --block-size=1M {" ".join(folders)} | tail -1').split()[0])
-                  os.makedirs(at + '/rest')
-                  if fill == 'half': sh(f'fallocate -l {max(1, (df()[0] >> 1))}M {at}/rest/x' if FS != 'zfs' else f'head -c {df()[0] >> 1}M /dev/urandom > {at}/rest/x')
-                  if fill in ('full', 'small-files'):
-                      # The last bit goes to small files, so that there's no room for new names either.
-                      keep = 300 if fill == 'small-files' else 0
-                      if df()[0] > keep + 1: sh(f'fallocate -l {df()[0] - keep - 1}M {at}/rest/x', check=False) if FS != 'zfs' else sh(f'head -c {df()[0] - keep}M /dev/urandom > {at}/rest/x', check=False)
-                      if fill == 'full': sh(f'i=0; for a in 512M 64M 8M 1M 256K 64K 16K 4K; do while fallocate -l $a {at}/rest/r$((i++)) 2> /dev/null; do :; done; done' if FS != 'zfs' else f'for i in 1 2 3; do head -c 1G /dev/urandom > {at}/rest/r$i; sync; done', check=False)
-                      else:
-                          try:
-                              for i in range(400000):
-                                  if i % 1000 == 0: os.makedirs(f'{at}/rest/{i // 1000}')
-                                  write(f'{at}/rest/{i // 1000}/{i}', BLOB[:1500])
-                          except OSError: pass
-                  sh(f'sync; umount {at}; echo 3 > /proc/sys/vm/drop_caches'); mount()
-                  assert open(at + '/mark').read() == 'truth' and os.stat(at).st_dev != os.stat('/').st_dev
-                  before = df(); t = time.perf_counter()
-                  p = subprocess.run(['unshare', '--mount', '--pid', '--fork', '--kill-child', '--mount-proc', '--net', '--root=' + at, '--wd=/', '/hound', 'clean'], capture_output=True, text=True, env={'PATH': os.environ['PATH'], 'HOME': '/root', 'WORKERS': os.environ.get('WORKERS', '2')})
-                  t = time.perf_counter() - t; now = df()
-                  line = [l for l in p.stdout.split('\n') if ' now, ' in l]; left = sum(map(os.path.exists, folders))
-                  later, begin = [], time.time()
-                  while time.time() - begin < AFTER:
-                      time.sleep(.5); x = df()
-                      if abs(x[0] - (later[-1][1][0] if later else now[0])) > 2: later.append((round(time.time() - begin, 1), x))
-                  if FS == 'btrfs':
-                      f = os.open(at, os.O_RDONLY); b = bytearray(8); fcntl.ioctl(f, 0x80089418, b); fcntl.ioctl(f, 0x40089416, bytes(b)); os.close(f); time.sleep(.5)
-                  sh(f'sync -f {at}/mark'); time.sleep(.5); end = df()
-                  wrong = '' if abs(end[0] - now[0]) <= max(5, (end[0] - before[0]) // 20) else ' TOO EARLY'
-                  print(f'{shape}, {fill}: {size} MB in {projects} folders, before {before}, right after {now}, at the end {end}{wrong}. Code {p.returncode}, {t:.1f} s, {left} left. {line[0] if line else p.stdout[-600:] + p.stderr[-200:]}', flush=True)
-                  if later: print('    ' + ', '.join(f'after {s} s {x}' for s, x in later[:12]), flush=True)
-                  sh(f'umount {at}'); 
-                  if FS == 'zfs': sh('zpool destroy tank')
-                  os.unlink(image)
+          print(f'## Real packages on {FS} {OPTIONS}, {GB} GB. Usable and used in MB', flush=True)
+          for name, packages in PROJECTS.items():
+              for fill in ('roomy', 'full'):
+                  for n in range(int(ROUNDS)):
+                      if os.path.exists(image): os.unlink(image)
+                      sh(f'truncate -s {GB}G {image}')
+                      if FS == 'zfs': sh(f'zpool create -f -m legacy tank {image}')
+                      else: sh(f'mkfs.{FS} -q {"-F" if FS == "ext4" else "-f"} {image}')
+                      mount()
+                      for d in ('proc', 'tmp', 'home/ada/shop', 'root', 'rest'): os.makedirs(f'{at}/{d}', exist_ok=True)
+                      open(f'{at}/mark', 'w').write('real'); shutil.copy(HOUND, at + '/hound')
+                      shop = f'{at}/home/ada/shop'; packed = f'{shop}/node_modules'
+                      sh(f'cd {shop} && npm init --yes > /dev/null && echo node_modules > .gitignore && npm install --cache {DIR}/npm --prefer-offline --ignore-scripts --no-audit --no-fund --silent {packages} && git init -q && git add . && git -c user.name=a -c user.email=a@b commit -qm one')
+                      files = int(sh(f'find {packed} | wc -l')); sh(f'sync -f {at}/mark'); time.sleep(.2)
+                      big = sh(f"find {packed} -type f -size +10M -printf '%k\\n' | awk '{{n++; s+=$1}} END {{printf \"%d with %d MB\", n, s/1024}}'")
+                      if fill == 'full': sh(f'for a in 1024M 512M 64M 8M 1M 256K 64K 16K 4K; do i=0; while fallocate -l $a {at}/rest/$a$((i++)) 2> /dev/null; do :; done; done' if FS != 'zfs' else f'for i in 1 2 3; do head -c 8G /dev/urandom > {at}/rest/r$i; sync; done', check=False)
+                      sh(f'sync; umount {at}; echo 3 > /proc/sys/vm/drop_caches'); mount()
+                      assert open(at + '/mark').read() == 'real' and os.stat(at).st_dev != os.stat('/').st_dev
+                      size = int(sh(f'du -s --block-size=1M {packed}').split()[0])
+                      before = df(); t = time.perf_counter()
+                      p = subprocess.run(['unshare', '--mount', '--pid', '--fork', '--kill-child', '--mount-proc', '--net', '--root=' + at, '--wd=/', '/hound', 'clean', '/home/ada/shop/node_modules'], capture_output=True, text=True, env={'PATH': os.environ['PATH'], 'HOME': '/root', 'WORKERS': os.environ.get('WORKERS', '2')})
+                      t = time.perf_counter() - t; now = df()
+                      line = [l for l in p.stdout.split('\n') if ' now, ' in l]
+                      if os.path.exists(packed) or not line: print(f'{name}, {fill}: IT STAYED: {p.stdout[-700:]}{p.stderr[-200:]}', flush=True)
+                      called = ''
+                      if FS == 'btrfs':
+                          # The next commit now, without writing other people's files.
+                          t2 = time.perf_counter(); f = os.open(at, os.O_RDONLY); b = bytearray(8); fcntl.ioctl(f, 0x80089418, b); fcntl.ioctl(f, 0x40089416, bytes(b)); os.close(f)
+                          t2 = time.perf_counter() - t2; called = f', with two calls {df()} after {t2:.3f} s'
+                      begin, last, when = time.time(), now, 0
+                      while time.time() - begin < 8:
+                          time.sleep(.25); x = df()
+                          if abs(x[0] - last[0]) > 2: last, when = x, time.time() - begin
+                      sh(f'sync -f {at}/mark'); time.sleep(.3); end = df()
+                      print(f'{name}, {fill}: {size} MB in {files} files, {big} over 10 MB. Said {now[0] - before[0]} of {end[0] - before[0]} MB{called}{f", all of it after {when:.1f} s" if when else ""}. {before} {now} {end} Code {p.returncode}, {t:.1f} s. {line[0] if line else ""}', flush=True)
+                      sh(f'umount {at}')
+                      if FS == 'zfs': sh('zpool destroy tank')
+                      os.unlink(image)
           END_OF_FILE
-          gcc -static -O1 -o init init.c
-          gcc -static -O1 -o wait wait.c
-          sudo AFTER=${{ matrix.fs == 'btrfs' && 36 || 14 }} unshare --mount --propagation private python3 truth.py "$PWD" "$PWD/hound" "$PWD/init" ${{ matrix.fs }} ${{ matrix.gb }} small,big,many,usual roomy,half,full,small-files | tee "$RUNNER_TEMP/result"
-          cat "$RUNNER_TEMP/result" >> "$GITHUB_STEP_SUMMARY"
+          sudo env "PATH=$PATH" unshare --mount --propagation private python3 real.py "$PWD" "$PWD/hound" ${{ matrix.fs }} "${{ matrix.options }}" ${{ matrix.gb }} 2
