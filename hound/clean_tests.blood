@@ -43,6 +43,37 @@ cd used/.git/hound-look-*; tail -f /dev/null > /dev/null 2>&1 & echo $$! > '$a/p
     }
 }
 
+test "whoever types a line again after a stop finds the rest, whatever folder it names" {
+    provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        let a = t.path().clone()
+        // The worktree of the second one has no folders at all.
+        make_shop(a, "git init -q ../flat; cd ../flat; echo {} | tee package.json > package-lock.json; git add .; git commit -qm one; git worktree add -q ../trees/tree 2> /dev/null")?
+        provide { std.sys.Env.Test, std.sys.Stdio.Capture } {
+            for (named, git) in [
+                ("shop/node_modules/", "shop/.git"), ("shop/src", "shop/.git"), ("shop", "shop/.git"),
+                ("trees/tree/node_modules", "flat/.git/worktrees/tree"), ("trees", "flat/.git/worktrees/tree"),
+            ] {
+                // Hound was stopped after its last look, before it, and before it with something new in there.
+                let left = bash("cd '$a'; one() { mkdir -p new$$2; touch -t 202001010000 new; set -- \"$$1\" $$(ls -di new); mv new $git/hound-$$1$$2; echo '$a/$git'/hound-$$1$$2; }
+one '' /x; one look-; one look- /x")?.trim().split("\n")
+                let page = hound("clean $a/$named")?
+                for i in 0..3 { assert "$named: $page".contains("  ${left[i]}    ${if i < 2 { "a stopped \"hound clean\" left it" } else { "Hound was stopped there, or somebody changed something at the last moment. A person decides." }}\n") }
+                assert page.ends_with("\n0") && left.map({ l => (try folder_at(std.bytes.of_str(l))).is_ok() }) == [false, false, true]
+            }
+            let again = hound("clean $a/trees")?
+            assert again.contains("\n\nNothing was deleted.\n") && again.ends_with("\n0")
+            // A Mac would ask a person first if Hound looked for them in a guarded folder.
+            let trees = folder_at(std.bytes.of_str("$a/trees"))?
+            let found = look([Disk { path: trees.0.clone(), room: room_at(trees.0), is_minor: false, folders: [trees.clone()] }])
+            assert found.leftovers_elsewhere(trees.0, []).len() == 2 && found.leftovers_elsewhere(trees.0, [bytes_of("$a/flat")]).is_empty()
+            // There's no recipe beside it, so that's a mistake.
+            assert hound("clean $a/shop/src/node_modules")?.ends_with("Nothing was deleted.\n\nLook everywhere: hound\n2")
+        }
+    }
+}
+
 test "all folders of a project and of its copies go" {
     provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
         let t = std.r#test.TempDir.with_prefix("hound")?

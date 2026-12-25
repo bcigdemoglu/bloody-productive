@@ -59,7 +59,7 @@ This part comes after npm’s and isn’t built yet. We tried it on 12 known pro
 3. It moves the packages directly into git’s folder and names them after the number that the disk gave the folder, such as `.git/hound-look-1835021`. So the name proves that it’s the folder that was checked. Making a folder there first would fail on a completely full disk.
 4. From now on, nobody new can get in there. So Hound asks once more which programs are running, and takes a last look. If one works in the project, or if something in there was changed less than an hour before the move, or if Hound can’t see everything, the folder goes back.
 5. If all is fine, the folder gets a second name, such as `.git/hound-1835021`, and Hound deletes it, following no link and entering no other disk.
-6. If Hound is stopped, the next `hound clean` goes on. A folder with the second name had its last look, so it goes at once. One with the first name gets its last look now. If that isn’t fine, it stays there until a person decides, because nobody knows any more what happened. Links stay, too, and everything whose number doesn’t fit its name.
+6. If Hound is stopped, the next `hound clean` goes on. Typing the same line again is enough, even if its `node_modules` has already moved: Hound also looks into git’s folder of every project it’s asked about, wherever that is. A folder with the second name had its last look, so it goes at once. One with the first name gets its last look now. If that isn’t fine, it stays there until a person decides, because nobody knows any more what happened. Links stay, too, and everything whose number doesn’t fit its name.
 
 Steps 2 to 4 take up to 20 folders at a time, because asking which programs are running takes longer than checking a small project.
 
