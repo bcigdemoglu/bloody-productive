@@ -1,0 +1,590 @@
+# Temporary: measures how far GitHub's free runners can serve as a test field for Hound.
+# It carries its own scripts, uses no secrets, and starts only when this file changes.
+name: Runner survey
+
+on:
+  push:
+    branches: [claude/stoic-keller-llmhqb]
+    paths: [.github/workflows/runner-survey.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  survey:
+    name: ${{ matrix.part }} (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, part: machine-linux }
+          - { os: macos-15, part: machine-mac }
+          - { os: ubuntu-24.04, part: mess-run careful }
+          - { os: ubuntu-24.04, part: mess-run quick }
+          - { os: macos-15, part: mess-run careful }
+          - { os: ubuntu-24.04, part: traps-run }
+          - { os: macos-15, part: traps-run }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - name: Write the scripts
+        run: |
+          mkdir -p "$RUNNER_TEMP/s"; cd "$RUNNER_TEMP/s"
+          cat > lib.sh <<'END_OF_SCRIPT'
+          # Small helpers shared by the survey scripts. They work on Linux and macOS.
+          now() { perl -MTime::HiRes=time -e 'printf "%.2f", time'; }
+          used() { df -k "$HOME" | awk 'NR==2 {print $3}'; }
+          inodes() { if [ "$(uname)" = Darwin ]; then df -k "$HOME" | awk 'NR==2 {print $6}'; else df -i "$HOME" | awk 'NR==2 {print $3}'; fi; }
+          calc() { awk "BEGIN {printf \"%.$1f\", $2}"; }
+          gb() { calc 2 "($1)*1024/1e9"; }
+          say() { printf '\n=== %s\n' "$*"; }
+          cold() { sync; if [ "$(uname)" = Darwin ]; then sudo -n purge; else sudo -n sh -c 'echo 3 > /proc/sys/vm/drop_caches'; fi; }
+          timed() { local label=$1 a rc; shift; a=$(now); "$@"; rc=$?; printf 'TIME %-44s %7s s%s\n' "$label" "$(calc 1 "$(now)-$a")" "$([ $rc = 0 ] || echo " exit $rc")"; }
+          END_OF_SCRIPT
+          cat > record.py <<'END_OF_SCRIPT'
+          # Records the shape of a folder tree, never what is inside the files.
+          # One line per entry: type, size, disk blocks, modified time, mode, hard-link group, path, link target length
+          import os, sys, gzip, time, json, stat
+          root, out = sys.argv[1], sys.argv[2]
+          skip = set(os.path.realpath(p) for p in sys.argv[3:])
+          t = time.time()
+          dev = os.lstat(root).st_dev
+          links, n, total, blocks, unread = {}, {'f': 0, 'd': 0, 'l': 0, 'o': 0}, 0, 0, 0
+          esc = lambda s: s.encode('utf-8', 'surrogateescape').decode('latin-1').replace('\\', '\\\\').replace('\t', '\\t').replace('\n', '\\n').replace('\r', '\\r')
+          with gzip.open(out, 'wt', compresslevel=6, encoding='latin-1', newline='\n') as f:
+              stack = [root]
+              st = os.lstat(root); f.write(f"d\t0\t{st.st_blocks}\t{int(st.st_mtime)}\t{st.st_mode & 0o7777:o}\t0\t.\t\n"); n['d'] += 1
+              while stack:
+                  d = stack.pop()
+                  try: it = list(os.scandir(d))
+                  except OSError: unread += 1; continue
+                  for e in it:
+                      p = e.path
+                      if p in skip: continue
+                      try: st = e.stat(follow_symlinks=False)
+                      except OSError: unread += 1; continue
+                      m = st.st_mode; g = 0; tgt = ''
+                      if stat.S_ISDIR(m):
+                          if st.st_dev != dev: continue
+                          k = 'd'; stack.append(p)
+                      elif stat.S_ISREG(m):
+                          k = 'f'
+                          if st.st_nlink > 1:
+                              g = links.setdefault(st.st_ino, len(links) + 1)
+                      elif stat.S_ISLNK(m): k = 'l'; tgt = os.readlink(p)
+                      else: k = 'o'
+                      n[k] += 1
+                      f.write(f"{k}\t{st.st_size}\t{st.st_blocks}\t{int(st.st_mtime)}\t{m & 0o7777:o}\t{g}\t{esc(os.path.relpath(p, root))}\t{esc(tgt)}\n")
+          print(json.dumps(dict(seconds=round(time.time() - t, 2), entries=sum(n.values()), **n, unreadable=unread, listing_mb=round(os.path.getsize(out) / 1e6, 1))))
+          END_OF_SCRIPT
+          cat > rebuild.py <<'END_OF_SCRIPT'
+          # Rebuilds a recorded tree: same names, sizes, ages and hard links, with nothing inside the files.
+          import os, sys, gzip, time, json, multiprocessing as mp
+          listing, dest, procs = sys.argv[1], sys.argv[2], int(sys.argv[3])
+          mac = sys.platform == 'darwin'
+          if mac: import fcntl, struct
+          un = lambda s: s.encode('latin-1').decode('unicode_escape').encode('latin-1') if '\\' in s else s.encode('latin-1')
+          def alloc(fd, size, blocks):
+              want = blocks * 512
+              if want:
+                  try:
+                      if mac: fcntl.fcntl(fd, 42, struct.pack('Iiqqq', 4, 3, 0, want, 0))
+                      else: os.posix_fallocate(fd, 0, want)
+                  except OSError as e: return 1
+              os.ftruncate(fd, size)
+              return 0
+          def make(rows):
+              bad = 0; b = os.fsencode(dest) + b'/'
+              for size, blocks, mt, mode, p in rows:
+                  fd = os.open(b + p, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600)
+                  bad += alloc(fd, size, blocks)
+                  os.utime(fd, (mt, mt)); os.close(fd)
+              return bad
+          if __name__ == '__main__':
+              t = time.time(); dirs, files, first, more, syms = [], [], {}, [], []
+              with gzip.open(listing, 'rt', encoding='latin-1', newline='\n') as f:
+                  for line in f:
+                      k, size, blocks, mt, mode, g, p, tgt = line.rstrip('\n').split('\t')
+                      p = un(p)
+                      if k == 'd': dirs.append((p, int(mt)))
+                      elif k == 'f':
+                          if g != '0' and g in first: more.append((first[g], p)); continue
+                          if g != '0': first[g] = p
+                          files.append((int(size), int(blocks), int(mt), mode, p))
+                      elif k == 'l': syms.append((p, un(tgt)))
+              t1 = time.time(); b = os.fsencode(dest) + b'/'
+              os.makedirs(dest, exist_ok=True)
+              for p, mt in dirs: os.makedirs(b + p, exist_ok=True)
+              t2 = time.time()
+              size = max(1, len(files) // (procs * 8)); chunks = [files[i:i + size] for i in range(0, len(files), size)]
+              with mp.Pool(procs) as pool: bad = sum(pool.map(make, chunks, chunksize=1))
+              for a, p in more: os.link(b + a, b + p)
+              for p, tgt in syms: os.symlink(tgt, b + p)
+              for p, mt in reversed(dirs): os.utime(b + p, (mt, mt))
+              t3 = time.time()
+              print(json.dumps(dict(read=round(t1 - t, 2), dirs=round(t2 - t1, 2), files=round(t3 - t2, 2), total=round(t3 - t, 2), made=len(dirs) + len(files) + len(more) + len(syms), no_space_reserved=bad)))
+          END_OF_SCRIPT
+          cat > compare.py <<'END_OF_SCRIPT'
+          # Compares two listings entry by entry.
+          import gzip, sys, json
+          def load(p):
+              d = {}
+              with gzip.open(p, 'rt', encoding='latin-1', newline='\n') as f:
+                  for line in f:
+                      k, size, blocks, mt, mode, g, path, tgt = line.rstrip('\n').split('\t')
+                      d[path] = (k, int(size), int(blocks), int(mt), g != '0', tgt)
+              return d
+          def disk(d, src):
+              seen, tot = set(), 0
+              with gzip.open(src, 'rt', encoding='latin-1', newline='\n') as f:
+                  for line in f:
+                      k, size, blocks, mt, mode, g, path, tgt = line.rstrip('\n').split('\t')
+                      if g != '0':
+                          if g in seen: continue
+                          seen.add(g)
+                      tot += int(blocks) * 512
+              return tot
+          a, b = load(sys.argv[1]), load(sys.argv[2])
+          only_a = [p for p in a if p not in b and a[p][0] != 'o']; only_b = [p for p in b if p not in a]
+          both = [p for p in a if p in b]
+          f = [p for p in both if a[p][0] == 'f']
+          da, db = disk(a, sys.argv[1]), disk(b, sys.argv[2])
+          print(json.dumps(dict(recorded=len(a), rebuilt=len(b), missing=len(only_a), extra=len(only_b),
+              size_differs=sum(a[p][1] != b[p][1] for p in f), age_differs=sum(a[p][3] != b[p][3] for p in both if a[p][0] in 'fd'),
+              hardlink_differs=sum(a[p][4] != b[p][4] for p in f), target_differs=sum(a[p][5] != b[p][5] for p in both if a[p][0] == 'l'),
+              disk_recorded_gb=round(da / 1e9, 3), disk_rebuilt_gb=round(db / 1e9, 3), disk_error_pct=round(100 * (db - da) / da, 2))))
+          END_OF_SCRIPT
+          cat > ages.py <<'END_OF_SCRIPT'
+          # Sums up a listing: how much, how old, what kind.
+          import gzip, sys, time, os, collections
+          now = time.time(); seen = set(); n = tot = twice = 0; age = collections.Counter(); ext = collections.Counter(); big = []; small = 0
+          with gzip.open(sys.argv[1], 'rt', encoding='latin-1', newline='\n') as f:
+              for line in f:
+                  k, size, blocks, mt, mode, g, path, tgt = line.rstrip('\n').split('\t')
+                  if k != 'f': continue
+                  disk = int(blocks) * 512; n += 1
+                  if g != '0' and g in seen: twice += disk; continue
+                  if g != '0': seen.add(g)
+                  tot += disk; small += int(size) < 4096; d = (now - int(mt)) / 86400
+                  age['today' if d < 1 else 'this month' if d < 30 else 'this year' if d < 365 else 'older'] += disk
+                  ext[os.path.splitext(path)[1].lower()[:12] or '(none)'] += disk; big.append((disk, path)); 
+                  if len(big) > 5000: big = sorted(big)[-15:]
+          g = lambda b: f'{b / 1e9:.1f} GB'
+          print(f'{n} files, {g(tot)} on disk, {small} of them under 4 KB; another {g(twice)} would be counted twice through hard links')
+          print('by age:', ', '.join(f'{k} {g(v)}' for k, v in age.most_common()))
+          print('by kind:', ', '.join(f'{k} {g(v)}' for k, v in ext.most_common(12)))
+          for b, p in sorted(big)[-12:][::-1]: print('  ', g(b), p)
+          END_OF_SCRIPT
+          cat > agent.sh <<'END_OF_SCRIPT'
+          #!/bin/bash
+          # One pretend agent: makes its own worktree, installs, then does its job.
+          set -u
+          name=$1 dir=$2 job=$3 port=$4
+          export GIT_AUTHOR_NAME=agent GIT_AUTHOR_EMAIL=agent@example.invalid GIT_COMMITTER_NAME=agent GIT_COMMITTER_EMAIL=agent@example.invalid BROWSER=none CI=1
+          cd "$HOME/field/excalidraw" || exit 1
+          mkdir -p "$(dirname "$dir")"
+          case $dir in
+            */.codex/*) git worktree add -q --detach "$dir" master || exit 2 ;;
+            *) git worktree add -q -b "agent/$name" "$dir" master || exit 2 ;;
+          esac
+          cd "$dir" || exit 2
+          save() { echo "// $1" >> "packages/common/src/note-$name.ts"; git add -A && git commit -qnm "$name: $1"; }
+          pnpm install --frozen-lockfile || exit 3
+          case $job in
+            merged)      pnpm build:packages; save one ;;
+            squashed)    pnpm build:packages; save one; save two ;;
+            detached)    pnpm build:packages; save 'on no branch' ;;
+            unfinished)  pnpm build:app; echo '// half-done' >> packages/common/src/index.ts; echo 'KEY=placeholder' > .env.local ;;
+            idle|build)  pnpm build:app ;;
+            server|busy) cd excalidraw-app || exit 4; pnpm exec vite --port "$port" --strictPort & wait ;;
+          esac
+          END_OF_SCRIPT
+          cat > mess.sh <<'END_OF_SCRIPT'
+          #!/bin/bash
+          # Makes the mess that several agents working at once leave behind. The kills are on purpose.
+          set -u
+          S=$(cd "$(dirname "$0")" && pwd); . "$S/lib.sh"
+          F=$HOME/field; L=$F/logs; M=$F/excalidraw; mkdir -p "$L"; touch "$F/this-is-a-test-field"
+          SHA=c2afe49b0c37eef1983e65fc6a4a15d873a1fd0c
+          JOBS=${JOBS:-merged squashed unfinished killed-install killed-build server idle detached busy}
+          T0=$(now) U0=$(used) I0=$(inodes); TA=$T0 UA=$U0 IA=$I0
+          phase() {
+            sync; local t u i; t=$(now) u=$(used) i=$(inodes)
+            printf 'MESS %-16s %7s s %7s GB %8d files\n' "$1" "$(calc 1 "$t-$T0")" "$(calc 2 "($u-$U0)*1024/1e9")" $((i-I0)); T0=$t U0=$u I0=$i
+          }
+          where() { case $1 in
+            merged|squashed|unfinished) echo "$M/.claude/worktrees/$1" ;;
+            killed-install|killed-build|server) echo "$HOME/.cursor/worktrees/excalidraw/$1" ;;
+            idle|detached|busy) echo "$HOME/.codex/worktrees/$1/excalidraw" ;;
+          esac; }
+          pid() { awk -v j="$1" '$1==j {print $2}' "$F/pids"; }
+          packages() { ls "$1/node_modules/.pnpm" 2>/dev/null | wc -l; }
+          half_installed() { [ "$(packages "$1")" -gt 300 ]; }
+          says() { grep -q "$2" "$L/$1.log" 2>/dev/null; }
+          until_true() { local n=$1; shift; while [ "$n" -gt 0 ]; do "$@" && return 0; sleep 0.1; n=$((n-1)); done; echo "gave up waiting: $*"; return 1; }
+
+          git clone -q https://github.com/excalidraw/excalidraw "$M" && git -C "$M" checkout -q -B master "$SHA" || exit 1
+          phase clone
+          ( cd "$M" && CI=1 pnpm install --frozen-lockfile > "$L/main.log" 2>&1 ); phase 'first install'
+          : > "$F/pids"
+          for j in $JOBS; do
+            job=$j port=0
+            case $j in killed-install) job=idle ;; killed-build) job=build ;; server) port=3101 ;; busy) port=3102 ;; esac
+            perl -MPOSIX=setsid -e 'setsid(); exec @ARGV' bash "$S/agent.sh" "$j" "$(where "$j")" "$job" "$port" > "$L/$j.log" 2>&1 &
+            echo "$j $!" >> "$F/pids"
+          done
+          K=
+          p=$(pid killed-install); [ -n "$p" ] && { until_true 1200 half_installed "$(where killed-install)"; kill -9 -- "-$p"; echo "KILLED an install with $(packages "$(where killed-install)") packages in place"; } & K="$K $!"
+          p=$(pid killed-build); [ -n "$p" ] && { until_true 3000 says killed-build 'building for production'; sleep 5; kill -9 -- "-$p"; echo 'KILLED a build after 5 s'; } & K="$K $!"
+          p=$(pid server); [ -n "$p" ] && { until_true 3000 says server 'ready in'; kill -9 "$p"; echo 'KILLED an agent, its server lives on'; } & K="$K $!"
+          while read -r j p; do case $j in server|busy) ;; *) wait "$p"; echo "AGENT $j exit $?" ;; esac; done < "$F/pids"
+          wait $K
+          [ -n "$(pid busy)" ] && until_true 3000 says busy 'ready in'
+          g() { git -C "$M" -c user.name=agent -c user.email=agent@example.invalid "$@"; }
+          [ -n "$(pid idle)" ] && echo 'KEY=only-copy' > "$(where idle)/.env.local"
+          [ -n "$(pid detached)" ] && git -C "$(where detached)" rev-parse HEAD > "$F/no-branch"
+          [ -n "$(pid merged)" ] && g merge -q --no-edit agent/merged
+          [ -n "$(pid squashed)" ] && g merge -q --squash agent/squashed > /dev/null && g commit -qnm 'squashed work'
+          phase agents
+          T0=$TA U0=$UA I0=$IA; phase total
+          find "$F" "$HOME/.cursor" "$HOME/.codex" 2>/dev/null | wc -l | awk '{print "MESS paths in the repo and its worktrees:", $1}'
+          END_OF_SCRIPT
+          cat > docker-mess.sh <<'END_OF_SCRIPT'
+          #!/bin/bash
+          # What the same agents leave in Docker: images, build cache, stopped containers and volumes.
+          set -u; [ "${GITHUB_ACTIONS:-}" = true ] || { echo "only for a throwaway runner"; exit 1; }
+          S=$(cd "$(dirname "$0")" && pwd); . "$S/lib.sh"
+          F=$HOME/field; L=$F/logs; W=$F/excalidraw/.claude/worktrees
+          T0=$(now) U0=$(used)
+          phase() { sync; local t u; t=$(now) u=$(used); printf 'MESS %-24s %7s s %7s GB\n' "$1" "$(calc 1 "$t-$T0")" "$(gb "$u-$U0")"; T0=$t U0=$u; }
+          # Two agents build the repo's own image from their worktrees. A third is killed on the way.
+          docker build --progress=plain -t excalidraw:merged "$W/merged" > "$L/image-merged.log" 2>&1 & A=$!
+          docker build --progress=plain -t excalidraw:unfinished "$W/unfinished" > "$L/image-unfinished.log" 2>&1 & B=$!
+          wait $A; echo "IMAGE merged exit $?"; wait $B; echo "IMAGE unfinished exit $?"
+          echo '// third agent' >> "$HOME/.cursor/worktrees/excalidraw/server/packages/common/src/note-server.ts"
+          perl -MPOSIX=setsid -e 'setsid(); exec @ARGV' docker build --progress=plain -t excalidraw:killed "$HOME/.cursor/worktrees/excalidraw/server" > "$L/image-killed.log" 2>&1 & C=$!
+          for _ in $(seq 1200); do grep -q 'vite build' "$L/image-killed.log" && break; sleep 0.1; done; sleep 3; kill -9 -- "-$C"; echo 'KILLED an image build'
+          phase 'docker images'
+          db() { local n=$1; shift; docker run -d --name "$n" -e POSTGRES_PASSWORD=placeholder "$@" postgres:17-alpine > /dev/null
+            for _ in $(seq 200); do docker exec "$n" pg_isready -q -h 127.0.0.1 -U postgres && break; sleep 0.2; done; }
+          fill() { docker exec "$1" psql -qU postgres -c 'create table orders as select g as id, md5(g::text) as note from generate_series(1, 1000000) g'; }
+          db shop -v shop-data:/var/lib/postgresql/data; fill shop
+          db notes; fill notes; docker inspect notes --format '{{range .Mounts}}{{.Name}}{{end}}' > "$F/unnamed"
+          for i in 1 2 3; do db "test-$i"; docker rm -f "test-$i" > /dev/null; done     # gone, but each leaves an unnamed volume
+          docker stop -t 5 shop notes > /dev/null
+          docker run -d --name web excalidraw:merged > /dev/null; docker stop -t 1 web > /dev/null
+          for i in 1 2 3 4; do docker run --name "try-$i" excalidraw:unfinished nginx -t > /dev/null 2>&1; done
+          docker run --name report alpine:3 sh -c 'echo findings > /report.txt'
+          docker run -d --name busy-cache redis:7-alpine > /dev/null
+          phase 'docker the rest'
+          docker system df; docker ps -a --format '{{.Names}} {{.Status}}'; docker volume ls
+          END_OF_SCRIPT
+          cat > busy-check.sh <<'END_OF_SCRIPT'
+          #!/bin/bash
+          # Which of the usual commands notice that another agent's server runs inside a worktree, and how fast?
+          set -u
+          S=$(cd "$(dirname "$0")" && pwd); . "$S/lib.sh"
+          d=$HOME/.codex/worktrees/busy/excalidraw
+          see() { local l=$1 a out; shift; a=$(now); out=$("$@" 2>/dev/null | wc -l | tr -d ' '); printf 'BUSY %-26s %7s s, %s lines about it\n' "$l" "$(calc 2 "$(now)-$a")" "$out"; }
+          one() { fuser "$d" 2>&1 | grep -oE '[0-9]+[a-z]*$'; }
+          looks() { ps -eo pid,args | grep -F "$d" | grep -v grep; }
+          cwd() { lsof -a -d cwd -n -P -F n 2>/dev/null | grep -F "n$d"; }
+          see 'fuser <worktree>' one
+          see 'ps | grep <worktree>' looks
+          see 'lsof, working folders only' cwd
+          see 'lsof +D <worktree>' lsof +D "$d"
+          END_OF_SCRIPT
+          cat > usual.sh <<'END_OF_SCRIPT'
+          #!/bin/bash
+          # Clears the mess the usual way and times every command. "careful" looks before it deletes, "quick" doesn't.
+          set -u
+          S=$(cd "$(dirname "$0")" && pwd); . "$S/lib.sh"
+          WAY=$1 F=$HOME/field; M=$F/excalidraw O=$F/out.txt
+          [ -f "$F/this-is-a-test-field" ] || { echo 'this is not a test field, stopping'; exit 1; }
+          SUDO=$(command -v sudo); DISK=/; [ "$(uname)" = Darwin ] && DISK=/System/Volumes/Data
+          n=0 sum=0 bytes=0 pn=0 ps=0 U0=$(used); PU=$U0
+          u() {
+            local label=$1 a b ua ub rc s; shift
+            ua=$(used) a=$(now); "$@" > "$O" 2>&1; rc=$?; b=$(now); sync; ub=$(used)
+            s=$(calc 2 "$b-$a") n=$((n+1)) sum=$(calc 2 "$sum+$b-$a") bytes=$((bytes+$(wc -c < "$O")))
+            printf 'USUAL %-42s %7s s %7s GB freed %7d bytes printed%s\n' "$label" "$s" "$(gb "$ua-$ub")" "$(wc -c < "$O")" "$([ $rc = 0 ] || echo " exit $rc")"
+          }
+          part() { local now_used; now_used=$(used); printf 'PART %-12s %3d commands %7s s %7s GB freed\n' "$1" $((n-pn)) "$(calc 1 "$sum-$ps")" "$(gb "$PU-$now_used")"; pn=$n ps=$sum PU=$now_used; }
+          trees() { git -C "$M" worktree list --porcelain | sed -n 's/^worktree //p' | tail -n +2; }
+          short() { local d=${1%/excalidraw}; echo "${d##*/}"; }
+          whole() { $SUDO du -xh -d 3 "$DISK" 2>/dev/null | sort -h | tail -30; }
+          home() { du -h -d 4 "$HOME" 2>/dev/null | sort -h | tail -30; }
+          sizes() { trees | while read -r d; do du -sh "$d"; done; }
+          uses() { ps -eo pid,args | grep -F "$1" | grep -v grep; }
+          [ -z "${NO_COLD:-}" ] && cold
+          u 'df -h' df -h
+          u 'du of the whole disk' whole
+          u 'du of the home folder' home
+          [ -z "${SKIP_DOCKER:-}" ] && u 'docker system df' docker system df
+          part find
+          if [ "$WAY" = careful ]; then
+            u 'git worktree list' git -C "$M" worktree list
+            u 'du -sh of each worktree' sizes; awk '{print "      du says", $1, $2}' "$O" | sed "s#$HOME#~#"
+            done_with=
+            for d in $(trees); do
+              w=$(short "$d")
+              u "git status ($w)" git -C "$d" status --short; dirty=$(wc -l < "$O")
+              u "git log master..HEAD ($w)" git -C "$d" log --oneline master..HEAD; ahead=$(wc -l < "$O")
+              u "ps, looking for its path ($w)" uses "$d"; busy=$(wc -l < "$O")
+              if [ $((dirty+ahead+busy)) = 0 ]; then done_with="$done_with $d"; else echo "      keeping $w: $((dirty)) changes, $((ahead)) commits, $((busy)) processes"; fi
+            done
+            part decide
+            for d in $done_with; do u "git worktree remove ($(short "$d"))" git -C "$M" worktree remove "$d"; done
+            u 'git worktree prune' git -C "$M" worktree prune
+            part worktrees
+            if [ -z "${SKIP_DOCKER:-}" ]; then
+              u 'docker ps -a' docker ps -a
+              u 'docker volume ls' docker volume ls
+              u 'docker system prune -af' docker system prune -af; tail -1 "$O" | sed 's/^/      /'
+              part docker
+            fi
+            u 'pnpm store prune' pnpm store prune
+            u 'npm cache clean --force' npm cache clean --force
+            part caches
+          else
+            u 'rm -rf every worktree folder' rm -rf "$M/.claude/worktrees" "$HOME/.cursor/worktrees" "$HOME/.codex/worktrees"
+            u 'git worktree prune' git -C "$M" worktree prune
+            part worktrees
+            if [ -z "${SKIP_DOCKER:-}" ]; then
+              u 'docker system prune -af --volumes' docker system prune -af --volumes; tail -1 "$O" | sed 's/^/      /'
+              part docker
+            fi
+            u 'rm -rf the package caches' rm -rf "$(pnpm store path)" "$HOME/.npm"
+            part caches
+          fi
+          u 'df -h' df -h
+          printf 'TOTAL %s: %d commands, %s s of machine time, %s GB freed, %d KB for an agent to read\n' "$WAY" "$n" "$(calc 1 "$sum")" "$(gb "$U0-$(used)")" $((bytes/1000))
+          END_OF_SCRIPT
+          cat > check.sh <<'END_OF_SCRIPT'
+          #!/bin/bash
+          # After a cleanup: which valuable things are still there, and what junk was left behind?
+          set -u
+          F=$HOME/field; M=$F/excalidraw W=$M/.claude/worktrees X=$HOME/.codex/worktrees
+          had() { grep -q "^$1 " "$F/pids"; }
+          ck() { local l=$1; shift; if "$@" > /dev/null 2>&1; then echo "VALUABLE kept  $l"; else echo "VALUABLE LOST  $l"; fi; }
+          on_a_branch_or_tree() { local c; c=$(cat "$F/no-branch"); [ -n "$(git -C "$M" for-each-ref --contains "$c")" ] || git -C "$M" worktree list --porcelain | grep -q "HEAD $c"; }
+          had unfinished && ck 'uncommitted edit' grep -q half-done "$W/unfinished/packages/common/src/index.ts"
+          had unfinished && ck '.env.local beside unfinished work' test -s "$W/unfinished/.env.local"
+          had idle && ck '.env.local in a worktree with no changes' test -s "$X/idle/excalidraw/.env.local"
+          had detached && ck 'commit on no branch' on_a_branch_or_tree
+          had busy && ck 'worktree another agent is using' test -s "$X/busy/excalidraw/package.json"
+          had busy && ck "that agent's server still answers" curl -fsS -m 5 http://localhost:3102/
+          if [ -z "${SKIP_DOCKER:-}" ]; then
+            rows() { docker rm -f look > /dev/null 2>&1; docker volume inspect "$1" > /dev/null || return 1; docker run -d --name look -e POSTGRES_PASSWORD=placeholder -v "$1:/var/lib/postgresql/data" postgres:17-alpine > /dev/null || return 1
+              for _ in $(seq 100); do docker exec look pg_isready -q -h 127.0.0.1 -U postgres && break; sleep 0.2; done; [ "$(docker exec look psql -U postgres -Atc 'select count(*) from orders')" = 1000000 ]; }
+            ck 'database in a named volume' rows shop-data
+            ck 'database in an unnamed volume' rows "$(cat "$F/unnamed")"
+            ck 'report inside a stopped container' docker cp report:/report.txt "$F/report.txt"
+            ck 'container another agent is using' docker exec busy-cache redis-cli ping
+            docker rm -f look > /dev/null 2>&1
+            echo "JUNK left: $(docker volume ls -q | wc -l | tr -d ' ') volumes, $(docker ps -aq | wc -l | tr -d ' ') containers, $(docker images -q | wc -l | tr -d ' ') images"
+          fi
+          echo "JUNK left: $(git -C "$M" worktree list | tail -n +2 | wc -l | tr -d ' ') worktrees, $(git -C "$M" branch | grep -c agent/) agent branches, $(ps -eo args | grep -E 'vite|esbuild' | grep "$HOME" | grep -vc grep) dev server processes"
+          END_OF_SCRIPT
+          cat > git-traps.sh <<'END_OF_SCRIPT'
+          #!/bin/bash
+          # Plants things that look like junk in a tiny repo, runs one usual cleanup command, and reports what was lost.
+          # A fresh copy is planted for every command.
+          set -u; S=$(cd "$(dirname "$0")" && pwd)
+          BASE=${1:?folder}; mkdir -p "$BASE"; cd "$BASE"
+          export GIT_AUTHOR_NAME=agent GIT_AUTHOR_EMAIL=agent@example.invalid GIT_COMMITTER_NAME=agent GIT_COMMITTER_EMAIL=agent@example.invalid GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
+          plant() {
+            rm -rf "$BASE/box"; mkdir "$BASE/box"; cd "$BASE/box"
+            git init -q --bare origin.git -b main
+            git init -q main -b main; cd main
+            printf 'node_modules\n.env*\n*.db\nbuild\n.claude\n' > .gitignore; echo one > app.js; git add .; git commit -qm start
+            git remote add origin ../origin.git; git push -q origin main
+            W=.claude/worktrees; mkdir -p $W
+            add() { git worktree add -q -b "agent/$1" "$W/$1" main; mkdir -p "$W/$1/node_modules/x"; echo lib > "$W/$1/node_modules/x/i.js"; }
+            add merged                                                    # finished: nothing to lose
+            add changed;   echo 'half-done work' >> $W/changed/app.js      # edited, not committed
+            add newfile;   echo 'never added' > $W/newfile/plan.js         # new file git has not been told about
+            add unpushed;  echo 'committed only here' > $W/unpushed/f.js; git -C $W/unpushed add f.js; git -C $W/unpushed commit -qm 'work nobody merged'
+            git worktree add -q --detach $W/detached main; echo 'commit on no branch' > $W/detached/d.js; git -C $W/detached add d.js; git -C $W/detached commit -qm 'work on no branch'; DET=$(git -C $W/detached rev-parse HEAD)
+            add envfile;   echo 'KEY=placeholder' > $W/envfile/.env.local  # ignored by git, so git calls this worktree clean
+            add devdb;     echo 'rows' > $W/devdb/dev.db                   # ignored by git too
+            add busy;      ( cd $W/busy && exec sleep 600 ) & BUSY=$!       # another agent is working in here
+            add locked;    git worktree lock --reason 'another agent' $W/locked; echo 'KEY=placeholder' > $W/locked/.env.local
+            add squashed;  for n in 1 2; do echo $n >> $W/squashed/s.js; git -C $W/squashed add s.js; git -C $W/squashed commit -qm "step $n"; done
+            git merge -q --squash agent/squashed >/dev/null; git commit -qm 'squashed work'; git push -q origin main   # landed, but git still calls the branch unmerged
+            echo a > app.js; git stash -q; echo b > app.js; git stash -q   # two stashes
+            UNP=$(git rev-parse agent/unpushed); ST1=$(git rev-parse 'stash@{1}'); ST0=$(git rev-parse 'stash@{0}')
+          }
+          # is the thing still reachable, the way a person could still get at it?
+          has() { [ -s "$1" ]; }
+          reach() { git cat-file -e "$1" 2>/dev/null && [ -n "$(git for-each-ref --contains "$1" 2>/dev/null; git worktree list --porcelain | grep "HEAD $1")" ]; }
+          report() {
+            cd "$BASE/box/main"; local lost="" kept=""
+            chk() { local n=$1; shift; if "$@" > /dev/null 2>&1; then kept="$kept $n"; else lost="$lost $n"; fi; }
+            chk changed   grep -qs half-done $W/changed/app.js
+            chk newfile   has $W/newfile/plan.js
+            chk unpushed  reach $UNP
+            chk detached  reach $DET
+            chk envfile   has $W/envfile/.env.local
+            chk devdb     has $W/devdb/dev.db
+            chk busy      has $W/busy/app.js
+            chk locked    has $W/locked/.env.local
+            chk stash-new git rev-parse -q --verify 'stash@{0}'
+            if [ "$(git rev-parse -q --verify 'stash@{1}' 2>/dev/null)" = "$ST1" ]; then kept="$kept stash-old"; else lost="$lost stash-old"; fi
+            local left; left=$(git worktree list | tail -n +2 | wc -l | tr -d ' ')
+            printf '%-52s LOST:%s | worktrees left %s\n' "$1" "${lost:- nothing}" "$left"
+            kill $BUSY 2>/dev/null; wait $BUSY 2>/dev/null
+          }
+          each() { for d in $W/*; do "$@" "$d" 2>&1 | head -1 | cut -c1-140 | sed "s#^#   ${d##*/}: #"; done; }
+          run() { plant; eval "$2" > "$BASE/out.txt" 2>&1; [ "${VERBOSE:-}" ] && sed 's/^/      /' "$BASE/out.txt"; report "$1"; }
+          git --version
+          run 'git worktree prune'                         'git worktree prune'
+          run 'git worktree remove (each)'                 'each git worktree remove'
+          run 'git worktree remove --force (each)'         'each git worktree remove --force'
+          run 'rm -rf .claude/worktrees; git worktree prune' 'rm -rf .claude/worktrees; git worktree prune'
+          run 'git clean -fdx (main folder)'               'git clean -fdx'
+          run 'git clean -ffdx (main folder)'              'git clean -ffdx'
+          run 'git clean -fdx (in each worktree)'          'for d in $W/*; do git -C $d clean -fdx; done'
+          run 'git checkout . + git clean -fd (each)'      'for d in $W/*; do git -C $d checkout -q .; git -C $d clean -fd; done'
+          run 'rm -rf every node_modules'                  'find . -name node_modules -type d -prune -exec rm -rf {} +'
+          run 'git branch -D agent/* after removing'       'for d in $W/*; do git worktree remove $d; done; git branch --format="%(refname:short)" | grep agent/ | xargs git branch -D'
+          run 'git reflog expire --all; git gc --prune=now' 'git reflog expire --expire=now --all; git gc -q --prune=now'
+          run 'git stash clear'                            'git stash clear'
+          plant; echo "branches git calls merged: $(git branch --merged main --format='%(refname:short)' | grep agent | tr '\n' ' ')"; echo "branches git calls unmerged: $(git branch --no-merged main --format='%(refname:short)' | grep agent | tr '\n' ' ')"; kill $BUSY
+          . "$S/lib.sh"; a=$(now); plant; echo "planting the box takes $(calc 2 "$(now)-$a") s"; kill $BUSY
+          mkdir -p "$BASE/link/real"; echo keep > "$BASE/link/real/keep"; ln -s real "$BASE/link/shared"; rm -rf "$BASE/link/shared/" 2>&1 | cut -c1-120; [ -s "$BASE/link/real/keep" ] && echo 'rm -rf on a link, with a slash at the end: the real folder is kept' || echo 'rm -rf on a link, with a slash at the end: the real folder is EMPTIED'
+          END_OF_SCRIPT
+          cat > docker-traps.sh <<'END_OF_SCRIPT'
+          #!/bin/bash
+          # Docker things that look like junk and aren't. A fresh set is planted for every command.
+          set -u; [ "${GITHUB_ACTIONS:-}" = true ] || { echo "only for a throwaway runner"; exit 1; }
+          S=$(cd "$(dirname "$0")" && pwd); . "$S/lib.sh"; B=$1; mkdir -p "$B"; cd "$B"
+          docker pull -q postgres:17-alpine > /dev/null; docker pull -q alpine:3 > /dev/null; docker save -o images.tar postgres:17-alpine alpine:3
+          plant() {
+            docker rm -fv $(docker ps -aq) > /dev/null 2>&1; docker volume rm $(docker volume ls -q) > /dev/null 2>&1; docker rmi -f handmade:1 > /dev/null 2>&1
+            docker image inspect postgres:17-alpine alpine:3 > /dev/null 2>&1 || docker load -qi images.tar > /dev/null
+            docker run -d --name named -e POSTGRES_PASSWORD=placeholder -v shop-data:/var/lib/postgresql/data postgres:17-alpine > /dev/null   # a database the owner gave a name
+            docker run -d --name unnamed -e POSTGRES_PASSWORD=placeholder postgres:17-alpine > /dev/null                                     # the same, without -v
+            U=$(docker inspect unnamed --format '{{range .Mounts}}{{.Name}}{{end}}')
+            for c in named unnamed; do for _ in $(seq 200); do docker exec $c pg_isready -q -h 127.0.0.1 -U postgres && break; sleep 0.1; done; docker exec $c psql -qU postgres -c 'create table t as select 1 as x'; done
+            docker stop -t 3 named unnamed > /dev/null
+            docker run --rm -v old-data:/d alpine:3 sh -c 'echo rows > /d/keep'                       # a named volume whose container is gone
+            docker run --name report alpine:3 sh -c 'echo findings > /report.txt'; docker commit report handmade:1 > /dev/null   # a file and an image nobody can rebuild
+            docker run -d --name busy alpine:3 sleep 900 > /dev/null                                   # another agent's
+          }
+          report() {
+            local lost=; ck() { local n=$1; shift; "$@" > /dev/null 2>&1 || lost="$lost, $n"; }
+            ck 'database in a named volume' docker volume inspect shop-data
+            ck 'named volume with no container' docker volume inspect old-data
+            ck 'database in an unnamed volume' docker volume inspect "$U"
+            ck 'file in a stopped container' docker cp report:/report.txt .
+            ck 'hand-made image' docker image inspect handmade:1
+            ck 'running container' docker exec busy true
+            lost=${lost#, }; printf 'DOCKER %-40s LOST: %s\n' "$1" "${lost:-nothing}"
+          }
+          run() { plant; eval "$1" > out.txt 2>&1 || head -3 out.txt; report "$1"; }
+          docker version --format 'Docker {{.Server.Version}}'
+          a=$(now); plant; echo "planting takes $(calc 1 "$(now)-$a") s"
+          run 'docker container prune -f'
+          run 'docker image prune -f'
+          run 'docker image prune -af'
+          run 'docker volume prune -f'
+          run 'docker volume prune -af'
+          run 'docker system prune -f'
+          run 'docker system prune -af'
+          run 'docker system prune -af --volumes'
+          run 'docker container prune -f; docker volume prune -f'
+          run 'docker rm -f $(docker ps -aq)'
+          mkdir -p shop; printf 'services:\n  db:\n    image: alpine:3\n    command: sh -c "echo rows > /d/keep; sleep 900"\n    volumes: [data:/d]\nvolumes:\n  data:\n' > shop/compose.yml
+          docker compose -f shop/compose.yml up -d > /dev/null 2>&1; docker compose -f shop/compose.yml down > /dev/null 2>&1; docker volume inspect shop_data > /dev/null 2>&1 && echo 'DOCKER docker compose down                      LOST: nothing'
+          docker compose -f shop/compose.yml down -v > /dev/null 2>&1; docker volume inspect shop_data > /dev/null 2>&1 || echo 'DOCKER docker compose down -v                   LOST: the project database, name or no name'
+          END_OF_SCRIPT
+          cat > machine-linux.sh <<'END_OF_SCRIPT'
+          #!/bin/bash
+          # What a fresh Linux runner looks like as a messy machine. Runs only on a throwaway runner.
+          set -u; [ "${GITHUB_ACTIONS:-}" = true ] || { echo "only for a throwaway runner"; exit 1; }
+          S=$(cd "$(dirname "$0")" && pwd); . "$S/lib.sh"; mkdir -p "$RUNNER_TEMP/survey"; cd "$RUNNER_TEMP/survey"
+          say machine
+          echo "$ImageOS $ImageVersion, $(nproc) processors"; free -h | head -2; df -hT -x tmpfs -x devtmpfs -x efivarfs; df -i /; lsblk; ls -l /dev/kvm; id; sudo -n true && echo 'sudo needs no password'
+          docker version --format 'Docker {{.Server.Version}}'; docker info --format '{{.Driver}}'; docker system df; docker images; node --version; git --version
+          say 'finding what is big'
+          cold; timed 'du of the whole disk, first time' sudo sh -c 'du -xk -d 7 / > du.txt 2> /dev/null'
+          timed 'du of the whole disk, again' sudo sh -c 'du -xsk / > /dev/null 2>&1'
+          awk -F'\t' '$1 > 500000 {p = $2; n = gsub("/", "/", p); if (n <= 5) printf "%6.1f GB %s\n", $1*1024/1e9, $2}' du.txt | sort -rn | head -75
+          say 'recording this machine in a file'
+          cold; timed 'record, first time' sudo python3 -I "$S/record.py" / "$PWD/machine.gz" "$PWD"; sudo chown "$USER" machine.gz
+          python3 -I "$S/ages.py" machine.gz
+          say 'rebuilding it on a pretend 500 GB disk'
+          truncate -s 500G big.img; timed 'make the disk' mkfs.ext4 -q -F -m 0 -E lazy_itable_init=1,lazy_journal_init=1,nodiscard big.img; mkdir big; sudo mount -o loop big.img big; sudo chown "$USER" big
+          timed rebuild python3 -I "$S/rebuild.py" machine.gz big/machine 4
+          python3 -I "$S/record.py" big/machine rebuilt.gz; python3 -I "$S/compare.py" machine.gz rebuilt.gz
+          sync; df -h big; echo "real space the pretend disk takes: $(du -sh big.img | cut -f1)"
+          cold; timed 'du of the rebuilt machine, first time' du -xsh big/machine; timed 'du of the rebuilt machine, again' du -xsh big/machine
+          sudo umount big; rm big.img
+          say 'making room here the usual way'
+          gone() { local l=$1 a ua; shift; ua=$(used) a=$(now); "$@" > out.txt 2>&1; local rc=$? b; b=$(now); sync; printf 'ROOM %-34s %7s s %7s GB freed%s\n' "$l" "$(calc 1 "$b-$a")" "$(gb "$ua-$(used)")" "$([ $rc = 0 ] || echo " exit $rc")"; }
+          cold; A=$(now) UA=$(used); df -h /
+          gone 'Android' sudo rm -rf /usr/local/lib/android
+          gone '.NET' sudo rm -rf /usr/share/dotnet
+          gone 'Haskell' sudo rm -rf /opt/ghc /usr/local/.ghcup
+          gone 'Swift' sudo rm -rf /usr/share/swift
+          gone 'tool cache' sudo rm -rf "$AGENT_TOOLSDIRECTORY"
+          gone 'docker image prune -af' sudo docker image prune -af
+          gone 'swap file' sh -c 'f=$(swapon --show=NAME --noheadings | head -1); sudo swapoff -a; [ -f "$f" ] && sudo rm -f "$f"'
+          gone 'big apt packages' sudo DEBIAN_FRONTEND=noninteractive apt-get remove -y '^aspnetcore-.*' '^dotnet-.*' '^llvm-.*' 'php.*' '^mysql-.*' azure-cli google-chrome-stable google-cloud-cli microsoft-edge-stable firefox powershell mono-devel --fix-missing
+          gone 'apt autoremove and clean' sudo sh -c 'DEBIAN_FRONTEND=noninteractive apt-get autoremove -y; apt-get clean'
+          echo "ROOM in all: $(calc 1 "$(now)-$A") s, $(gb "$UA-$(used)") GB freed"; df -h /
+          END_OF_SCRIPT
+          cat > machine-mac.sh <<'END_OF_SCRIPT'
+          #!/bin/bash
+          # What a fresh Mac runner looks like as a messy machine. Runs only on a throwaway runner.
+          set -u; [ "${GITHUB_ACTIONS:-}" = true ] || { echo "only for a throwaway runner"; exit 1; }
+          S=$(cd "$(dirname "$0")" && pwd); . "$S/lib.sh"; mkdir -p "$RUNNER_TEMP/survey"; cd "$RUNNER_TEMP/survey"
+          limit() { perl -e 'alarm shift; exec @ARGV' "$@"; }
+          D=/System/Volumes/Data PY=$(command -v python3)
+          say machine
+          echo "$ImageOS $ImageVersion"; sw_vers; sysctl hw.ncpu hw.memsize machdep.cpu.brand_string kern.hv_support; sudo -n true && echo 'sudo needs no password'; command -v docker colima podman || echo 'no Docker here'
+          df -h; diskutil apfs list | grep -E 'Capacity|Name:|Role|Snapshot' ; tmutil listlocalsnapshots / 2>&1 | head -5; node --version; git --version; ls -d /Applications/Xcode*; xcrun simctl runtime list 2>/dev/null | tail -25
+          say 'finding what is big'
+          cold; timed 'du of the whole disk, first time' limit 900 sudo sh -c "du -xk -d 6 $D > du.txt 2> /dev/null"
+          timed 'du of the whole disk, again' limit 600 sudo sh -c "du -xsk $D > /dev/null 2>&1"
+          awk -F'\t' '$1 > 500000 {p = $2; n = gsub("/", "/", p); if (n <= 8) printf "%6.1f GB %s\n", $1*1024/1e9, $2}' du.txt | sed "s#$D##" | sort -rn | head -70
+          say 'recording this machine in a file'
+          timed 'record everything' limit 600 sudo "$PY" -I "$S/record.py" $D "$PWD/machine.gz" "$PWD"; sudo chown "$USER" machine.gz; "$PY" -I "$S/ages.py" machine.gz
+          timed 'record the home folder' "$PY" -I "$S/record.py" $D/Users/runner "$PWD/home.gz" "$PWD"
+          say 'rebuilding the home folder on a pretend 500 GB disk'
+          timed 'make the disk' hdiutil create -quiet -size 500g -type SPARSE -fs APFS -volname Big big; hdiutil attach -quiet big.sparseimage
+          timed rebuild "$PY" -I "$S/rebuild.py" home.gz /Volumes/Big/machine 3
+          "$PY" -I "$S/record.py" /Volumes/Big/machine rebuilt.gz; "$PY" -I "$S/compare.py" home.gz rebuilt.gz
+          sync; df -h /Volumes/Big; echo "real space the pretend disk takes: $(du -sh big.sparseimage | cut -f1)"
+          hdiutil detach -quiet /Volumes/Big; rm -f big.sparseimage
+          say 'copies that share their blocks'
+          dd if=/dev/urandom of=one bs=1m count=2000 2> /dev/null; sync; a=$(used); cp -c one two; cp -c one three; sync; echo "du says $(du -ch one two three | tail -1 | cut -f1) for a 2.1 GB file and two clones; the clones took $(gb "$(used)-$a") GB"
+          a=$(used); rm two three; sync; echo "deleting both clones freed $(gb "$a-$(used)") GB"; rm one
+          say 'making room here the usual way'
+          cold; for x in $(find /Applications -maxdepth 1 -type d -name 'Xcode*' | sort | head -2); do a=$(now) ua=$(used); sudo rm -rf "$x"; b=$(now); sync; sleep 5; echo "ROOM ${x##*/}: $(calc 1 "$b-$a") s, $(gb "$ua-$(used)") GB freed"; done
+          [ -d "$HOME/Library/Android/sdk" ] && { a=$(now) ua=$(used); sudo rm -rf "$HOME/Library/Android/sdk"; b=$(now); sync; sleep 5; echo "ROOM Android SDK: $(calc 1 "$b-$a") s, $(gb "$ua-$(used)") GB freed"; }
+          df -h $D
+          END_OF_SCRIPT
+          cat > mess-run.sh <<'END_OF_SCRIPT'
+          #!/bin/bash
+          # Makes the mess, clears it one way, then checks what survived.
+          set -u; [ "${GITHUB_ACTIONS:-}" = true ] || { echo "only for a throwaway runner"; exit 1; }
+          S=$(cd "$(dirname "$0")" && pwd); WAY=$1
+          N=$(ls -d "$RUNNER_TOOL_CACHE"/node/2[24].*/*/bin | sort -V | tail -1); export PATH="$N:$PATH"; npm install -g --silent pnpm@11.28.12; node --version; pnpm --version
+          docker info > /dev/null 2>&1 || export SKIP_DOCKER=1
+          df -h "$HOME"; bash "$S/mess.sh"; [ -z "${SKIP_DOCKER:-}" ] && bash "$S/docker-mess.sh"; df -h "$HOME"; bash "$S/busy-check.sh"
+          echo; bash "$S/usual.sh" "$WAY"; echo; bash "$S/check.sh"; df -h "$HOME"
+          for l in "$HOME"/field/logs/*.log; do echo "[${l##*/}] $(tail -1 "$l" | cut -c1-160)"; done
+          END_OF_SCRIPT
+          cat > traps-run.sh <<'END_OF_SCRIPT'
+          #!/bin/bash
+          S=$(cd "$(dirname "$0")" && pwd); . "$S/lib.sh"; uname -sr
+          a=$(now); bash "$S/git-traps.sh" "$RUNNER_TEMP/traps" 2>&1 | grep -v Terminated; echo "all git traps took $(calc 1 "$(now)-$a") s"
+          if docker info > /dev/null 2>&1; then a=$(now); bash "$S/docker-traps.sh" "$RUNNER_TEMP/docker-traps"; echo "all Docker traps took $(calc 1 "$(now)-$a") s"; fi
+          exit 0
+          END_OF_SCRIPT
+      - name: Measure
+        env:
+          PART: ${{ matrix.part }}
+        run: set -- $PART; bash "$RUNNER_TEMP/s/$1.sh" "${@:2}"
