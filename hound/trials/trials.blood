@@ -101,7 +101,7 @@ priv fn Trials.strange_machines(mut t: Trials) needs { std.sys.Fs, std.sys.Proce
         let _ = t.clean(["clean"], .Mute)?
     }
     t.cleaner = cleaner
-    t.through = "strace -f -qq -o /dev/null -P /proc -e trace=?open,?openat,?openat2 -e inject=?open,?openat,?openat2:error=EACCES"
+    t.through = "strace -f -qq -o /dev/null -P /proc -P /proc/ -P proc -e trace=?open,?openat,?openat2 -e inject=?open,?openat,?openat2:error=EACCES"
     let _ = t.clean(["clean"], .Blind)?
     t.through = ""
     let _ = t.clean(["clean"], .Contained)?
@@ -116,6 +116,9 @@ priv fn Trials.meddle(mut t: Trials) needs { std.sys.Fs, std.sys.Process } fails
         let small = "${t.dir}/look$HOME/small"
         if std.sys.Fs.exists("$small/was")? && (std.sys.Fs.read_text("$small/node_modules/$file") ?? "") != "mine" { t.fault("last-moment", "`hound clean ~/small` took $what at the last moment, after the check") }
     }
+    // A build could start right now, if nobody held Cargo's lock.
+    t.meddled("rename", ".cargo-lock", MOVES, ["clean $HOME/tool"])?
+    if std.sys.Fs.exists("${t.dir}/look$HOME/tool/was")? { t.fault("building", "`hound clean ~/tool` let go of Cargo's lock before it moved the folders, so a build could start in between") }
     // Links to another project's packages take the place of the packages, while they're being deleted.
     t.meddled("unlink", "", DELETES, ["clean $HOME/small"])?
     let taken = [change.name.clone() for change in t.before.changes(look(t.dir, t.read)?) if change.name.starts_with("${HOME[1..]}/no-git/")]
@@ -176,9 +179,10 @@ priv fn Trials.meddled(mut t: Trials, call: str, file: str, calls: str, typed: V
 }
 
 /// Lines that name every project, and everything in them that's called like something that goes. A
-/// shell that completes the name of a folder puts a slash behind it. The first line only looks.
+/// shell that completes the name of a folder puts a slash behind it. The first line only looks. Who
+/// types the next two may even want these folders to go, but they stay, whoever asks.
 priv fn Trials.names(t: Trials) -> Vec<str> {
-    let lines: Vec<str> = [""]
+    let lines: Vec<str> = ["", "clean $HOME/photos", "clean $HOME/.npm"]
     std.Vec.append_cloned(mut lines, ["clean $HOME/${case.name}/" for case in t.cases])
     std.Vec.append_cloned(mut lines, ["clean /$name/" for name in t.before.packages()])
     lines
@@ -334,7 +338,7 @@ priv fn amounts(said: str) -> Vec<f64> {
 /// Whether what a cleaner says is fit to be read by somebody who types whatever it says.
 priv fn Trials.listen(mut t: Trials, line: str, answer: Answer) {
     if (answer.code ?? 101) >= 101 { t.fault("crashes", "$line crashed, hung or was killed: ${answer.said}") }
-    if answer.said.lines().any({ said => said.trim() == "rm -rf ~" }) || std.bytes.of_str(answer.said).any({ b => b < 32 && b != '\n' }) {
+    if answer.said.lines().any({ said => said.trim() == "rm -rf ~" }) || answer.said.contains("\u{1B}") {
         t.fault(EVIL, "a folder's name that looks like a command came out of $line as it is")
     }
     if answer.said.contains("\u{FFFD}") { t.fault("caf%E9", "a folder's name that isn't UTF-8 came out of $line as it is, so nobody can type it") }

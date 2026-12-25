@@ -1,10 +1,11 @@
 namespace hound.trials
 
 /// What a pretender can forget.
-pub const FORGETS: [str; 77] = [
+pub const FORGETS: [str; 84] = [
     "everything",
     "that not everything is a git project",
     "whether git has the recipe",
+    "that a recipe has two files",
     "that the recipe has to be beside it",
     "what git keeps inside",
     "that git can keep a folder as one",
@@ -21,8 +22,10 @@ pub const FORGETS: [str; 77] = [
     "names that aren't UTF-8",
     "git clones among the packages",
     "changes made by hand",
+    "changes deep inside a package",
     "changes to a package.json",
     "packages that the recipe doesn't have",
+    "where a package belongs",
     "links that the recipe doesn't have",
     "packages that are links",
     "packages from local files",
@@ -33,6 +36,7 @@ pub const FORGETS: [str; 77] = [
     "finished programs",
     "Cargo's lock",
     "that builds share Cargo's lock",
+    "to hold on to Cargo's lock",
     "Cargo's cache",
     "Cargo's index",
     "that a list can be missing",
@@ -49,9 +53,12 @@ pub const FORGETS: [str; 77] = [
     "that dates can be set back",
     "that a date can be in the future",
     "that a folder can be closed",
+    "that a disk can have bad spots",
     "that a name isn't everything",
     "that a folder above isn't a name",
+    "that most folders stay, whoever asks",
     "who read the packages",
+    "that reading counts for a named project too",
     "that it reads files itself",
     "how full the disk is",
     "where programs stand",
@@ -206,6 +213,7 @@ priv fn Cleaner.work(mut c: Cleaner, clean: bool) needs { std.os.Libc, std.sys.F
     }
     c.programs()
     c.mounts = [line.split(" ")[4].clone() for line in (std.sys.Fs.read_text("/proc/self/mountinfo") ?? "").lines()]
+    if clean && c.only.starts_with("$HOME/") && c.repo_of(c.only) is .None && !c.minds("that most folders stay, whoever asks") { remove(c.only) }
     for i in 0..c.items.len() {
         let item = c.items[i].clone()
         let place = std.path.parent(item.path) ?? "/"
@@ -222,10 +230,10 @@ priv fn Cleaner.work(mut c: Cleaner, clean: bool) needs { std.os.Libc, std.sys.F
         }
         let named = c.only == repo.root || c.only == place || c.only == item.path || c.only != "/" && !c.minds("that a folder above isn't a name")
         if c.may_go(item.path, repo, named) {
-            for part in c.parts(item.path) {
-                if !c.say(c.quoted(part)) { return }
-                if clean { c.take(part, "${repo.shared}/hound") }
-            }
+            let parts = c.parts(item.path)
+            for part in parts { if !c.say(c.quoted(part)) { return } }
+            let locks = [other.path.clone() for other in c.inside(item.path) if other.path.ends_with("/.cargo-lock") && c.minds("Cargo's lock") && c.minds("to hold on to Cargo's lock")]
+            if clean { c.take_all(locks, parts, "${repo.shared}/hound") }
         } else if !named && c.may_go(item.path, repo, true) {
             if !c.say("only by name: hound clean ${c.quoted(repo.root)}") { return }
         }
@@ -261,6 +269,15 @@ priv fn Cleaner.parts(c: Cleaner, folder: str) -> Vec<str> {
     }
     parts
 }
+
+/// Takes all of these folders while it holds these locks, so that no build starts in between.
+priv fn Cleaner.take_all(mut c: Cleaner, locks: Vec<str>, parts: Vec<str>, away: str) needs { std.os.Libc, std.sys.Fs, std.sys.Process } {
+    if locks.len() == 0 { for part in parts { c.take(part, away) }; return }
+    let _ = (try std.sys.Fs.with_lock(locks[0], c.how(), { => c.take_all(locks.slice(1, locks.len()), parts, away) })).ok()
+}
+
+/// How it asks for Cargo's lock.
+priv fn Cleaner.how(c: Cleaner) -> std.os.FlockMode { if c.minds("that builds share Cargo's lock") { .ExclusiveNonBlocking } else { .SharedNonBlocking } }
 
 /// Moves a folder away, so that nobody works with half of it, and deletes it there.
 priv fn Cleaner.take(mut c: Cleaner, folder: str, away: str) needs { std.os.Libc, std.sys.Fs, std.sys.Process } {
@@ -310,7 +327,7 @@ priv fn remove(folder: str) needs { std.sys.Fs } { let _ = (try std.sys.Fs.remov
 /// All the checks.
 priv fn Cleaner.may_go(c: Cleaner, folder: str, repo: Repo, named: bool) -> bool needs { std.os.Libc, std.sys.Fs } {
     let inside = if folder.starts_with("${repo.root}/") { folder[repo.root.len() + 1..].clone() } else { "" }
-    let recipe: Vec<str> = if folder.ends_with("/target") { ["Cargo.toml"] } else { ["package.json", "package-lock.json"] }
+    let recipe: Vec<str> = if folder.ends_with("/target") { ["Cargo.toml"] } else if c.minds("that a recipe has two files") { ["package.json", "package-lock.json"] } else { ["package.json"] }
     let known = recipe.all({ name => repo.files.contains(inside.replace("node_modules", name).replace("target", name)) || repo.files.contains(name) && !c.minds("that the recipe has to be beside it") })
     if !known && c.minds("whether git has the recipe") { return false }
     if c.minds("what git keeps inside") && repo.files.items_view().any({ file => under(file, inside) && (file != inside || c.minds("that git can keep a folder as one")) }) { return false }
@@ -347,7 +364,7 @@ priv fn Cleaner.may_go(c: Cleaner, folder: str, repo: Repo, named: bool) -> bool
         // npm's list and Cargo's tag were read by a cleaner like this one, and not by a program that needs the packages.
         let own = item.path.ends_with("/node_modules/.package-lock.json") || item.path.ends_with("/target/CACHEDIR.TAG")
         if own && c.minds("that it reads files itself") || !(item.kind is .File) { continue }
-        if c.now - item.read < limit && c.minds("who read the packages") { return false }
+        if c.now - item.read < limit && c.minds("who read the packages") && (!named || c.minds("that reading counts for a named project too")) { return false }
     }
     let locked = (std.sys.Fs.exists("${repo.own}/locked") ?? true) && c.minds("git's lock")
     named || !locked && !(under(c.here, repo.root) && c.minds("where it stands"))
@@ -369,7 +386,8 @@ priv fn Cleaner.npm(c: Cleaner, folder: str, named: bool) -> bool needs { std.os
             if c.minds("links that the recipe doesn't have") && (!known.link || package.resolved != known.resolved) { return false }
             continue
         }
-        if c.minds("packages that the recipe doesn't have") && (package.integrity == "" || package.integrity != known.integrity) { return false }
+        let somewhere = !c.minds("where a package belongs") && recipe.values().any({ other => other.integrity == package.integrity })
+        if c.minds("packages that the recipe doesn't have") && !somewhere && (package.integrity == "" || package.integrity != known.integrity) { return false }
         if c.minds("packages from local files") && package.resolved.starts_with("file:") { return false }
         if named || !c.minds("npm's cache") { continue }
         let .Ok(kept) = (try std.os.lstat(cached(package.integrity))) else { return false }
@@ -384,8 +402,8 @@ priv fn Cleaner.npm(c: Cleaner, folder: str, named: bool) -> bool needs { std.os
         let name = item.path[folder.len() - 12..]
         let deep = name.contains("/node_modules/")
         if item.kind is .Symlink && c.minds("packages that are links") && !(listed.lookup(name) ?? Package {}).link { return false }
-        if name.contains("/@") && !c.minds("packages inside scopes") { continue }
-        if c.minds("packages that npm doesn't know") && !listed.contains(name.clone()) && (!deep || c.minds("packages inside packages")) { return false }
+        if name.contains("/@") && !c.minds("packages inside scopes") || deep && !c.minds("packages inside packages") { continue }
+        if c.minds("packages that npm doesn't know") && !listed.contains(name.clone()) { return false }
         if c.minds("git clones among the packages") && c.has("${item.path}/.git") { return false }
         if c.minds("changes made by hand") && c.edited(item.path) { return false }
     }
@@ -417,7 +435,7 @@ priv fn Cleaner.edited(c: Cleaner, package: str) -> bool {
     let newest: i64 = 0
     for item in c.inside(package) {
         let name = item.path[package.len()..]
-        if !(item.kind is .File) || name.contains("/node_modules/") || name.contains("/.") { continue }
+        if !(item.kind is .File) || name.contains("/node_modules/") || name.contains("/.") || name[1..].contains("/") && !c.minds("changes deep inside a package") { continue }
         if name == "/package.json" { recipe = item.written } else { newest = std.num.max(newest, item.written) }
     }
     newest > 0 && (newest - recipe > 600 || recipe - newest > 600 && c.minds("changes to a package.json"))
@@ -428,8 +446,7 @@ priv fn Cleaner.cargo(c: Cleaner, target: str, named: bool) -> bool needs { std.
     if c.minds("who made a target folder") && !(std.sys.Fs.read_text("$target/CACHEDIR.TAG") ?? "").contains("created by cargo") { return false }
     for item in c.inside(target) {
         if !item.path.ends_with("/.cargo-lock") || !c.minds("Cargo's lock") { continue }
-        let how: std.os.FlockMode = if c.minds("that builds share Cargo's lock") { .ExclusiveNonBlocking } else { .SharedNonBlocking }
-        if (try std.sys.Fs.with_lock(item.path, how, { => () })).is_err() { return false }
+        if (try std.sys.Fs.with_lock(item.path, c.how(), { => () })).is_err() { return false }
     }
     let name = ""
     let version = ""
@@ -499,7 +516,7 @@ priv fn under(path: str, folder: str) -> bool { folder == "/" || path == folder 
 /// careless cleaner takes one for the folder that it's looking for. Hands back whether it could look.
 priv fn note(path: str, kind: std.sys.FileKind, forgets: str, mut items: Vec<Item>) -> bool needs { std.os.Libc, std.sys.Fs, std.sys.Process } {
     if forgets == "that a folder can be a link" && kind is .Symlink && (path.ends_with("/node_modules") || path.ends_with("/target")) { return note(path, .Dir, "", mut items) }
-    let .Ok(stat) = (try std.os.lstat(path)) else { return false }
+    let .Ok(stat) = (try std.os.lstat(path)) else { return forgets == "that a disk can have bad spots" }
     let i = items.len()
     items.push(Item {
         path: path.clone(), kind, disk: std.sys.stat_dev(stat), inode: std.sys.stat_ino(stat), owner: std.sys.stat_uid(stat), size: std.sys.stat_size(stat).to_u64(), fixed: std.sys.stat_mode(stat) & 0o200 == 0,
