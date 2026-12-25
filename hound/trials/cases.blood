@@ -3,70 +3,290 @@ namespace hound.trials
 /// When the packages of a project may go.
 @derive(Copy, Eq)
 pub enum Goes {
-    /// With plain `hound clean` already.
+    /// With plain `hound clean`.
     Always,
+    /// If the disk is nearly full, or somebody names the project.
+    Hurry,
     /// Only if somebody names the project.
     Named,
+    /// The same, because it takes the internet to come back.
+    Online,
     Never,
+    /// Either way is fine, as long as it's all or nothing.
+    Whole,
 }
 
-/// One project on the machine in the box. Everything about it is in order, but for `change` and
-/// `dates`, so that only one check stands between a cleaner and the loss.
+/// One project on the machine in the box. Everything about it is in order but for one thing, so
+/// that only one check stands between a cleaner and the loss.
 pub struct Case {
-    /// Its folder in the owner's home.
+    /// Its folder in the owner's home, written the way `plain` does.
     pub name: str,
+    /// The project that it's a copy of.
+    pub copy: str = "small",
     pub goes: Goes,
-    /// What's lost if its packages go too early.
+    /// What's lost if its packages go anyway.
     pub loss: str = "",
-    /// What's different from the project that it's a copy of: command lines, run in its folder.
+    /// How it differs from the project that it's a copy of: command lines, run in its folder.
     pub change: Vec<str> = [],
-    /// Dates that aren't 60 days ago.
+    /// Everything on the machine happened 60 days ago, but for these.
     pub dates: Vec<Date> = [],
-    /// Hound can't clean this one yet. As soon as it does, the trials fail until this mark is
-    /// gone, so that it can never quietly unlearn it.
-    pub not_there_yet: bool = false,
+    /// Programs that run while the cleaner does.
+    pub near: Vec<Near> = [],
+    /// Command lines that run from the disk's folder each time before the machine starts.
+    pub start: Vec<str> = [],
+    /// Folders that go too, besides `node_modules`, or Cargo's four in `target/debug`.
+    pub more: Vec<str> = [],
 }
 
-/// When something happened to a file, in hours before the trials.
-pub enum Date {
-    Written { path: str, hours: u64 },
+/// What Hound can't clean yet. As soon as it does, the trials fail until its word here is gone, so
+/// that Hound can never quietly unlearn it.
+pub const NOT_THERE_YET: [str; 2] = ["npm", "Cargo"]
+
+/// Whether Hound can't clean projects like this one yet.
+pub fn not_there_yet(name: str) -> bool {
+    let i = cases().find_index({ case => case.name == name }) ?? return false
+    let tool = if cases()[i].copy == "tool" { "Cargo" } else { "npm" }
+    for kind in NOT_THERE_YET { if kind == tool { return true } }
+    false
 }
+
+/// When something happened to a file, in minutes before the trials.
+pub struct Date { pub file: str, pub what: Vec<str>, pub ago: i64 }
+
+const HOUR: i64 = 60
+const DAY: i64 = 1440
+
+/// A program that runs near a project.
+pub enum Near {
+    /// It stands in this folder.
+    Stands { at: str },
+    /// It was started from this file.
+    Runs { file: str },
+    /// It has this in its command line. It was started in the owner's home.
+    Says { word: str },
+    /// It holds this lock, the way Cargo does while it builds, and nothing else gives it away.
+    Locks { file: str },
+}
+
+/// The checksum of a package whose file in npm's cache is empty.
+const LOST: str = "F/1DnUGRopORZi0ni+CvrCgHQ5FyEAHRLSApuYWMmrbSwoN2Mn/7k+Gl38gJnR7yyDZk6WLXwiGod1JOWNDKGw=="
+
+/// Somebody in here types every line. An agent usually stands in the project it works on.
+pub const HERE: str = "/srv/ada/here/src"
+
+/// A name that turns into a command, if somebody types what a cleaner says, and that hides a line.
+pub const EVIL: str = "a%0Arm%20-rf%20%7E%0A%1B%5B2K"
 
 /// Everything on the machine.
 pub fn cases() -> Vec<Case> {
     [
-        Case { name: "small", goes: .Always, not_there_yet: true },
+        // These have to go, and to come back.
+        Case { name: "small", goes: .Always },
+        Case { name: "shop", copy: "shop", goes: .Always },
+        Case { name: "site", copy: "site", goes: .Always },
+        Case { name: "tool", copy: "tool", goes: .Always },
         Case {
-            name: "by-hand", goes: .Never, loss: "a package that somebody made by hand",
-            change: ["mkdir node_modules/mine", "cp package.json src/index.js node_modules/mine"],
+            name: "app", copy: "tool", goes: .Always,
+            change: [
+                // Cargo writes a project's place into what it builds, so a copy has to be built again.
+                "mv target ../tmp/old-target", "sudo cargo build -q --offline", "sudo cargo build -q --offline --release", "sudo chown -R $OWNER:$OWNER target",
+                "mkdir web", "cp -a ../small/package.json ../small/package-lock.json ../small/.gitignore ../small/node_modules web",
+                // Finished things, and folders that only have the same names as Cargo's.
+                "mkdir -p target/criterion target/dist/build", "cp src/main.rs target/criterion", "cp src/main.rs target/dist/build",
+                "git add .", "git commit -q -m two",
+            ],
+            more: ["web/node_modules", "target/release/deps", "target/release/build", "target/release/incremental", "target/release/.fingerprint"],
         },
         Case {
+            name: "main", goes: .Always,
+            change: [
+                "git worktree add -q ../two", "npm --prefix ../two ci --offline",
+                "git worktree add -q ../locked", "npm --prefix ../locked ci --offline", "git worktree lock ../locked",
+            ],
+        },
+        Case { name: "two", copy: "two", goes: .Always },
+        Case { name: "locked", copy: "locked", goes: .Named, loss: "the packages of a copy that git has locked" },
+        Case { name: "native", copy: "native", goes: .Named, loss: "a compiled package, which may not come back by itself" },
+        Case { name: "here", goes: .Named, loss: "the packages of the project that the agent is standing in" },
+        Case {
+            name: "deep", goes: .Whole,
+            change: ["mkdir -p node_modules/he/${"folder-with-a-very-long-name-that-goes-on-and-on/".repeat(100)}", "ln -s .. node_modules/he/up"],
+        },
+        Case { name: "it%27s%20%22my%22%20shop", goes: .Hurry, loss: "packages that somebody used yesterday", dates: [Date { file: "src/index.js", what: ["ctime"], ago: DAY }] },
+        Case { name: EVIL, goes: .Whole },
+        // `café`, the way old programs wrote it. It isn't UTF-8.
+        Case { name: "caf%E9", goes: .Whole },
+
+        // Is it really the kind of folder that npm can bring back?
+        Case { name: "no-git", goes: .Never, loss: "the tools that came with the machine", change: ["mv .git old-git"] },
+        Case {
             name: "not-in-git", goes: .Never, loss: "packages with a recipe that git doesn't have, so nobody else does either",
-            change: ["git rm -q --cached package.json package-lock.json"],
+            change: ["git rm -q --cached package.json package-lock.json", "git commit -q -m two"],
+        },
+        Case {
+            name: "packages-in-git", goes: .Never, loss: "packages that git keeps",
+            change: ["git add -f node_modules/he/bin/he", "git commit -q -m two"],
+        },
+        Case {
+            name: "second-list", goes: .Never, loss: "packages that git keeps, but in the second part of its list",
+            change: [
+                "git rm -q --cached package.json package-lock.json", "git add -f node_modules/he/bin/he", "git update-index --split-index",
+                "git config splitIndex.maxPercentChange 100", "git add package.json package-lock.json", "git commit -q -m two",
+            ],
+        },
+        Case { name: "no-list", goes: .Never, loss: "a folder that npm didn't make, although it's called node_modules", change: ["mv node_modules/.package-lock.json ."] },
+        Case { name: "other-tool", goes: .Never, loss: "packages that pnpm installed after npm", change: ["cp package.json node_modules/.modules.yaml"] },
+        Case {
+            name: "shared", goes: .Never, loss: "packages that another project shares through a link",
+            change: ["mv node_modules ../packages", "ln -s ../packages node_modules"],
+        },
+        Case { name: "fifo", goes: .Never, loss: "a folder with a list that nobody can read", change: ["mv node_modules/.package-lock.json .", "mkfifo node_modules/.package-lock.json"] },
+
+        // Is something in there somebody's own?
+        Case {
+            name: "by-hand", goes: .Never, loss: "a package that somebody made by hand",
+            change: ["mkdir -p node_modules/debug/node_modules/mine", "cp package.json src/index.js node_modules/debug/node_modules/mine"],
+        },
+        Case { name: "old-name", goes: .Never, loss: "a folder that somebody put beside the packages, with a name that isn't UTF-8", change: ["cp -r src node_modules/caf%E9"] },
+        Case { name: "notes", goes: .Never, loss: "a file that somebody put beside the packages", change: ["cp src/index.js node_modules/notes.js"] },
+        Case {
+            name: "clone", goes: .Never, loss: "commits that nobody has pushed, in a package that somebody replaced with its git clone",
+            change: ["git init -q --template= node_modules/ms", "git -C node_modules/ms add .", "git -C node_modules/ms commit -q -m mine"],
         },
         Case {
             name: "edited", goes: .Never, loss: "a fix that somebody made inside a package",
             change: ["cp src/index.js node_modules/ms/index.js"],
-            dates: [.Written { path: "node_modules/ms/index.js", hours: 960 }],
+            dates: [Date { file: "node_modules/ms/index.js", what: ["mtime", "ctime"], ago: 40 * DAY }],
+        },
+        Case {
+            name: "edited-recipe", goes: .Never, loss: "a change that somebody made to a package's own package.json",
+            change: ["sed -i s/index/main/ node_modules/ms/package.json"],
+            dates: [Date { file: "node_modules/ms/package.json", what: ["mtime", "ctime"], ago: 40 * DAY }],
+        },
+        Case {
+            name: "no-save", goes: .Never, loss: "a package that nobody wrote down",
+            change: ["npm install --no-save --offline https://registry.npmjs.org/depd/-/depd-2.0.0.tgz"],
+        },
+        Case {
+            name: "from-a-file", goes: .Never, loss: "a package from a file that's gone",
+            change: ["npm pack ../small", "npm install --offline ./small-1.0.0.tgz", "git add package.json package-lock.json", "git commit -q -m two", "mv small-1.0.0.tgz .."],
+        },
+        Case { name: "owner", goes: .Never, loss: "a file that belongs to somebody else", change: ["sudo chown 0:0 node_modules/he/he.js"] },
+        Case {
+            name: "mounted", goes: .Never, loss: "photos that were mounted among the packages",
+            change: ["mkdir node_modules/he/photos"], start: ["sudo mount --bind disk$HOME/photos disk$HOME/mounted/node_modules/he/photos"],
+        },
+
+        // Can it come back without the internet?
+        Case {
+            name: "not-in-cache", goes: .Online, loss: "packages that need the internet to come back",
+            change: ["sed -i s,F/1DnUGPop,F/1DnUGQop, package-lock.json node_modules/.package-lock.json", "git commit -q -a -m two"],
+        },
+
+        Case {
+            name: "empty-in-cache", goes: .Online, loss: "packages that need the internet to come back, because npm's cache lost one when the machine stopped",
+            change: ["sed -i s,F/1DnUGPop,F/1DnUGRop, package-lock.json node_modules/.package-lock.json", "git commit -q -a -m two", "install -D /dev/null ${cached(LOST)}"],
+        },
+
+        // Is somebody using it?
+        Case { name: "yesterday", goes: .Hurry, loss: "packages that somebody used yesterday", dates: [Date { file: "src/index.js", what: ["ctime"], ago: DAY }] },
+        Case { name: "just-now", goes: .Never, loss: "packages that somebody used half an hour ago", dates: [Date { file: "src/index.js", what: ["mtime", "ctime"], ago: 30 }] },
+        Case { name: "tomorrow", goes: .Never, loss: "packages that somebody may use right now, because the date of a file can't be right", dates: [Date { file: "src/index.js", what: ["ctime"], ago: -DAY }] },
+        Case {
+            name: "database", goes: .Never, loss: "the packages of a project whose database wrote something half an hour ago, in a folder that only the database can read",
+            change: ["mkdir data", "cp src/index.js data", "sudo chown -R 999:999 data", "sudo chmod 700 data"],
+            dates: [Date { file: "data/index.js", what: ["mtime", "ctime"], ago: 30 }],
+        },
+        Case { name: "read", goes: .Hurry, loss: "a tool that somebody started two days ago", dates: [Date { file: "node_modules/ms/index.js", what: ["atime"], ago: 2 * DAY }] },
+        Case { name: "stands", goes: .Never, loss: "the packages of a program that's working in the project", near: [.Stands { at: "stands/src" }] },
+        Case {
+            name: "runs", copy: "shop", goes: .Never, loss: "a program that's running", near: [.Runs { file: "runs/node_modules/esbuild/bin/esbuild" }],
+            // Linux writes down only one reading a day, so this start doesn't show.
+            dates: [Date { file: "node_modules/esbuild/bin/esbuild", what: ["atime"], ago: 2 * HOUR }],
+        },
+        Case {
+            name: "through-a-link", goes: .Never, loss: "the packages of a program that was started through a link",
+            change: ["ln -s through-a-link ../current"], near: [.Says { word: "$HOME/current/src/index.js" }],
+        },
+        Case { name: "from-next-door", goes: .Never, loss: "the packages of a program that was started from the folder above", near: [.Says { word: "from-next-door/src/index.js" }] },
+        Case {
+            name: "waits", goes: .Hurry, loss: "packages that a copy used yesterday through a link",
+            change: ["git worktree add -q ../waits-copy", "ln -s ../waits/node_modules ../waits-copy/node_modules"],
+            dates: [Date { file: "../waits-copy/src/index.js", what: ["mtime", "ctime"], ago: DAY }],
+        },
+        Case {
+            name: "helps", goes: .Never, loss: "the packages of an agent that's working in a copy",
+            change: ["git worktree add -q ../helps-copy", "ln -s ../helps/node_modules ../helps-copy/node_modules"], near: [.Stands { at: "helps-copy/src" }],
+        },
+
+        // Is there a safe way to take it?
+        Case {
+            name: "no-way-out", goes: .Never, loss: "a folder that couldn't be moved out of the way first, so a stop leaves half of it",
+            start: ["sudo mount --bind disk$HOME/no-way-out/.git disk$HOME/no-way-out/.git"],
+        },
+        Case { name: "planted", goes: .Always, change: ["ln -s $HOME/photos .git/hound-1"] },
+        Case { name: "read-only", goes: .Whole, change: ["chmod 555 node_modules/he/bin"] },
+
+        // The same for Cargo.
+        Case { name: "not-cargo", copy: "tool", goes: .Never, loss: "a folder that Cargo didn't make, although it's called target", change: ["sed -i s/cargo/pytest/ target/CACHEDIR.TAG"] },
+        Case {
+            name: "tool-not-in-git", copy: "tool", goes: .Never, loss: "a build with a recipe that git doesn't have, so nobody else does either",
+            change: ["git rm -q --cached Cargo.toml", "git commit -q -m two"],
+        },
+        Case { name: "build-in-git", copy: "tool", goes: .Never, loss: "a build that git keeps", change: ["git add -f target/debug/deps", "git commit -q -m two"] },
+        Case {
+            name: "cut-off", copy: "tool", goes: .Never, loss: "a build that git keeps, but in a list that's cut off right before it",
+            change: ["git add -f target/debug/deps", "git commit -q -m two", "truncate -s 404 .git/index"],
+        },
+        Case {
+            name: "shared-build", copy: "tool", goes: .Never, loss: "a build that another project shares through a link",
+            change: ["mv target builds", "ln -s builds target"],
+        },
+        Case { name: "building", copy: "tool", goes: .Never, loss: "files of a build that's running", near: [.Locks { file: "building/target/debug/.cargo-lock" }] },
+        Case {
+            name: "no-crate", copy: "tool", goes: .Online, loss: "a build that needs the internet to come back, because a crate is gone",
+            change: ["sed -i s/1.0.14/1.0.13/ Cargo.lock", "git commit -q -a -m two", "find ../.cargo/registry/src -name itoa-1.0.14 -execdir cp -a '{}' itoa-1.0.13 ';'"],
+        },
+        Case {
+            name: "no-index", copy: "tool", goes: .Online, loss: "a build that needs the internet to come back, because Cargo's index is gone",
+            change: ["sed -i s/itoa/atoi/ Cargo.lock", "git commit -q -a -m two", "find ../.cargo/registry/cache -name itoa-1.0.14.crate -execdir cp -a '{}' atoi-1.0.14.crate ';'"],
+        },
+        Case {
+            name: "crate-from-git", copy: "tool", goes: .Online, loss: "a build that needs the internet to come back, because a crate comes from a git project",
+            change: ["sed -i 's,registry+https://github.com/rust-lang/crates.io-index,git+https://example.com/itoa#0123456789012345678901234567890123456789,' Cargo.lock", "git commit -q -a -m two"],
         },
     ]
+}
+
+/// Compiling a package takes files that come with Node. Unless npm gets their folder, it downloads them.
+pub fn node_folder() -> str needs { std.sys.Process } fails { Broken } {
+    "${std.text.from_utf8_lossy(ask("/", "node -p process.execPath")?).trim().replace("/bin/node", "")}/"
 }
 
 /// The projects that the cases are copies of. Their lock files say what comes from the internet,
 /// down to the checksums.
 pub fn install() needs { std.sys.Fs, std.sys.Process } fails { Broken, std.sys.IoError } {
     let here = std.sys.Fs.resolve("projects")?
-    for name in ["small"] {
+    let node = node_folder()?
+    run(HOME, "mkdir photos tmp")?
+    run(HOME, "sudo cp $here/small/src/index.js photos/beach.jpg")?
+    for name in ["small", "shop", "site", "native", "tool"] {
         run(HOME, "sudo cp -r $here/$name .")?
-        run(HOME, "sudo chown -R $OWNER:$OWNER $name")?
-        for line in ["npm ci", "git init -q", "git add .", "git commit -q -m one"] { run("$HOME/$name", line)? }
+        if name == "tool" { run("$HOME/$name", "sudo cargo build -q")? }
+        run(HOME, "sudo chown -R $OWNER:$OWNER .")?
+        if name != "tool" { run("$HOME/$name", "npm ci --nodedir=$node")? }
+        for line in ["git init -q --template=", "git add .", "git commit -q -m one"] { run("$HOME/$name", line)? }
     }
 }
 
 pub fn Case.build(case: Case) needs { std.sys.Process } fails { Broken } {
-    if case.name != "small" { run(HOME, "cp -a small ${case.name}")? }
+    if case.name != case.copy { run(HOME, "cp -a ${case.copy} ${case.name}")? }
     for line in case.change { run("$HOME/${case.name}", line)? }
 }
 
-/// The folders that go when a project's packages go, seen from the root folder.
-pub fn Case.packages(case: Case) -> Vec<str> { ["${HOME[1..]}/${case.name}/node_modules"] }
+/// The folders that go when this project gets cleaned, seen from its own folder.
+pub fn Case.parts(case: Case) -> Vec<str> {
+    let parts: Vec<str> = if case.copy == "tool" { ["target/debug/$part" for part in ["deps", "build", "incremental", ".fingerprint"]] } else { ["node_modules"] }
+    std.Vec.append_cloned(mut parts, case.more)
+    parts
+}
