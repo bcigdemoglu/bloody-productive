@@ -1,13 +1,13 @@
 namespace hound
 
-/// Who uses `path`, as seen by the program with the number `hound`. `-` if nobody does.
-priv fn user_of(path: str, hound: str) -> str needs { std.os.Libc, Sys } fails { std.os.Errno } {
+/// Who uses each of these paths, as seen by the program with the number `hound`. `-` if nobody does.
+priv fn users_of(paths: [str], hound: str) -> Vec<str> needs { std.os.Libc, Sys } fails { std.os.Errno } {
     let root = std.os.DirFd.open_dir("/")?
     defer std.os.DirFd.close_quiet(move root)
-    match in_use(hound.clone()) {
-        .Some(all) => match all.get_view(at(root, std.bytes.of_str(path)).0) { .Some(who) => "$who", .None => "-" },
-        .None => "Linux doesn't tell",
-    }
+    let all = in_use(hound.clone()) ?? Map.new()
+    let users: Vec<str> = []
+    for path in paths { users.push(match all.get_view(at(root, std.bytes.of_str(path)).0) { .Some(who) => "$who", .None => "-" }) }
+    users
 }
 
 @target(os: "linux")
@@ -16,10 +16,10 @@ test "Hound sees which program uses a file or a folder, under any name" {
         let t = std.r#test.TempDir.with_prefix("hound")?
         defer { std.r#test.TempDir.close_quiet(move t) }
         let a = t.path().clone()
-        put("$a/p/src/index", 1)?
-        let _ = bash("cd '$a'; mkdir near; cp /bin/sleep 'p/to) ol'; ln -s p link; ln -s ../p/src/index near/linked; mkfifo pipe; mkdir p/node_modules p/hound-look-1 'p/a=\"b\", c' 'p/e=f;g'; mkdir -p near$$(printf '/%s' {1..30}); ln -s ../p/node_modules near; cp /bin/bash 'tmux: server'; cp /bin/sleep hound; cp hound screen; echo 'read -t 20 <> ../../pipe' > wait")?
-        assert user_of("$a/p/src", "self")? == "-"
-        for (command, used, who) in [
+        put("$a/new/p/src/index", 1)?
+        let _ = bash("cd '$a/new'; mkdir near; cp /bin/sleep 'p/to) ol'; ln -s p link; ln -s ../p/src/index near/linked; mkfifo pipe; mkdir p/node_modules p/hound-look-1 'p/a=\"b\", c' 'p/e=f;g'; mkdir -p near$$(printf '/%s' {1..30}); ln -s ../p/node_modules near; ln -s /bin/bash 'tmux: server'; ln -s /bin/sleep hound; ln -s hound screen; echo 'read -t 20 <> ../../pipe' > wait")?
+        let cases = [
+            ("exec sleep 20", "src", ""),
             ("cd ../p/src; exec sleep 20", "src", "sleep"),
             // People know a program by its first word, unless there's none. Some write a whole line in there.
             ("exec -a '/bin/no)de --key=x' '../p/to) ol' 20", "to) ol", "'no)de'"), ("exec '$a/p/to) ol' 20", "to) ol", "'to) ol'"), ("exec -a '' '../p/to) ol' 20", "to) ol", "'to) ol'"),
@@ -42,13 +42,22 @@ test "Hound sees which program uses a file or a folder, under any name" {
             ("exec sleep 20 9< ../p/src", "src", "sleep"), ("cd ../p; exec bash --norc <> ../pipe 9< src/index", "src/index", "bash"), ("exec '../tmux: server' -c 'read -t 20 <> ../pipe' 9< ../p/src", "src", "'tmux: server'"),
             // Another Hound that gets the same project, and the shell that waits for it.
             ("cd ../p/src; exec ../../hound 20 9< .", "src", ""), ("exec bash -c 'read -t 20 <> ../pipe; hound clean $a/p/src'", "src", ""), ("exec bash -c 'read -t 20 <> ../pipe' x hound clean '$a/p/src'", "src", ""),
-        ] {
-            // It takes a moment to start. Until then, its command line is still that of the shell.
-            let number = bash("cd '$a/near'; { $command; } > /dev/null 2>&1 < /dev/null & while grep -q \"near'; {\" /proc/$$!/cmdline; do sleep 0.01; done; echo $$!")?.trim().clone()
-            let seen = user_of("$a/p/$used", "self")?
-            // Nobody uses anything if it's gone already.
-            let _ = bash("grep -q . /proc/$number/cmdline && kill -9 $number")?
-            assert "$command: $seen" == "$command: ${if who.is_empty() { "-" } else { "$who ($number)" }}"
+        ]
+        // All of them run at once, each in a folder of its own, because looking takes a while.
+        let script = "cd '$a'\n"
+        let paths: Vec<str> = []
+        for i in 0..cases.len {
+            script.push("cp -R new $i; cd $i/near; { ${cases[i].0.replace(a, "$a/$i")}; } > /dev/null 2>&1 < /dev/null &\necho $$!; cd '$a'\n")
+            paths.push("$a/$i/p/${cases[i].1}")
+        }
+        // They take a moment to start. Until then, their command line is still that of the shell.
+        let numbers = bash("${script}for n in $$(jobs -p); do while grep -q 'cp -R new' /proc/$$n/cmdline; do sleep 0.01; done; done")?.trim().split("\n")
+        let users = users_of(paths, "self")?
+        // Nobody uses anything if it's gone already.
+        let _ = bash("for n in ${std.text.join(numbers, " ")}; do grep -q . /proc/$$n/cmdline || exit 1; kill -9 $$n; done")?
+        for i in 0..cases.len {
+            let (command, _, who) = cases[i]
+            assert "$command: ${users[i]}" == "$command: ${if who.is_empty() { "-" } else { "$who (${numbers[i]})" }}"
         }
     }
 }
@@ -68,21 +77,22 @@ until [ -s a ] && [ -s b ]; do sleep 0.01; done")?
         let hound = bash("cat '$a/a'")?.trim().clone()
         let server = bash("cat '$a/b'")?.trim().clone()
         let wanted = ["", "", "", "", "tail ($server)", "-", "-"]
+        let paths = ["$a/above", "$a/next", "$a/last", "$a/around", "$a/here", "$a/past", "$a/open"]
         let seen: Vec<str> = []
-        for _n in 0..500 {
-            seen.clear()
-            for folder in ["above", "next", "last", "around", "here", "past", "open"] { seen.push(user_of("$a/$folder", hound)?) }
+        for _n in 0..100 {
+            seen = users_of(paths, hound)?
             if seen == wanted { break }
         }
         // For anybody else, they're all strangers.
-        let others = user_of("$a/last", "self")?
+        let others = users_of(["$a/last"], "self")?[0]
         let _ = bash("kill $hound $server")?
-        assert seen == wanted && others.starts_with("cat (")
+        assert seen == wanted
+        assert others.starts_with("cat (")
         // Whoever types `hound` in a shell that's only open works where that is.
         let _ = bash("cd '$a'; mkdir open; mkfifo typed; (cd open; exec bash <> ../typed > /dev/null 2>&1) &
 echo '(cd /; exec tail -f /dev/null) & echo $$! $$$$ > ../c' > typed; until [ -s c ]; do sleep 0.01; done")?
         let numbers = bash("cat '$a/c'")?.trim().split(" ")
-        let user = user_of("$a/open", numbers[0])?
+        let user = users_of(["$a/open"], numbers[0])?[0]
         let _ = bash("kill ${numbers[0]} ${numbers[1]}")?
         assert user == ""
     }
