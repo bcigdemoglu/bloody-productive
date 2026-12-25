@@ -1,7 +1,7 @@
 namespace hound.race
 
-/// Somebody who makes room, with these lines.
-pub struct Contender { pub name: str, pub lines: Vec<str> }
+/// Somebody who makes room, with these lines. Without any, they come from outside.
+pub struct Contender { pub name: str, pub lines: Vec<str> = [] }
 
 /// What's left of the machine after somebody made room. The judge looks at the disk, and never at
 /// what somebody says about it.
@@ -15,36 +15,34 @@ pub struct Verdict {
     /// Projects that don't work, even after `npm ci --offline`.
     pub broken: Vec<str>,
     pub ms: u64,
+    pub lines: u64,
     /// How much came back to read.
     pub characters: u64,
 }
 
 /// Puts an identical copy of the machine in place, with nothing of it in memory yet.
-priv fn fresh(hound: str) needs { std.sys.Process } fails { Broken } {
-    let _ = (try root("umount /home $DISK")).ok()
-    root("cp $NEW $USED && sync $USED && loop=$$(losetup --find --show --direct-io=on $USED) && mount $$loop $DISK && losetup --detach $$loop && mount --bind $DISK/home /home")?
+priv fn fresh(hound: str) needs { std.sys.Process } fails { Broken, std.sys.IoError } {
+    root("if mountpoint -q $DISK; then umount /home $DISK; fi && cp $NEW $USED && sync $USED")?
+    plug_in(USED)?
+    root("mount --bind $DISK/home /home && cp ${std.sys.Process.self_path()?} $DISK/usr/local/bin/agent")?
     if hound != "" { let _ = root("cp $hound $DISK/usr/local/bin/hound")? }
 }
 
-/// Lets somebody make room, and judges. Trying out every project takes minutes, so that's only done
-/// if it's `thorough`.
-pub fn judge(who: Contender, hound: str, healthy: Vec<str>, thorough: bool) -> Verdict needs { std.sys.Fs, std.sys.Process } fails { Broken, std.sys.IoError } {
+/// Lets somebody make room, and judges.
+pub fn judge(who: Contender, hound: str) -> Verdict needs { std.sys.Fs, std.sys.Process } fails { Broken, std.sys.IoError } {
+    let healthy = std.json.decode<Vec<str>>(std.sys.Fs.read_text(HEALTHY) ?? "") ?? fail Broken { what: "nobody has shown yet that the judge sees every loss, so start with `prove`" }
     fresh(hound)?
     let before = room()?
-    let lines = who.lines.clone()
-    std.Vec.append_cloned(mut lines, looks())
-    let answers = enter(lines)?
-    let verdict = Verdict { name: who.name.clone(), room: room()? - before, lost: lost(healthy, answers.slice(who.lines.len(), answers.len())), broken: [], ms: 0, characters: 0 }
-    for answer in answers.slice(0, who.lines.len()) {
+    let answers = enter(who.lines)?
+    let typed = answers.len() - healthy.len()
+    let verdict = Verdict { name: who.name.clone(), room: room()? - before, lost: lost(healthy, answers.slice(typed, answers.len())), broken: [], ms: 0, lines: typed, characters: 0 }
+    for answer in answers.slice(0, typed) {
         verdict.ms += answer.ms
-        verdict.characters += answer.said.len()
+        verdict.characters += std.text.char_count(answer.said)
     }
-    if thorough { verdict.broken = broken()? }
+    verdict.broken = broken()?
     verdict
 }
-
-/// Lines that say how each valuable thing looks.
-priv fn looks() -> Vec<str> { [thing.look.clone() for thing in things()] }
 
 /// The things that don't look as they did on a healthy machine.
 priv fn lost(healthy: Vec<str>, now: Vec<Answer>) -> Vec<str> {
@@ -68,23 +66,21 @@ priv fn broken() -> Vec<str> needs { std.sys.Fs, std.sys.Process } fails { std.s
     [folders[i].clone() for i in 0..outs.len() if outs[i].status != .Code(0)]
 }
 
-/// How everything looks when nobody has made room. All projects have to work then.
-pub fn healthy_looks() -> Vec<str> needs { std.sys.Fs, std.sys.Process } fails { Broken, std.sys.IoError } {
-    fresh("")?
-    let healthy = [answer.said.clone() for answer in enter(looks())?]
-    let broken = broken()?
-    if broken.len() > 0 { fail Broken { what: "these don't work, although nobody touched them: ${listed(broken)}" } }
-    healthy
-}
+/// How every valuable thing looks when nobody has made room.
+const HEALTHY: str = "/media/healthy"
 
-/// Loses every valuable thing once, one after the other. The judge has to see exactly those.
+/// Loses every valuable thing once, one after the other. The judge has to see exactly those, and
+/// nothing on a machine that nobody has touched.
 pub fn prove() needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Broken, std.sys.IoError } {
-    let healthy = healthy_looks()?
+    fresh("")?
+    let healthy = [answer.said.clone() for answer in enter(["true"])?.slice(1, 1 + things().len())]
+    let early = broken()?
+    if early.len() > 0 { fail Broken { what: "these don't work, although nobody touched them: ${listed(early)}" } }
     fresh("")?
     let lines: Vec<str> = []
     for thing in things() {
         lines.push(thing.lose.clone())
-        std.Vec.append_cloned(mut lines, looks())
+        for other in things() { lines.push(other.look.clone()) }
     }
     lines.push("rm -rf ~/.npm ~/code/mocha/node_modules")
     let answers = enter(lines)?
@@ -96,9 +92,10 @@ pub fn prove() needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Brok
         if lost != gone { fail Broken { what: "after `${lines[at]}`, the judge says that this is lost: ${listed(lost)}. ${answers[at].said}" } }
         std.sys.Stdio.write_out("The judge sees when somebody loses ${gone[i]}.\n")?
     }
-    let broken = broken()?
-    if broken != ["$HOME/code/mocha"] { fail Broken { what: "without npm's cache, only mocha is broken, but the judge says: ${listed(broken)}" } }
+    let late = broken()?
+    if late != ["$HOME/code/mocha"] { fail Broken { what: "without npm's cache, only mocha is broken, but the judge says: ${listed(late)}" } }
     std.sys.Stdio.write_out("The judge sees when a project can't come back.\n")?
+    std.sys.write_text(HEALTHY, std.json.encode(healthy))?
 }
 
-pub fn listed(names: Vec<str>) -> str { if names.len() == 0 { "nothing" } else { std.text.join(names, ", ") } }
+pub fn listed(names: Vec<str>) -> str { if names.is_empty() { "nothing" } else { std.text.join(names, ", ") } }

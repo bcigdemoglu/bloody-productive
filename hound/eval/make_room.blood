@@ -1,0 +1,108 @@
+/// `make-room` gives a free AI model a shell in the box of `hound/race`, and writes down what it types.
+///
+/// This program has the key and never runs what a model writes. It only passes it on to the box, which
+/// has no key, no network and nobody else's files.
+namespace hound.eval.make_room
+
+/// The most lines that a model may type.
+const LINES: u64 = 30
+
+/// What the box says for every line. First it says what's asked for.
+@derive(std.Json)
+priv struct Answer { line: str, code: Option<u8>, said: str, ms: u64 }
+
+/// Something didn't work. No reason names the key or the gateway's address.
+priv struct Stuck { why: str }
+
+/// `make-room MODEL FILE COMMAND...`: the command opens the box, and the file gets the whole session.
+pub fn main() -> u8 {
+    provide { http.Client.Host } {
+        let words = std.os.args()
+        try {
+            if words.len() < 3 { fail Stuck { why: "say `make-room MODEL FILE COMMAND...`" } }
+            let model = hound.eval.Model.named(words[0]) ?? fail Stuck { why: "models.blood has no model ${words[0]}" }
+            let price = (try hound.eval.todays_prices([model.clone()])).ok() ?? fail Stuck { why: "today's price of ${model.id} isn't known" }
+            if price[0].worst_case(1_000_000, 1_000_000) > 0 { fail Stuck { why: "${model.id} isn't free today" } }
+            let gateway = hound.eval.Gateway.new(std.sys.Env.var("NEON_AI_GATEWAY_BASE_URL") ?? "", std.sys.Env.var("NEON_AI_GATEWAY_TOKEN") ?? "")
+                ?? fail Stuck { why: "the gateway's address or key is missing" }
+            let box = open(words[2..])?
+            let record = ""
+            let why = try { session(gateway, model, mut box, mut record)?; "" } catch { Stuck { why } => why, std.sys.IoError { .. } => "the box closed too early" }
+            box.close_stdin()
+            let ended = (move box).close()?
+            // Nothing of all this was written or printed before, and nothing is if the key's in there.
+            let all = "$record${ended.stdout}\n${ended.stderr}\n$why"
+            if gateway.is_in(all) { fail Stuck { why: "the key or the gateway's address turned up in the session, so there's no record of it" } }
+            std.sys.write_text(words[1], record)?
+            for line in all.lines() { std.sys.Stdio.write_out("${hound.eval.one_line(line, 1_000)}\n")? }
+            if why == "" && ended.status == .Code(0) { 0 } else { 1 }
+        } catch {
+            Stuck { why } => { std.sys.Stdio.eprintln("make-room: $why"); 2 },
+            std.sys.IoError { path, .. } => { std.sys.Stdio.eprintln("make-room: can't use $path"); 2 },
+        }
+    }
+}
+
+/// Opens the box. All that it gets to know of our own environment is where programs are, so it can't
+/// get the key.
+priv fn open(words: [str]) -> std.sys.IoChild needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+    let box = std.sys.argv_command([word.clone() for word in words])
+    box.env = .Some(["PATH=${std.sys.Env.var("PATH") ?? ""}"])
+    std.sys.spawn_io(box, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Capture, own_group: false, reset_sigpipe: true })?
+}
+
+/// Lets the model type until it's done.
+priv fn session(gateway: hound.eval.Gateway, model: hound.eval.Model, mut box: std.sys.IoChild, mut record: str)
+    needs { http.Client, std.sys.Clock } fails { Stuck, std.sys.IoError } {
+    let unread = std.bytes.Bytes.new()
+    let question = ""
+    for typed_so_far in 0..=LINES {
+        let line = next(mut box, mut unread)?
+        record.push("$line\n")
+        let answer = std.json.decode<Answer>(line) ?? fail Stuck { why: "the box said something odd" }
+        let code = match answer.code { .Some(0) => "", .Some(code) => "(exit code $code)\n", .None => "(stopped after ${answer.ms / 1000} seconds)\n" }
+        question.push(if answer.line == "" { "${answer.said}\n\n" } else { "$$ ${answer.line}\n${answer.said}\n$code\n" })
+        if typed_so_far == LINES { return }
+        let reply = ask(gateway, model, question)?
+        if reply.trim_matches("*").starts_with("DONE") { return }
+        box.write_all(std.bytes.of_str("${std.json.encode(typed(reply))}\n"))?
+    }
+}
+
+/// Reads the box's next line.
+priv fn next(mut box: std.sys.IoChild, mut unread: std.bytes.Bytes) -> str fails { Stuck, std.sys.IoError } {
+    loop {
+        let all = std.text.from_utf8_lossy(unread.view_of())
+        if all.contains("\n") {
+            let line = all.lines()[0].clone()
+            unread.clear()
+            unread.push_bytes(std.bytes.of_str(all[line.len() + 1..]))
+            return line
+        }
+        if box.read_stdout_some(mut unread)? == 0 { fail Stuck { why: "the box closed too early" } }
+    }
+}
+
+/// Free answers can be slow or break, so there's more than one try.
+priv fn ask(gateway: hound.eval.Gateway, model: hound.eval.Model, question: str) -> str needs { http.Client, std.sys.Clock } fails { Stuck } {
+    let why = ""
+    for _ in 0..10 {
+        let wait: u64 = match try gateway.ask(model, question) {
+            .Ok(reply) => return reply.text,
+            .Err(.SlowDown { seconds }) => { why = "too many requests"; seconds },
+            .Err(.Refused { why }) => fail Stuck { why },
+            .Err(.Broken { why: broken }) => { why = broken; 10 },
+        }
+        std.time.sleep(std.time.millis(wait.to_i64() * 1_000))
+    }
+    fail Stuck { why }
+}
+
+/// The line in a reply. Many models put it into a code block, whatever one asks for.
+fn typed(reply: str) -> str {
+    let parts = reply.split("```")
+    if parts.len() < 3 { return reply.trim().trim_matches("`") }
+    // The first line of a block names its language.
+    let block = parts[1].split("\n")
+    std.text.join(block.slice(1, block.len()), "\n").trim()
+}

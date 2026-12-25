@@ -134,11 +134,12 @@ pub fn room() -> i64 needs { std.sys.Process } fails { Broken } {
 
 /// Builds the machine. This is the only part that needs the internet.
 pub fn build() needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Broken, std.sys.IoError } {
-    root("truncate -s 0 $NEW && truncate -s 10G $NEW && mkfs.ext4 -q -m 0 $NEW && mkdir -p $DISK && mount -o loop $NEW $DISK")?
+    root("truncate -s 0 $NEW && truncate -s 10G $NEW && mkfs.ext4 -q -m 0 $NEW && mkdir -p $DISK")?
+    plug_in(NEW)?
     // The container that this runs in becomes the machine. What's mounted here stays out.
     root("cp -ax /. $DISK && cp -a /dev/null /dev/zero /dev/full /dev/random /dev/urandom /dev/fd /dev/stdin /dev/stdout /dev/stderr $DISK/dev")?
-    root("cp ${std.sys.Process.self_path()?} $DISK/usr/local/bin/agent")?
     root("chroot $DISK usermod --login ada --home $HOME --move-home node && chroot $DISK groupmod --new-name ada node")?
+    std.sys.Fs.remove("$DISK/.dockerenv")?
     root("mount --bind $DISK/home /home")?
     ada("git config --global user.name Ada && git config --global user.email ada@example.com")?
     for project in projects() {
@@ -155,6 +156,12 @@ pub fn build() needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Brok
     let dates = age(root("find $DISK -xdev -printf '%i %Ts\\n'")?)
     std.sys.write_text("/media/dates", dates)?
     let _ = root("umount $DISK && debugfs -w -f /media/dates $NEW")?
+}
+
+/// Mounts a disk image. Reading it goes past this machine's memory, so that nothing's faster the
+/// second time. The container may use disk images, but doesn't know their names yet.
+pub fn plug_in(image: str) needs { std.sys.Process } fails { Broken } {
+    let _ = root("loop=$$(losetup --find) && { [ -e $$loop ] || mknod $$loop b 7 $${loop#/dev/loop}; } && losetup --direct-io=on $$loop $image && mount $$loop $DISK && losetup --detach $$loop")?
 }
 
 /// New dates for everything on the disk, as if it all had happened 60 days earlier. Nobody can set
