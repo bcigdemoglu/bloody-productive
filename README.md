@@ -95,7 +95,7 @@ For example, Growth might tell a person **“Downloads grew by 12 GiB. Two folde
 
 | Blood idea | One job | Inspiration | Catalog |
 | --- | --- | --- | --- |
-| **Contact sheet** | Turn 500 screenshots into numbered thumbnail sheets. A tile index lets an agent request just the originals worth reading. | [IrfanView](https://www.irfanview.com/) | [FossHub 36M+](https://www.fosshub.com/) |
+| **Contact sheet** | Turn 500 screenshots into numbered thumbnail sheets. A tile index and text recognition (OCR) let an agent search them and request just the originals worth reading. | [IrfanView](https://www.irfanview.com/) | [FossHub 36M+](https://www.fosshub.com/) |
 | **Photo check** | Scan JPEG metadata for location, owner and serial fields before sharing. Report field names only by default. | [ExifTool](https://github.com/exiftool/exiftool) | [MajorGeeks 207K+](https://www.majorgeeks.com/files/details/exiftool.html) |
 | **Duplex** | Pair front scans with backs scanned in reverse order. Preview the page sequence and flag unmatched sheets. | [NAPS2](https://www.naps2.com/) | [MajorGeeks 65K+](https://www.majorgeeks.com/files/details/naps2.html) |
 | **Packet** | Combine selected PDF pages into a new file. Keep a page-by-page index back to the original documents. | [PDFsam Basic](https://pdfsam.org/pdfsam-basic/) | [SnapFiles P #49](https://www.snapfiles.com/topdownloads/top100-portable-apps.html) |
