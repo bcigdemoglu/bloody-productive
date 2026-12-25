@@ -63,6 +63,10 @@ This part comes after npm’s and isn’t built yet. We tried it on 12 known pro
 
 Steps 2 to 4 take up to 20 folders at a time, because asking which programs are running takes longer than checking a small project.
 
+Hound deletes with two threads ([measured](https://github.com/bcigdemoglu/bloody-productive/actions/runs/51836290514)). On ext4 that takes about 40% less time than with one, on APFS 30% and on xfs 10%. On btrfs it’s sometimes quicker and sometimes slower, and four are always slower there than one.
+
+The last line says how much room there is right then ([measured with real npm packages](https://github.com/bcigdemoglu/bloody-productive/actions/runs/51841245771)). ext4 shows at once what came back, and xfs after 0.3 seconds. A btrfs with room left can show nothing for 30 seconds, and ZFS for 5. A completely full btrfs of 8 or 40 GB, where it matters most, showed 71 to 100% at once. Hound doesn’t wait for the rest. If it’s less than half of what went, the line says what can be the reason.
+
 A folder that somebody moves into the packages keeps the old dates of its files, but gets a new one itself. That holds on ext4, xfs, btrfs, tmpfs and overlayfs, and on a Mac on APFS. It doesn’t on HFS+, Apple’s older format.
 
 If the move fails, the folder stays, and Hound says why. That happens when `.git` is on another disk or can’t be written. Only if there’s no room even for a new name, which can happen on btrfs and on Macs, Hound first deletes packages in their place, one at a time, until it works. If it’s stopped right then, `npm ci` brings back what’s missing.

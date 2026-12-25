@@ -47,7 +47,7 @@ On a Mac, Hound doesn’t enter the folders for which macOS would put a question
 - It never goes online and never starts another program. It reads git’s list of files itself, because just asking git can run a stranger’s code.
 - It moves a folder into the project’s `.git` before deleting it. So nobody works with half a folder, git never picks it up, and the next `hound clean` finishes what a stopped one left there.
 - It [works with nothing free](hound/research/people-and-ai-clutter.md#15-once-the-disk-is-full-the-ways-out-stop-working). It writes no files, and output that can’t be written doesn’t stop it.
-- It uses all cores to look and to delete.
+- It looks with all cores and deletes with two, because more are slower on btrfs.
 
 It has no yes or force flag, no undo, no settings and no background process. It asks nothing and saves nothing.
 
