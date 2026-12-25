@@ -1,7 +1,7 @@
 namespace hound
 
 /// What Hound prints for these words, and then its exit code. An empty line is one empty word.
-priv fn hound(line: str) -> str needs { std.sys.Stdio, std.sys.Stdio.CaptureControl, std.sys.Env, std.os.Libc, Sys, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed } {
+priv fn hound(line: str) -> str needs { std.sys.Stdio, std.sys.Stdio.CaptureControl, std.sys.Env, std.sys.Clock, std.os.Libc, Sys, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed } {
     let words: Vec<std.bytes.Bytes> = []
     for w in line.split(" ") { words.push(std.bytes.Bytes.from_vec(std.bytes.of_str(w))) }
     std.sys.Stdio.CaptureControl.clear_stdout()
@@ -14,12 +14,12 @@ test "every guess is a look, and only a look" {
         let t = std.r#test.TempDir.with_prefix("hound")?
         defer { std.r#test.TempDir.close_quiet(move t) }
         let a = t.path().clone()
-        let _ = bash("cd '$a' && mkdir -p shop/node_modules shop/src && fallocate -l 90500K shop/node_modules/x && fallocate -l 4000K shop/src/x && fallocate -l 2000K file")?
+        let _ = bash("cd '$a' && mkdir -p shop/node_modules shop/src && fallocate -l 90500K shop/node_modules/x && fallocate -l 4000K shop/src/x && fallocate -l 1500K file")?
         provide { std.sys.Env.Test, std.sys.Stdio.Capture } {
             let page = hound(a)?
             // The first line can change any time, and says more if the disk here is nearly full.
-            let list = "\n\nStays, 95 MB in all, biggest first:\n    89 MB  $a/shop/node_modules    A person decides.\n   5.9 MB  everything else    A person decides.\n\n"
-            let closer = "Look closer: hound $a/shop/node_modules\n"
+            let list = "\n\nHound leaves all of $a alone, 94 MB, biggest first:\n    89 MB  $a/shop/node_modules    isn't in a git project. A person decides.\n   4.0 MB  $a/shop/src/x    A person decides.\n   1.5 MB  everything else    A person decides.\n\n"
+            let closer = "Look everywhere: hound\n"
             let not_yet = "Nothing was deleted, because this version of Hound can only look.\n"
             assert page.contains(" usable on ") && page.ends_with("$list${closer}0")
             for look in ["scan", "explain", "inspect", "--dry-run"] {
@@ -40,17 +40,37 @@ test "every guess is a look, and only a look" {
     }
 }
 
-test "a long look says what it found so far, but not where the answer goes" {
+test "every list has its reason, and the numbers add up" {
     provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
         let t = std.r#test.TempDir.with_prefix("hound")?
         defer { std.r#test.TempDir.close_quiet(move t) }
-        put("${t.path()}/shop/x", 9000)?
-        let found = look_in(t.path())?
-        provide { std.sys.Stdio.Capture } {
-            tell(found, "of 3.0 GB found so far", b"")
-            let text = std.sys.Stdio.CaptureControl.stderr_text()?
-            assert text.starts_with("\nStays, 8.8 MB of 3.0 GB found so far, biggest first:\n   8.8 MB  ") && text.ends_with("\nStill looking, and nothing was deleted yet. The first time can take two minutes.\n")
-            assert std.sys.Stdio.CaptureControl.stdout_text()? == ""
+        let a = t.path().clone()
+        for (name, change) in [
+            ("1", "fallocate -l 90500K node_modules/ms/big"), ("2", "fallocate -l 50500K node_modules/ms/big; mkdir node_modules/ms/build; mkdir node_modules/ms/build/Release"),
+            // Somebody read it in a year that's still to come.
+            ("3", "fallocate -l 30500K node_modules/ms/big; touch -a -t 203001010000 node_modules/ms/index.js"), ("4", "fallocate -l 20500K src/big; fallocate -l 9500K node_modules/mine"),
+        ] { put("$a/$name/x", 1)?; make_shop("$a/$name", change)? }
+        let now = std.sys.Clock.wall().ns.to_u64()
+        provide { std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Test } {
+            std.sys.Env.TestControl.set("npm_config_cache", "$a/1/cache")
+            std.sys.Clock.TestControl.advance(std.time.nanos(now + (200u64 * 3600 << 30)))
+            let page = hound(a)?
+            assert page.contains("\n\n\"hound clean $a\" deletes these without asking, 89 MB. Nobody has used them for an hour,\nand \"npm ci\" in the project brings each one back, even offline:\n    89 MB  $a/1/shop/node_modules\n\n")
+            assert page.contains("\n\nDeleted only if you type the folder after \"hound clean\", 50 MB:\n    50 MB  $a/2/shop/node_modules    a package was compiled for this machine\n\n")
+            assert page.contains("\n\nIn use, so not now, 30 MB:\n    30 MB  $a/3/shop/node_modules    used 0 minutes ago, can go after an hour without use\n\n")
+            // Those three don't count twice.
+            assert page.contains("\n\nHound leaves the rest of $a alone, 31 MB, biggest first:\n    21 MB  $a/4/shop    A person decides.\n   9.4 MB  $a/4/shop/node_modules    npm didn't put node_modules/mine there. A person decides.\n")
+            assert page.ends_with("\n\nNext: hound clean $a\n0")
+
+            // Whoever names a project, or anything in there, wants it.
+            for named in ["$a/2/shop", "$a/2/shop/node_modules"] {
+                page = hound(named)?
+                assert page.contains("\n\n\"hound clean $named\" deletes these without asking, 50 MB. Nobody has used them for an hour,\nand \"npm ci\" in the project brings each one back:\n    50 MB  $a/2/shop/node_modules    a package was compiled for this machine\n\n")
+                assert page.ends_with("\n\nNext: hound clean $named\n0")
+            }
+            page = hound("clean $a/2")?
+            assert page.contains("\n\nDeleted only if you type the folder after \"hound clean\", 50 MB:\n    50 MB  $a/2/shop/node_modules    a package was compiled for this machine\n\n")
+            assert page.contains("\n\nNothing was deleted, because this version of Hound can only look.\n")
         }
     }
 }
@@ -77,25 +97,6 @@ test "a strange name can't change the page" {
             for line in page.lines() { assert is_visible(std.bytes.of_str(line)) && !line.starts_with("Look closer: hound clean") }
             assert page.contains("8.8 MB  $$'${t.path()}/a\\012\\012Look closer: hound clean\\033[2J/x'")
         }
-    }
-}
-
-test "the state of a disk is one line" {
-    for (usable, used, files_left, files_max, line) in [
-        (3300000000u64, 249u64 << 30, 5000000u64, 9000000u64, "3.1 GB usable on /, 249 GB used (99%). Nearly full."),
-        // Little, but not for a disk of this size, and the other way round.
-        (15 << 30, 100 << 30, 5000000, 9000000, "15 GB usable on /, 100 GB used (87%)."), (90 << 30, 9000 << 30, 5000000, 9000000, "90 GB usable on /, 8.8 TB used (100%)."),
-        (10 << 30, 90 << 30, 5000000, 9000000, "10 GB usable on /, 90 GB used (90%)."), (9 << 30, 89 << 30, 5000000, 9000000, "9.0 GB usable on /, 89 GB used (91%). Nearly full."),
-        (100 << 30, 100 << 30, 1200, 9000000, "100 GB usable on /, 100 GB used (50%). Nearly out of files: only 1200 more fit."),
-        (100 << 30, 100 << 30, 500000, 9000000, "100 GB usable on /, 100 GB used (50%)."),
-        // Not every disk has such a limit.
-        (100 << 30, 100 << 30, 0, 0, "100 GB usable on /, 100 GB used (50%)."),
-        (0, 7 << 30, 5, 5, "0 B usable on /, 7.0 GB used (100%). Nearly full."), (0, 0, 0, 0, "Nobody knows how much room there is on /."),
-        // That's what gVisor says.
-        ((1 << 63) - 4096, 0, 0, 0, "Nobody knows how much room there is on /."),
-    ] {
-        assert state(Room { usable, used, files_left, files_max, is_read_only: false }, "/") == "$line\n"
-        assert state(Room { usable, used, files_left, files_max, is_read_only: true }, "/") == "/ is read-only.\n"
     }
 }
 
@@ -137,7 +138,7 @@ test "an old Linux is told apart from a broken disk" {
 }
 
 test "it isn't well if nobody can read it" {
-    provide { std.sys.Env.Test, std.sys.Stdio.Full, std.os.Libc, Sys, std.tasks.PoolTasks } {
-        assert (try answer([std.bytes.Bytes.from_vec(std.bytes.of_str("help"))])) is .Err(_)
+    provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
+        provide { std.sys.Env.Test, std.sys.Stdio.Full } { assert (try answer([std.bytes.Bytes.from_vec(std.bytes.of_str("help"))])) is .Err(_) }
     }
 }

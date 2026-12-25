@@ -123,17 +123,14 @@ priv fn mac_folder_at(path: [u8]) -> (std.bytes.Bytes, Entry) needs { std.os.Lib
 priv fn facts_about(path: [u8], options: u64, around: i32 = -2) -> (std.bytes.Bytes, Entry) needs { MacSys } fails { std.os.Errno } {
     let buf = std.bytes.Bytes.zeroed(4096)
     let answer: [u8] = buf.slice_mut(0, 4096)
-    let _ = MacSys.getattrlistat(around, ending_in_zero(path), Wanted { common: 0x8A04000A, ..OF_EVERY_NAME }, mut answer, options | 0x20)?
+    let _ = MacSys.getattrlistat(around, ending_in_zero(path), Wanted { common: 0x8A049C0A, ..OF_EVERY_NAME }, mut answer, options | 0x20)?
     let (full, entry, _) = entry_in(buf, 0)
     (std.bytes.Bytes.from_vec(full.to_vec()), entry)
 }
 
 /// Where `folder` really is.
 priv fn mac_path_of(folder: std.os.DirFd) -> Option<std.bytes.Bytes> needs { MacSys } {
-    let buf = std.bytes.Bytes.zeroed(4096)
-    let answer: [u8] = buf.slice_mut(0, 4096)
-    if (try MacSys.fgetattrlist(folder.raw_fd(), Wanted { common: 0x88000000, volume: 0, folder: 0, file: 0, fork: 0, ..OF_EVERY_NAME }, mut answer, 0)) is .Err(_) { return .None }
-    .Some(std.bytes.Bytes.from_vec(entry_in(buf, 0).0.to_vec()))
+    match (try facts_about(b".", 1, folder.raw_fd())) { .Ok(f) => .Some(f.0), .Err(_) => .None }
 }
 
 /// Hands every name in `folder` to `each`. Answers whether it could see all of them.
@@ -148,12 +145,11 @@ priv fn mac_read_folder(folder: std.os.DirFd, mut buf: std.bytes.Bytes, each: ([
             let at: u64 = 0
             for _i in 0..count {
                 let (name, entry, code) = entry_in(buf, at)
-                // In a folder that's empty in this list, macOS can still show the inside of a disk image. The
-                // image is a file, and counts already. Asked for by name, such a folder is a copy of the top
-                // one in the image, and that always has the number 2. What's mounted isn't asked for, because
-                // that can be a server that's gone.
-                let is_empty = entry.is_folder && !entry.is_elsewhere && entry.links == 0
-                if is_empty && (try facts_about(name, 1, folder.raw_fd())) is .Ok(f) { entry.is_elsewhere = f.1.room == 2 && f.1.id.ino != 2 }
+                // Not everything is in this list. A folder that looks empty there can be the inside of a disk
+                // image, and some disks don't say what a file takes. So Hound asks for those by name, but not
+                // for what's mounted, because that can be a server that's gone.
+                let is_in_doubt = code != 0 || (entry.is_folder && entry.links == 0)
+                if is_in_doubt && !entry.is_elsewhere && (try facts_about(name, 1, folder.raw_fd())) is .Ok(f) { entry = f.1; code = 0 }
                 if code == 0 { each(name, entry) } else if code != std.os.ENOENT { saw_all = false }
                 at += std.bytes.load_u32_le(buf, at).to_u64()
             }
@@ -167,10 +163,10 @@ priv fn mac_read_folder(folder: std.os.DirFd, mut buf: std.bytes.Bytes, each: ([
 @repr(C)
 priv struct Wanted { priv count: u16, priv zero: u16, priv common: u32, priv volume: u32, priv folder: u32, priv file: u32, priv fork: u32 }
 
-/// The name, the disk, what it is, its flags and its number there. For a folder, how many names are
-/// in it and whether something is mounted on it, for a file, how many names it has, and for both,
-/// what they take and what they were copied from.
-priv const OF_EVERY_NAME: Wanted = Wanted { count: 5, zero: 0, common: 0xA204000B, volume: 0, folder: 0xE, file: 0x5, fork: 0x300 }
+/// The name, the disk, what it is, its three dates, its owner, its flags and its number there. For a
+/// folder, how many names are in it and whether something is mounted on it, for a file, how many
+/// names it has, and for both, what they take and what they were copied from.
+priv const OF_EVERY_NAME: Wanted = Wanted { count: 5, zero: 0, common: 0xA2049C0B, volume: 0, folder: 0xE, file: 0x5, fork: 0x300 }
 
 /// What one answer says, and an error if it doesn't. It starts with what's in it, because not
 /// every disk knows everything.
@@ -185,6 +181,10 @@ priv fn entry_in(raw: [u8], at: u64) -> ([u8], Entry, i32) from { raw } {
     let name = here + next(raw, mut here, common & 1, 8) % (1 << 32)
     let dev = next(raw, mut here, common & 2, 4)
     let is_folder = next(raw, mut here, common & 8, 4) == 2
+    let written = date(raw, mut here, common & 0x400)
+    let changed = date(raw, mut here, common & 0x800)
+    let read = date(raw, mut here, common & 0x1000)
+    let owner = next(raw, mut here, common & 0x8000, 4).to_u32()
     let flags = next(raw, mut here, common & 0x40000, 4)
     let ino = next(raw, mut here, common & 0x2000000, 8)
     if (common & 0x8000000) != 0 { name = here + next(raw, mut here, 1, 8) % (1 << 32) }
@@ -194,14 +194,17 @@ priv fn entry_in(raw: [u8], at: u64) -> ([u8], Entry, i32) from { raw } {
     links += next(raw, mut here, file & 1, 4)
     bytes += next(raw, mut here, file & 4, 8)
     let original = next(raw, mut here, copy & 0x100, 8)
-    let room = if is_folder { original } else { ino }
+    let room = ino
     // As long as a copy shares all of its room, they count once, like the names of one file. No file
     // has that number itself.
     if (next(raw, mut here, copy & 0x200, 8) & 0x40) != 0 { links = std.num.max(links, 2); room = ~original }
-    // A folder that's only in the cloud takes nothing, and a look inside would download it.
-    let is_elsewhere = mounted != 0 || (is_folder && (flags & 0x40000000) != 0)
+    // A folder that's only in the cloud takes nothing, and a look inside would download it. And one that
+    // shows the inside of a disk image is a copy of number 2, the top folder in there. That image is a
+    // file, and counts already.
+    let is_elsewhere = mounted != 0 || (is_folder && ((flags & 0x40000000) != 0 || original == 2))
+    if code == 0 && !is_folder && (file & 4) == 0 { code = std.os.ENOTSUP }
     // No file takes more than 512 TB, but a broken disk can say anything.
-    (text_at(raw, name), Entry { is_folder, is_elsewhere, bytes: std.num.min(bytes, 1 << 49), links, id: FileId { dev, ino }, room }, code)
+    (text_at(raw, name), Entry { is_folder, is_elsewhere, bytes: std.num.min(bytes, 1 << 49), links, id: FileId { dev, ino }, room, owner, written, changed, read }, code)
 }
 
 /// The next number in an answer, or 0 if it isn't there.
@@ -209,6 +212,13 @@ priv fn next(raw: [u8], mut at: u64, is_there: u32, size: u64) -> u64 {
     if is_there == 0 { return 0 }
     at += size
     if size == 4 { std.bytes.load_u32_le(raw, at - 4).to_u64() } else { std.bytes.load_u64_le(raw, at - 8) }
+}
+
+/// The next date in an answer. After the seconds come the parts of one.
+priv fn date(raw: [u8], mut at: u64, is_there: u32) -> i64 {
+    let seconds = next(raw, mut at, is_there, 8)
+    let _ = next(raw, mut at, is_there, 8)
+    std.num.min(seconds, 1 << 40).to_i64()
 }
 
 /// What's there up to the next zero.
@@ -229,8 +239,6 @@ priv shareable extern service MacSys {
     fn statfs(@ptr path: [u8], @ptr mut one: [u8]) -> i32 fails { std.os.Errno } = "statfs";
     @target(os: "macos")
     fn getattrlistat(around: i32, @ptr path: [u8], wanted: Wanted, mut answer: [u8], options: u64) -> i32 fails { std.os.Errno } = "getattrlistat";
-    @target(os: "macos")
-    fn fgetattrlist(folder: i32, wanted: Wanted, mut answer: [u8], options: u64) -> i32 fails { std.os.Errno } = "fgetattrlist";
     @target(os: "macos")
     fn getattrlistbulk(folder: i32, wanted: Wanted, mut names: [u8], options: u64) -> i32 fails { std.os.Errno } = "getattrlistbulk";
     @target(os: "macos")

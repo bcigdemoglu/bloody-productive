@@ -77,18 +77,28 @@ test "the inside of a disk image doesn't count on top of the image" {
     }
 }
 
+/// An answer from macOS about something called `x`.
+priv fn answer_with(numbers: Vec<u32>) -> std.bytes.Bytes {
+    let raw = std.bytes.Bytes.new()
+    for n in numbers { for i in 0u32..4 { raw.push_byte((n >> (i * 8) & 0xFF).to_u8()) } }
+    raw
+}
+
 test "what's only in the cloud isn't opened" {
-    // An answer from macOS about a folder `x`: its flags, whether something is mounted on it, and
+    // The flags of a folder, whether something is mounted on it, what it was copied from, and
     // whether Hound stays out.
-    for (flags, mounted, stays_out) in [(0u32, 0u32, false), (0x40000000, 0, true), (0x8000, 0, false), (0, 1, true)] {
-        let raw = std.bytes.Bytes.new()
-        for n in [72u32, 0xA204000B, 0, 0xC, 0, 0, 0, 40, 2, 5, 2, flags, 7, 0, mounted, 4096, 0, 0x78] {
-            for i in 0u32..4 { raw.push_byte((n >> (i * 8) & 0xFF).to_u8()) }
-        }
+    for (flags, mounted, original, stays_out) in [(0u32, 0u32, 7u32, false), (0x40000000, 0, 7, true), (0x8000, 0, 7, false), (0, 1, 7, true), (0, 0, 2, true)] {
+        let raw = answer_with([80, 0xA204000B, 0, 0xC, 0, 0x100, 0, 48, 2, 5, 2, flags, 7, 0, mounted, 4096, 0, original, 0, 0x78])
         let (name, e, code) = entry_in(raw, 0)
         assert name == b"x" && code == 0 && e.is_folder && e.bytes == 4096 && e.id == FileId { dev: 5, ino: 7 }
         assert e.is_elsewhere == stays_out
     }
+}
+
+test "a file of unknown size isn't an empty one" {
+    // Such as on a stick with FAT. The first answer has everything, the second one only the number of names.
+    assert entry_in(answer_with([72, 0xA204000B, 0, 0, 5, 0, 0, 40, 2, 5, 1, 0, 7, 0, 1, 4096, 0, 0x78]), 0).2 == 0
+    assert entry_in(answer_with([64, 0xA204000B, 0, 0, 1, 0, 0, 32, 2, 5, 1, 0, 7, 0, 1, 0x78]), 0).2 != 0
 }
 
 @target(os: "macos")

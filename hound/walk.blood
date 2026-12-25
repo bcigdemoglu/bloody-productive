@@ -3,7 +3,6 @@
 namespace hound
 
 /// What a look learns about a file or folder.
-@derive(Copy)
 pub struct Entry {
     pub is_folder: bool,
     /// Whether it's from elsewhere, as far as the system tells: another disk, or only in the cloud.
@@ -16,6 +15,12 @@ pub struct Entry {
     /// The number of its room on the disk. On a Mac, a copy has the same one as the original, until
     /// one of them changes.
     pub room: u64,
+    pub owner: u32 = 0,
+    /// When it was written, when anything about it changed, and when it was read, in seconds since
+    /// 1970. Everybody can set back the first one, and nobody the second one. 0 if nobody knows.
+    pub written: i64 = 0,
+    pub changed: i64 = 0,
+    pub read: i64 = 0,
 }
 
 /// Its disk, and its number there. All names of a file have the same, and so does a folder that's
@@ -30,8 +35,8 @@ pub struct Place {
     /// Empty if it stands for files that have names in several folders around it.
     pub name: std.bytes.Bytes,
     pub is_folder: bool,
-    /// Whether it's a copy of a git project. Those have a file called `.git`, the others a folder.
-    pub is_copy: bool,
+    /// Whether it's a git project, or a copy of one.
+    pub is_project: bool,
     /// Everything in it. While looking, only what isn't in another place inside it.
     pub bytes: u64,
 }
@@ -63,7 +68,7 @@ priv fn go(mut path: std.bytes.Bytes, name: [u8]) {
 }
 
 priv fn Found.add(mut f: Found, around: u32, name: [u8], is_folder: bool, bytes: u64) -> u32 {
-    f.places.push(Place { around, name: std.bytes.Bytes.from_vec(name.to_vec()), is_folder, is_copy: false, bytes })
+    f.places.push(Place { around, name: std.bytes.Bytes.from_vec(name.to_vec()), is_folder, is_project: false, bytes })
     (f.places.len() - 1).to_u32()
 }
 
@@ -207,15 +212,15 @@ priv fn Work.miss(mut w: Work, it: Next, code: i32) { if is_closed(code) { w.fou
 /// Reads `folder` and everything in it. Answers whether another worker has nothing to do.
 priv fn visit(work: std.sync.Mutex<Work>, plan: Plan, folder: std.os.DirFd, it: Next, depth: u64, mut buf: std.bytes.Bytes) -> bool needs { std.os.Libc, Sys } {
     let bytes = it.entry.bytes
-    let is_copy = false
+    let is_project = false
     let folders: Vec<(std.bytes.Bytes, Entry)> = []
     let files: Vec<(std.bytes.Bytes, Entry)> = []
     let saw_all = read_folder(folder, mut buf) { name, e =>
         // In a container, a file can name another disk than the folder it's in. Folders don't.
         if e.is_elsewhere || (e.is_folder && (e.id.dev != it.entry.id.dev || plan.skipped.contains(e.id))) { return }
-        if name == b".git" { is_copy = !e.is_folder }
-        if e.is_folder { folders.push((std.bytes.Bytes.from_vec(name.to_vec()), e)) }
-        else if e.links > 1 || e.bytes >= SMALL { files.push((std.bytes.Bytes.from_vec(name.to_vec()), e)) }
+        if name == b".git" { is_project = true }
+        if e.is_folder { folders.push((std.bytes.Bytes.from_vec(name.to_vec()), e.clone())) }
+        else if e.links > 1 || e.bytes >= SMALL { files.push((std.bytes.Bytes.from_vec(name.to_vec()), e.clone())) }
         else { bytes += e.bytes }
     }
     let place = it.around
@@ -223,7 +228,7 @@ priv fn visit(work: std.sync.Mutex<Work>, plan: Plan, folder: std.os.DirFd, it: 
         if place != 0 && saw_all && folders.is_empty() && files.is_empty() && bytes < SMALL { w.found.places[place.to_u64()].bytes += bytes }
         else {
             place = w.found.add(place, it.name, true, bytes)
-            w.found.places[place.to_u64()].is_copy = is_copy
+            w.found.places[place.to_u64()].is_project = is_project
         }
         if !saw_all { w.found.closed.push(place) }
         for (name, e) in files { if e.links > 1 { w.share(e, place) } else { let _ = w.found.add(place, name, false, e.bytes) } }
