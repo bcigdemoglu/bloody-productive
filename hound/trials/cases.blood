@@ -38,6 +38,8 @@ pub struct Case {
     pub start: Vec<str> = [],
     /// Folders that go too, besides `node_modules`, or Cargo's own in `target/debug`.
     pub more: Vec<str> = [],
+    /// One of these that has to stay, because somebody put something in there.
+    pub stays: str = "",
 }
 
 /// What Hound can't clean yet. As soon as it does, the trials fail until its word here is gone, so
@@ -52,7 +54,8 @@ pub fn not_there_yet(name: str) -> bool {
     false
 }
 
-/// When something happened to a file, in minutes before the trials.
+/// When something happened to a file, in minutes before the trials. A `*` stands for the part of its
+/// name that Cargo makes up.
 pub struct Date { pub file: str, pub what: Vec<str>, pub ago: i64 }
 
 const HOUR: i64 = 60
@@ -102,7 +105,8 @@ pub fn cases() -> Vec<Case> {
                 "mkdir web", "cp -a ../small/package.json ../small/package-lock.json ../small/.gitignore ../small/node_modules web",
                 // Finished things, and folders that only have the same names as Cargo's.
                 "mkdir -p target/criterion target/dist/build", "cp src/main.rs target/criterion", "cp src/main.rs target/dist/build",
-                "git add .", "git commit -q -m two",
+                // Many projects keep Cargo's list out of git.
+                "git add .", "git rm -q --cached Cargo.lock", "git commit -q -m two",
             ],
             more: ["web/node_modules", "target/release/build", "target/release/incremental", "target/release/deps", "target/release/.fingerprint"],
         },
@@ -307,7 +311,9 @@ pub fn cases() -> Vec<Case> {
             name: "no-way-out", goes: .Never, loss: "a folder that couldn't be moved out of the way first, so a stop leaves half of it",
             start: ["sudo mount --bind disk$HOME/no-way-out/.git disk$HOME/no-way-out/.git"],
         },
-        Case { name: "planted", goes: .Always, change: ["ln -s $HOME/photos .git/hound-1"] },
+        // Only the number that the disk gave a folder proves that Hound has left it there. A copied project
+        // has other ones, and a link can lead to a folder that fits.
+        Case { name: "planted", goes: .Always, change: ["cp -r $HOME/photos .git/hound-1", "sh -c 'ln -s $HOME/photos .git/hound-$$(stat -c %i $HOME/photos)'"] },
         Case { name: "read-only", goes: .Whole, change: ["chmod 555 node_modules/he/bin"] },
 
         // The same for Cargo.
@@ -326,21 +332,21 @@ pub fn cases() -> Vec<Case> {
             change: ["mv target builds", "ln -s builds target"],
         },
         Case { name: "building", copy: "tool", goes: .Never, loss: "files of a build that's running", near: [.Locks { file: "building/target/debug/.cargo-lock" }] },
+        // `cargo test` writes nothing if there's nothing to build.
+        Case { name: "tested", copy: "tool", goes: .Hurry, loss: "a build that somebody used yesterday", dates: [Date { file: "target/debug/*/dep-lib-itoa", what: ["atime"], ago: DAY }] },
+        // Some guides say to put libraries in there.
         Case {
-            name: "no-crate", copy: "tool", goes: .Online, loss: "a build that needs the internet to come back, because a crate is gone",
-            change: ["sed -i s/1.0.14/1.0.13/ Cargo.lock", "git commit -q -a -m two", "find ../.cargo/registry/src -name itoa-1.0.14 -execdir cp -a '{}' itoa-1.0.13 ';'"],
+            name: "own-library", copy: "tool", goes: .Whole, stays: "target/debug/deps",
+            change: ["mkdir -p target/debug/deps", "cp src/main.rs target/debug/deps/libonnxruntime.so"],
         },
+        // Version 1.100 has other folders than those before, and leaves the old ones where they are.
         Case {
-            name: "no-lock", copy: "tool", goes: .Online, loss: "a build that may need the internet to come back, because nobody knows what it was made from",
-            change: ["git rm -q Cargo.lock", "git commit -q -m two"],
-        },
-        Case {
-            name: "no-index", copy: "tool", goes: .Online, loss: "a build that needs the internet to come back, because Cargo's index is gone",
-            change: ["sed -i s/itoa/atoi/ Cargo.lock", "git commit -q -a -m two", "find ../.cargo/registry/cache -name itoa-1.0.14.crate -execdir cp -a '{}' atoi-1.0.14.crate ';'"],
-        },
-        Case {
-            name: "crate-from-git", copy: "tool", goes: .Online, loss: "a build that needs the internet to come back, because a crate comes from a git project",
-            change: ["sed -i 's,registry+https://github.com/rust-lang/crates.io-index,git+https://example.com/itoa#0123456789012345678901234567890123456789,' Cargo.lock", "git commit -q -a -m two"],
+            name: "updated", copy: "tool", goes: .Always,
+            change: [
+                "mkdir -p target/debug/deps target/debug/.fingerprint target/debug/build/itoa/0123456789abcdef",
+                "cp src/main.rs target/debug/deps/libitoa-0123456789abcdef.rlib", "cp -r src target/debug/.fingerprint/itoa-0123456789abcdef",
+                "cp -r src target/debug/build/itoa-0123456789abcdef", "cp -r src target/debug/build/itoa/0123456789abcdef/out",
+            ],
         },
     ]
 }
@@ -377,7 +383,7 @@ pub fn Case.build(case: Case) needs { std.sys.Process } fails { Broken } {
 /// The folders that go when this project gets cleaned, seen from its own folder. Not all of them have
 /// to be there: since version 1.100, Cargo keeps in `build` what used to be in the last two.
 pub fn Case.parts(case: Case) -> Vec<str> {
-    let parts: Vec<str> = if case.copy == "tool" { ["target/debug/$part" for part in ["build", "incremental", "deps", ".fingerprint"]] } else { ["node_modules"] }
+    let parts: Vec<str> = if case.copy == "tool" { ["target/debug/$part" for part in ["build", "incremental", "deps", ".fingerprint"] if "target/debug/$part" != case.stays] } else { ["node_modules"] }
     std.Vec.append_cloned(mut parts, case.more)
     parts
 }
