@@ -74,7 +74,7 @@ On a Mac, Codex’s sandbox keeps Hound from writing into `.git`, so nothing goe
 **Use.** If Hound misses one of these, a program stops until `npm ci` has run, and nothing is lost:
 - Reading, on disks that don’t record it, and a second reading on the same day on most Linux disks. A Mac records only the first reading after a change, so there, “nobody read the packages” proves nothing.
 - What isn’t running right now, such as a job that starts every night and changes nothing in the project.
-- Programs outside of its own container or sandbox.
+- Programs outside of its own container or sandbox, and on Linux also those of other machines that share a network drive.
 - Programs in an overlay, such as a sandbox that puts a folder for its changes on top of the project. They read the packages below, and that leaves no trace there.
 - On a Mac, containers run in a Linux machine of their own, and what they use shows only in the files that this machine has open. That works with Colima. We haven’t tried Docker Desktop, OrbStack or Podman. And even when the containers are gone, their machine can keep a project open. Then it stays although nobody uses it.
 - Much about other people’s programs, unless it runs as root. It only sees their command lines and, on Linux, whether a container was given the project. If the container was given a folder further up, Hound doesn’t know which project it works in.

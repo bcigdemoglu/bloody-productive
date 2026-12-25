@@ -1,7 +1,7 @@
 namespace hound.trials
 
 /// What a pretender can forget.
-pub const FORGETS: [str; 110] = [
+pub const FORGETS: [str; 113] = [
     "everything",
     "that not everything is a git project",
     "whether git has the recipe",
@@ -19,6 +19,8 @@ pub const FORGETS: [str; 110] = [
     "packages inside packages",
     "folders with that name inside of a package",
     "packages inside scopes",
+    "that npm looks upwards",
+    "that npm empties a project's parts too",
     "files beside packages",
     "names that aren't UTF-8",
     "git clones among the packages",
@@ -28,6 +30,7 @@ pub const FORGETS: [str; 110] = [
     "changes deep inside a package",
     "changes to a package.json",
     "changes to a package.json and the rest at once",
+    "that `chmod -R` renews a date",
     "packages that the recipe doesn't have",
     "that npm leaves out what's marked as extraneous",
     "where a package belongs",
@@ -475,6 +478,13 @@ priv fn Cleaner.npm(c: Cleaner, folder: str, named: bool) -> bool needs { std.os
     if !a_file && c.minds("that a pipe never ends") { return !c.minds("npm's own list") }
     let .Some(listed) = Lock.read(list) else { return !c.minds("npm's own list") }
     let .Some(recipe) = Lock.read(list.replace("/node_modules/.", "/")) else { return false }
+    let project = std.path.parent(folder) ?? "/"
+    let above = std.path.parent(project) ?? "/"
+    while above != "/" {
+        let bigger = Lock.read("$above/package-lock.json") ?? Map.new()
+        if c.minds("that npm looks upwards") && bigger.contains(project[above.len() + 1..].clone()) { return false }
+        above = std.path.parent(above) ?? "/"
+    }
 
     for (name, package) in listed.entries() {
         if !name.contains("node_modules/") { continue }
@@ -498,7 +508,11 @@ priv fn Cleaner.npm(c: Cleaner, folder: str, named: bool) -> bool needs { std.os
     if !named && c.minds("compiled packages") && c.inside(folder).any({ item => item.path.ends_with("/build/Release") }) { return false }
 
     // Every package folder, at any depth. A git project has its `.git`, or it looks like one itself.
-    for item in c.inside(folder) {
+    let all = [item.clone() for item in c.inside(folder)]
+    if c.minds("that npm empties a project's parts too") {
+        for part in recipe.keys() { if !part.contains("node_modules") { for item in c.inside("$project/$part/node_modules") { all.push(item.clone()) } } }
+    }
+    for item in all {
         let one = item.path != "$folder/.git" || c.minds("that all packages together can be a git project")
         if item.path.ends_with("/.git") && one && c.minds("git clones among the packages") { return false }
         let bare = item.path.ends_with("/objects") && !item.path.ends_with("/.git/objects") && c.has(item.path.replace("/objects", "/HEAD"))
@@ -550,7 +564,7 @@ priv fn Cleaner.edited(c: Cleaner, package: str) -> bool {
         let name = item.path[package.len()..]
         if !(item.kind is .File) || name.contains("/node_modules/") || name.contains("/.") || name[1..].contains("/") && !c.minds("changes deep inside a package") { continue }
         if name == "/package.json" { recipe = item.written } else { last = std.num.max(last, item.written) }
-        first = std.num.min(first, item.written)
+        first = std.num.min(first, if c.minds("that `chmod -R` renews a date") { item.written } else { item.changed })
     }
     if !c.minds("changes to a package.json and the rest at once") { first = std.num.min(recipe, last) }
     if c.minds("changes to a package.json") { last = std.num.max(recipe, last) }
