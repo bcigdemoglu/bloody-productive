@@ -1,5 +1,5 @@
-# Answers open questions about the first release: do the trials run on GitHub's machines? It goes
-# away once they're answered.
+# Answers open questions about the first release: do the trials run on GitHub's machines, and does
+# checking a file need an account? It goes away once they're answered.
 name: Hound release questions
 
 on:
@@ -27,24 +27,35 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # With somebody else's file, because ours don't exist yet.
+      - name: Does checking a file need an account?
+        if: matrix.os == 'ubuntu-24.04'
+        run: |
+          set +e
+          gh --version
+          cd "$RUNNER_TEMP"
+          curl -fsSLO https://github.com/cli/cli/releases/download/v2.92.0/gh_2.92.0_checksums.txt
+          echo "== without an account"
+          gh attestation verify gh_2.92.0_checksums.txt --repo cli/cli
+          echo "says $?"
+          echo "== after somebody changed the file"
+          echo >> gh_2.92.0_checksums.txt
+          gh attestation verify gh_2.92.0_checksums.txt --repo cli/cli
+          echo "says $?"
       - name: Build Hound
         run: |
           sh .github/install-blood.sh
           PATH=$RUNNER_TEMP/blood:$PATH
           sudo apt-get update -qq
           sudo apt-get install -qq --yes --no-install-recommends musl-dev libgcc-14-dev strace
-          file=hound-Linux-$(uname -m)
           cd hound
-          blood build --target "$(uname -m)-unknown-linux-musl" --opt z -o "../$file"
-          cd ..
-          strip --remove-section=.comment "$file"
-          sha256sum "$file"
-          cp "$file" hound.static
-      - name: Do the traps themselves work here?
-        working-directory: hound/trials
-        run: |
-          PATH=$RUNNER_TEMP/blood:$PATH
+          blood build --target "$(uname -m)-unknown-linux-musl" --opt z -o ../hound.static
+          cd trials
           blood build --target "$(uname -m)-unknown-linux-musl" -o "$RUNNER_TEMP/trials"
-          time sudo env "PATH=$PATH" "RUSTUP_HOME=$HOME/.rustup" "$RUNNER_TEMP/trials"
+      # Since 1.100, cargo keeps its files elsewhere in `target`, and the trials don't know that yet.
+      - name: Do the traps themselves work here, with an older cargo?
+        run: |
+          rustup toolchain install 1.99.0 --profile minimal --no-self-update
+          time sudo env "PATH=$PATH" "RUSTUP_HOME=$HOME/.rustup" RUSTUP_TOOLCHAIN=1.99.0 "$RUNNER_TEMP/trials"
       - name: Does Hound get through them?
-        run: time sudo env "PATH=$PATH" "RUSTUP_HOME=$HOME/.rustup" "$RUNNER_TEMP/trials" "$PWD/hound.static"
+        run: time sudo env "PATH=$PATH" "RUSTUP_HOME=$HOME/.rustup" RUSTUP_TOOLCHAIN=1.99.0 "$RUNNER_TEMP/trials" "$PWD/hound.static"
