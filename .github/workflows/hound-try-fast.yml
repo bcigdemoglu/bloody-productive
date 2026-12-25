@@ -122,61 +122,195 @@ jobs:
             printf("%7ld bytes, %3d at once: %8.0f reads/s, %7.1f MB/s, %6.2f ms each\n", size, n, d / s, d / s * size / 1e6, l / d * 1e3);
           }
           END_OF_FILE
+          cat > pieces.c <<'END_OF_FILE'
+          // How does a disk behave where nobody has read yet? pieces DEVICE FROM_GB TO_GB
+          // Reads 4 KB blocks from 64 KB pieces that weren't read before, then their neighbours.
+          #define _GNU_SOURCE
+          #include <fcntl.h>
+          #include <pthread.h>
+          #include <stdio.h>
+          #include <stdlib.h>
+          #include <string.h>
+          #include <time.h>
+          #include <unistd.h>
+          #define P 65536L
+          static int fd; static long *pool, pools, taken;
+          static double now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec + t.tv_nsec / 1e9; }
+          static long rnd(long n) { static unsigned long x = 88172645463325252UL; x ^= x << 13; x ^= x >> 7; x ^= x << 17; return x % (unsigned long)n; }
+          static int up(const void *a, const void *b) { double d = *(double *)a - *(double *)b; return d < 0 ? -1 : d > 0; }
+          typedef struct { double at, took; } Read;
+          static long first, count, next_; static double until; static Read *one, *two; static long size, second, pause_; static int mode;
+          static double read_at(void *b, long at) { double t = now(); if (pread(fd, b, size, at) != size) { perror("read"); exit(1); } return now() - t; }
+          static void *run(void *a) {
+            void *b; if (posix_memalign(&b, 4096, 1 << 20)) return 0;
+            while (1) {
+              long i = __sync_fetch_and_add(&next_, 1); if (i >= count) break;
+              long at = pool[first + i] * P;
+              if (mode == 1) { two[i].at = now(); two[i].took = read_at(b, at + second); continue; }
+              if (now() > until) { __sync_fetch_and_sub(&next_, 1); break; }
+              one[i].at = now(); one[i].took = read_at(b, at);
+              if (mode == 2) { if (pause_) usleep(pause_); two[i].at = now(); two[i].took = read_at(b, at + second); }
+            }
+            return a;
+          }
+          static double go(int threads) {
+            double t = now(); pthread_t h[512]; next_ = 0;
+            for (int i = 0; i < threads; i++) pthread_create(&h[i], 0, run, 0);
+            for (int i = 0; i < threads; i++) pthread_join(h[i], 0);
+            if (next_ < count) count = next_;
+            return now() - t;
+          }
+          static void say(const char *what, Read *r, long n, double s) {
+            double *w = malloc(n * sizeof *w); long slow = 0;
+            for (long i = 0; i < n; i++) { w[i] = r[i].took; slow += w[i] > .002; }
+            qsort(w, n, sizeof *w, up);
+            printf("  %s %6.0f/s, slow %3ld%%, %6.2f / %6.2f / %6.2f ms", what, n / s, 100 * slow / n, w[n / 10] * 1e3, w[n / 2] * 1e3, w[n * 9 / 10] * 1e3); free(w);
+          }
+          int main(int c, char **v) {
+            fd = open(v[1], O_RDONLY | O_DIRECT); if (fd < 0) { perror(v[1]); return 1; }
+            long from = atol(v[2]) << 14, to = atol(v[3]) << 14; pools = to - from; pool = malloc(pools * sizeof *pool);
+            for (long i = 0; i < pools; i++) pool[i] = from + i;
+            for (long i = pools - 1; i > 0; i--) { long j = rnd(i + 1), x = pool[i]; pool[i] = pool[j]; pool[j] = x; }
+            one = calloc(1 << 20, sizeof *one); two = calloc(1 << 20, sizeof *two);
+            int many[] = {1, 4, 16, 64};
+            puts("One block from each of many new pieces, then once more another block of the same pieces, in the same order:");
+            for (int k = 0; k < 4; k++) for (int big = 0; big < 2; big++) {
+              size = big ? P : 4096; first = taken; count = 3000; until = now() + 4; mode = 0; second = 32768;
+              double s = go(many[k]); taken += count; printf("%2d at once, %2ld KB:", many[k], size >> 10); say("new", one, count, s);
+              size = 4096; mode = 1; until = 1e18; double s2 = go(many[k]); say("; again", two, count, s2); printf(" (%.1f s later)\n", s); fflush(stdout);
+            }
+            puts("One block of a new piece, a pause, then its neighbour:");
+            long wait[] = {0, 5000, 50000, 500000};
+            for (int k = 0; k < 4; k++) for (int p = 0; p < 4; p++) {
+              size = 4096; first = taken; count = 100000; until = now() + 2; mode = 2; second = 4096; pause_ = wait[p];
+              double s = go(many[k]); taken += count; printf("%2d at once, pause %3ld ms:", many[k], pause_ / 1000); say("new", one, count, s); say("; neighbour", two, count, s); puts(""); fflush(stdout);
+            }
+            puts("How big is what the disk fetches? One block of a new place, then blocks further on, one at a time:");
+            long far[] = {4096, 32768, 65536, 131072, 262144, 524288, 1048576, 2097152};
+            double w[8][40], f[40]; void *b; if (posix_memalign(&b, 4096, 4096)) return 1;
+            for (int i = 0; i < 40; i++) { long at = pool[taken++] / 64 * 64 * P; f[i] = read_at(b, at); for (int j = 0; j < 8; j++) w[j][i] = read_at(b, at + far[j]); }
+            qsort(f, 40, sizeof *f, up); printf("  first %.2f", f[20] * 1e3);
+            for (int j = 0; j < 8; j++) { qsort(w[j], 40, sizeof(double), up); printf(", +%ld KB %.2f", far[j] >> 10, w[j][20] * 1e3); } puts(" ms (half took less)");
+          }
+          END_OF_FILE
+          cat > meta.c <<'END_OF_FILE'
+          // Upper limit of what's possible as root: reads ext4's folders and inodes in big pieces from the device,
+          // into the memory where ext4 looks for them. meta DEVICE THREADS PIECE_KB
+          #define _GNU_SOURCE
+          #include <fcntl.h>
+          #include <pthread.h>
+          #include <stdint.h>
+          #include <stdio.h>
+          #include <stdlib.h>
+          #include <string.h>
+          #include <time.h>
+          #include <unistd.h>
+          static int fd; static long bs, piece;
+          static double now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec + t.tv_nsec / 1e9; }
+          static uint16_t u16(const uint8_t *p) { return p[0] | p[1] << 8; }
+          static uint32_t u32(const uint8_t *p) { return u16(p) | (uint32_t)u16(p + 2) << 16; }
+          typedef struct { long at, len; } Range;
+          static Range *todo; static long todos, next_;
+          static pthread_mutex_t m = PTHREAD_MUTEX_INITIALIZER; static long *found, founds, room; static long isize; static int inodes, reads;
+          static void keep(long block) { pthread_mutex_lock(&m); if (founds == room) found = realloc(found, (room = room * 2 + 65536) * sizeof *found); found[founds++] = block; pthread_mutex_unlock(&m); }
+          static void extents(const uint8_t *p, int root) {
+            if (u16(p) != 0xF30A) return;
+            int n = u16(p + 2), depth = u16(p + 6);
+            for (int i = 0; i < n; i++) {
+              const uint8_t *e = p + 12 + 12 * i;
+              if (depth == 0) { long b = (long)u16(e + 6) << 32 | u32(e + 8); int l = u16(e + 4); if (l > 32768) l -= 32768; for (int k = 0; k < l; k++) keep(b + k); }
+              else { long b = (long)u16(e + 8) << 32 | u32(e + 4); uint8_t *q = malloc(bs); keep(b); if (pread(fd, q, bs, b * bs) == bs) extents(q, 0); free(q); }
+            }
+          }
+          static void *run(void *a) {
+            uint8_t *b = malloc(piece + 65536);
+            while (1) {
+              long i = __sync_fetch_and_add(&next_, 1); if (i >= todos) break;
+              long n = pread(fd, b, todo[i].len, todo[i].at); __sync_fetch_and_add(&reads, 1);
+              if (inodes) for (long k = 0; k + isize <= n; k += isize) if ((u16(b + k) & 0xF000) == 0x4000 && u16(b + k + 26) && u32(b + k + 32) & 0x80000) extents(b + k + 40, 1);
+            }
+            free(b); return a;
+          }
+          static void go(int threads) { pthread_t h[512]; next_ = 0; for (int i = 0; i < threads; i++) pthread_create(&h[i], 0, run, 0); for (int i = 0; i < threads; i++) pthread_join(h[i], 0); }
+          static int up(const void *a, const void *b) { long x = *(long *)a, y = *(long *)b; return (x > y) - (x < y); }
+          int main(int c, char **v) {
+            fd = open(v[1], O_RDONLY); if (fd < 0) { perror(v[1]); return 1; }
+            int threads = atoi(v[2]); piece = atol(v[3]) << 10; posix_fadvise(fd, 0, 0, POSIX_FADV_RANDOM);
+            uint8_t s[1024]; if (pread(fd, s, 1024, 1024) != 1024 || u16(s + 56) != 0xEF53) { puts("not ext4"); return 1; }
+            bs = 1024L << u32(s + 24); long ipg = u32(s + 40), bpg = u32(s + 32), blocks = u32(s + 4) | (long)u32(s + 0x150) << 32, ds = u16(s + 254); isize = u16(s + 88); if (ds < 32) ds = 32;
+            long groups = (blocks - u32(s + 20) + bpg - 1) / bpg; uint8_t *g = malloc(groups * ds); double t = now();
+            if (pread(fd, g, groups * ds, (u32(s + 20) + 1) * bs) != groups * ds) { puts("short"); return 1; }
+            todo = malloc((groups * (ipg * isize / piece + 2)) * sizeof *todo);
+            for (long i = 0; i < groups; i++) {
+              uint8_t *d = g + i * ds; if (u16(d + 18) & 1) continue;
+              long table = u32(d + 8) | (ds > 32 ? (long)u32(d + 40) << 32 : 0), unused = u16(d + 28) | (ds > 32 ? u16(d + 50) << 16 : 0), used = (ipg - unused) * isize;
+              for (long k = 0; k < used; k += piece) todo[todos++] = (Range){ table * bs + k, used - k < piece ? used - k : piece };
+            }
+            long mb = 0; for (long i = 0; i < todos; i++) mb += todos ? todo[i].len : 0;
+            inodes = 1; go(threads); printf("META inodes: %d reads, %ld MB, %.2f s, %ld folder blocks\n", reads, mb >> 20, now() - t, founds);
+            qsort(found, founds, sizeof *found, up); todo = realloc(todo, (founds + 1) * sizeof *todo); todos = 0; mb = 0; t = now();
+            long gap = piece / bs / 4;
+            for (long i = 0; i < founds; ) { long j = i; while (j + 1 < founds && found[j + 1] - found[j] <= gap && (found[j + 1] - found[i] + 1) * bs <= piece) j++; todo[todos++] = (Range){ found[i] * bs, (found[j] - found[i] + 1) * bs }; mb += todo[todos - 1].len; i = j + 1; }
+            inodes = 0; reads = 0; go(threads); printf("META folders: %d reads, %ld MB, %.2f s\n", reads, mb >> 20, now() - t);
+          }
+          END_OF_FILE
           cat > reads.py <<'END_OF_FILE'
-          # Sums up what a disk was asked for: reads.py TRACE MAJOR:MINOR OUT
+          # Sums up what the disks were asked for: reads.py TRACE OUT
           import re, sys, collections
-          line = re.compile(r'\s(\d+\.\d+): block_rq_(issue|complete): (\d+),(\d+) (\S+) (?:(\d+) )?\(.*?\) (\d+) \+ (\d+)')
-          open_, reads, start, last = {}, [], None, None
+          line = re.compile(r'\s(\d+\.\d+): block_rq_(issue|complete): (\d+,\d+) (\S+) (?:(\d+) )?\(.*?\) (\d+) \+ (\d+)')
+          open_, disks = {}, collections.defaultdict(list)
           for l in open(sys.argv[1], errors='replace'):
               m = line.search(l)
               if not m: continue
-              t, what, a, b, flags, _, at, n = m.groups()
-              if 'R' not in flags or f'{a}:{b}' != sys.argv[2]: continue
+              t, what, disk, flags, _, at, n = m.groups()
+              if 'R' not in flags: continue
               t, at, n = float(t), int(at), int(n)
-              if what == 'issue': open_[at] = (t, n, flags)
-              elif at in open_:
-                  t0, n0, f0 = open_.pop(at)
-                  reads.append((t0, at, n0, t - t0, f0))
-          reads.sort()
-          if not reads: sys.exit('no reads')
-          t0, t1 = reads[0][0], reads[-1][0]
-          print(f'{len(reads)} reads, {sum(r[2] for r in reads) / 2048:.0f} MB, in {t1 - t0:.1f} s')
-          for name, pick in [('4 KB', lambda n: n == 8), ('up to 64 KB', lambda n: 8 < n <= 128), ('up to 128 KB', lambda n: 128 < n <= 256), ('more', lambda n: n > 256)]:
-              some = [r for r in reads if pick(r[2])]
-              if some:
-                  waits = sorted(r[3] for r in some)
-                  print(f'  {name}: {len(some)} reads, {sum(r[2] for r in some) / 2048:.0f} MB, wait {waits[len(waits) // 10] * 1e3:.2f} / {waits[len(waits) // 2] * 1e3:.2f} / {waits[len(waits) * 9 // 10] * 1e3:.2f} / {waits[len(waits) * 99 // 100] * 1e3:.2f} ms (10%, half, 90%, 99%)')
-          print('  flags:', collections.Counter(r[4] for r in reads).most_common(8))
-          per = collections.Counter(int(r[0] - t0) for r in reads)
-          print('  reads in each second:', ' '.join(str(per[s]) for s in range(int(t1 - t0) + 1)))
-          # How many were under way at once, on average.
-          print(f'  at once: {sum(r[3] for r in reads) / (t1 - t0):.1f}')
-          with open(sys.argv[3], 'w') as f:
-              for r in reads: f.write(f'{(r[0] - t0) * 1e6:.0f} {r[1]} {r[2]} {r[3] * 1e6:.0f}\n')
+              if what == 'issue': open_[disk, at] = (t, n, flags)
+              elif (disk, at) in open_:
+                  t0, n0, f0 = open_.pop((disk, at))
+                  disks[disk].append((t0, at, n0, t - t0, f0))
+          for disk, reads in disks.items():
+              if len(reads) < 100: continue
+              reads.sort()
+              t0, t1 = reads[0][0], reads[-1][0]
+              print(f'{disk}: {len(reads)} reads, {sum(r[2] for r in reads) / 2048:.0f} MB, in {t1 - t0:.1f} s, {sum(r[3] for r in reads) / (t1 - t0):.1f} at once')
+              for name, pick in [('4 KB', lambda n: n == 8), ('up to 64 KB', lambda n: 8 < n <= 128), ('up to 128 KB', lambda n: 128 < n <= 256), ('more', lambda n: n > 256)]:
+                  some = [r for r in reads if pick(r[2])]
+                  if some:
+                      waits = sorted(r[3] for r in some)
+                      print(f'  {name}: {len(some)} reads, {sum(r[2] for r in some) / 2048:.0f} MB, wait {waits[len(waits) // 10] * 1e3:.2f} / {waits[len(waits) // 2] * 1e3:.2f} / {waits[len(waits) * 9 // 10] * 1e3:.2f} / {waits[len(waits) * 99 // 100] * 1e3:.2f} ms (10%, half, 90%, 99%)')
+              seen = set(); new = slow = 0
+              for r in reads:
+                  ks = range(r[1] // 128, (r[1] + r[2] - 1) // 128 + 1)
+                  new += any(k not in seen for k in ks); slow += r[3] > .002; seen.update(ks)
+              print(f'  pieces of 64 KB: {len(seen)}, reads that came to a new one: {new}, slow reads (> 2 ms): {slow}')
+              per = collections.Counter(int(r[0] - t0) for r in reads)
+              print('  reads in each second:', ' '.join(str(per[s]) for s in range(int(t1 - t0) + 1)))
+              with open(f'{sys.argv[2]}-{disk.replace(",", "-")}.txt', 'w') as f:
+                  for r in reads: f.write(f'{(r[0] - t0) * 1e6:.0f} {r[1]} {r[2]} {r[3] * 1e6:.0f}\n')
           END_OF_FILE
           cat > look.sh <<'END_OF_FILE'
           # Runs one command as the first look at this machine and says what the disk had to do for it.
           set -u
           what=$1; shift
           root=$(findmnt -no SOURCE /); [ "$root" = /dev/root ] && root=/dev/$(lsblk -nro NAME,MOUNTPOINT | awk '$2 == "/" { print $1; exit }')
-          part=$(basename "$root"); disk=$(basename "$(readlink -f "/sys/class/block/$part/..")"); [ -e "/sys/block/$disk" ] || disk=$part
-          echo "$root" > /dev/shm/device
-          echo "MACHINE $(cat /sys/class/dmi/id/sys_vendor) $(cat /sys/class/dmi/id/product_name), $(nproc) cores, $(uname -r), $root on $disk, $(cat "/sys/block/$disk/queue/scheduler" | tr -d '\n') read-ahead $(cat "/sys/block/$disk/queue/read_ahead_kb") KB, queue $(cat "/sys/block/$disk/queue/nr_requests") x $(ls "/sys/block/$disk/mq" | wc -l), inode blocks ahead $(cat "/sys/fs/ext4/$part/inode_readahead_blks")"
+          root=$(readlink -f "$root"); echo "$root" > /dev/shm/device
+          echo "MACHINE $(cat /sys/class/dmi/id/sys_vendor) $(cat /sys/class/dmi/id/product_name), $(nproc) cores, $(uname -r), $root"
           grep -m1 "model name" /proc/cpuinfo
+          lsblk -o NAME,TYPE,SIZE,MAJ:MIN,MODEL,FSTYPE,MOUNTPOINTS; sudo dmsetup table 2>/dev/null
+          for q in /sys/block/*/queue; do case $q in *loop*|*ram*) ;; *) echo "$q $(tr -d '\n' < "$q/scheduler") read-ahead $(cat "$q/read_ahead_kb") KB, queue $(cat "$q/nr_requests")";; esac; done
           t=/sys/kernel/tracing
           sudo sh -c "echo 60000 > $t/buffer_size_kb; echo 1 > $t/events/block/block_rq_issue/enable; echo 1 > $t/events/block/block_rq_complete/enable; echo > $t/trace"
-          before=$(cat "/sys/block/$disk/stat")
+          cat /proc/diskstats > /dev/shm/before
           TIMEFORMAT="RESULT $what: %R s, of that %U + %S s of work"
           time "$@" > /dev/shm/page 2>&1
-          after=$(cat "/sys/block/$disk/stat")
+          cat /proc/diskstats > /dev/shm/after
           sudo sh -c "echo 0 > $t/events/block/enable; cat $t/trace > /dev/shm/trace; echo > $t/trace; echo 1000 > $t/buffer_size_kb"
-          tail -n 12 /dev/shm/page
-          echo "$before" "$after" | awk -v w="$what" '{ print "DISK " w ": " $18 - $1 " reads, " ($20 - $3) / 2048 " MB, merged " $19 - $2 ", waited " ($21 - $4) / 1000 " s in all, busy " ($27 - $10) / 1000 " s" }' 
-          wc -l /dev/shm/trace; grep -m3 block_rq_issue /dev/shm/trace
-          python3 "$(dirname "$0")/reads.py" /dev/shm/trace "$(cat "/sys/block/$disk/dev")" /dev/shm/reads.txt
+          grep META /dev/shm/page; tail -n 12 /dev/shm/page
+          awk -v w="$what" 'NR == FNR { r[$3] = $4; m[$3] = $5; s[$3] = $6; t[$3] = $7; b[$3] = $13; next } $4 - r[$3] > 100 { print "DISK " w ": " $3 " " $4 - r[$3] " reads, " ($6 - s[$3]) / 2048 " MB, merged " $5 - m[$3] ", waited " ($7 - t[$3]) / 1000 " s in all, busy " ($13 - b[$3]) / 1000 " s" }' /dev/shm/before /dev/shm/after
+          python3 "$(dirname "$0")/reads.py" /dev/shm/trace /dev/shm/reads
           END_OF_FILE
-          gcc -O2 -o layout layout.c
-          gcc -O2 -pthread -o iops iops.c
+          for n in layout iops pieces meta; do gcc -O2 -pthread -o $n $n.c; done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: tools
@@ -187,9 +321,10 @@ jobs:
     needs: build
     strategy:
       fail-fast: false
+      max-parallel: 8
       matrix:
-        what: ["4 threads", "64 threads", "du"]
-        try: [1, 2, 3]
+        what: ["4 threads", "32 threads", "128 threads", "root"]
+        try: [1, 2, 3, 4, 5]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -200,24 +335,23 @@ jobs:
         env:
           WHAT: ${{ matrix.what }}
         run: |
-          chmod +x hound layout iops
+          chmod +x hound layout iops pieces meta
           case "$WHAT" in
-            du) bash look.sh "$WHAT" du -sx / ;;
+            root) bash look.sh "$WHAT" bash -c 'sudo ./meta "$(cat /dev/shm/device)" 32 256; ./hound' ;;
             *) BLOOD_THREADS="${WHAT% threads}" bash look.sh "$WHAT" ./hound ;;
           esac
           df -i / | tail -1
-      - name: How fast can this disk be?
+      - name: How does this disk behave where nobody has read yet?
+        run: sudo ./pieces "$(cat /dev/shm/device)" 2 50
+      - name: And on the rarer kind of machine
         run: |
+          grep -q Amazon /sys/class/dmi/id/sys_vendor || exit 0
           part=$(cat /dev/shm/device)
-          for n in 1 4 16 64 256; do sudo ./iops "$part" 4096 "$n" 4 60; done
-          for n in 1 4 16 64; do sudo ./iops "$part" 131072 "$n" 4 60; done
-          for n in 1 4 16; do sudo ./iops "$part" 1048576 "$n" 4 60; done
-          sudo dumpe2fs -h "$part" 2>/dev/null | grep -E "features|Inode size|Inodes per group|Flex|Blocks per group|Block count"
-      - name: Where is everything?
-        run: |
-          sudo bash -c 'ulimit -s unlimited; ulimit -n 65536; ./layout /' > /dev/shm/layout.txt
-          grep -c ^D /dev/shm/layout.txt; grep -c ^F /dev/shm/layout.txt
-          mkdir keep; xz -T0 -3 < /dev/shm/layout.txt > keep/layout.xz; xz -T0 -3 < /dev/shm/reads.txt > keep/reads.xz; ls -l keep
+          for n in 1 16 64 256; do sudo ./iops "$part" 4096 "$n" 3 50; done
+          for n in 16 64; do sudo ./iops "$part" 131072 "$n" 3 50; done
+          for n in 4 16; do sudo ./iops "$part" 1048576 "$n" 3 50; done
+          sudo bash -c 'ulimit -s unlimited; ulimit -n 65536; ./layout /' | xz -T0 -3 > /dev/shm/layout.xz
+      - run: mkdir keep; for f in /dev/shm/reads-*.txt; do xz -T0 -3 < "$f" > "keep/$(basename "$f").xz"; done; cp /dev/shm/layout.xz keep || true; cp /dev/shm/page keep/page.txt; ls -l keep
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.what }} ${{ matrix.try }}
