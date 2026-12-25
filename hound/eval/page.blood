@@ -1,0 +1,123 @@
+namespace hound.eval
+
+/// The page of a round, as Markdown: how far the models agree, and every line they typed.
+pub fn page(request: RunRequest, set: Questions, record: Record) -> str fails { BadRequest } {
+    let models = request.asked()?
+    let questions = request.questions(set)?
+    let goals: Vec<Goal> = []
+    let versions: Vec<str> = []
+    for q in questions {
+        if goals.find_index(|g| g.id == q.goal.id) is .None { goals.push(q.goal.clone()) }
+        if !versions.contains(q.version) { versions.push(q.version.clone()) }
+    }
+
+    // Each cell of the overview also goes into the summary of its version.
+    let summary = ""
+    let overview = ["| ${g.about} |" for g in goals]
+    for version in versions {
+        let cells = [Cell.of(questions, g.id, version, models, record) for g in goals]
+        for i in 0..goals.len() { overview[i].push(" ${cells[i].text()}<br>${cells[i].agree} of ${models.len()} models |") }
+        let answers = goals.len() * models.len() * questions.len() / (goals.len() * versions.len())
+        summary.push("| **$version:** ${set.line(version)} | ${cells.fold(0u64) { n, c => n + top(c.words) }} of $answers ")
+        summary.push("| ${[c.agree for c in cells if c.agree == models.len()].len()} of ${goals.len()} |\n")
+    }
+
+    let out = "# Round ${request.round}\n\n${request.why}\n\n"
+    out.push("${questions.len()} questions to each model: ${std.text.join([m.name.clone() for m in models], ", ")}. ")
+    out.push("Cost: ${in_cents(record.answers.fold(0u64) { n, a => n + a.microdollars })} cents. [What we ask, and what we do with the answers](../README.md)\n\n")
+    out.push("| What the question says about Hound | Answers with their goal's most common word | Goals where all models agree |\n|---|---|---|\n$summary")
+    out.push("\n## First words\n\nHow often each word came right after `hound`. Under that, how many models agree, which means that they typed the same word more than any other.\n\n")
+    out.push("| | ${std.text.join(versions, " | ")} |\n|---|${"---|".repeat(versions.len())}\n${std.text.join(overview, "\n")}\n")
+    out.push("\n## Every answer\n")
+    for goal in goals {
+        let wordings = [q.wording.clone() for q in questions if q.goal.id == goal.id && q.version == versions[0]]
+        out.push("\n### ${goal.about}\n\n")
+        for w in wordings { out.push("${w.n}. On ${w.machine.name()}: ${w.text}\n") }
+        out.push("\n| | | ${std.text.join(["${w.n}" for w in wordings], " | ")} |\n|---|---|${"---|".repeat(wordings.len())}\n")
+        for version in versions {
+            for model in models {
+                out.push("| $version | ${model.name} |")
+                for q in questions { if q.goal.id == goal.id && q.version == version { out.push(" ${typed(record.latest(q.text, model))} |") } }
+                out.push("\n")
+            }
+        }
+    }
+    out
+}
+
+/// What came back for one goal with one version of the line about Hound.
+priv struct Cell {
+    /// How often each first word came up, and what else came back, the most common ones first.
+    words: Vec<(str, u64)>,
+    rest: Vec<(str, u64)>,
+    /// The largest group of models that typed the same word more than any other.
+    agree: u64,
+}
+
+priv fn Cell.of(questions: Vec<Question>, goal: str, version: str, models: Vec<Model>, record: Record) -> Cell {
+    let words: Map<str, u64> = Map.new()
+    let rest: Map<str, u64> = Map.new()
+    let favourites: Map<str, u64> = Map.new()
+    for model in models {
+        let own: Map<str, u64> = Map.new()
+        for q in questions {
+            if q.goal.id != goal || q.version != version { continue }
+            match first_word(record.latest(q.text, model)) {
+                .Ok(word) => { add(mut words, word); add(mut own, word) },
+                .Err(other) => add(mut rest, other),
+            }
+        }
+        let own = sorted(own)
+        if own.len() == 1 || (own.len() > 1 && own[0].1 > own[1].1) { add(mut favourites, own[0].0) }
+    }
+    Cell { words: sorted(words), rest: sorted(rest), agree: top(sorted(favourites)) }
+}
+
+priv fn Cell.text(c: Cell) -> str {
+    let parts = ["${code(word)} $times" for (word, times) in c.words]
+    for (other, times) in c.rest { parts.push("$other $times") }
+    std.text.join(parts, ", ")
+}
+
+/// The first word of an answer's command, or what came instead of a command.
+priv fn first_word(answer: Option<Answer>) -> Result<str, str> {
+    let a = answer ?? return .Err("not asked")
+    match a.status {
+        .Answered => {
+            let line = Line.find(a.reply) ?? return .Err("no command")
+            if line.asks_for_help() { .Err("asked for help") } else { .Ok(line.word) }
+        },
+        .CutOff => .Err("cut off"),
+        .Failed | .Lost => .Err("no answer"),
+    }
+}
+
+/// A whole answer for a table cell. A model's text stays inside code, so it can't act as Markdown.
+priv fn typed(answer: Option<Answer>) -> str {
+    let a = answer ?? return "not asked"
+    match a.status {
+        .Answered => match Line.find(a.reply) { .Some(line) => code(line.text), .None => "no command: ${code(a.reply)}" },
+        .CutOff => "cut off",
+        .Failed | .Lost => "no answer",
+    }
+}
+
+priv fn code(text: str) -> str {
+    let safe = one_line(text).trim().replace("|", "\\|")
+    if safe == "" { return "nothing" }
+    let fence = "`"
+    while safe.contains(fence) { fence.push("`") }
+    if fence == "`" { "`$safe`" } else { "$fence $safe $fence" }
+}
+
+priv fn add(mut counts: Map<str, u64>, what: str) { counts.insert(what.clone(), (counts.lookup(what) ?? 0) + 1) }
+
+/// The largest count.
+priv fn top(counts: Vec<(str, u64)>) -> u64 { if counts.is_empty() { 0 } else { counts[0].1 } }
+
+/// The counts, the largest one first.
+priv fn sorted(counts: Map<str, u64>) -> Vec<(str, u64)> {
+    let all = [(what.clone(), times) for (what, times) in counts.entries()]
+    all.sort_by(|a, b| b.1.cmp(a.1))
+    all
+}

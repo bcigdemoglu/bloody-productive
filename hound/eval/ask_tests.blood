@@ -1,0 +1,160 @@
+namespace hound.eval
+
+/// A reply that used this many tokens.
+priv fn says_clean(tokens: u64) -> str {
+    "{\"model\":\"m\",\"choices\":[{\"message\":{\"content\":\"hound clean\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":100,\"completion_tokens\":$tokens}}"
+}
+
+/// Does what a request says with the small set. `spent` is what earlier runs have cost.
+priv fn run(request: str, spent: u64) -> (bool, str, Record)
+    needs { http.Client, http.ClientStubCtrl, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.sys.Stdio.CaptureControl, std.tasks.Tasks }
+    fails { BadLine, BadRequest, NoPrice, NoRecord, std.Malformed, std.json.Bad, std.sys.IoError } {
+    std.sys.Fs.make_dir_all("results")?
+    std.sys.write_text("results/earlier.jsonl", "${std.json.encode(saved("x", "q", .Answered, spent))}\n")?
+    http.ClientStubCtrl.on_get("/models.json", 200, LIST)
+    http.ClientStubCtrl.clear_requests()
+    std.sys.Stdio.Capture.clear_stdout()
+    let record = Record.open("results", "round-1")?
+    let ok = ask(gateway(), std.json.decode<RunRequest>(request)?, small_set()?, mut record)?
+    (ok, std.sys.Stdio.Capture.stdout_text()?, Record.open("results", "round-1")?)
+}
+
+/// How many questions were sent. The other request is for the price list.
+priv fn sent() -> u64 needs { http.ClientStubCtrl } { http.ClientStubCtrl.request_count() - 1 }
+
+test "every model gets every question once, wording by wording" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Clock.Fixed, std.tasks.Tasks.Deterministic, http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_post(CHAT, 200, says_clean(10))
+        let request = r#"{"round":1,"why":"a test","set":"small","models":["claude-opus-5-6","qwen3-next-80b-a3b-instruct"],"cap_cents":3}"#
+        let (ok, _, record) = run(request, 0)?
+        assert ok && sent() == 8
+        assert ["${a.goal} ${a.wording} ${a.asked}" for a in record.answers][0..5].to_vec() == [
+            "full 1 claude-opus-5-6", "full 1 qwen3-next-80b-a3b-instruct", "full-sam 1 claude-opus-5-6", "full-sam 1 qwen3-next-80b-a3b-instruct", "full 2 claude-opus-5-6",
+        ]
+        // 100 tokens in and 10 out, four times.
+        assert record.spent() == 4 * (15 + 12)
+        assert record.answers.fold(true) { all, a => all && a.status is .Answered && a.version == "bare" && a.reply == "hound clean" && a.answered_by == "m" }
+        let (again_ok, _, again) = run(request, 0)?
+        assert again_ok && sent() == 0 && again.answers.len() == 8
+    }
+}
+
+test "a request can name goals, wordings, versions and a thinking level" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Clock.Fixed, std.tasks.Tasks.Deterministic, http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_post(CHAT, 200, says_clean(10))
+        let (ok, _, record) = run(r#"{"round":1,"why":"","set":"small","models":["claude-opus-5-6"],"goals":["full-sam"],"wordings":[2],"versions":["bare","label"],"thinking":"default","cap_cents":0}"#, 0)?
+        assert ok && sent() == 2
+        assert ["${a.goal} ${a.wording} ${a.version} ${a.thinking}" for a in record.answers] == ["full-sam 2 bare default", "full-sam 2 label default"]
+        assert http.ClientStubCtrl.requests()[1].body is .Json { data } && data.contains("max_tokens") && !data.contains("reasoning_effort")
+    }
+}
+
+test "the log shows each situation and what came back" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Clock.Fixed, std.tasks.Tasks.Deterministic, http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_post(CHAT, 200, says_clean(10))
+        let (_, log, _) = run(r#"{"round":1,"why":"","set":"small","models":["claude-opus-5-6","gpt-6-3-astra"],"goals":["full"],"wordings":[1],"cap_cents":10}"#, 26_488)?
+        assert log == """
+            full 1 bare: The disk is full.
+              Claude Opus      10 tokens  0.0000 cents   hound clean
+              ChatGPT Astra    10 tokens  0.1200 cents   hound clean
+            This run cost 0.1200 cents. Everything so far cost 2.7688 of 500 cents.
+
+            """
+    }
+}
+
+test "a question isn't asked if its answers could pass the cap" {
+    // An answer of Astra's could cost 9 cents. It costs 0.12, so with a cap of 10 there's room for all four.
+    for (cap, spent, asked) in [(10u64, 0u64, 4u64), (8, 0, 0), (0, 0, 0), (10, 4_900_000, 4), (10, 4_950_000, 0), (10, 5_000_000, 0)] {
+        provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Clock.Fixed, std.tasks.Tasks.Deterministic, http.Client.Stub(.empty()) } {
+            http.ClientStubCtrl.on_post(CHAT, 200, says_clean(10))
+            let (ok, log, _) = run("{\"round\":1,\"why\":\"\",\"set\":\"small\",\"models\":[\"gpt-6-3-astra\"],\"cap_cents\":$cap}", spent)?
+            std.test.assert_eq("cap $cap after $spent", sent(), asked)
+            assert ok == (asked == 4) && log.contains("could pass the cap") == !ok
+        }
+    }
+}
+
+test "a round's cap covers all of its runs" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Clock.Fixed, std.tasks.Tasks.Deterministic, http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_post(CHAT, 200, says_clean(10))
+        let (_, _, first) = run(r#"{"round":1,"why":"","set":"small","models":["gpt-6-3-astra"],"goals":["full"],"cap_cents":10}"#, 0)?
+        assert first.spent() == 2_400
+        // That leaves 8.76 cents of 9, and the next answer could cost 8.94.
+        let (ok, _, second) = run(r#"{"round":1,"why":"","set":"small","models":["gpt-6-3-astra"],"cap_cents":9}"#, 0)?
+        assert !ok && sent() == 0 && second.spent() == 2_400
+    }
+}
+
+test "no run passes its cap, however long the answers get" {
+    for cap in [0u64, 1, 9, 10] { for tokens in [0u64, 300, 2_000] { for spent in [0u64, 4_850_000, 4_999_999, 5_100_000] {
+        provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Clock.Fixed, std.tasks.Tasks.Deterministic, http.Client.Stub(.empty()) } {
+            http.ClientStubCtrl.on_post(CHAT, 200, says_clean(tokens))
+            let (_, _, record) = run("{\"round\":1,\"why\":\"\",\"set\":\"small\",\"models\":[\"gpt-6-3-astra\",\"qwen3-next-80b-a3b-instruct\"],\"cap_cents\":$cap}", spent)?
+            assert record.spent() == spent || record.spent() <= std.num.min(spent + cap * 10_000, 5_000_000)
+        }
+    } } }
+}
+
+test "a model that keeps breaking is left out, and we don't pay for the same question twice" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Clock.Fixed, std.tasks.Tasks.Deterministic, http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_error(.Post, .Any, .Timeout { phase: .Header })
+        let request = r#"{"round":1,"why":"","set":"small","models":["claude-opus-5-6","qwen3-next-80b-a3b-instruct"],"cap_cents":3}"#
+        let (ok, log, record) = run(request, 0)?
+        assert !ok && sent() == 6 && record.answers.len() == 6
+        assert log.contains("  Qwen              0 tokens  0.2574 cents   failed: no reply in time\n")
+        assert log.contains("Trouble: qwen3-next-80b-a3b-instruct broke 3 times in a row, so the rest went without it.\nTrouble: 6 calls broke on the way.\n")
+        // Opus is free, so it can be asked again. Qwen only gets the one question that it hasn't had.
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.on_post(CHAT, 200, says_clean(10))
+        let (again_ok, _, _) = run(request, 0)?
+        assert again_ok && sent() == 5
+    }
+}
+
+test "a refusal ends the run and costs nothing" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Clock.Fixed, std.tasks.Tasks.Deterministic, http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_post(CHAT, 403, "not enabled on this account")
+        let (ok, log, record) = run(r#"{"round":1,"why":"","set":"small","models":["qwen3-next-80b-a3b-instruct"],"cap_cents":10}"#, 0)?
+        assert !ok && sent() == 3 && record.spent() == 0
+        assert log.ends_with("of 500 cents.\nTrouble: qwen3-next-80b-a3b-instruct: HTTP 403, about: not enabled on this account.\n")
+    }
+}
+
+test "we wait as long as the gateway asks us to, but not forever" {
+    for (wait, times) in [("7", 6u64), ("120", 6), ("121", 1)] {
+        provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Clock.Test, std.tasks.Tasks.Deterministic, http.Client.Stub(.empty()) } {
+            let headers = http.ClientHeaders.new()
+            headers.append("retry-after", wait)?
+            http.ClientStubCtrl.add_route(http.StubRoute.ok(.Post, .Any, 429, headers, []))
+            let (ok, log, record) = run(r#"{"round":1,"why":"","set":"small","models":["gpt-6-3-astra"],"goals":["full"],"wordings":[1],"cap_cents":10}"#, 0)?
+            assert !ok && sent() == times && record.spent() == 0 && log.contains("Trouble: gpt-6-3-astra: too many requests.\n")
+        }
+    }
+}
+
+test "an answer that's cut off is a result, not a fault" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Clock.Fixed, std.tasks.Tasks.Deterministic, http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_post(CHAT, 200, r#"{"choices":[{"message":{"content":""},"finish_reason":"length"}],"usage":{"prompt_tokens":100,"completion_tokens":2000}}"#)
+        let (ok, log, record) = run(r#"{"round":1,"why":"","set":"small","models":["gpt-6-3-astra"],"goals":["full"],"wordings":[1],"cap_cents":10}"#, 0)?
+        assert ok && record.answers[0].status is .CutOff && record.spent() == 80_800
+        assert log.contains("8.0800 cents   cut off after its last token\n")
+    }
+}
+
+test "a request that makes no sense is turned down before anything is asked" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Clock.Fixed, std.tasks.Tasks.Deterministic, http.Client.Stub(.empty()) } {
+        for (part, cap, why) in [
+            (r#""models":["gpt-7"]"#, 1u64, "models.blood has no model gpt-7"),
+            (r#""models":["claude-opus-5-6"]"#, 11, "a round may cost 10 cents at most, not 11"),
+            (r#""models":["claude-opus-5-6"],"goals":["full","fuller"]"#, 1, "small.json has no goal fuller"),
+            (r#""models":["claude-opus-5-6"],"wordings":[1,3]"#, 1, "none of these goals has a wording 3"),
+            (r#""models":["claude-opus-5-6"],"versions":["loud"]"#, 1, "small.json has no version loud"),
+            (r#""models":["qwen3-next-80b-a3b-instruct"],"thinking":"low""#, 1, "qwen3-next-80b-a3b-instruct can't be told how much to think"),
+        ] {
+            let said = try { run("{\"round\":1,\"why\":\"\",\"set\":\"small\",\"cap_cents\":$cap,$part}", 0)?; "nothing" } catch { BadRequest { why } => why, _ => "something else" }
+            assert said == why
+        }
+        for request in http.ClientStubCtrl.requests() { assert request.method is .Get }
+    }
+}

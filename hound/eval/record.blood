@@ -1,0 +1,109 @@
+namespace hound.eval
+
+/// How a call ended.
+@derive(std.Json, Copy, Eq, Show)
+@std.Json(rename_all: "kebab-case")
+pub enum Status {
+    /// The model finished, whether or not it typed a command.
+    Answered,
+    /// It ran out of tokens before it was done.
+    CutOff,
+    /// Nothing usable came back.
+    Failed,
+    /// We sent the question, and the run ended before the answer came.
+    Lost,
+}
+
+/// One call and what came of it. It's one line of `results/round-N.jsonl`.
+@derive(std.Json, Eq)
+pub struct Answer {
+    pub goal: str,
+    pub wording: u64,
+    /// Which line about Hound it read.
+    pub version: str = "",
+    /// The model we asked, and how much we told it to think.
+    pub asked: str,
+    pub thinking: str,
+    pub status: Status,
+    pub reply: str = "",
+    /// Why the model stopped, or what went wrong.
+    pub ended: str = "",
+    /// The model that answered, by its own account.
+    pub answered_by: str = "",
+    pub tokens_in: u64 = 0,
+    /// Every token it wrote, thinking included.
+    pub tokens_out: u64 = 0,
+    /// Left out if the model doesn't say.
+    @std.Json(omit_empty: true)
+    pub tokens_thinking: Option<u64> = .None,
+    /// What it cost in millionths of a dollar. If we can't know, the most it could have cost.
+    pub microdollars: u64,
+    pub milliseconds: u64 = 0,
+    pub at: str = "",
+    pub question: str,
+}
+
+/// The answers of one round, and what all rounds together have cost.
+pub struct Record {
+    priv path: str,
+    pub answers: Vec<Answer>,
+    priv spent_elsewhere: u64,
+}
+
+/// There's no record of earlier spending, so no cap could hold.
+pub struct NoRecord {}
+
+/// A line of the record that can't be read. It hides what it cost.
+pub struct BadLine { pub file: str, pub line: u64 }
+
+/// Reads the answers of all rounds in `folder`, and keeps those of one.
+pub fn Record.open(folder: str, round: str) -> Record needs { std.sys.Fs } fails { NoRecord, BadLine, std.sys.IoError, std.Malformed } {
+    let record = Record { path: "$folder/$round.jsonl", answers: [], spent_elsewhere: 0 }
+    let files: u64 = 0
+    for entry in std.sys.Fs.list(folder)? {
+        if !entry.name.ends_with(".jsonl") { continue }
+        files += 1
+        let path = "$folder/${entry.name}"
+        let answers = read_answers(path)?
+        if path == record.path { record.answers = answers } else { record.spent_elsewhere += cost_of(answers) }
+    }
+    if files == 0 { fail NoRecord {} }
+    record
+}
+
+priv fn read_answers(path: str) -> Vec<Answer> needs { std.sys.Fs } fails { BadLine, std.sys.IoError, std.Malformed } {
+    let answers: Vec<Answer> = []
+    let lines = std.sys.Fs.read_text(path)?.lines()
+    for i in 0..lines.len() {
+        if lines[i] != "" { answers.push(std.json.decode<Answer>(lines[i]) catch { _ => fail BadLine { file: path.clone(), line: i + 1 } }) }
+    }
+    answers
+}
+
+priv fn cost_of(answers: Vec<Answer>) -> u64 { answers.fold(0) { sum, a => sum + a.microdollars } }
+
+/// What all rounds have cost so far, in millionths of a dollar.
+pub fn Record.spent(r: Record) -> u64 { r.spent_elsewhere + cost_of(r.answers) }
+
+/// Whether a model is done with a question: it answered, or a call that brought nothing may have been
+/// billed, and we don't pay twice. A changed wording is a new question.
+pub fn Record.has(r: Record, question: str, model: Model) -> bool {
+    r.answers.find_index { a =>
+        a.asked == model.id && a.question == question && a.thinking == model.level()
+            && (a.status is .Answered || a.status is .CutOff || a.microdollars > 0)
+    }.is_some()
+}
+
+/// The last thing that came back from a model for a question.
+pub fn Record.latest(r: Record, question: str, model: Model) -> Option<Answer> {
+    let found: Option<Answer> = .None
+    for a in r.answers { if a.asked == model.id && a.question == question && a.thinking == model.level() { found = .Some(a.clone()) } }
+    found
+}
+
+/// Writes the record in one step, so that a run can be stopped at any moment without spoiling it.
+pub fn Record.save(r: Record) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let text = ""
+    for answer in r.answers { text.push("${std.json.encode(answer)}\n") }
+    std.sys.Fs.write_atomic(r.path, text)?
+}
