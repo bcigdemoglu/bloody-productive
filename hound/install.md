@@ -19,7 +19,7 @@ Hound is one small file, for Linux (x64 and arm64) and for Macs with an Apple ch
 Install Hound before the disk is full: put the npm line into the setup of your cloud machine. And this line into `AGENTS.md`:
 
 ```text
-Disk full? Type `hound`. It shows what fills the disk and changes nothing. `hound clean` deletes only what this machine can make again and nobody is using.
+Disk full? Type `hound`. It shows what fills the disk and changes nothing. `hound clean` deletes only what this machine can make again, unless it's in use.
 ```
 
 ## When the disk is already full
