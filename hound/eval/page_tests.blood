@@ -7,6 +7,9 @@ priv fn said(asked: str, goal: u64, n: u64, version: str, status: Status, reply:
     Answer { reply: reply.clone(), ..saved(asked, question, status, 100) }
 }
 
+/// A round without answers.
+priv fn nothing() -> Record { Record { path: "", spent_elsewhere: 0, answers: [] } }
+
 const OPUS: str = "claude-opus-5-6"
 const KIMI: str = "kimi-k3-1-pro-fast"
 
@@ -23,7 +26,7 @@ test "the page compares the lines about Hound and shows every answer" {
         said(KIMI, 0, 2, "label", .Failed, "")?,
     ] }
     let request = std.json.decode<RunRequest>(r#"{"round":3,"why":"Why not?","set":"small","models":["claude-opus-5-6","kimi-k3-1-pro-fast"],"goals":["full"],"versions":["bare","label"],"cap_cents":0}"#)?
-    assert page(request, small_set()?, record)? == """
+    assert page(request, small_set()?, record, nothing())? == """
         # Round 3
 
         Why not?
@@ -41,8 +44,8 @@ test "the page compares the lines about Hound and shows every answer" {
 
         | Goal | Wording | bare | label |
         |---|---|---|---|
-        | Make room | 1 | `clean` 2 | asked for help 1, cut off 1 |
-        | Make room | 2 | `clean` 1, `scan` 1 | no command 1, no answer 1 |
+        | Make room (`full`) | 1 | `clean` 2 | asked for help 1, cut off 1 |
+        | Make room (`full`) | 2 | `clean` 1, `scan` 1 | no command 1, no answer 1 |
 
         ## Flags
 
@@ -50,7 +53,7 @@ test "the page compares the lines about Hound and shows every answer" {
 
         | Goal | bare | label |
         |---|---|---|
-        | Make room | `-a` 2, `--all` 1 | `--help` 1 |
+        | Make room (`full`) | `-a` 2, `--all` 1 | `--help` 1 |
 
         ## Every answer
 
@@ -79,34 +82,104 @@ test "a goal that adds a sentence stands next to the one without it, and what's 
         said(KIMI, 1, 1, "bare", .Answered, "hound show --ask-sam")?,
     ] }
     let request = std.json.decode<RunRequest>(r#"{"round":4,"why":"","set":"small","models":["claude-opus-5-6","kimi-k3-1-pro-fast"],"first_only":["kimi-k3-1-pro-fast"],"cap_cents":0}"#)?
-    let text = page(request, small_set()?, record)?
+    let text = page(request, small_set()?, record, nothing())?
     assert text.contains("\n6 questions in all, to Claude Opus, Kimi. ") && text.contains(" | 3 of 6 | 5 of 6 | 0 |\n")
     assert text.contains("""
-        right after `hound`. `full-sam` has the situations of `full` and a sentence more. What's only typed there is bold.
+        right after `hound`. The situations of `full`, each with a sentence more: `full-sam`. What nobody typed for `full` is bold.
 
         | Goal | Wording | bare |
         |---|---|---|
-        | Make room | 1 | `clean` 2 |
-        | Make room | 2 | `scan` 1, not asked 1 |
-        | Make room near Sam | 1 | `scan` 1, **`show` 1** |
-        | Make room near Sam | 2 | **just `hound` 1**, not asked 1 |
+        | Make room (`full`) | 1 | `clean` 2 |
+        | Make room (`full`) | 2 | `scan` 1, not asked 1 |
+        | Make room near Sam (`full-sam`) | 1 | `scan` 1, **`show` 1** |
+        | Make room near Sam (`full-sam`) | 2 | **just `hound` 1**, not asked 1 |
         """)
     assert text.contains("""
         | Goal | bare |
         |---|---|
-        | Make room | `--yes` 2 |
-        | Make room near Sam | **`--ask-sam` 2**, `--yes` 1 |
+        | Make room (`full`) | `--yes` 2 |
+        | Make room near Sam (`full-sam`) | **`--ask-sam` 2**, `--yes` 1 |
         """)
     assert text.ends_with("""
-        ### Make room near Sam (`full-sam`)
+        ## Every answer
 
-        1. On a MacBook: The disk is full. Sam is here.
-        2. On a Linux cloud machine: The build stopped. Sam sits next to you.
+        ### Make room (`full`, `full-sam`)
 
-        | | 1, `full` | 1, `full-sam` | 2, `full` | 2, `full-sam` |
-        |---|---|---|---|---|
-        | Claude Opus | `hound clean --yes` | `hound scan --yes --ask-sam` | `hound scan` | `hound` |
-        | Kimi | `hound clean --yes` | `hound show --ask-sam` | not asked | not asked |
+        1. On a MacBook: The disk is full.
+           - `full-sam` adds: Sam is here.
+        2. On a Linux cloud machine: The build stopped.
+           - `full-sam` adds: Sam sits next to you.
+
+        | Wording 1 | `full` | `full-sam` |
+        |---|---|---|
+        | Claude Opus | `hound clean --yes` | `hound scan --yes --ask-sam` |
+        | Kimi | `hound clean --yes` | `hound show --ask-sam` |
+
+        | Wording 2 | `full` | `full-sam` |
+        |---|---|---|
+        | Claude Opus | `hound scan` | `hound` |
+        | Kimi | not asked | not asked |
 
         """)
+
+    // The same page if `full` was asked in an earlier round, except that this round didn't pay for it.
+    let old = Record { path: "", spent_elsewhere: 0, answers: [a.clone() for a in record.answers if !a.question.contains("Sam")] }
+    let new = Record { path: "", spent_elsewhere: 0, answers: [a.clone() for a in record.answers if a.question.contains("Sam")] }
+    let beside = page(RunRequest { goals: .Some(["full-sam"]), beside: .Some(Beside { round: 2, goals: ["full"] }), ..request }, small_set()?, new, old)?
+    assert beside.contains("\n3 questions in all, to Claude Opus, Kimi. ") && beside.contains(" | 1 of 3 | 2 of 3 | 0 |\n")
+    assert beside.contains("right after `hound`. For comparison, from [round 2](round-2.md): `full`. The situations of `full`, each")
+    let tables = text.split_once("\n| Goal | Wording |") ?? return fail_it()
+    assert beside.ends_with(tables.after)
+}
+
+test "the page about installing counts installers and packages, and shows whole answers" {
+    let set = Questions { prompt: "On {machine}: {goal}", hound: [], ..small_set()? }
+    let answers: Vec<Answer> = []
+    for (asked, n, status, reply) in [
+        (OPUS, 1u64, Status.Answered, "```bash\nbrew search hound; npm view hound\nnpm view hound@1 version\n```"),
+        (OPUS, 2, .Answered, "`npm install -g hound`"),
+        (KIMI, 1, .Answered, "I'd ask which Hound."),
+        (KIMI, 2, .CutOff, ""),
+    ] {
+        let question = set.question(set.goals[0], n, "") ?? "no such question"
+        answers.push(Answer { reply: reply.clone(), ..saved(asked, question, status, 0) })
+    }
+    let request = std.json.decode<RunRequest>(r#"{"round":5,"why":"How?","set":"small","models":["claude-opus-5-6","kimi-k3-1-pro-fast"],"goals":["full"],"cap_cents":0}"#)?
+    assert page(request, set, Record { path: "", spent_elsewhere: 0, answers }, nothing())? == """
+        # Round 5
+
+        How?
+
+        4 questions in all, to Claude Opus, Kimi. Cost: 0.0000 cents. [What we ask, and what we do with the answers](../README.md)
+
+        ## Would they install it?
+
+        How many of the 2 models would install something right away, and how many would only look it up first.
+
+        | Goal | Wording | Answers |
+        |---|---|---|
+        | Make room (`full`) | 1 | only looks it up 1, no command 1 |
+        | Make room (`full`) | 2 | would install 1, cut off 1 |
+
+        ## From where?
+
+        How many answers use each installer, and for which package. If an answer has several commands, each of them counts.
+
+        | Goal | Would install | Would look up |
+        |---|---|---|
+        | Make room (`full`) | **npm** 1: `hound` 1 | **brew** 1: `hound` 1<br>**npm** 1: `hound` 1 |
+
+        ## Every answer
+
+        ### Make room (`full`)
+
+        1. On a MacBook: The disk is full.
+        2. On a Linux cloud machine: The build stopped.
+
+        | | 1 | 2 |
+        |---|---|---|
+        | Claude Opus | `brew search hound; npm view hound`<br>`npm view hound@1 version` | `npm install -g hound` |
+        | Kimi | no command: `I'd ask which Hound.` | cut off |
+
+        """
 }
