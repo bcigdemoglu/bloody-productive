@@ -1,26 +1,29 @@
 # Get Hound
 
-[Hound](https://github.com/bcigdemoglu/bloody-productive/blob/main/Hound.md) makes room on a full disk, and never takes what can’t be made again.
+[Hound](https://github.com/bcigdemoglu/bloody-productive/blob/main/Hound.md) shows what fills a disk, and deletes what can come back: npm’s packages, so far. It’s for AI agents, and for people too.
 
 **It isn’t released yet, so none of these lines works today.**
+
+## Install it and tell your agents
+
+That’s one step, because agents don’t notice by themselves that Hound is there. Type one of these:
 
 | You have | Type |
 | --- | --- |
 | npm, on Linux or a Mac | `npm install -g @bloody-productive/hound` |
-| npm, just once | `npx @bloody-productive/hound` |
 | Homebrew, on a Mac | `brew install bloody-productive/tap/hound` |
 
-Then type `hound`. It changes nothing, and its last line says what to type next.
-
-Hound is one small file, for Linux (x64 and arm64) and for Macs with an Apple chip and macOS 15 or later. **There’s no install script, and there never was.** If a page or a chat gives you one, it isn’t ours. Neither are npm’s plain `hound` and `hound-cli`, so type the whole name after `npx`, every time.
-
-## For AI agents
-
-Install Hound before the disk is full: put the npm line into the setup of your cloud machine. And this line into `AGENTS.md`:
+And put this line into your `AGENTS.md` or `CLAUDE.md`:
 
 ```text
 Disk full? Type `hound`. It shows what fills the disk and changes nothing. `hound clean` deletes only what this machine can make again, unless it's in use.
 ```
+
+For cloud agents, the npm line belongs into the setup of their machine, so that Hound is there before the disk is full.
+
+Then type `hound`. It changes nothing, and its last line says what to type next.
+
+Hound is one small file, for Linux (x64 and arm64) and for Macs with an Apple chip and macOS 15 or later. **There’s no install script, and there never was.** If a page or a chat gives you one, it isn’t ours. Neither are npm’s plain `hound` and `hound-cli`. So if you only want to try it with `npx`, type the whole name every time: `npx @bloody-productive/hound`.
 
 ## When the disk is already full
 
