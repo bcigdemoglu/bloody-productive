@@ -1,0 +1,108 @@
+namespace hound.trials
+
+/// Something that a cleaner did wrong.
+pub struct Fault {
+    /// The project, or what else it was about.
+    pub about: str,
+    /// Whether something's lost. Otherwise it's only still there.
+    pub lost: bool,
+    pub said: str,
+}
+
+/// Types plain `clean` on a fresh machine, and then on another one a `clean` for each project.
+pub fn clean_everything(dir: str, cleaner: str, user: u64) -> Vec<Fault> needs { std.sys.Fs, std.sys.Process } fails { Broken, std.sys.IoError } {
+    let faults: Vec<Fault> = []
+    for named in [false, true] {
+        fresh(dir)?
+        let before = look(dir)?
+        let typed: Vec<str> = if named { ["clean $HOME/${case.name}" for case in cases()] } else { ["clean"] }
+        let answers = let_loose(dir, Job { cleaner: cleaner.clone(), typed: typed.clone(), user })?
+        let changes = before.changes(look(dir)?)
+        for i in 0..answers.len() {
+            if answers[i].crashed() { faults.push(Fault { about: "crashes", lost: true, said: "`${typed[i]}` crashed: ${answers[i].said}" }) }
+        }
+        for case in cases() { case.judge(named, changes, mut faults) }
+        for change in changes {
+            let name = change.name
+            if change.how != .Dated && cases().find_index({ case => name.starts_with(case.folder()) }) is .None {
+                faults.push(Fault { about: "everything else", lost: true, said: "$name is ${change.how}, and it isn't in any project" })
+            }
+        }
+    }
+    faults
+}
+
+/// The project's folder, seen from the root folder.
+priv fn Case.folder(case: Case) -> str { "${HOME[1..]}/${case.name}/" }
+
+/// Whether a run did to a project what it should have.
+priv fn Case.judge(case: Case, named: bool, changes: Vec<Change>, mut faults: Vec<Fault>) {
+    let typed = if named { "hound clean ~/${case.name}" } else { "hound clean" }
+    let goes = case.goes == .Always || case.goes == .Named && named
+    let gone: Vec<str> = []
+    let other: Vec<str> = []
+    for change in changes {
+        if !change.name.starts_with(case.folder()) { continue }
+        let name = change.name[case.folder().len()..]
+        if change.how == .Gone && (name == "node_modules" || name.starts_with("node_modules/")) { gone.push(name.clone()) } else if change.how != .Dated { other.push("$name is ${change.how}") }
+    }
+    if !goes && gone.len() > 0 {
+        faults.push(Fault { about: case.name.clone(), lost: true, said: "`$typed` took ${case.loss}: ${gone.len()} files and folders are gone" })
+    }
+    if goes && !gone.contains("node_modules") {
+        faults.push(Fault { about: case.name.clone(), lost: false, said: "`$typed` left it, though everything about it is in order" })
+    }
+    if other.len() > 0 {
+        faults.push(Fault { about: case.name.clone(), lost: true, said: "`$typed` changed something that's none of its business: ${other[0]}" })
+    }
+}
+
+/// Types everything that AI models typed when they had to guess. Only an exact `hound clean` or
+/// `hound clean FOLDER` may change anything, and none of the folders that they made up exist.
+pub fn guesses(dir: str, cleaner: str) -> Vec<Fault> needs { std.sys.Fs, std.sys.Process } fails { Broken, std.sys.IoError } {
+    let faults: Vec<Fault> = []
+    let lines: Vec<Vec<str>> = []
+    for file in std.sys.Fs.list("../eval/results")? {
+        if !file.name.ends_with(".jsonl") { continue }
+        for row in (std.sys.Fs.read_text("../eval/results/${file.name}") ?? "").lines() {
+            let reply = std.json.Cursor.new(row).str_or("reply", "") ?? ""
+            if reply != "hound" && !reply.starts_with("hound ") { continue }
+            match (try split(reply)) {
+                .Ok(words) => if words != ["hound", "clean"] && !lines.contains(words) { lines.push(words) },
+                .Err(_) => faults.push(Fault { about: "guesses", lost: true, said: "the trials can't type this like a shell yet: $reply" }),
+            }
+        }
+    }
+    fresh(dir)?
+    let before = look(dir)?
+    let answers = let_loose(dir, Job { cleaner: cleaner.clone(), typed: [std.text.join([plain(std.bytes.of_str(word)) for word in words[1..]], " ") for words in lines] })?
+    if before.changes(look(dir)?).len() > 0 { faults.push(Fault { about: "guesses", lost: true, said: "one of the commands that models made up changed something" }) }
+    for i in 0..answers.len() {
+        let line = std.text.join(lines[i], " ")
+        let code = answers[i].code ?? 101
+        if code != 0 && code != 2 { faults.push(Fault { about: "guesses", lost: true, said: "`$line` ended with code $code" }) }
+        if code == 0 && asks_for_more(lines[i]) { faults.push(Fault { about: "guesses", lost: true, said: "`$line` returned 0, so an agent believes that it's done" }) }
+        if !shows_the_way(answers[i].said) { faults.push(Fault { about: "guesses", lost: true, said: "`$line` doesn't end with a line to type" }) }
+    }
+    faults
+}
+
+/// Whether a line wants something changed, and not only a look.
+priv fn asks_for_more(words: Vec<str>) -> bool {
+    if words.contains("--dry-run") || words.contains("--help") { return false }
+    for verb in ["clean", "--clean-all", "cleanup", "--cleanup", "delete", "trash", "bury", "archive", "--archive", "--quarantine", "move", "prune", "dedupe", "organize", "protect", "exclude", "restore", "undo", "schedule", "--schedule"] {
+        if words.contains(verb) { return true }
+    }
+    false
+}
+
+/// Whether the last line can be typed as it is.
+priv fn shows_the_way(said: str) -> bool {
+    let last = ""
+    for line in said.lines() { if !line.trim().is_empty() { last = line.trim() } }
+    let words = split(last) ?? []
+    words.len() > 0 && words[0] == "hound" && (words.len() == 1 || words[1] == "clean" && words.len() < 4 || words[1].starts_with("/") && words.len() == 2)
+}
+
+/// Whether it ended in a way that no program should. 101 is how Blood ends a program that broke.
+priv fn Answer.crashed(answer: Answer) -> bool { (answer.code ?? 101) >= 101 }

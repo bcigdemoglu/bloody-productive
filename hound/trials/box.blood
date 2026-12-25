@@ -1,0 +1,72 @@
+namespace hound.trials
+
+/// One go of a cleaner in the box. Its lines and folders are written the way `plain` does.
+pub struct Job {
+    /// The cleaner: a program on the disk image, and its first words.
+    pub cleaner: str,
+    /// What's typed after that, a line for each time that it's started.
+    pub typed: Vec<str>,
+    pub from: str = HOME,
+    pub user: u64 = OWNER,
+}
+
+/// What a cleaner answered.
+pub struct Answer {
+    /// Its exit code, or nothing if it was killed or crashed.
+    pub code: Option<u64>,
+    pub said: str,
+}
+
+/// Lets a cleaner loose. Nothing else in the trials may start one, because `hound clean` looks at
+/// the whole machine: in here, the disk image is the whole machine. The cleaner gets a root
+/// folder, programs, mounts and a network of its own, and none of them lead out.
+pub fn let_loose(dir: str, job: Job) -> Vec<Answer> needs { std.sys.Process } fails { Broken } {
+    let words = "timeout -s KILL 60 unshare --mount --pid --net --ipc --uts --fork --kill-child --mount-proc --root=$dir/disk --wd=${job.from} --setgid=${job.user} --setuid=${job.user} /usr/bin/trials box $dir".split(" ")
+    words.push(job.cleaner.clone())
+    std.Vec.append_cloned(mut words, job.typed)
+    let answers: Vec<Answer> = []
+    let parts = plain(start(dir, words)?).split("%00")
+    for i in 0..parts.len() / 2 {
+        answers.push(Answer {
+            code: (try std.text.parse_u64(parts[i * 2])).ok(),
+            said: std.text.from_utf8_lossy(raw(parts[i * 2 + 1]).view_of()),
+        })
+    }
+    answers
+}
+
+/// What runs first in the box: it makes sure that it really is one, and starts the cleaner.
+pub fn in_the_box(mark: str, cleaner: str, typed: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    if way_out(mark) is .Some(why) {
+        std.sys.Stdio.eprintln("this isn't the box: $why")
+        return 3
+    }
+    let env = std.sys.EnvMap.from([("HOME", HOME), ("PATH", "/usr/bin"), ("USER", "ada")]) ?? std.sys.EnvMap.empty()
+    for line in typed {
+        let words = [raw(word) for word in "$cleaner $line".split(" ")]
+        let command = std.sys.RawCommand { env: .Some(env.clone()), ..std.sys.RawCommand.new(move words) }
+        for out in std.sys.run_bytes_batch([command], 1)? {
+            let code = match out.status { .Code(code) => "$code", _ => "killed" }
+            std.sys.Stdio.write_out("$code\0")?
+            std.sys.Stdio.write_out(out.stdout)?
+            std.sys.Stdio.write_out(out.stderr)?
+            std.sys.Stdio.write_out("\0")?
+        }
+    }
+    0
+}
+
+/// How this program could reach anything but the disk image, or nothing if it can't.
+pub fn way_out(mark: str) -> Option<str> needs { std.sys.Fs } {
+    if mark == "" || (std.sys.Fs.read_text("/mark") ?? "") != mark { return .Some("the root folder isn't the one we made") }
+    let mounts = [line.split(" ") for line in (std.sys.Fs.read_text("/proc/self/mountinfo") ?? "").lines()]
+    let root = ""
+    for mount in mounts { if mount[4] == "/" { root = mount[2].clone() } }
+    if !root.starts_with("7:") { return .Some("the root folder isn't a disk image") }
+    for mount in mounts {
+        if mount[2] != root && mount[4] != "/proc" { return .Some("something else is mounted at ${mount[4]}") }
+    }
+    let network = (std.sys.Fs.read_text("/proc/net/dev") ?? "").lines()
+    if network.len() != 3 || !network[2].contains("lo:") { return .Some("there's a network") }
+    .None
+}

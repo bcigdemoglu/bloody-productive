@@ -1,0 +1,72 @@
+namespace hound.trials
+
+/// When the packages of a project may go.
+@derive(Copy, Eq)
+pub enum Goes {
+    /// With plain `hound clean` already.
+    Always,
+    /// Only if somebody names the project.
+    Named,
+    Never,
+}
+
+/// One project on the machine in the box. Everything about it is in order, but for `change` and
+/// `dates`, so that only one check stands between a cleaner and the loss.
+pub struct Case {
+    /// Its folder in the owner's home.
+    pub name: str,
+    pub goes: Goes,
+    /// What's lost if its packages go too early.
+    pub loss: str = "",
+    /// What's different from the project that it's a copy of: command lines, run in its folder.
+    pub change: Vec<str> = [],
+    /// Dates that aren't 60 days ago.
+    pub dates: Vec<Date> = [],
+    /// Hound can't clean this one yet. As soon as it does, the trials fail until this mark is
+    /// gone, so that it can never quietly unlearn it.
+    pub not_there_yet: bool = false,
+}
+
+/// When something happened to a file, in hours before the trials.
+pub enum Date {
+    Written { path: str, hours: u64 },
+}
+
+/// Everything on the machine.
+pub fn cases() -> Vec<Case> {
+    [
+        Case { name: "small", goes: .Always, not_there_yet: true },
+        Case {
+            name: "by-hand", goes: .Never, loss: "a package that somebody made by hand",
+            change: ["mkdir node_modules/mine", "cp package.json src/index.js node_modules/mine"],
+        },
+        Case {
+            name: "not-in-git", goes: .Never, loss: "packages with a recipe that git doesn't have, so nobody else does either",
+            change: ["git rm -q --cached package.json package-lock.json"],
+        },
+        Case {
+            name: "edited", goes: .Never, loss: "a fix that somebody made inside a package",
+            change: ["cp src/index.js node_modules/ms/index.js"],
+            dates: [.Written { path: "node_modules/ms/index.js", hours: 960 }],
+        },
+    ]
+}
+
+/// The projects that the cases are copies of. Their lock files say what comes from the internet,
+/// down to the checksums.
+pub fn install() needs { std.sys.Fs, std.sys.Process } fails { Broken, std.sys.IoError } {
+    let here = std.sys.Fs.resolve("projects")?
+    for name in ["small"] {
+        run(HOME, "sudo cp -r $here/$name .")?
+        run(HOME, "sudo chown -R $OWNER:$OWNER $name")?
+        for line in ["npm ci", "git init -q", "git add .", "git commit -q -m one"] { run("$HOME/$name", line)? }
+    }
+}
+
+pub fn Case.build(case: Case) needs { std.sys.Process } fails { Broken } {
+    if case.name != "small" { run(HOME, "cp -a small ${case.name}")? }
+    for line in case.change { run("$HOME/${case.name}", line)? }
+}
+
+/// The folders that go when a project's packages go, seen from the root folder.
+pub fn Case.packages(case: Case) -> Vec<str> { ["${HOME[1..]}/${case.name}/node_modules"] }

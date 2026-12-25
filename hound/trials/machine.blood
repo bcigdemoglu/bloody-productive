@@ -1,0 +1,93 @@
+namespace hound.trials
+
+/// The user that owns the machine in the box.
+pub const OWNER: u64 = 1000
+
+/// How long ago everything on the machine happened, in hours: 60 days.
+const OLD: u64 = 1440
+
+/// Something that the trials need didn't work, so they can't say anything about a cleaner.
+pub struct Broken { pub what: str }
+
+/// Builds the machine. This is the only part that needs the internet.
+pub fn build(dir: str, hound: Option<str>) needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Broken, std.sys.IoError } {
+    run(dir, "sudo truncate -s 1G new")?
+    run(dir, "sudo mkfs.ext4 -q -m 0 -N 60000 -O ^has_journal new")?
+    run(dir, "sudo mkdir disk look")?
+    run(dir, "sudo mount -o loop new disk")?
+    run(dir, "sudo mkdir -p disk/proc disk/dev disk/usr/bin disk/srv/ada")?
+    run(dir, "sudo mknod -m 666 disk/dev/null c 1 3")?
+    run(dir, "sudo mknod -m 666 disk/dev/full c 1 7")?
+    run(dir, "sudo chown $OWNER:$OWNER disk/srv/ada")?
+    run(dir, "sudo cp ${std.sys.Process.self_path()?} disk/usr/bin/trials")?
+    if hound is .Some(path) { run(dir, "sudo cp $path disk/usr/bin/hound")? }
+    std.sys.write_text("$dir/disk/mark", dir)?
+    run(dir, "sudo chmod 644 disk/mark")?
+    // Whoever builds something in here has to see the names that the cleaner will see.
+    run(dir, "sudo mount --bind disk/srv /srv")?
+    install()?
+    for case in cases() { case.build()? }
+    run(dir, "sudo umount /srv")?
+    age(dir)?
+    run(dir, "sudo umount disk")?
+    run(dir, "sudo debugfs -w -f dates new")?
+}
+
+/// Puts a fresh copy of the machine's disk in place.
+pub fn fresh(dir: str) needs { std.sys.Fs, std.sys.Process } fails { Broken, std.sys.IoError } {
+    if std.sys.Fs.exists("$dir/look/mark")? { run(dir, "sudo umount look disk")? }
+    run(dir, "sudo cp --sparse=always new used")?
+    run(dir, "sudo mount -o loop used disk")?
+    // Looking must not change anything, not even the date of the last reading.
+    run(dir, "sudo mount --bind disk look")?
+    run(dir, "sudo mount -o remount,bind,ro,noatime look")?
+}
+
+/// Writes down new dates for everything on the disk. Nobody can set the date of the last change
+/// back while the disk is in use, which is why Hound trusts it. `debugfs` can while it isn't.
+priv fn age(dir: str) needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Broken, std.sys.IoError } {
+    let now = std.sys.Clock.wall().ns.to_u64() / 1_000_000_000
+    let dates = ""
+    let inodes: Map<str, str> = Map.new()
+    let fields = plain(ask(dir, "sudo find disk -printf '%P\\0%i\\0%Ts\\0'")?).split("%00")
+    for i in 0..fields.len() / 3 {
+        let inode = fields[i * 3 + 1]
+        let written = std.text.parse_u64(fields[i * 3 + 2]) ?? now
+        dates.push("sif <$inode> mtime @${written - OLD * 3600}\n")
+        for date in ["atime", "ctime", "crtime"] { dates.push("sif <$inode> $date @${now - OLD * 3600}\n") }
+        inodes.insert(fields[i * 3].clone(), inode.clone())
+    }
+    for case in cases() {
+        for date in case.dates {
+            match date {
+                .Written { path, hours } => {
+                    let inode = inodes.lookup("srv/ada/${case.name}/$path") ?? fail Broken { what: "${case.name} has no $path" }
+                    for date in ["mtime", "ctime"] { dates.push("sif <$inode> $date @${now - hours * 3600}\n") }
+                },
+            }
+        }
+    }
+    std.sys.write_text("$dir/dates", dates)?
+}
+
+/// Runs one of this machine's own programs in a folder, to build something. `sudo` in front means
+/// as root. Everything else runs as the owner of the machine in the box.
+pub fn run(dir: str, line: str) needs { std.sys.Process } fails { Broken } { let _ = ask(dir, line)? }
+
+/// The same, and hands over what the program says.
+pub fn ask(dir: str, line: str) -> Vec<u8> needs { std.sys.Process } fails { Broken } {
+    let words = split(line) ?? []
+    if words[0] == "sudo" { words.drop_front(1) } else { words = split("setpriv --reuid=$OWNER --regid=$OWNER --clear-groups $line") ?? [] }
+    start(dir, words)?
+}
+
+/// Runs a program and hands over what it says.
+pub fn start(dir: str, words: Vec<str>) -> Vec<u8> needs { std.sys.Process } fails { Broken } {
+    let cmd = std.sys.argv_command(words)
+    cmd.stdout = .Capture
+    cmd.cwd = dir.clone()
+    let line = std.text.join(words, " ")
+    let out = try { std.sys.run_bytes(cmd, 100_000_000)? } catch { std.sys.IoError { path, .. } => fail Broken { what: "can't run `$line`: $path" } }
+    if out.status != .Code(0) { fail Broken { what: "`$line` failed in $dir: ${std.text.from_utf8_lossy(out.stderr)}" } }
+    out.stdout
+}

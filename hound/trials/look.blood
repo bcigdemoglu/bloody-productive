@@ -1,0 +1,55 @@
+namespace hound.trials
+
+/// Everything on the disk at one moment, by name.
+pub struct Snapshot { priv things: Map<str, Thing> }
+
+/// A file, folder or link.
+priv struct Thing {
+    /// Its kind, mode, owner, target and content.
+    what: str,
+    /// When it was written, and when it was last changed at all.
+    dates: str,
+}
+
+/// What happened to one thing between two snapshots.
+pub struct Change { pub name: str, pub how: How }
+
+@derive(Copy, Eq, Show)
+pub enum How { Gone, New, Changed, 
+    /// Only its dates are different.
+    Dated }
+
+/// Looks at everything on the machine's disk, and reads it all.
+pub fn look(dir: str) -> Snapshot needs { std.sys.Fs, std.sys.Process } fails { Broken, std.sys.IoError } {
+    let things: Map<str, Thing> = Map.new()
+    let fields = plain(ask(dir, "sudo find look -mindepth 1 -printf '%P\\0%y %m %U %G %l\\0%T@ %C@\\0'")?).split("%00")
+    for i in 0..fields.len() / 3 {
+        let name = fields[i * 3]
+        let what = fields[i * 3 + 1].clone()
+        if what.starts_with("f") {
+            let path = std.bytes.of_str("$dir/look/")
+            path.push_bytes(raw(name).view_of())
+            what.push(" ${std.hash.xxh64(std.sys.Fs.read_os(std.path.OsPath.from_bytes(path))?, 0)}")
+        }
+        things.insert(name.clone(), Thing { what, dates: fields[i * 3 + 2].clone() })
+    }
+    Snapshot { things }
+}
+
+/// What's different after something happened.
+pub fn Snapshot.changes(before: Snapshot, after: Snapshot) -> Vec<Change> {
+    let changes: Vec<Change> = []
+    before.things.for_each { name, old =>
+        let how: Option<How> = match after.things.get_view(name) {
+            .None => .Some(.Gone),
+            .Some(new) if new.what != old.what => .Some(.Changed),
+            .Some(new) if new.dates != old.dates => .Some(.Dated),
+            .Some(_) => .None,
+        }
+        if how is .Some(how) { changes.push(Change { name: name.clone(), how }) }
+    }
+    after.things.for_each { name, _new =>
+        if before.things.get_view(name) is .None { changes.push(Change { name: name.clone(), how: .New }) }
+    }
+    changes
+}
