@@ -15,10 +15,10 @@ pub fn mac_can_tell_use(path: [u8]) -> bool needs { MacSys } {
     kind == "apfs" || kind == "hfs"
 }
 
-/// Every file and folder that a program stands in, runs or was started with, and which program, just
-/// as `in_use` says it on Linux. `None` if macOS hides something, as it can in a sandbox, or if a
-/// program stands on a disk that was pulled out. Only root may see everything about other people's
-/// programs, so that doesn't count as hidden.
+/// Every file and folder that a program stands in, runs, was started with or has open, and which
+/// program, much as `in_use` says it on Linux. `None` if macOS hides something, as it can in a sandbox,
+/// or if a program stands on a disk that was pulled out. Only root may see everything about other
+/// people's programs, so that doesn't count as hidden.
 ///
 /// This is only good where `mac_can_tell_use` says so. If a program stands in a folder on a network
 /// drive whose server is gone, macOS never answers, and Hound waits.
@@ -64,12 +64,15 @@ pub fn mac_in_use(hound: i32) -> Option<Map<FileId, str>> needs { MacSys } {
             if (try MacSys.getpgid(number)) is .Err(std.os.Errno { code: 3 }) { continue }
             return .None
         }
+        // What Hound itself has open is only what it's looking at.
+        if number != hound { used.append_move(opened_by(number, mut buf)) }
         let reads = pipe_of(number, 0, mut buf).0
         let is_ours = ours.contains(number) || (reads != 0 && outputs.contains(reads))
         if is_ours { outputs.push(pipe_of(number, 1, mut buf).1) }
         let paths = words ?? std.bytes.Bytes.new()
         let file: [u8] = buf.slice_mut(0, 4096)
-        if MacSys.proc_pidpath(number, mut file, 4096) > 0 { paths.push_bytes(text_at(buf, 0)); paths.push_byte(0) }
+        // This name isn't cut off after 15 letters.
+        if MacSys.proc_pidpath(number, mut file, 4096) > 0 { name = std.bytes.Bytes.from_vec(text_at(buf, 0).to_vec()); paths.push_bytes(name); paths.push_byte(0) }
         // From its folder upwards, Node looks for packages. A link can lead to those of another project.
         for up in 0..20 { paths.push_str("${"../".repeat(up)}node_modules\0") }
         let start: u64 = 0
@@ -82,7 +85,7 @@ pub fn mac_in_use(hound: i32) -> Option<Map<FileId, str>> needs { MacSys } {
             if far.any({ v => v.is_far && inside(path, std.bytes.of_str(v.path)).is_some() }) { continue }
             if (try facts_about(path, 0)) is .Ok(f) { used.push(f.1.id) }
         }
-        for id in used { if !(is_ours && all.contains(id)) { all.insert(id, if is_ours { "" } else { "${quoted(name)} ($number)" }) } }
+        for id in used { if !(is_ours && all.contains(id)) { all.insert(id, if is_ours { "" } else { "${quoted(name.view_range(beside(name).len, name.len()))} ($number)" }) } }
     }
     .Some(all)
 }
@@ -92,6 +95,26 @@ pub fn mac_in_use(hound: i32) -> Option<Map<FileId, str>> needs { MacSys } {
 priv fn says(number: i32, what: i32, size: u64, mut buf: std.bytes.Bytes) -> bool needs { MacSys } {
     let answer: [u8] = buf.slice_mut(0, size)
     MacSys.proc_pidinfo(number, what, 0, mut answer) == size.to_i32()
+}
+
+/// The files and folders that a program has open. For a container on a Mac, that's the only sign: its
+/// programs run in a Linux machine, and macOS sees only what this machine has open for them.
+priv fn opened_by(number: i32, mut buf: std.bytes.Bytes) -> Vec<FileId> needs { MacSys } {
+    let len = buf.len()
+    while len == buf.len() {
+        let list: [u8] = buf.slice_mut(0, len)
+        len = std.num.max(MacSys.proc_pidinfo(number, 1, 0, mut list), 0).to_u64()
+        // If it's full, there can be more.
+        if len == buf.len() { len *= 2; buf = std.bytes.Bytes.zeroed(len) }
+    }
+    // The others are pipes, connections and the like.
+    let files = [std.bytes.load_u32_le(buf, i * 8).to_i32() for i in 0..len / 8 if std.bytes.load_u32_le(buf, i * 8 + 4) == 1]
+    let found: Vec<FileId> = []
+    for file in files {
+        let answer: [u8] = buf.slice_mut(0, 176)
+        if MacSys.proc_pidfdinfo(number, file, 1, mut answer) == 176 { found.push(FileId { dev: std.bytes.load_u32_le(buf, 24).to_u64(), ino: std.bytes.load_u64_le(buf, 32) }) }
+    }
+    found
 }
 
 /// The words that a program was started with, each with a zero after it.
