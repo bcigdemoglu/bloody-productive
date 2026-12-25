@@ -1,5 +1,4 @@
-/// The other half of what depends on Linux: where something is mounted, and who uses what. Another
-/// system gets a file like this one, with the same functions.
+/// The other half of what depends on Linux: where something is mounted, and who uses what.
 namespace hound
 
 /// All places where something is mounted. `None` if Linux doesn't tell.
@@ -14,13 +13,13 @@ pub fn mounts() -> Option<Vec<std.bytes.Bytes>> needs { std.os.Libc } {
 /// They go by their two numbers, because links and containers have other names for them. The
 /// program is empty if it's only Hound, what started Hound, or the rest of the same line, such as
 /// `| tail`. `None` if Linux doesn't tell. `hound` is the number of Hound, or just `self`.
-pub fn in_use(move hound: str) -> Option<Map<(u64, u64), str>> needs { std.os.Libc } {
+pub fn in_use(move hound: str) -> Option<Map<FileId, str>> needs { std.os.Libc } {
     let ours: Vec<str> = []
     while program(hound) is .Some(p) {
         ours.push(p.0)
         hound = p.2
     }
-    let all: Map<(u64, u64), str> = Map.new()
+    let all: Map<FileId, str> = Map.new()
     try {
         let proc = std.os.DirFd.open_dir("/proc")?
         defer std.os.DirFd.close_quiet(move proc)
@@ -43,7 +42,8 @@ pub fn in_use(move hound: str) -> Option<Map<(u64, u64), str>> needs { std.os.Li
                 if std.bytes.find_byte(b"\0=:,", 0, 4, words.byte(i)) == 4 { continue }
                 let s = at(proc, under(std.bytes.of_str("${own}cwd"), words.view_range(start, i)))
                 start = i + 1
-                if !(is_ours && all.contains((s.dev(), s.ino))) { all.insert((s.dev(), s.ino), who.clone()) }
+                let id = FileId { dev: s.dev(), ino: s.ino }
+                if !(is_ours && all.contains(id)) { all.insert(id, who.clone()) }
             }
         }
     } catch { std.os.Errno { .. } => return .None }
@@ -75,5 +75,6 @@ priv fn at(proc: std.os.DirFd, path: [u8]) -> std.os.StatxBuf needs { std.os.Lib
     name.push_bytes(path)
     name.push_byte(0)
     let s = std.os.zero_statx()
-    try { proc.statx_in(name, 0, path.len, NO_SURPRISES - 0x100, WANTED, mut s)?; s } catch { std.os.Errno { .. } => std.os.zero_statx() }
+    // Mount nothing by looking at it, and don't ask a server that can be left alone.
+    try { proc.statx_in(name, 0, path.len, 0x800 | 0x4000, std.os.STATX_LITE, mut s)?; s } catch { std.os.Errno { .. } => std.os.zero_statx() }
 }
