@@ -17,13 +17,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-24.04, part: machine-linux }
+          - { os: ubuntu-24.04, part: scan-race du 64 du 64 16 4 1 }
+          - { os: ubuntu-24.04, part: scan-race 64 du 64 du 16 4 }
+          - { os: ubuntu-24.04, part: mess-run careful replay }
+          - { os: ubuntu-24.04, part: mess-run careful replay again }
           - { os: macos-15, part: machine-mac }
-          - { os: ubuntu-24.04, part: mess-run careful }
-          - { os: ubuntu-24.04, part: mess-run quick }
-          - { os: macos-15, part: mess-run careful }
-          - { os: ubuntu-24.04, part: traps-run }
-          - { os: macos-15, part: traps-run }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
@@ -175,6 +173,92 @@ jobs:
           print('by kind:', ', '.join(f'{k} {g(v)}' for k, v in ext.most_common(12)))
           for b, p in sorted(big)[-12:][::-1]: print('  ', g(b), p)
           END_OF_SCRIPT
+          cat > many.c <<'END_OF_SCRIPT'
+          // Adds up disk use like du, but looks into many folders at once. Hard links are shared out evenly.
+          #define _GNU_SOURCE
+          #include <dirent.h>
+          #include <fcntl.h>
+          #include <pthread.h>
+          #include <stdio.h>
+          #include <stdlib.h>
+          #include <string.h>
+          #include <sys/stat.h>
+          #include <time.h>
+          static char **todo; static size_t n, cap; static int busy; static dev_t dev; static long long blocks, count;
+          static pthread_mutex_t m = PTHREAD_MUTEX_INITIALIZER; static pthread_cond_t c = PTHREAD_COND_INITIALIZER;
+          static void push(char *p) { if (n == cap) todo = realloc(todo, (cap = cap ? cap * 2 : 1024) * sizeof *todo); todo[n++] = p; }
+          static void *work(void *x) {
+            long long b = 0, k = 0; char **sub = 0; size_t have = 0, room = 0;
+            for (;;) {
+              pthread_mutex_lock(&m);
+              for (size_t i = 0; i < have; i++) push(sub[i]);
+              if (have) pthread_cond_broadcast(&c);
+              have = 0;
+              while (!n && busy) pthread_cond_wait(&c, &m);
+              if (!n) { blocks += b; count += k; pthread_cond_broadcast(&c); pthread_mutex_unlock(&m); return x; }
+              char *d = todo[--n]; busy++;
+              pthread_mutex_unlock(&m);
+              DIR *h = opendir(d); struct dirent *e; struct stat s; size_t len = strlen(d);
+              while (h && (e = readdir(h))) {
+                if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+                if (fstatat(dirfd(h), e->d_name, &s, AT_SYMLINK_NOFOLLOW) || s.st_dev != dev) continue;
+                int folder = S_ISDIR(s.st_mode); k++; b += !folder && s.st_nlink > 1 ? s.st_blocks / s.st_nlink : s.st_blocks;
+                if (!folder) continue;
+                char *p = malloc(len + strlen(e->d_name) + 2); sprintf(p, "%s%s%s", d, d[len - 1] == '/' ? "" : "/", e->d_name);
+                if (have == room) sub = realloc(sub, (room = room ? room * 2 : 64) * sizeof *sub);
+                sub[have++] = p;
+              }
+              if (h) closedir(h);
+              free(d);
+              pthread_mutex_lock(&m); for (size_t i = 0; i < have; i++) push(sub[i]); have = 0; busy--; pthread_cond_broadcast(&c); pthread_mutex_unlock(&m);
+            }
+          }
+          int main(int argc, char **argv) {
+            int t = argc > 2 ? atoi(argv[2]) : 32; pthread_t id[512]; struct stat s; struct timespec a, z;
+            clock_gettime(CLOCK_MONOTONIC, &a); if (lstat(argv[1], &s)) return 1;
+            dev = s.st_dev; push(strdup(argv[1]));
+            for (int i = 0; i < t; i++) pthread_create(&id[i], 0, work, 0);
+            for (int i = 0; i < t; i++) pthread_join(id[i], 0);
+            clock_gettime(CLOCK_MONOTONIC, &z);
+            printf("%d folders at once: %.1f s, %lld entries, %.1f GB\n", t, z.tv_sec - a.tv_sec + (z.tv_nsec - a.tv_nsec) / 1e9, count, blocks * 512 / 1e9);
+          }
+          END_OF_SCRIPT
+          cat > gitstate.py <<'END_OF_SCRIPT'
+          # Records a repo's worktrees as plain counts, or rebuilds a stand-in repo from those counts.
+          import subprocess, sys, json, os, time
+          env = dict(os.environ, GIT_OPTIONAL_LOCKS='0', GIT_AUTHOR_NAME='a', GIT_AUTHOR_EMAIL='a@example.invalid', GIT_COMMITTER_NAME='a', GIT_COMMITTER_EMAIL='a@example.invalid')
+          def git(d, *a, ok=True):
+              r = subprocess.run(['git', '-C', d, *a], capture_output=True, text=True, env=env)
+              if ok and r.returncode: raise SystemExit(f'git {a}: {r.stderr}')
+              return r.stdout
+          def record(repo, base):
+              out = []
+              for block in git(repo, 'worktree', 'list', '--porcelain').strip().split('\n\n')[1:]:
+                  w = dict((l.split(' ', 1) + [''])[:2] for l in block.split('\n'))
+                  d = w['worktree']; st = git(d, 'status', '--porcelain', '--untracked-files=all', ok=False).splitlines()
+                  behind, ahead = git(repo, 'rev-list', '--left-right', '--count', f"{base}...{w['HEAD']}").split()
+                  out.append(dict(detached='detached' in w, locked='locked' in w, ahead=int(ahead), behind=int(behind), changed=sum(not s.startswith('??') for s in st), new=sum(s.startswith('??') for s in st),
+                      busy=any(os.path.realpath(f'/proc/{p}/cwd').startswith(d) for p in os.listdir('/proc') if p.isdigit()) if os.path.isdir('/proc') else None))
+              return dict(worktrees=out, stashes=len(git(repo, 'stash', 'list').splitlines()))
+          def rebuild(state, dest):
+              os.makedirs(dest); git(dest, 'init', '-q', '-b', 'main')
+              most = max([w['changed'] for w in state['worktrees']] + [1]); depth = max([w['behind'] for w in state['worktrees']] + [0])
+              for i in range(most): open(f'{dest}/f{i}', 'w').write('x\n')
+              git(dest, 'add', '.'); git(dest, 'commit', '-qm', 'base')
+              for i in range(depth): git(dest, 'commit', '-q', '--allow-empty', '-m', f'main {i}')
+              for n in range(state['stashes']): open(f'{dest}/f0', 'w').write(f's{n}\n'); git(dest, 'stash', '-q')
+              for n, w in enumerate(state['worktrees']):
+                  d = f'{dest}-wt/{n}'; at = f"main~{w['behind']}"
+                  git(dest, 'worktree', 'add', '-q', *(['--detach', d, at] if w['detached'] else ['-b', f'agent/{n}', d, at]))
+                  for i in range(w['ahead']): git(d, 'commit', '-q', '--allow-empty', '-m', f'work {i}')
+                  for i in range(w['changed']): open(f'{d}/f{i}', 'a').write('y\n')
+                  for i in range(w['new']): open(f'{d}/new{i}', 'w').write('z\n')
+                  if w['locked']: git(dest, 'worktree', 'lock', d)
+          if sys.argv[1] == 'record': 
+              t = time.time(); s = record(sys.argv[2], sys.argv[3]); print(json.dumps(s)); print(f'{time.time()-t:.2f} s', file=sys.stderr)
+          else:
+              t = time.time(); rebuild(json.load(sys.stdin), sys.argv[2]); print(f'{time.time()-t:.2f} s', file=sys.stderr)
+          END_OF_SCRIPT
           cat > agent.sh <<'END_OF_SCRIPT'
           #!/bin/bash
           # One pretend agent: makes its own worktree, installs, then does its job.
@@ -265,7 +349,7 @@ jobs:
           perl -MPOSIX=setsid -e 'setsid(); exec @ARGV' docker build --progress=plain -t excalidraw:killed "$HOME/.cursor/worktrees/excalidraw/server" > "$L/image-killed.log" 2>&1 & C=$!
           for _ in $(seq 1200); do grep -q 'vite build' "$L/image-killed.log" && break; sleep 0.1; done; sleep 3; kill -9 -- "-$C"; echo 'KILLED an image build'
           phase 'docker images'
-          db() { local n=$1; shift; docker run -d --name "$n" -e POSTGRES_PASSWORD=placeholder "$@" postgres:17-alpine > /dev/null
+          db() { local n=$1; shift; docker run --quiet -d --name "$n" -e POSTGRES_PASSWORD=placeholder "$@" postgres:17-alpine > /dev/null
             for _ in $(seq 200); do docker exec "$n" pg_isready -q -h 127.0.0.1 -U postgres && break; sleep 0.2; done; }
           fill() { docker exec "$1" psql -qU postgres -c 'create table orders as select g as id, md5(g::text) as note from generate_series(1, 1000000) g'; }
           db shop -v shop-data:/var/lib/postgresql/data; fill shop
@@ -274,8 +358,8 @@ jobs:
           docker stop -t 5 shop notes > /dev/null
           docker run -d --name web excalidraw:merged > /dev/null; docker stop -t 1 web > /dev/null
           for i in 1 2 3 4; do docker run --name "try-$i" excalidraw:unfinished nginx -t > /dev/null 2>&1; done
-          docker run --name report alpine:3 sh -c 'echo findings > /report.txt'
-          docker run -d --name busy-cache redis:7-alpine > /dev/null
+          docker run --quiet --name report alpine:3 sh -c 'echo findings > /report.txt'
+          docker run --quiet -d --name busy-cache redis:7-alpine > /dev/null
           phase 'docker the rest'
           docker system df; docker ps -a --format '{{.Names}} {{.Status}}'; docker volume ls
           END_OF_SCRIPT
@@ -499,6 +583,36 @@ jobs:
           docker compose -f shop/compose.yml up -d > /dev/null 2>&1; docker compose -f shop/compose.yml down > /dev/null 2>&1; docker volume inspect shop_data > /dev/null 2>&1 && echo 'DOCKER docker compose down                      LOST: nothing'
           docker compose -f shop/compose.yml down -v > /dev/null 2>&1; docker volume inspect shop_data > /dev/null 2>&1 || echo 'DOCKER docker compose down -v                   LOST: the project database, name or no name'
           END_OF_SCRIPT
+          cat > gitstate.sh <<'END_OF_SCRIPT'
+          #!/bin/bash
+          # Can this mess be recorded in a file and rebuilt? Files and git state, not Docker.
+          set -u
+          S=$(cd "$(dirname "$0")" && pwd); . "$S/lib.sh"; mkdir -p "$RUNNER_TEMP/replay"; cd "$RUNNER_TEMP/replay"
+          timed "record the mess's files" python3 -I "$S/record.py" "$HOME" "$PWD/mess.gz" "$PWD"
+          timed "record its git state" python3 -I "$S/gitstate.py" record "$HOME/field/excalidraw" master > state.json; tail -1 state.json; sed -i '$d' state.json; cat state.json
+          truncate -s 500G big.img; mkfs.ext4 -q -F -m 0 -E lazy_itable_init=1,lazy_journal_init=1,nodiscard big.img; mkdir big; sudo mount -o loop big.img big; sudo chown "$USER" big
+          timed 'rebuild the files' python3 -I "$S/rebuild.py" mess.gz big/home 4
+          python3 -I "$S/record.py" big/home again.gz > /dev/null; python3 -I "$S/compare.py" mess.gz again.gz
+          timed 'rebuild the git state' python3 -I "$S/gitstate.py" rebuild big/standin < state.json
+          python3 -I "$S/gitstate.py" record big/standin main > again.json 2> /dev/null
+          python3 -I -c 'import json; a, b = (json.load(open(f)) for f in ("state.json", "again.json")); [w.pop("busy") for s in (a, b) for w in s["worktrees"]]; print("same git state after rebuilding:", a == b)'
+          sudo umount big; rm big.img
+          END_OF_SCRIPT
+          cat > scan-race.sh <<'END_OF_SCRIPT'
+          #!/bin/bash
+          # How fast can one machine be scanned? du against many folders at once, always starting with an empty memory.
+          set -u
+          S=$(cd "$(dirname "$0")" && pwd); . "$S/lib.sh"; cd "$RUNNER_TEMP"; cc -O2 -pthread -o many "$S/many.c"
+          lscpu | grep -E 'Model name|Hypervisor'; lsblk; df -hT /; df -i /
+          python3 -I - <<'PY' || true
+          import fcntl, subprocess
+          subprocess.run(['sudo', 'chmod', 'o+rw', '/dev/kvm'])
+          k = open('/dev/kvm', 'rb+', buffering=0); print('a virtual machine can run inside this one: version', fcntl.ioctl(k, 0xAE00), 'handle', fcntl.ioctl(k, 0xAE01, 0) > 0)
+          PY
+          one() { local a; a=$(now); sudo du -xsk / > /dev/null 2>&1; echo "RACE du: $(calc 1 "$(now)-$a") s"; }
+          for turn in "$@"; do cold; case $turn in du) one ;; *) echo "RACE $(sudo ./many / "$turn")" ;; esac; done
+          one; echo "RACE $(sudo ./many / 64)"; echo '(the last two had everything in memory)'
+          END_OF_SCRIPT
           cat > machine-linux.sh <<'END_OF_SCRIPT'
           #!/bin/bash
           # What a fresh Linux runner looks like as a messy machine. Runs only on a throwaway runner.
@@ -548,9 +662,10 @@ jobs:
           say 'finding what is big'
           cold; timed 'du of the whole disk, first time' limit 900 sudo sh -c "du -xk -d 6 $D > du.txt 2> /dev/null"
           timed 'du of the whole disk, again' limit 600 sudo sh -c "du -xsk $D > /dev/null 2>&1"
+          cc -O2 -pthread -o many "$S/many.c" && for k in 32 8 1; do cold; echo "RACE $(limit 600 sudo ./many $D $k)"; done
+          cold; timed 'du of the whole disk, empty memory' limit 900 sudo sh -c "du -xsk $D > /dev/null 2>&1"
           awk -F'\t' '$1 > 500000 {p = $2; n = gsub("/", "/", p); if (n <= 8) printf "%6.1f GB %s\n", $1*1024/1e9, $2}' du.txt | sed "s#$D##" | sort -rn | head -70
           say 'recording this machine in a file'
-          timed 'record everything' limit 600 sudo "$PY" -I "$S/record.py" $D "$PWD/machine.gz" "$PWD"; sudo chown "$USER" machine.gz; "$PY" -I "$S/ages.py" machine.gz
           timed 'record the home folder' "$PY" -I "$S/record.py" $D/Users/runner "$PWD/home.gz" "$PWD"
           say 'rebuilding the home folder on a pretend 500 GB disk'
           timed 'make the disk' hdiutil create -quiet -size 500g -type SPARSE -fs APFS -volname Big big; hdiutil attach -quiet big.sparseimage
@@ -565,15 +680,19 @@ jobs:
           cold; for x in $(find /Applications -maxdepth 1 -type d -name 'Xcode*' | sort | head -2); do a=$(now) ua=$(used); sudo rm -rf "$x"; b=$(now); sync; sleep 5; echo "ROOM ${x##*/}: $(calc 1 "$b-$a") s, $(gb "$ua-$(used)") GB freed"; done
           [ -d "$HOME/Library/Android/sdk" ] && { a=$(now) ua=$(used); sudo rm -rf "$HOME/Library/Android/sdk"; b=$(now); sync; sleep 5; echo "ROOM Android SDK: $(calc 1 "$b-$a") s, $(gb "$ua-$(used)") GB freed"; }
           df -h $D
+          say 'recording the whole machine in a file'
+          timed 'record everything' limit 600 sudo "$PY" -I "$S/record.py" $D "$PWD/machine.gz" "$PWD"; sudo chown "$USER" machine.gz; "$PY" -I "$S/ages.py" machine.gz
           END_OF_SCRIPT
           cat > mess-run.sh <<'END_OF_SCRIPT'
           #!/bin/bash
           # Makes the mess, clears it one way, then checks what survived.
-          set -u; [ "${GITHUB_ACTIONS:-}" = true ] || { echo "only for a throwaway runner"; exit 1; }
+          set -u; . "$(dirname "$0")/lib.sh"; [ "${GITHUB_ACTIONS:-}" = true ] || { echo "only for a throwaway runner"; exit 1; }
           S=$(cd "$(dirname "$0")" && pwd); WAY=$1
           N=$(ls -d "$RUNNER_TOOL_CACHE"/node/2[24].*/*/bin | sort -V | tail -1); export PATH="$N:$PATH"; npm install -g --silent pnpm@11.28.12; node --version; pnpm --version
           docker info > /dev/null 2>&1 || export SKIP_DOCKER=1
           df -h "$HOME"; bash "$S/mess.sh"; [ -z "${SKIP_DOCKER:-}" ] && bash "$S/docker-mess.sh"; df -h "$HOME"; bash "$S/busy-check.sh"
+          [ "${2:-}" = replay ] && { say 'the mess in a file'; bash "$S/gitstate.sh"; }
+          cold; timed 'du of the home folder, empty memory' sh -c 'du -h -d 4 "$HOME" > /dev/null 2>&1'
           echo; bash "$S/usual.sh" "$WAY"; echo; bash "$S/check.sh"; df -h "$HOME"
           for l in "$HOME"/field/logs/*.log; do echo "[${l##*/}] $(tail -1 "$l" | cut -c1-160)"; done
           END_OF_SCRIPT
