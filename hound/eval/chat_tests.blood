@@ -7,27 +7,29 @@ const GEMINI: str = "/gemini/v1beta/models/gemini-4-neon:generateContent"
 
 priv fn gateway() -> Gateway { Gateway { host: HOST, key: KEY } }
 
-priv fn model(id: str) -> Model fails { UnknownModel } { find_models([id.clone()])?[0].clone() }
+priv fn model(id: str) -> Model { [m.clone() for m in MODELS if m.id == id][0].clone() }
 
 /// Asks a model through a stub that answers with `status` and `body`.
-priv fn ask_stub(id: str, status: u16, body: str) -> Result<Reply, CallFailed> needs { http.Client, http.ClientStubCtrl } fails { UnknownModel } {
+priv fn ask_stub(id: str, status: u16, body: str) -> Result<Reply, CallFailed> needs { http.Client, http.ClientStubCtrl } {
     http.ClientStubCtrl.clear_routes()
     for path in [CHAT, GEMINI] { http.ClientStubCtrl.on_post(path, status, body) }
-    try gateway().ask(model(id)?, "q")
+    try gateway().ask(model(id), "q")
 }
 
 test "a request names a thinking level only for models that have one" {
     let message = r#""messages":[{"role":"user","content":"Say \"hi\""}]"#
-    assert model("claude-opus-5-6")?.request("Say \"hi\"")
-        == "{\"model\":\"claude-opus-5-6\",$message,\"max_tokens\":500,\"reasoning_effort\":\"low\"}"
+    assert model("claude-opus-5-6").request("Say \"hi\"")
+        == "{\"model\":\"claude-opus-5-6\",$message,\"max_tokens\":2000,\"reasoning_effort\":\"low\"}"
     for id in ["meta-llama-3-1-8b-instruct", "qwen3-next-80b-a3b-instruct"] {
-        assert model(id)?.request("Say \"hi\"") == "{\"model\":\"$id\",$message,\"max_tokens\":500}"
+        assert model(id).request("Say \"hi\"") == "{\"model\":\"$id\",$message,\"max_tokens\":2000}"
     }
 }
 
 test "Gemini is asked in its own format, with its thinking turned down" {
-    assert model("gemini-4-neon")?.request("Say \"hi\"")
-        == r#"{"contents":[{"role":"user","parts":[{"text":"Say \"hi\""}]}],"generationConfig":{"maxOutputTokens":2000,"thinkingConfig":{"thinkingLevel":"LOW"}}}"#
+    let contents = r#""contents":[{"role":"user","parts":[{"text":"Say \"hi\""}]}]"#
+    let gemini = model("gemini-4-neon")
+    assert gemini.request("Say \"hi\"") == "{$contents,\"generationConfig\":{\"maxOutputTokens\":2000,\"thinkingConfig\":{\"thinkingLevel\":\"LOW\"}}}"
+    assert Model { thinking: .None, ..gemini }.request("Say \"hi\"") == "{$contents,\"generationConfig\":{\"maxOutputTokens\":2000}}"
 }
 
 test "a question is sent once, with the key, whichever way the address was saved" {
@@ -35,7 +37,7 @@ test "a question is sent once, with the key, whichever way the address was saved
         for (id, path) in [("claude-opus-5-6", CHAT), ("gemini-4-neon", GEMINI)] {
             provide { http.Client.Stub(.empty()) } {
                 http.ClientStubCtrl.on_post(path, 500, "")
-                assert Gateway.new("https://$HOST$ending", " $KEY\n") is .Some(g) && (try g.ask(model(id)?, "q")) is .Err(_)
+                assert Gateway.new("https://$HOST$ending", " $KEY\n") is .Some(g) && (try g.ask(model(id), "q")) is .Err(_)
                 let sent = http.ClientStubCtrl.requests()
                 assert sent.len() == 1 && sent[0].url == "https://$HOST$path"
                 assert sent[0].headers.get("Authorization") == .Some("Bearer $KEY")
@@ -54,7 +56,7 @@ test "the answer is read from a string or from a list of blocks" {
     provide { http.Client.Stub(.empty()) } {
         for content in [r#""\nhound clean\n""#, r#"[{"type":"reasoning","summary":[]},{"type":"text","text":"hound "},{"type":"text","text":"clean"}]"#] {
             let body = "{\"id\":\"x\",\"model\":\"opus\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":$content},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":9,\"completion_tokens\":4,\"total_tokens\":13}}"
-            let reply = (ask_stub("claude-opus-5-6", 200, body)?)?
+            let reply = ask_stub("claude-opus-5-6", 200, body)?
             assert reply.text == "hound clean" && reply.ended == "stop" && reply.model == "opus"
             assert reply.usage.prompt_tokens == 9 && reply.usage.written() == 4
         }
@@ -63,13 +65,13 @@ test "the answer is read from a string or from a list of blocks" {
 
 test "Gemini's answer comes out the same way, and its thinking is counted" {
     provide { http.Client.Stub(.empty()) } {
-        let reply = (ask_stub("gemini-4-neon", 200, r#"{"candidates":[{"content":{"role":"model","parts":[{"text":"Let me think.","thought":true},{"text":"hound "},{"text":"clean\n","thoughtSignature":"x"}]},"finishReason":"STOP","index":0}],"usageMetadata":{"promptTokenCount":111,"candidatesTokenCount":5,"thoughtsTokenCount":60,"totalTokenCount":176},"modelVersion":"gemini-4-neon"}"#)?)?
+        let reply = ask_stub("gemini-4-neon", 200, r#"{"candidates":[{"content":{"role":"model","parts":[{"text":"Let me think.","thought":true},{"text":"hound "},{"text":"clean\n","thoughtSignature":"x"}]},"finishReason":"STOP","index":0}],"usageMetadata":{"promptTokenCount":111,"candidatesTokenCount":5,"thoughtsTokenCount":60,"totalTokenCount":176},"modelVersion":"gemini-4-neon"}"#)?
         assert reply.text == "hound clean" && reply.ended == "stop" && reply.model == "gemini-4-neon"
         assert reply.usage.prompt_tokens == 111 && reply.usage.written() == 65
         assert reply.usage.completion_tokens_details is .Some(details) && details.reasoning_tokens == 60
-        let cut = (ask_stub("gemini-4-neon", 200, r#"{"candidates":[{"content":{"role":"model"},"finishReason":"MAX_TOKENS"}],"usageMetadata":{"promptTokenCount":111,"thoughtsTokenCount":2000,"totalTokenCount":2111}}"#)?)?
+        let cut = ask_stub("gemini-4-neon", 200, r#"{"candidates":[{"content":{"role":"model"},"finishReason":"MAX_TOKENS"}],"usageMetadata":{"promptTokenCount":111,"thoughtsTokenCount":2000,"totalTokenCount":2111}}"#)?
         assert cut.text == "" && cut.ended == "length" && cut.usage.written() == 2_000
-        let blocked = (ask_stub("gemini-4-neon", 200, r#"{"candidates":[{"finishReason":"SAFETY"}],"usageMetadata":{"promptTokenCount":111,"totalTokenCount":111}}"#)?)?
+        let blocked = ask_stub("gemini-4-neon", 200, r#"{"candidates":[{"finishReason":"SAFETY"}],"usageMetadata":{"promptTokenCount":111,"totalTokenCount":111}}"#)?
         assert blocked.text == "" && blocked.ended == "safety"
     }
 }
@@ -78,7 +80,7 @@ test "a model that says nothing is not an error" {
     provide { http.Client.Stub(.empty()) } {
         for message in [r#"{"content":null}"#, r#"{"content":""}"#, "{}", r#"{"content":[{"type":"reasoning","summary":[]}]}"#] {
             let body = "{\"choices\":[{\"message\":$message,\"finish_reason\":\"length\"}],\"usage\":{\"prompt_tokens\":9,\"completion_tokens\":2000}}"
-            let reply = (ask_stub("claude-opus-5-6", 200, body)?)?
+            let reply = ask_stub("claude-opus-5-6", 200, body)?
             assert reply.text == "" && reply.ended == "length" && reply.usage.written() == 2_000
         }
     }
@@ -88,13 +90,13 @@ test "a refusal is free, a break may not be, and both only use words from our ow
     provide { http.Client.Stub(.empty()) } {
         for id in ["claude-opus-5-6", "gemini-4-neon"] {
             let body = "{\"error\":{\"message\":\"credential not authorized for this branch $HOST of Some Company\"}}"
-            assert ask_stub(id, 403, body)? is .Err(.Refused { why }) && why == "HTTP 403, about: not authorized for this branch"
-            assert ask_stub(id, 429, "{\"error_code\":\"REQUEST_LIMIT_EXCEEDED\"}")? is .Err(.Refused { why }) && why == "HTTP 429, about: REQUEST_LIMIT_EXCEEDED"
-            assert ask_stub(id, 502, "<html>$HOST</html>")? is .Err(.Broken { why }) && why == "HTTP 502"
-            assert ask_stub(id, 200, "<html>$HOST</html>")? is .Err(.Broken { why }) && why == "the reply wasn't the JSON we expected"
+            assert ask_stub(id, 403, body) is .Err(.Refused { why }) && why == "HTTP 403, about: not authorized for this branch"
+            assert ask_stub(id, 429, "{\"error_code\":\"REQUEST_LIMIT_EXCEEDED\"}") is .Err(.Refused { why }) && why == "HTTP 429, about: REQUEST_LIMIT_EXCEEDED"
+            assert ask_stub(id, 502, "<html>$HOST</html>") is .Err(.Broken { why }) && why == "HTTP 502"
+            assert ask_stub(id, 200, "<html>$HOST</html>") is .Err(.Broken { why }) && why == "the reply wasn't the JSON we expected"
         }
-        assert ask_stub("claude-opus-5-6", 200, r#"{"choices":[],"usage":{"prompt_tokens":1,"completion_tokens":0}}"#)? is .Err(.Broken { why }) && why == "the reply had no answer in it"
-        assert ask_stub("gemini-4-neon", 200, r#"{"candidates":[],"usageMetadata":{"promptTokenCount":1}}"#)? is .Err(.Broken { why }) && why == "the reply had no answer in it"
+        assert ask_stub("claude-opus-5-6", 200, r#"{"choices":[],"usage":{"prompt_tokens":1,"completion_tokens":0}}"#) is .Err(.Broken { why }) && why == "the reply had no answer in it"
+        assert ask_stub("gemini-4-neon", 200, r#"{"candidates":[],"usageMetadata":{"promptTokenCount":1}}"#) is .Err(.Broken { why }) && why == "the reply had no answer in it"
     }
 }
 
@@ -105,7 +107,7 @@ test "the gateway can ask us to slow down" {
             headers.append("retry-after", header)?
             http.ClientStubCtrl.clear_routes()
             http.ClientStubCtrl.add_route(http.StubRoute.any(.Any, .Ok { status: 429, headers, body: [] }))
-            assert (try gateway().ask(model("grok-4-7")?, "q")) is .Err(.SlowDown { seconds: wait }) && wait == seconds
+            assert (try gateway().ask(model("grok-4-7"), "q")) is .Err(.SlowDown { seconds: wait }) && wait == seconds
         }
     }
 }

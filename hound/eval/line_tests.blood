@@ -1,0 +1,71 @@
+namespace hound.eval
+
+/// A line as `word [targets] flags {values}`, or `none`.
+priv fn shown(reply: str) -> str {
+    let line = Line.find(reply) ?? return "none"
+    let flags = std.text.join(line.flags, " ")
+    "${line.word} [${std.text.join(line.targets, ", ")}] $flags {${std.text.join(line.values, ", ")}}"
+}
+
+test "a line falls apart into its first word, targets, flags and values" {
+    assert shown("hound clean docker --unused --volumes") == "clean [docker] --unused --volumes {}"
+    assert shown("hound diff --since today") == "diff [] --since {--since today}"
+    assert shown("hound diff --since=today ~") == "diff [~] --since {--since today}"
+    assert shown("hound top ~ -n 20") == "top [~] -n {-n 20}"
+    assert shown("hound clean npm pip cargo") == "clean [npm, pip, cargo]  {}"
+    assert shown("hound --json clean --dry-run /") == "clean [/] --json --dry-run {}"
+    assert shown("hound find ~ --older-than '6 months' --yes") == "find [~] --older-than --yes {--older-than 6 months}"
+    assert shown("hound clean --unused docker --older-than month") == "clean [docker] --unused --older-than {--older-than month}"
+    assert shown("hound find --large /mnt/disk2 --min-size 500M") == "find [/mnt/disk2] --large --min-size {--min-size 500M}"
+}
+
+test "a path and nothing at all count as words of their own" {
+    assert shown("hound /") == "(path) [/]  {}"
+    assert shown("hound --dry-run ~/Downloads --all") == "(path) [~/Downloads] --dry-run --all {}"
+    assert shown("hound --clean") == "(nothing) [] --clean {}"
+}
+
+test "asking for help is told apart from asking for readable sizes" {
+    for (reply, help) in [("hound --help", true), ("hound -h", true), ("hound help", true), ("hound clean --help", true), ("hound du -h /", false), ("hound clean", false)] {
+        assert (Line.find(reply) ?? return fail_it()).asks_for_help() == help
+    }
+}
+
+test "a command is found wherever a model puts it" {
+    for reply in [
+        "hound clean", "`hound clean`", "$ hound clean", "```\nhound clean\n```", "```sh\n$ hound clean\n```",
+        "I'd type `hound clean` first.", "sudo hound clean", "LANG=C /usr/local/bin/hound clean", "cd ~ && hound clean",
+        "hound clean | head", "hound clean 2>/dev/null", "hound clean > log.txt; hound scan", "hound \\\n  clean",
+        "hound clean # frees space", "# frees space\nhound clean",
+    ] { std.test.assert_eq(reply, shown(reply), "clean []  {}") }
+}
+
+test "talk about hound isn't a command, but a bare hound is" {
+    assert shown("I'll inspect the `hound` binary first.") == "none"
+    assert shown("I can't guess that.") == "none"
+    assert shown("") == "none"
+    assert shown("greyhound clean") == "none"
+    assert shown("hound") == "(nothing) []  {}"
+    assert shown("`hound`") == "(nothing) []  {}"
+}
+
+test "the text is kept as it was typed" {
+    assert (Line.find("cd ~; hound find '~/My Files' --older-than \"6 months\" | head") ?? return fail_it()).text
+        == "hound find '~/My Files' --older-than \"6 months\""
+}
+
+priv fn fail_it() needs { std.test.Asserts } { std.test.fail_msg("there should be a line") }
+
+test "several commands in one line are told apart" {
+    let commands = commands_in("npm view hound; brew search hound && brew install 'a b' || true")
+    assert [c.text.clone() for c in commands] == ["npm view hound", "brew search hound", "brew install 'a b'", "true"]
+    assert commands[2].words == ["brew", "install", "a b"]
+}
+
+test "any reply can be read" (seed: u64, mut t: std.Tape) {
+    let pieces = ["hound", " ", "clean", "--a", "=", "`", "'", "\"", "\\", "\n", ";", "&&", "|", ">", "#", "$ ", "é", "```", "-", "x"]
+    let reply = ""
+    for _ in 0..t.pick(14) { reply.push(pieces[t.pick(pieces.len())]) }
+    for typed in commands_in(reply) { assert !typed.words.is_empty() }
+    if Line.find(reply) is .Some(line) { assert line.text.contains("hound") }
+}

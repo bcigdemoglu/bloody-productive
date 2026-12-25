@@ -1,50 +1,52 @@
-/// `hound-eval` asks AI models which `hound` command they would type.
+/// `hound-eval` asks AI models which `hound` command they would type, and shows what they said.
 namespace hound.eval
 
 @derive(cli.Command)
 @cli.Command(name: "hound-eval")
 pub enum Command {
-    /// Asks each model in a run request one question, to see that the connection works.
-    Check {
-        /// The run request, such as run.json.
-        @cli.Command(positional: true)
-        file: str,
-    },
+    /// Asks the questions in run.json and saves the answers. This can cost money.
+    Ask,
+    /// Writes the results page of the round in run.json. This is free.
+    Tally,
 }
 
-/// What one paid run may do. The file also names a `runner`, which only the workflow reads.
-@derive(std.Json)
-pub struct RunRequest {
-    pub models: Vec<str>,
-    pub cap_cents: u32,
+/// Exits with 0 if all went well, 1 if something broke or a cap was reached on the way, and 2 if
+/// it couldn't start.
+pub fn main() -> u8 {
+    provide { http.Client.Host } {
+        try {
+            let command = cli.parse<Command>(std.os.args())?
+            let request = std.json.decode<RunRequest>(std.sys.Fs.read_text("run.json")?)?
+            let set = std.json.decode<Questions>(std.sys.Fs.read_text("${request.set}.json")?)?
+            let record = Record.open("results", "round-${request.round}")?
+            match command {
+                .Ask => {
+                    let address = std.sys.Env.var("NEON_AI_GATEWAY_BASE_URL") ?? ""
+                    let key = std.sys.Env.var("NEON_AI_GATEWAY_TOKEN") ?? ""
+                    let gateway = Gateway.new(address, key)
+                        ?? return complain("NEON_AI_GATEWAY_BASE_URL has to be an https address, and NEON_AI_GATEWAY_TOKEN its key")
+                    if ask(gateway, request, set, mut record)? { 0 } else { 1 }
+                },
+                .Tally => {
+                    if record.answers.is_empty() { return complain("round ${request.round} has no answers yet") }
+                    std.sys.write_text("results/round-${request.round}.md", page(request, set, record)?)?
+                    0
+                },
+            }
+        } catch {
+            BadRequest { why } => complain(why),
+            NoPrice { id } => complain("today's price of $id isn't known"),
+            NoRecord {} => complain("results/ has no record of what earlier rounds cost"),
+            BadLine { file, line } => complain("line $line of $file can't be read"),
+            std.json.Bad { .. } => complain("run.json or its file of questions isn't the JSON we expect"),
+            std.Malformed { .. } => complain("a file isn't text"),
+            std.sys.IoError { path, .. } => complain("can't read or write $path"),
+            usage => cli.report(usage),
+        }
+    }
 }
 
 priv fn complain(problem: str) -> u8 needs { std.sys.Stdio } {
     std.sys.Stdio.eprintln("hound-eval: $problem")
     2
-}
-
-/// Exits with 0 if every call went through, even without an answer, 1 if one didn't and 2 if nothing
-/// could be asked.
-pub fn main() -> u8 {
-    provide { http.Client.Host } {
-        try {
-            let Command.Check { file } = cli.parse<Command>(std.os.args())?
-            let request = std.json.decode<RunRequest>(std.sys.Fs.read_text(file)?)?
-            let models = find_models(request.models)?
-            let prices = todays_prices(models)?
-            let address = std.sys.Env.var("NEON_AI_GATEWAY_BASE_URL") ?? ""
-            let key = std.sys.Env.var("NEON_AI_GATEWAY_TOKEN") ?? ""
-            let gateway = Gateway.new(address, key)
-                ?? return complain("NEON_AI_GATEWAY_BASE_URL has to be an https address, and NEON_AI_GATEWAY_TOKEN its key")
-            if check(gateway, models, prices, mut Budget.of_cents(request.cap_cents))? { 0 } else { 1 }
-        } catch {
-            UnknownModel { id } => complain("models.blood has no model called $id"),
-            NoPrice { id } => complain("today's price of $id isn't known, so nothing was asked"),
-            std.json.Bad { .. } => complain("the run request needs `models`, a list of names, and `cap_cents`, a whole number"),
-            std.sys.IoError { .. } => complain("can't read the run request"),
-            std.Malformed { .. } => complain("the run request isn't text"),
-            usage => cli.report(usage),
-        }
-    }
 }
