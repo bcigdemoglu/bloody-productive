@@ -53,6 +53,10 @@ What turned out differently than we expected, for whoever works here next. Times
 - **2026-12-25 12:29** · A tool that ignores whoever started it can take the packages from under the agent that uses it: the agent works in the project, but typed `cd / && hound clean`. Even the careful cleaner that we test our traps with got this wrong.
 - **2026-12-25 12:29** · A checksum can be in `package-lock.json` and still be wrong: the same package is often in there twice, in two versions for two places.
 - **2026-12-25 12:29** · You don’t need a broken disk to test one. `debugfs` can clear a file’s inode (`clri`), and from then on its name is there, but nobody can look at it.
+- **2026-12-25 12:22** · A network drive whose server is gone held up `df -h`, `du -sx /` and `stat` until we killed them after 25 seconds. Hound took half a second, because it tells Linux not to ask the server. The price: when another machine shrank a file on NFS, Hound still showed the old size 75 seconds later.
+- **2026-12-25 12:22** · Nobody needs a network to try that. Mount a FUSE folder that no program serves, and a plain `stat` hangs there.
+- **2026-12-25 12:22** · Even looking leaves a trace. Linux writes down when a folder was last read, once a day. For 100,000 folders that was 116 MB, and old ones in `/tmp` looked freshly used.
+- **2026-12-25 12:22** · Biggest first isn’t always what helps. `/` was full, and the list only named things on another disk with lots of room.
 - **2026-12-25 12:47** · Install with npm over a `node_modules` of pnpm, Deno or vlt, and npm’s recipe has only links to their hidden folder. Once that’s gone, `npm ci` reports success, and the links lead nowhere.
 - **2026-12-25 12:47** · npm stops trusting its own list in `node_modules` once a package folder there is newer (`assertNoNewer` in its code). The same look finds what Bun or pnpm changed there later.
 - **2026-12-25 12:47** · A package can be in npm’s cache and still need the internet. If `package-lock.json` doesn’t say where it came from, `npm ci --offline` fails. 710 of 31,248 packages in 268 real ones don’t.
