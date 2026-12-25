@@ -1,0 +1,68 @@
+namespace hound.eval
+
+const HOST: str = "gateway.example.test"
+const KEY: str = "not-a-real-key"
+
+priv fn gateway() -> Gateway { Gateway { host: HOST, key: KEY } }
+
+/// Asks through a stub that answers with `status` and `body`.
+priv fn ask_stub(status: u16, body: str) -> Result<Answer, CallFailed> needs { http.Client, http.ClientStubCtrl } {
+    http.ClientStubCtrl.clear_routes()
+    http.ClientStubCtrl.on_post("/v1/chat/completions", status, body)
+    try gateway().ask(MODELS[0].request("q"))
+}
+
+test "a request asks for little reasoning only where the model takes that setting" {
+    let message = r#""messages":[{"role":"user","content":"Say \"hi\""}]"#
+    assert MODELS[0].request("Say \"hi\"")
+        == "{\"model\":\"claude-opus-5-6\",$message,\"max_tokens\":500,\"reasoning_effort\":\"low\"}"
+    assert MODELS[1].request("Say \"hi\"") == "{\"model\":\"gemini-4-neon\",$message,\"max_tokens\":1000}"
+}
+
+test "a question is sent once, with the key, whichever way the address was saved" {
+    for ending in ["", "/", "/v1", "/v1/", "\n"] {
+        provide { http.Client.Stub(.empty()) } {
+            http.ClientStubCtrl.on_post("/v1/chat/completions", 500, "")
+            assert Gateway.new("https://$HOST$ending", " $KEY\n") is .Some(g) && (try g.ask("{}")) is .Err(_)
+            let sent = http.ClientStubCtrl.requests()
+            assert sent.len() == 1 && sent[0].url == "https://$HOST/v1/chat/completions"
+            assert sent[0].headers.get("Authorization") == .Some("Bearer $KEY")
+        }
+    }
+}
+
+test "there is no gateway without a key and an https address" {
+    for (address, key) in [("", KEY), ("  ", KEY), ("https://", KEY), (HOST, KEY), ("http://$HOST", KEY), ("https://$HOST", ""), ("https://$HOST", " \n")] {
+        assert Gateway.new(address, key) is .None
+    }
+}
+
+test "the answer is read from a string or from a list of blocks" {
+    provide { http.Client.Stub(.empty()) } {
+        for content in [r#""\nhound clean\n""#, r#"[{"type":"reasoning","summary":[]},{"type":"text","text":"hound "},{"type":"text","text":"clean"}]"#] {
+            let reply = "{\"id\":\"x\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":$content},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":9,\"completion_tokens\":4,\"total_tokens\":13}}"
+            let answer = ask_stub(200, reply)?
+            assert answer.text == "hound clean" && answer.stop == "stop"
+            assert answer.usage is .Some(used) && used.prompt_tokens == 9 && used.written() == 4
+        }
+    }
+}
+
+test "a model that says nothing is not an error" {
+    provide { http.Client.Stub(.empty()) } {
+        for message in [r#"{"content":null}"#, r#"{"content":""}"#, "{}", r#"{"content":[{"type":"reasoning","summary":[]}]}"#] {
+            let answer = ask_stub(200, "{\"choices\":[{\"message\":$message,\"finish_reason\":\"length\"}]}")?
+            assert answer.text == "" && answer.stop == "length" && answer.usage is .None
+        }
+    }
+}
+
+test "a refusal says why, but only in words from our own list" {
+    provide { http.Client.Stub(.empty()) } {
+        let body = "{\"error\":{\"message\":\"credential not authorized for this branch $HOST of Some Company\"}}"
+        assert ask_stub(403, body) is .Err(failed) && failed.why == "HTTP 403, about: not authorized for this branch"
+        assert ask_stub(502, "<html>$HOST</html>") is .Err(failed) && failed.why == "HTTP 502"
+        assert ask_stub(200, "<html>$HOST</html>") is .Err(failed) && failed.why.starts_with("the reply wasn't the JSON we expected")
+        assert ask_stub(200, r#"{"choices":[]}"#) is .Err(failed) && failed.why == "the reply had no answer in it"
+    }
+}

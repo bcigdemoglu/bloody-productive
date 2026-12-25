@@ -1,0 +1,152 @@
+namespace hound.eval
+
+/// Where questions go, and the key that pays for them. Neither may ever be printed, because this
+/// repo's workflow logs are public. A `Gateway` has no `Show`, so it can't end up in a string.
+pub struct Gateway {
+    /// Where to connect, without `https://`.
+    priv host: str,
+    priv key: str,
+}
+
+/// `address` is an https address, which may end in `/` or `/v1`. If it isn't, or a part is
+/// missing, there's no gateway.
+pub fn Gateway.new(address: str, key: str) -> Option<Gateway> {
+    let full = address.trim().trim_matches("/")
+    let host = (full.strip_suffix("/v1") ?? full).strip_prefix("https://") ?? ""
+    if host == "" || key.trim() == "" { return .None }
+    .Some(Gateway { host, key: key.trim() })
+}
+
+/// `text` as one line for a public log, without the key or the address even if a server sent them.
+pub fn Gateway.safe_line(g: Gateway, text: str) -> str {
+    text.replace(g.key, "(key)").replace(g.host, "(gateway)").replace("\n", " ").replace("\r", " ")
+}
+
+@derive(std.Json)
+priv struct Message { role: str, content: str }
+
+@derive(std.Json)
+priv struct Request {
+    model: str,
+    messages: Vec<Message>,
+    max_tokens: u64,
+    @std.Json(omit_empty: true)
+    reasoning_effort: Option<str>,
+}
+
+/// The JSON that asks a model one question, with little reasoning if it lets us choose.
+pub fn Model.request(m: Model, question: str) -> str {
+    std.json.encode(Request {
+        model: m.id.clone(),
+        messages: [Message { role: "user", content: question.clone() }],
+        max_tokens: m.limit,
+        reasoning_effort: if m.takes_effort { .Some("low") } else { .None },
+    })
+}
+
+/// The tokens a call used.
+@derive(std.Json, Copy)
+pub struct Usage {
+    pub prompt_tokens: u64,
+    pub completion_tokens: u64,
+    pub total_tokens: u64 = 0,
+}
+
+/// Every token the model wrote. Some providers count hidden reasoning only in the total.
+pub fn Usage.written(u: Usage) -> u64 {
+    std.num.max(u.completion_tokens, u.total_tokens.saturating_sub(u.prompt_tokens))
+}
+
+// What we read of a reply. The decoder skips every field that isn't named here.
+@derive(std.Json)
+priv struct Reply { choices: Vec<Choice>, usage: Option<Usage> }
+
+@derive(std.Json)
+priv struct Choice { message: ReplyMessage, finish_reason: Option<str> }
+
+@derive(std.Json)
+priv struct ReplyMessage { content: Option<std.json.Value> }
+
+/// The text of a message. Some models send a string, others a list of blocks that can also hold
+/// their reasoning.
+priv fn text_of(content: std.json.Value) -> str {
+    match content {
+        .Str { value } => value.clone(),
+        .List { items } => {
+            let text = ""
+            for i in 0..items.len() {
+                if items[i].get_view("text") is .Some(part) && part.as_str_view() is .Some(s) { text.push(s) }
+            }
+            text
+        },
+        _ => "",
+    }
+}
+
+/// What a model said, and why it stopped.
+pub struct Answer {
+    pub text: str,
+    pub stop: str,
+    pub usage: Option<Usage>,
+}
+
+/// Why a call failed, in words that are safe to print.
+pub struct CallFailed { pub why: str }
+
+/// A chat reply only starts once the model has finished, so every wait gets the full time.
+const TIMEOUT: http.ClientTimeout = http.ClientTimeout { headers_ms: 120_000, total_ms: 120_000, idle_ms: 120_000 }
+
+/// Sends one request and reads the answer. It's sent only once, since a second try could be billed
+/// as well.
+pub fn Gateway.ask(g: Gateway, request: str) -> Answer needs { http.Client } fails { CallFailed } {
+    let post = http.ClientRequest.post("https://${g.host}/v1/chat/completions").with_json_body(request).with_timeout(TIMEOUT)
+    let reply = try {
+        provide { http.Client.Bearer(g.key.clone()) } { http.Client.execute(post)?.filter_status_ok()?.json<Reply>()? }
+    } catch { err => fail CallFailed { why: explain(err) } }
+    let first = reply.choices.get(0) ?? fail CallFailed { why: "the reply had no answer in it" }
+    Answer {
+        text: match first.message.content { .Some(content) => text_of(content).trim(), .None => "" },
+        stop: first.finish_reason ?? "unknown",
+        usage: reply.usage,
+    }
+}
+
+/// The parts of a refusal that we repeat. The rest stays out of the log, because it could name the
+/// address or the account.
+const KNOWN_REASONS: [str; 9] = [
+    "invalid or missing credential",
+    "not authorized for ai gateway",
+    "not authorized for this branch",
+    "not enabled on this account",
+    "REQUEST_LIMIT_EXCEEDED",
+    "unknown model",
+    "not available on",
+    "reasoning_effort",
+    "max_tokens",
+]
+
+/// Puts an error into words of our own. A `ClientError` prints the address it called, so it must
+/// never be printed itself.
+fn explain(err: http.ClientError) -> str {
+    match err {
+        .Response { status, body, kind, .. } => match kind {
+            .Status => {
+                let reply = std.text.from_utf8_lossy(body)
+                let known = [reason.clone() for reason in KNOWN_REASONS if reply.contains(reason)]
+                if known.is_empty() { "HTTP $status" } else { "HTTP $status, about: ${std.text.join(known, ", ")}" }
+            },
+            .Decode { detail } => "the reply wasn't the JSON we expected ($detail)",
+            .BodyTooLarge { .. } | .Malformed { .. } => "the reply was too long or broken",
+        },
+        .Request { kind, .. } => match kind {
+            .Timeout { phase } => "no reply in time ($phase)",
+            .Tls { kind: tls, .. } => "no secure connection ($tls)",
+            .Dns { .. } => "the gateway's name wasn't found",
+            .Connect { .. } => "couldn't connect",
+            .Transport { .. } | .BodyRead { .. } => "the connection broke",
+            .InvalidUrl { .. } => "the gateway's address isn't valid",
+            .InvalidHeader { .. } => "the key has characters that a header can't hold",
+            _ => "the request failed",
+        },
+    }
+}
