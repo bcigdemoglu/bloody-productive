@@ -131,3 +131,5 @@ What turned out differently than we expected, for whoever works here next. Times
 - **2026-12-25 20:07** · Whoever moves a folder into another one keeps all dates inside of it. Only the moved folder itself gets a new one (`ctime`), on ext4, xfs, btrfs, tmpfs, overlayfs and APFS. On HFS+ nothing does. So looking only at the files misses somebody’s whole project.
 - **2026-12-25 20:07** · Deleting one name of a file gives its other name a new date. From then on, that one looks like any other file that somebody just changed.
 - **2026-12-25 20:07** · With 600 programs around, `hound clean` took 35 seconds for 500 little projects. 30 of them went into one question, asked once per project: which programs are running?
+- **2026-12-25 20:50** · Right after deleting, a btrfs with room left says “0 B more”, although 476 MB came back, up to 30 seconds later. Making it write everything down first doesn’t help. Another program had just saved 1 GB, so that took 4 seconds, and since that GB only counted then, less was usable than before.
+- **2026-12-25 20:50** · Four threads need half as long as one to delete on ext4, and up to 80% longer on btrfs. Two are fine everywhere.

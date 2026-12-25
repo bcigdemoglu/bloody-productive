@@ -27,6 +27,9 @@ cd used/.git/hound-look-*; tail -f /dev/null > /dev/null 2>&1 & echo $$! > '$a/p
         let goes = bash("cd '$a'; ls -d {big,quiet}/.git/hound-* small/.git/worktrees/x/hound-*")?.trim().split("\n")
         let stays = bash("cd '$a'; ls -d {taken,added,used}/.git/hound-look-*")?.trim().split("\n")
         let others = names_in(a, ".")?.split(" ").filter({ n => !goes.any({ g => n.starts_with(g) }) })
+        // If somebody else's Hound was stopped there, only root can finish that.
+        let owner = folder_at(std.bytes.of_str(a))?.1.owner
+        for (user, may) in [(owner, true), (owner + 1, false), (0u32, true)] { for g in goes { assert Machine { user, ..quiet_machine(a, 200) }.may_finish(bytes_of("$a/$g"), true) == may } }
         let now = std.sys.Clock.wall().ns.to_u64()
         provide { std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Test } {
             std.sys.Clock.TestControl.advance(std.time.nanos(now + (200u64 * 3600 << 30)))
@@ -292,6 +295,21 @@ test "if there's no room for a new name, packages go one by one until there is" 
                 let there = bash("cd '$shop/$folder' 2> /dev/null && echo $$(ls -A | wc -l) $$(ls -A | grep lock) || true")?
                 assert "$project $folder: ${there.trim()}" == "$project $folder: $wanted"
             }
+        }
+    }
+}
+
+test "if much less came back than went, the last line says so" {
+    provide { std.os.Libc, Sys } {
+        let here = folder_at(b"/")?
+        let now = room_at(here.0)
+        // Before, only half as much was usable.
+        let disk = Disk { path: here.0.clone(), room: Room { usable: now.usable / 2, ..now }, is_minor: false, folders: [here.clone()] }
+        for (went, is_little) in [(now.usable / 2, false), (now.usable * 4, true)] {
+            let c = new_cleaning()
+            c.gone.insert(here.1.id.dev, went)
+            let line = c.room_on(disk)
+            assert line.contains(" usable on / now, ") && line.ends_with(" more.\n") != is_little && line.contains(" more. That's much less than what was deleted. Some disks need half a minute to show it.") == is_little
         }
     }
 }

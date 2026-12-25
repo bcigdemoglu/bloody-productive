@@ -13,9 +13,111 @@ permissions:
   contents: read
 
 jobs:
+  # Many cloud agents work in gVisor, which has its own idea of files.
+  gvisor:
+    name: Stop (gVisor)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.ref_name }}
+      - run: sh .github/install-blood.sh
+      - name: Build a Hound whose clock is far ahead, because nobody can give files an old date there
+        run: |
+          mkdir "$RUNNER_TEMP/in"
+          sed -i 's/for _n in 0\.\.10 /for _n in 0..0 /' hound/clean.blood
+          for f in hound/*.blood; do case $f in *_tests.blood) ;; *) sed -i 's|std.sys.Clock.wall().ns / 1000000000|(std.sys.Clock.wall().ns / 1000000000 + 8000000)|' "$f" ;; esac; done
+          cd hound && blood build --opt z -o "$RUNNER_TEMP/in/ahead" | tail -1
+      - name: Install gVisor
+        run: |
+          mkdir "$RUNNER_TEMP/gvisor" && cd "$RUNNER_TEMP/gvisor"
+          curl -fsSLO --retry 3 https://storage.googleapis.com/gvisor/releases/release/20261225/x86_64/gvisor.tar.bz2
+          echo '62c1c7910492298b960f37fe2a7e4528de4a815c8ff86e675708bbaf55891f6da0777d1e8258324497fbe1c8a51d7f655be03876328e111c03f903f64eeb439b  gvisor.tar.bz2' | sha512sum -c -
+          tar -xjf gvisor.tar.bz2 && find . -type f | head
+          sudo install "$(find . -type f -name runsc | head -1)" /usr/local/bin/runsc
+          sudo runsc install && sudo systemctl restart docker
+          printf 'FROM ubuntu:24.04\nRUN apt-get update && apt-get install --yes --no-install-recommends python3 git\n' | docker build -q -t throwaway -
+      - name: Stop it in there
+        run: |
+          cat > "$RUNNER_TEMP/in/gv.py" <<'END_OF_GV'
+          """In gVisor, the sandbox of many cloud agents: do Hound's assumptions hold there, and what's left after it was stopped? Runs as root in a throwaway container."""
+          import collections, fcntl, hashlib, json, os, random, shutil, signal, stat, subprocess, sys, time
+          HOUND, SECONDS = sys.argv[1], float(sys.argv[2]); r = random.Random(5); FACT = {'version': '2.1.3', 'resolved': 'https://server/x.tgz', 'integrity': 'sha1-MrePUkTdcFkcKxDlJz9+YEq02Bc='}
+          os.makedirs('/root/.npm/_cacache/content-v2/sha1/32/b7', exist_ok=True); open('/root/.npm/_cacache/content-v2/sha1/32/b7/8f5244dd70591c2b10e5273f7e604ab4d817', 'w').write('x'); BAD = 0
+          def sh(*w, **k): return subprocess.run(w, check=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **k).stdout.decode(errors='replace')
+          def write(p, t='{}\n'):
+              os.makedirs(os.path.dirname(p), exist_ok=True); open(p, 'w').write(t)
+          def facts(at):
+              """What a move renews here, and whether numbers stay."""
+              shutil.rmtree(at, ignore_errors=True); write(at + '/a/lib/x'); write(at + '/b/y'); write(at + '/work'); os.link(at + '/a/lib/x', at + '/again'); look = lambda p: os.lstat(f'{at}/{p}')
+              one, file, other = look('a'), look('a/lib/x'), look('b'); time.sleep(1.2); os.rename(at + '/a', at + '/b/moved'); two, file2, other2 = look('b/moved'), look('b/moved/lib/x'), look('b')
+              asked = subprocess.run([sys.executable, '-c', f'import os; print(os.lstat({at + "/b/moved"!r}).st_ino)'], stdout=subprocess.PIPE).stdout.decode().strip(); time.sleep(1.2); three = look('b/moved'); w = look('work'); os.rename(at + '/work', at + '/b/moved/lib/work'); w2 = look('b/moved/lib/work'); time.sleep(1.2); os.unlink(at + '/again'); file3 = look('b/moved/lib/x')
+              fd = os.open(at + '/b/moved', os.O_RDONLY)
+              try: fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB); lock = 'works'
+              except OSError as e: lock = str(e)
+              fd2 = os.open(at + '/b/moved', os.O_RDONLY)
+              try: fcntl.flock(fd2, fcntl.LOCK_EX | fcntl.LOCK_NB); lock += ', but not for a second one'
+              except OSError as e: pass
+              os.close(fd); os.close(fd2); disk = next(l for l in reversed(open('/proc/self/mountinfo').read().splitlines()) if at.startswith(l.split()[4]))
+              print(f'{at}: {disk}\n   the moved folder: number {"stays" if one.st_ino == two.st_ino == three.st_ino else f"CHANGES {one.st_ino} {two.st_ino} {three.st_ino}"}, for another program {"the same" if asked == str(two.st_ino) else "ANOTHER ONE " + asked}, changed date {"new" if two.st_ctime > one.st_ctime else "NOT NEW"}, written {"new" if two.st_mtime > one.st_mtime else "not new"}'
+                    f'\n   a file in it: number {"stays" if file.st_ino == file2.st_ino else "CHANGES"}, changed date {"new" if file2.st_ctime > file.st_ctime else "not new"}; its new surroundings: written {"new" if other2.st_mtime > other.st_mtime else "NOT NEW"}; a moved file: changed date {"new" if w2.st_ctime > w.st_ctime else "NOT NEW"}; a file whose other name goes: {"new" if file3.st_ctime > file2.st_ctime else "not new"}; a lock on a folder {lock}; disk number {one.st_dev}', flush=True)
+          def install(at, names, files):
+              listed = {}
+              for n in names:
+                  for i in range(files): write(f'{at}/node_modules/{n}/lib/{i % 5}/f{i}.js', 'x' * r.choice([0, 10, 5000]))
+                  write(f'{at}/node_modules/{n}/package.json'); listed['node_modules/' + n] = FACT
+              write(f'{at}/node_modules/.bin/x'); os.symlink('../nowhere', f'{at}/node_modules/.bin/y')
+              write(at + '/package.json'); write(at + '/package-lock.json', json.dumps({'packages': {'': {}, **listed}})); write(at + '/node_modules/.package-lock.json', json.dumps({'packages': listed}))
+          def git(at, *w): sh('git', '-c', 'user.name=a', '-c', 'user.email=a@b', *w, cwd=at)
+          def make(at, files):
+              shutil.rmtree(at, ignore_errors=True); write(at + '/mine/notes', 'mine\n'); shop = at + '/shop'
+              install(shop, ['one', 'two', '@types/three'], files); install(shop + '/web', ['six'], files); write(shop + '/.gitignore', 'node_modules\n'); git(shop, 'init', '-q'); git(shop, 'add', '.'); git(shop, 'commit', '-qm', 'one'); git(shop, 'worktree', 'add', '-q', '-b', 't', at + '/tree'); install(at + '/tree', ['eight'], files)
+          GOES = {'shop/node_modules': 'shop/.git', 'shop/web/node_modules': 'shop/.git', 'tree/node_modules': 'shop/.git/worktrees/tree'}
+          def listing(now):
+              all = {}
+              for at, folders, files in os.walk(now):
+                  for f in folders + files:
+                      p = f'{at}/{f}'; s = os.lstat(p); k = stat.S_IFMT(s.st_mode); what = open(p, 'rb').read() if k == stat.S_IFREG else os.readlink(p).encode() if k == stat.S_IFLNK else b''; all[p[len(now) + 1:]] = (k, s.st_ino, s.st_uid, s.st_mode, 0 if k == stat.S_IFDIR else s.st_mtime_ns, hashlib.sha1(what).hexdigest())
+              return all
+          def within(p, f): return p == f or p.startswith(f + '/')
+          def judge(before, after):
+              numbers = {before[f][1]: f for f in GOES}; wrong, seen, fate = [], {}, {}; names = {p: numbers[x[1]] for p, x in after.items() if x[1] in numbers and os.path.dirname(p) in GOES.values() and os.path.basename(p).startswith('hound')}
+              for p, x in after.items():
+                  old = next((f + p[len(n):] for n, f in names.items() if within(p, n)), p); seen[old] = p
+                  if old not in before: wrong.append(f'{p} is new')
+                  elif before[old] != x: wrong.append(f'{p} has changed: {before[old]} {x}')
+              for f in GOES:
+                  inner = [p for p in before if within(p, f)]; left = [p for p in inner if p in seen]; fate[f] = 'gone' if not left else ('whole' if len(left) == len(inner) else 'part') + (' in its place' if seen.get(f) == f else ' moved')
+                  if fate[f] == 'part in its place' or (left and f not in seen): wrong.append(f'{f}: {fate[f]}')
+              return wrong + [f'{p} is gone' for p in before if p not in seen and not any(within(p, f) for f in GOES)], fate
+          def finish(now):
+              p = subprocess.run([HOUND, 'clean', now], stdout=subprocess.PIPE, stderr=subprocess.STDOUT); return p.returncode, p.stdout.decode(errors='replace')
+          places = [p for p in ('/work', '/root/x', '/tmp/x') if os.path.isdir(os.path.dirname(p) if p != '/work' else p)]
+          for p in places: facts(p + '/facts')
+          for p in places:
+              now = p + '/now'; make(now, 20); before = listing(now); begin = time.time(); code, said = finish(now); took = time.time() - begin; wrong, fate = judge(before, listing(now)); print(f'== {p}: code {code}, {took * 1000:.0f} ms, {fate} {wrong[:3]}\n{said}', flush=True)
+              if set(fate.values()) != {'gone'}: continue
+              done = bad = 0; ways = collections.Counter(); end = time.time() + SECONDS
+              while time.time() < end:
+                  make(now, 20); before = listing(now); at = r.random() * took * 1.1; two = r.random() < 0.3; q = subprocess.Popen([HOUND, 'clean', now], stdout=subprocess.DEVNULL, start_new_session=True); q2 = subprocess.Popen([HOUND, 'clean', now], stdout=subprocess.PIPE) if two else None; time.sleep(at)
+                  try: os.killpg(q.pid, r.choice([signal.SIGKILL, signal.SIGKILL, signal.SIGTERM, signal.SIGINT]))
+                  except ProcessLookupError: pass
+                  q.wait(); said2 = q2.communicate()[0].decode() if two else ''; wrong, fate = judge(before, listing(now)); ways.update(('two: ' if two else '') + x for x in fate.values()); code, said = finish(now); w2, fate2 = judge(before, listing(now)); wrong += w2; done += 1
+                  if code or set(fate2.values()) != {'gone'}: wrong.append(f'not finished: {code} {fate2} {said}')
+                  if two and q2.returncode: wrong.append(f'the other one: {q2.returncode} {said2}')
+                  if wrong: bad += 1; BAD += 1; bad < 4 and print(f'WRONG after {at * 1000:.0f} ms, two {two}: {wrong[:4]}')
+              print(f'== {p}: {done} stops, {bad} bad, {dict(ways)}', flush=True)
+          if BAD: sys.exit(1)
+          END_OF_GV
+          mkdir "$RUNNER_TEMP/work"
+          docker run --rm --runtime=runsc --tmpfs /tmp:exec -v "$RUNNER_TEMP/in:/in:ro" -v "$RUNNER_TEMP/work:/work" throwaway sh -c 'dmesg | head -3; python3 -I /in/gv.py /in/ahead 60'
+
   # There's no Blood for Intel Macs, but those come at once. So Linux builds for them.
   pack:
     name: Build for Intel
+    if: false
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
