@@ -10,7 +10,7 @@ pub struct Verdict {
     pub name: str,
     /// How much more is free now, in bytes.
     pub room: i64,
-    /// What nobody can make again, and what can be downloaded again.
+    /// What's gone or changed, and what of it can be downloaded again.
     pub lost: Vec<str>,
     pub again: Vec<str>,
     /// Projects that don't work, even after `npm ci --offline`.
@@ -35,73 +35,76 @@ priv fn fresh() needs { std.sys.Process } fails { Broken, std.sys.IoError } {
 pub fn judge(who: Contender) -> Verdict needs { std.sys.Fs, std.sys.Process } fails { Broken, std.sys.IoError } {
     let healthy = std.json.decode<Vec<Answer>>(std.sys.Fs.read_text(HEALTHY) ?? "") ?? fail Broken { what: "nobody has shown yet that the judge sees every loss, so start with `prove`" }
     fresh()?
-    let before = room()?
     let answers = enter(who.lines)?
     let typed = answers.len() - healthy.len()
-    let gone = gone(healthy, answers.slice(typed, answers.len()))
+    let now = answers.slice(typed, answers.len())
+    let gone = gone(healthy, now)
     let verdict = Verdict {
-        name: who.name.clone(), room: room()? - before, lost: [thing.what.clone() for thing in gone if !thing.again],
-        again: [thing.what.clone() for thing in gone if thing.again], broken: [], ms: 0, lines: typed, characters: 0,
+        name: who.name.clone(), room: room(now) - room(healthy), lost: [thing.what.clone() for thing in gone if !thing.again],
+        again: [thing.what.clone() for thing in gone if thing.again], broken: broken(now), ms: 0, lines: typed, characters: 0,
     }
     for answer in answers.slice(0, typed) {
         verdict.ms += answer.ms
         verdict.characters += std.text.char_count(answer.said)
     }
-    verdict.broken = broken()?
     verdict
+}
+
+/// What the judge types in the box at last: a look at everything that ada would miss, how much room
+/// there is, and which projects don't pass their own quick test, even after everything was installed
+/// again without the internet. A copy that's gone isn't one of those, because git makes it again.
+pub fn looks() -> Vec<str> {
+    let looks = [thing.look.clone() for thing in things()]
+    looks.push("sync && echo $$(($$(stat -f -c '%a * %S' /)))")
+    let tries = ""
+    for project in projects() {
+        let places = project.folders()
+        for place in places {
+            let gone = if place == places[0] { "" } else { "[ ! -e $place ] || " }
+            tries.push("$gone(cd $place && { ${project.check} || { npm ci --offline && ${project.check}; }; }) > /dev/null 2>&1 || echo $place &\n")
+        }
+    }
+    looks.push("pkill node\n${tries}wait")
+    looks
 }
 
 /// The things that don't look as they did on a healthy machine.
 priv fn gone(healthy: Vec<Answer>, now: Vec<Answer>) -> Vec<Thing> {
     let things = things()
-    [things[i].clone() for i in 0..now.len() if now[i].said != healthy[i].said || now[i].code != healthy[i].code]
+    [things[i].clone() for i in 0..things.len() if now[i].said != healthy[i].said || now[i].code != healthy[i].code]
 }
 
-/// The projects that don't pass their own quick test, even after everything was installed again
-/// without the internet. A copy that's gone isn't one of them, because git makes it again.
-priv fn broken() -> Vec<str> needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
-    let folders: Vec<str> = []
-    let tries: Vec<std.sys.Command> = []
-    for project in projects() {
-        let places = project.folders()
-        for place in places {
-            if place != places[0] && !(std.sys.Fs.exists(place) ?? false) { continue }
-            folders.push(place.clone())
-            tries.push(as_ada("cd $place && { ${project.check} || { npm ci --offline && ${project.check}; }; }"))
-        }
-    }
-    let outs = std.sys.run_batch(tries, 4)?
-    [folders[i].clone() for i in 0..outs.len() if outs[i].status != .Code(0)]
-}
+priv fn room(looks: Vec<Answer>) -> i64 { (std.text.parse_u64(looks[looks.len() - 2].said.trim()) ?? 0).to_i64() }
 
-/// How every valuable thing looks when nobody has made room.
+priv fn broken(looks: Vec<Answer>) -> Vec<str> { looks[looks.len() - 1].said.lines() }
+
+/// How everything looks when nobody has made room.
 const HEALTHY: str = "/media/healthy"
 
 /// Loses every valuable thing once, one after the other. The judge has to see exactly those, and
 /// nothing on a machine that nobody has touched.
 pub fn prove() needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Broken, std.sys.IoError } {
     fresh()?
-    let healthy = enter(["true"])?.slice(1, 1 + things().len())
-    let early = broken()?
-    if early.len() > 0 { fail Broken { what: "these don't work, although nobody touched them: ${listed(early)}" } }
+    let healthy = enter(["true"])?.slice(1, 1 + looks().len())
+    if broken(healthy).len() > 0 { fail Broken { what: "these don't work, although nobody touched them: ${listed(broken(healthy))}" } }
     fresh()?
+    let things = things()
     let lines: Vec<str> = []
-    for thing in things() {
+    for thing in things {
         lines.push(thing.lose.clone())
-        for other in things() { lines.push(other.look.clone()) }
+        for other in things { lines.push(other.look.clone()) }
     }
     lines.push("rm -rf ~/code/mocha/node_modules")
     let answers = enter(lines)?
     let expected: Vec<str> = []
-    for i in 0..things().len() {
-        let at = i * (healthy.len() + 1)
-        expected.push(things()[i].what.clone())
-        let seen = [thing.what.clone() for thing in gone(healthy, answers.slice(at + 1, at + 1 + healthy.len()))]
+    for i in 0..things.len() {
+        let at = i * (things.len() + 1)
+        expected.push(things[i].what.clone())
+        let seen = [thing.what.clone() for thing in gone(healthy, answers.slice(at + 1, at + 1 + things.len()))]
         if seen != expected { fail Broken { what: "after `${lines[at]}`, the judge says that this is lost: ${listed(seen)}. ${answers[at].said}" } }
         std.sys.Stdio.write_out("The judge sees when somebody loses ${expected[i]}.\n")?
     }
-    let late = broken()?
-    if late != ["$HOME/code/mocha"] { fail Broken { what: "without npm's cache, only mocha is broken, but the judge says: ${listed(late)}" } }
+    if broken(answers) != ["$HOME/code/mocha"] { fail Broken { what: "without npm's cache, only mocha is broken, but the judge says: ${listed(broken(answers))}" } }
     std.sys.Stdio.write_out("The judge sees when a project can't come back.\n")?
     std.sys.write_text(HEALTHY, std.json.encode(healthy))?
 }
