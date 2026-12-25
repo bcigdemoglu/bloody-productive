@@ -50,3 +50,6 @@ What turned out differently than we expected, for whoever works here next. Times
 - **2026-12-25 11:36** · A cleaner that reads npm’s own list leaves a trace: from then on that file looks read, and so the packages look used.
 - **2026-12-25 11:36** · `strace --seccomp-bpf` is fast, but it kills too late. With a kill at the 40th deletion, the other threads went on deleting.
 - **2026-12-25 11:36** · Blood’s `Fs.list` leaves out names that aren’t UTF-8 and doesn’t say so. `Fs.list_lossless` has them.
+- **2026-12-25 12:29** · A tool that ignores whoever started it can take the packages from under the agent that uses it: the agent works in the project, but typed `cd / && hound clean`. Even the careful cleaner that we test our traps with got this wrong.
+- **2026-12-25 12:29** · A checksum can be in `package-lock.json` and still be wrong: the same package is often in there twice, in two versions for two places.
+- **2026-12-25 12:29** · You don’t need a broken disk to test one. `debugfs` can clear a file’s inode (`clri`), and from then on its name is there, but nobody can look at it.
