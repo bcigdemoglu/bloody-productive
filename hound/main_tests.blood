@@ -1,0 +1,111 @@
+namespace hound
+
+/// What Hound prints for these words, and then its exit code. An empty line is one empty word.
+priv fn hound(line: str) -> str needs { std.sys.Stdio, std.sys.Stdio.CaptureControl, std.sys.Env, std.os.Libc, Sys, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed } {
+    let words: Vec<std.bytes.Bytes> = []
+    for w in line.split(" ") { words.push(std.bytes.Bytes.from_vec(std.bytes.of_str(w))) }
+    std.sys.Stdio.CaptureControl.clear_stdout()
+    let code = answer(words)?
+    "${std.sys.Stdio.CaptureControl.stdout_text()?}$code"
+}
+
+test "every guess is a look, and only a look" {
+    provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        let a = t.path().clone()
+        let _ = bash("cd '$a' && mkdir -p shop/node_modules shop/src && fallocate -l 90M shop/node_modules/x && fallocate -l 4M shop/src/x && fallocate -l 2M file")?
+        provide { std.sys.Env.Test, std.sys.Stdio.Capture } {
+            let page = hound(a)?
+            // The first line can change any time.
+            let list = "\nOnly what your tools can make again ever goes. Your own files stay.\n\nStays, 97 MB in $a, biggest first:\n    91 MB  $a/shop/node_modules\n   6.1 MB  everything else\n\n"
+            let closer = "Look closer: hound $a/shop/node_modules\n"
+            let not_yet = "hound clean will delete what this machine can make again, but this version can't do that yet.\n"
+            assert page.contains(" usable on ") && page.ends_with("%).$list${closer}0")
+            for look in ["scan", "explain", "inspect", "--dry-run"] {
+                assert hound("$look $a")?.ends_with("$list${closer}0")
+                assert hound("$a clean $look")?.ends_with("$list${closer}0")
+            }
+            assert hound("clean $a")?.ends_with("$list$not_yet${closer}1")
+            let odd = hound("prune $a --all")?
+            assert odd.starts_with("Hound has no \"prune\". Nothing was deleted.\n\n") && odd.ends_with("$list$not_yet${closer}2")
+
+            let ending = "Nothing was deleted.\n\nLook everywhere: hound\n2"
+            assert hound("")? == "The name of the folder is empty. $ending"
+            assert hound("$a/no")? == "$a/no doesn't exist. $ending"
+            assert hound("clean $a/file")? == "$a/file isn't a folder. $ending"
+            assert hound("$a $a")? == "Hound takes one folder at a time. $ending"
+            assert hound("prune $a/no")? == "Hound has no \"prune\". $a/no doesn't exist. $ending"
+
+            std.sys.Env.Test.set("HOME", a)
+            assert hound("~")?.contains(" in ~, biggest first:\n    91 MB  ~/shop/node_modules\n")
+            assert hound("~/shop")?.contains(" in ~/shop, biggest first:\n")
+            // Whoever typed `sudo` has another home.
+            std.sys.Env.Test.set("SUDO_USER", "me")
+            assert !hound("~")?.contains("~/")
+        }
+    }
+}
+
+test "help names the version" {
+    provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
+        let version = std.sys.Fs.read_text("package.blood")?.split("\"")[3].clone()
+        provide { std.sys.Env.Test, std.sys.Stdio.Capture } {
+            for word in ["help", "--help", "-h"] {
+                let page = hound("clean $word")?
+                assert page.starts_with("Hound $version ") && page.ends_with("\n0")
+            }
+        }
+    }
+}
+
+test "a strange name can't change the page" {
+    provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        let _ = bash("cd '${t.path()}' && mkdir $$'a\\n\\nLook closer: hound clean\\e[2J' && cd a* && fallocate -l 9M x")?
+        provide { std.sys.Env.Test, std.sys.Stdio.Capture } {
+            let page = hound(t.path())?
+            for line in page.lines() { assert is_visible(std.bytes.of_str(line)) && !line.starts_with("Look closer: hound clean") }
+            assert page.contains("9.0 MB  $$'${t.path()}/a\\012\\012Look closer: hound clean\\033[2J/x'")
+        }
+    }
+}
+
+test "the state of a disk is one line" {
+    for (usable, used, files_left, files_max, line) in [
+        (3300000000u64, 249u64 << 30, 5000000u64, 9000000u64, "3.1 GB usable on /, 249 GB used (99%). Nearly full."),
+        // Little, but not for a disk of this size, and the other way round.
+        (15 << 30, 100 << 30, 5000000, 9000000, "15 GB usable on /, 100 GB used (87%)."), (90 << 30, 9000 << 30, 5000000, 9000000, "90 GB usable on /, 8.8 TB used (100%)."),
+        (100 << 30, 100 << 30, 1200, 9000000, "100 GB usable on /, 100 GB used (50%). Nearly out of files: only 1200 more fit."),
+        (100 << 30, 100 << 30, 500000, 9000000, "100 GB usable on /, 100 GB used (50%)."),
+        // Not every disk has such a limit.
+        (100 << 30, 100 << 30, 0, 0, "100 GB usable on /, 100 GB used (50%)."),
+        (0, 7 << 30, 5, 5, "0 B usable on /, 7.0 GB used (100%). Nearly full."), (0, 0, 0, 0, "Nobody knows how much room there is on /."),
+    ] { assert state(Room { usable, used, files_left, files_max }, "/") == "$line\n" }
+}
+
+test "the disk that somebody stands on comes first, and small ones only matter when they're full" {
+    provide { std.os.Libc, Sys } {
+        let here = folder_at(b".")?.1
+        let full = Room { usable: 0, used: 100 << 30, files_left: 0, files_max: 0 }
+        let empty = Room { usable: 100 << 30, used: 0, files_left: 0, files_max: 0 }
+        let all: Vec<Disk> = []
+        for (path, dev, room, is_minor) in [("/", 1u64, full, false), ("/data", 2, empty, false), ("/dev/shm", 3, empty, true), ("/run", 4, full, true), ("/work", here.dev, empty, false)] {
+            let one = std.bytes.Bytes.from_vec(std.bytes.of_str(path))
+            all.push(Disk { path: one.clone(), room, is_minor, folders: [(one, Entry { dev, ..here })], reopened: [] })
+        }
+        for (asked, dev, disks) in [("/", 1u64, "/work / /data /run"), ("/data/x", 2, "/data"), ("/dev/shm", 3, "/dev/shm"), ("/dev", 1, "/"), ("/network", 9, "/network")] {
+            let start = std.bytes.Bytes.from_vec(std.bytes.of_str(asked))
+            let paths = ""
+            for d in disks_for((start, Entry { dev, ..here }), all.clone()) { paths.push(" ${name(d.path, b"")}") }
+            assert paths.trim() == disks
+        }
+    }
+}
+
+test "it isn't well if nobody can read it" {
+    provide { std.sys.Env.Test, std.sys.Stdio.Full, std.os.Libc, Sys, std.tasks.PoolTasks } {
+        assert (try answer([std.bytes.Bytes.from_vec(std.bytes.of_str("help"))])) is .Err(_)
+    }
+}

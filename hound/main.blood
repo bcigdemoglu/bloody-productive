@@ -1,0 +1,147 @@
+/// Hound shows what fills the disk, and changes nothing.
+namespace hound
+
+priv const HELP: str = "Hound 0.1.0 makes room on a full disk.
+
+hound          shows what fills the disk, and changes nothing
+hound clean    will delete what this machine can make again and nobody is using.
+               This version can't do that yet, and only looks.
+
+A folder after either one means \"only in there\", such as: hound ~/projects
+A wrong guess can't hurt: any other word deletes nothing, and shows what hound shows.
+"
+
+priv const EVERYWHERE: str = "Look everywhere: hound\n";
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
+        // If nobody can read the answer, there's nobody to tell.
+        try { answer(std.os.args_bytes())? } catch { std.sys.IoError { .. } => 1 }
+    }
+}
+
+/// Does what `words` ask for. Answers with the exit code.
+priv fn answer(words: Vec<std.bytes.Bytes>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.os.Libc, Sys, std.tasks.Tasks } fails { std.sys.IoError } {
+    let typed = understand(words) { word => exists(word) }
+    if typed.wants_help { say(HELP)?; return 0 }
+    let home = home_folder()
+    let asked = if typed.folders.is_empty() { std.bytes.Bytes.from_vec(std.bytes.of_str("/")) } else { expand(typed.folders[0], home) }
+    let wrong = if typed.unknown is .Some(word) { "Hound has no \"${quoted(word)}\". " } else { "" }
+    let start: Option<(std.bytes.Bytes, Entry)> = .None
+    if typed.folders.len() > 1 { wrong.push("Hound takes one folder at a time. ") }
+    else { match (try folder_at(asked)) { .Ok(f) => start = .Some(f), .Err(e) => wrong.push("${why_not(asked, e.code)} ") } }
+    if !wrong.is_empty() { say("${wrong}Nothing was deleted.\n\n")? }
+    let .Some(start) = start else { say(EVERYWHERE)?; return 2 }
+    // After `sudo`, whoever copies a line can have another home than Hound.
+    let tilde = if std.os.env_bytes("SUDO_USER").is_some() { std.bytes.Bytes.new() } else { home.clone() }
+    let disks = disks_for(start, disks())
+    // Not the sum, because a container and the folders it shares are often on the same disk.
+    let used: u64 = 0
+    for d in disks {
+        say(state(d.room, name(d.path, tilde)))?
+        used = std.num.max(used, d.room.used)
+    }
+    say("Only what your tools can make again ever goes. Your own files stay.\n")?
+
+    let found = look(disks)
+    let is_all = start.0 == b"/"
+    let big = found.biggest(home)
+    let page = stays(found, big, if is_all { "in all" } else { "in ${name(start.0, tilde)}" }, tilde)
+    let missing = used.saturating_sub(found.places[0].bytes)
+    if is_all && missing > 1 << 30 && missing > used / 10 {
+        page.push("${size(missing)} more are in use. That can be in folders Hound couldn't open, in other containers, in snapshots, or in deleted files that a program still has open.\n")
+    }
+    if typed.wants_clean || typed.unknown.is_some() { page.push("hound clean will delete what this machine can make again, but this version can't do that yet.\n") }
+    page.push(match (big.find_index { p => found.is_folder(p) && found.places[p.to_u64()].around != 0 }) {
+        .Some(i) => "Look closer: hound ${name(found.path(big[i]), tilde)}\n",
+        .None => EVERYWHERE.clone(),
+    })
+    say(page)?
+    if typed.unknown.is_some() { 2 } else if typed.wants_clean { 1 } else { 0 }
+}
+
+/// Which of all disks to look at to see all of the folder `start`, with only their folders in
+/// there. The disk that somebody stands on comes first.
+priv fn disks_for(start: (std.bytes.Bytes, Entry), move all: Vec<Disk>) -> Vec<Disk> needs { std.os.Libc, Sys } {
+    let is_all = start.0 == b"/" && !all.is_empty()
+    let here = if is_all { try { folder_at(b".")?.1.dev } catch { std.os.Errno { .. } => 0 } } else { start.1.dev }
+    let first: Vec<Disk> = []
+    let others: Vec<Disk> = []
+    for d in move all {
+        let is_here = d.folders.any { f => f.1.dev == here }
+        if !is_all {
+            d.folders.retain { f => inside(f.0, start.0).is_some() && inside(start.0, f.0).is_none() }
+            if is_here { d.folders.push(start.clone()); d.is_minor = false }
+        }
+        if d.folders.is_empty() || (d.is_minor && !d.room.is_nearly_full()) { continue }
+        if is_here { first.push(d) } else { others.push(d) }
+    }
+    // A network drive, for example. Those only count when somebody asks for them.
+    if first.is_empty() && !is_all { first.push(Disk { path: start.0.clone(), room: room_at(start.0), is_minor: false, folders: [start.clone()], reopened: [] }) }
+    for d in move others { first.push(d) }
+    first
+}
+
+/// The biggest things, with what they take on disk.
+priv fn stays(found: Found, big: Vec<u32>, where: str, tilde: [u8]) -> str {
+    let rest = found.places[0].bytes
+    let text = "\nStays, ${size(rest)} $where, biggest first:\n"
+    for p in big {
+        let path = found.path(p)
+        let bytes = found.places[p.to_u64()].bytes
+        let what = if !found.name(p).is_empty() { name(path, tilde) }
+            else if path.is_empty() { "files that also have names elsewhere" }
+            else { "files that several folders in ${name(path, tilde)} share" }
+        text.push(line(bytes, what))
+        rest -= bytes
+    }
+    if rest > 0 { text.push(line(rest, "everything else")) }
+    text.push("\n")
+    if found.closed > 0 { text.push("Hound couldn't open ${name(found.closed_at, tilde)}${if found.closed > 1 { ", and ${found.closed - 1} more" } else { "" }}.\n") }
+    text
+}
+
+priv fn line(bytes: u64, what: str) -> str {
+    let amount = size(bytes)
+    "${" ".repeat(9 - amount.len())}$amount  $what\n"
+}
+
+/// Agents don't always have a shell that puts the home folder in the place of `~`.
+priv fn expand(folder: std.bytes.Bytes, home: [u8]) -> std.bytes.Bytes needs { std.os.Libc } {
+    let path = std.bytes.Bytes.new()
+    if inside(folder, b"~") is .Some(rest) && home.len > 0 && !exists(folder) {
+        path.push_bytes(home)
+        path.push_byte('/')
+        path.push_bytes(rest)
+    } else {
+        path.push_bytes(folder)
+    }
+    path
+}
+
+/// What's left on a disk. The numbers are those of `df`, so that nobody has to wonder.
+priv fn state(r: Room, disk: str) -> str {
+    let .Some(percent) = r.percent() else { return "Nobody knows how much room there is on $disk.\n" }
+    let full = if r.is_nearly_full() { " Nearly full." } else { "" }
+    let files = if r.is_nearly_out_of_files() { " Nearly out of files: only ${r.files_left} more fit." } else { "" }
+    "${size(r.usable)} usable on $disk, ${size(r.used)} used ($percent%).$full$files\n"
+}
+
+priv fn why_not(folder: [u8], code: i32) -> str {
+    if folder.is_empty() { return "The name of the folder is empty." }
+    let problem = if code == std.os.ENOENT { "doesn't exist" }
+        else if code == std.os.ENOTDIR { "isn't a folder" }
+        else if code == std.os.EACCES { "can't be opened without permission" }
+        else { "can't be opened (error $code)" }
+    "${quoted(folder)} $problem."
+}
+
+priv fn exists(path: [u8]) -> bool needs { std.os.Libc } { try { std.os.exists_bytes(path)? } catch { std.os.Errno { .. } => false } }
+
+/// The home folder, or nothing if there's none.
+priv fn home_folder() -> std.bytes.Bytes needs { std.sys.Env, std.os.Libc } {
+    let home = std.os.env_bytes("HOME") ?? std.bytes.Bytes.new()
+    try { folder_at(home)?.0 } catch { std.os.Errno { .. } => std.bytes.Bytes.new() }
+}
+
+priv fn say(text: str) needs { std.sys.Stdio } fails { std.sys.IoError } { std.sys.Stdio.write_out(std.bytes.of_str(text))? }
