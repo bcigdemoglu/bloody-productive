@@ -1,0 +1,66 @@
+namespace hound
+
+/// The disks from a made-up list of mounts, in which every `T` is the folder `t`.
+priv fn disks_of(t: str, list: str) -> str needs { std.os.Libc, Sys } {
+    let text = ""
+    for d in disks_in(list.replace("T", t)) {
+        text.push(" ${quoted(d.path)}:")
+        for (path, _) in d.folders { text.push(" ${quoted(path)}") }
+        for number in d.reopened { text.push(" +$number") }
+        if d.is_minor { text.push(" minor") }
+    }
+    text.replace(t, "T").trim().clone()
+}
+
+test "every disk is found once, with all its parts" {
+    provide { std.sys.Host, std.os.Libc, Sys } {
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        put("${t.path()}/a/shop/file", 1)?
+        put("${t.path()}/b/my files/file", 1)?
+        for (list, disks) in [
+            ("20 1 8:1 / T/a rw,noatime shared:1 - ext4 /dev/vda1 rw", "T/a: T/a"),
+            // A sandbox: read-only, except for the project, which is mounted at its own place.
+            ("20 1 8:1 / T/a ro - ext4 /dev/vda1 rw\\n21 20 8:1 /shop T/a/shop rw - ext4 /dev/vda1 rw", "T/a/shop: T/a +21"),
+            // The same folder at another place is nothing new.
+            ("20 1 8:1 / T/a rw - ext4 /dev/vda1 rw\\n21 20 8:1 /shop T/b rw - ext4 /dev/vda1 rw", "T/a: T/a"),
+            // A container sees only some parts, and some of them are files.
+            ("20 1 8:1 /x/hosts T/a/shop/file rw - ext4 /dev/vda1 rw\\n21 1 8:1 /x/data T/a rw - ext4 /dev/vda1 rw\\n22 1 8:1 /y T/b rw - ext4 /dev/vda1 rw", "T/b: T/b T/a"),
+            ("20 1 8:1 /x/hosts T/a/shop/file rw - ext4 /dev/vda1 rw", ""),
+            ("20 1 8:1 / T/b/my\\040files rw - ext4 /dev/vda1 rw", "'T/b/my files': 'T/b/my files'"),
+            ("20 1 8:1 / T/a rw - ext4 /dev/vda1 rw\\n21 1 8:2 / T/b rw - xfs /dev/vdb rw", "T/a: T/a T/b: T/b"),
+            // Read-only, on the network, from a program, or not there.
+            ("20 1 8:1 / T/a ro - squashfs /dev/loop3 ro", ""), ("20 1 8:1 / T/a rw - ext4 /dev/vda1 ro", ""), ("20 1 0:50 / T/a rw - nfs4 server:/a rw", ""),
+            ("20 1 0:50 / T/a rw - fuse.sshfs me@server:/a rw", ""), ("20 1 0:50 / T/a rw - fuse.portal /dev/fuse rw", ""), ("20 1 8:1 / T/gone rw - ext4 /dev/vda1 rw", ""),
+            ("20 1 0:50 / T/a rw - tmpfs tmpfs rw", "T/a: T/a minor"), ("20 1 0:50 /home T/a rw - zfs tank/home rw", "T/a: T/a"),
+            ("", ""), ("20 1 8:1 / \\\\\\x\\9 rw - ext4 /dev/vda1 rw", ""), ("nonsense", ""), ("20 1 8:1 / T/a rw -", ""), ("- - - - - - -", ""),
+        ] { assert disks_of(t.path(), list.replace("\\n", "\n")) == disks }
+    }
+}
+
+test "the room is what df says" {
+    provide { std.sys.Host, std.os.Libc, Sys } {
+        let all = disks()
+        for d in all {
+            // While other programs write to the disk, it can take a few tries.
+            let agrees = false
+            for _n in 0..50 {
+                let before = room_at(d.path)
+                let df: Vec<u64> = []
+                for word in bash("df -B1 --output=used,avail,iavail,itotal,pcent ${quoted(d.path)} | tail -1 | tr -d % | tr -s ' ' '\n'")?.lines() {
+                    if !word.is_empty() { df.push(std.num.parse_u64(word) ?? 0) }
+                }
+                let after = room_at(d.path)
+                assert Room { used: df[0], usable: df[1], files_left: 0, files_max: 0 }.percent() == .Some(df[4])
+                if is_between(df[0], before.used, after.used) && is_between(df[1], before.usable, after.usable) && is_between(df[2], before.files_left, after.files_left) && df[3] == after.files_max {
+                    agrees = true
+                    break
+                }
+            }
+            assert agrees
+        }
+        assert all.any { d => d.path == b"/" }
+    }
+}
+
+priv fn is_between(x: u64, a: u64, b: u64) -> bool { x >= std.num.min(a, b) && x <= std.num.max(a, b) }

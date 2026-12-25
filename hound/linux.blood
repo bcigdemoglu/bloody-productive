@@ -1,0 +1,200 @@
+/// Everything that depends on Linux: which disks there are, how much room they have, and what's in
+/// a folder. Another system gets a file like this one, with the same functions.
+namespace hound
+
+/// Where people's own folders are.
+pub const HOMES: str = "/home/"
+
+/// All disks that programs can write to, without network drives. None if Linux doesn't tell.
+pub fn disks() -> Vec<Disk> needs { std.os.Libc, Sys } {
+    let list = std.bytes.Bytes.new()
+    match (try std.os.read_file("/proc/self/mountinfo", mut list)) {
+        .Ok(_) => disks_in(list.into_str_lossy()),
+        .Err(_) => [],
+    }
+}
+
+priv fn disks_in(list: str) -> Vec<Disk> needs { std.os.Libc, Sys } {
+    let mounts: Vec<Mount> = []
+    for line in list.lines() { if mount_in(line) is .Some(m) { mounts.push(m) } }
+    // The biggest part of a disk first, because it often has the others in it.
+    mounts.sort_by { a, b => a.root.len().cmp(b.root.len()) }
+    let found: Vec<Disk> = []
+    let done: Vec<str> = []
+    for m in mounts {
+        if !m.can_write || !m.entry.is_folder || done.contains(m.disk) { continue }
+        let room = room_at(m.path)
+        done.push(m.disk.clone())
+        let d = Disk { path: m.path.clone(), room, is_minor: m.path != b"/" && (m.is_memory || room.usable + room.used < 2 << 30), folders: [], reopened: [] }
+        let parts: Vec<Mount> = []
+        for part in mounts {
+            if part.disk != m.disk { continue }
+            // Parts of one disk can still have different numbers. The walk keeps to one.
+            match (parts.find_index { p => p.entry.dev == part.entry.dev && inside(part.root, p.root).is_some() }) {
+                .Some(i) => if inside(part.root, parts[i].root) == inside(part.path, parts[i].path) { d.reopened.push(part.number) },
+                .None => if part.entry.is_folder {
+                    d.folders.push((part.path.clone(), part.entry))
+                    parts.push(part.clone())
+                },
+            }
+        }
+        found.push(d)
+    }
+    found
+}
+
+/// A disk, or a part of one, and where programs find it.
+priv struct Mount {
+    priv number: u64,
+    /// Which disk, such as `8:1`, and which folder on it.
+    priv disk: str,
+    priv root: std.bytes.Bytes,
+    priv path: std.bytes.Bytes,
+    priv entry: Entry,
+    priv is_memory: bool,
+    priv can_write: bool,
+}
+
+/// Makes sense of a line in `/proc/self/mountinfo`, such as this one:
+/// `36 35 98:0 /root /path rw,noatime shared:1 - ext4 /dev/sda1 rw`
+priv fn mount_in(line: str) -> Option<Mount> needs { std.os.Libc } {
+    let words = line.split(" ")
+    let dash = words.find_index({ w => w == "-" })?
+    if dash < 6 || words.len() < dash + 4 { return .None }
+    let kind = words[dash + 1]
+    let source = words[dash + 2]
+    let is_memory = kind == "tmpfs"
+    let is_disk = source.starts_with("/dev/") && (kind == "fuseblk" || !kind.starts_with("fuse"))
+    if !(is_memory || is_disk || kind == "zfs" || words[4] == "/") { return .None }
+    let number = std.num.parse_u64(words[0]) ?? 0
+    let path = unescape(words[4])
+    let entry = try { entry_at(path)? } catch { std.os.Errno { .. } => return .None }
+    // By now, something else can be mounted over it.
+    if entry.mount != 0 && entry.mount != number { return .None }
+    .Some(Mount {
+        number,
+        // All parts of a ZFS pool share the same room.
+        disk: if kind == "zfs" { source.split("/")[0].clone() } else { words[2].clone() },
+        root: unescape(words[3]),
+        path,
+        entry,
+        is_memory,
+        can_write: words[5].starts_with("rw") && words[dash + 3].starts_with("rw"),
+    })
+}
+
+/// That file writes a space as `\040`, and some others the same way.
+priv fn unescape(word: str) -> std.bytes.Bytes {
+    let raw = std.bytes.of_str(word)
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < raw.len() {
+        if raw[i] == '\\' && i + 3 < raw.len() {
+            out.push_byte((raw[i + 1] & 3) * 64 + (raw[i + 2] & 7) * 8 + (raw[i + 3] & 7))
+            i += 4
+        } else {
+            out.push_byte(raw[i])
+            i += 1
+        }
+    }
+    out
+}
+
+extern service Sys {
+    fn statvfs(@ptr path: [u8], mut room: Statvfs) -> i32 fails { std.os.Errno } = "statvfs";
+}
+
+@repr(C)
+priv struct Statvfs {
+    priv block: u64,
+    priv fragment: u64,
+    priv blocks: u64,
+    priv free: u64,
+    priv usable: u64,
+    priv files: u64,
+    priv files_free: u64,
+    priv files_usable: u64,
+    priv rest: [u64; 8],
+}
+
+/// The room on the disk that holds `path`.
+pub fn room_at(path: [u8]) -> Room needs { Sys } {
+    let name = std.bytes.Bytes.with_capacity(path.len + 1)
+    name.push_bytes(path)
+    name.push_byte(0)
+    let s = Statvfs { block: 0, fragment: 0, blocks: 0, free: 0, usable: 0, files: 0, files_free: 0, files_usable: 0, rest: [0; 8] }
+    try { let _ = Sys.statvfs(name.view_of(), mut s)? } catch { std.os.Errno { .. } => return Room { usable: 0, used: 0, files_left: 0, files_max: 0 } }
+    Room {
+        usable: s.usable.saturating_mul(s.fragment),
+        used: s.blocks.saturating_sub(s.free).saturating_mul(s.fragment),
+        files_left: s.files_usable,
+        files_max: s.files,
+    }
+}
+
+priv fn entry_of(s: std.os.StatxBuf) -> Entry {
+    Entry {
+        is_folder: (s.mode & 0xF000) == 0x4000,
+        // Linux tells since version 5.8.
+        mount: if (s.attributes & 0x2000) != 0 { s.spare[0] } else { 0 },
+        bytes: s.blocks * 512,
+        links: s.nlink.to_u64(),
+        dev: s.dev(),
+        ino: s.ino,
+    }
+}
+
+priv fn entry_at(path: [u8]) -> Entry needs { std.os.Libc } fails { std.os.Errno } {
+    let here = std.os.DirFd.open_dir("/")?
+    defer std.os.DirFd.close_quiet(move here)
+    let name = std.bytes.Bytes.with_capacity(path.len + 1)
+    name.push_bytes(path)
+    name.push_byte(0)
+    let s = std.os.zero_statx()
+    here.statx_in(name, 0, path.len, NO_SURPRISES, WANTED, mut s)?
+    entry_of(s)
+}
+
+/// The folder at `path`, which may be a link to it, and its full path without any links.
+pub fn folder_at(path: [u8]) -> (std.bytes.Bytes, Entry) needs { std.os.Libc } fails { std.os.Errno } {
+    let folder = std.os.DirFd.open_path_bytes(path, true)?
+    defer std.os.DirFd.close_quiet(move folder)
+    let s = std.os.zero_statx()
+    folder.statx_self(WANTED, mut s)?
+    let full = std.bytes.Bytes.new()
+    try {
+        let open_files = std.os.DirFd.open_dir("/proc/self/fd")?
+        defer std.os.DirFd.close_quiet(move open_files)
+        let name = [0u8; 4096]
+        let len = std.os.readlinkat(open_files, "${folder.raw_fd()}", mut name)?
+        full.push_bytes(name[0..len])
+    } catch { std.os.Errno { .. } => full.push_bytes(path) }
+    (full, entry_of(s))
+}
+
+/// Hands every name in `folder` to `each`. Answers whether it could see all of them. A name that
+/// vanishes meanwhile isn't missed.
+pub fn read_folder(folder: std.os.DirFd, mut buf: std.bytes.Bytes, each: ([u8], Entry) -> () from {}) -> bool needs { std.os.Libc } {
+    let s = std.os.zero_statx()
+    let names = std.os.DirCursor.new()
+    let saw_all = true
+    try {
+        while names.next(folder, mut buf, BUFFER)? is .Some(e) {
+            try {
+                folder.statx_in(buf, e.name_off, e.name_len, NO_SURPRISES, WANTED, mut s)?
+                each(buf.view_range(e.name_off, e.name_off + e.name_len), entry_of(s))
+            } catch { std.os.Errno { code } => if code != std.os.ENOENT { saw_all = false } }
+        }
+    } catch { std.os.Errno { code } => if code != std.os.ENOENT { saw_all = false } }
+    saw_all
+}
+
+/// Whether an error means that a folder is there but can't be opened. If it's gone, or something
+/// else has its name now, there's nothing to miss.
+pub fn is_closed(code: i32) -> bool { code != std.os.ENOENT && code != std.os.ENOTDIR && code != std.os.ELOOP }
+
+priv const BUFFER: u64 = 65536;
+/// The usual, and the number of the mount.
+priv const WANTED: u32 = std.os.STATX_LITE | 0x1000;
+/// Follow no link, mount nothing by looking at it, and don't wait for a server.
+priv const NO_SURPRISES: i32 = 0x100 | 0x800 | 0x4000;
