@@ -30,11 +30,13 @@ Each of these has at least 10% of a goal's votes, from at least three wordings, 
 | Flag | `--yes` | `sam-agreed` |
 | Target | `(path)` | `space-went`, `could-go`, `grew-lately`, `big-folder`, `says-full`, `twice`, `build-output`, `extra-copies`, `maybe-later`, `messy`, `never-touch`, `other-disk` |
 
+Still without a first word: `grew-lately`, `says-full`, `unused`, `needs-room`, `docker`, `maybe-later`
+
 ## Where this comes from
 
 This is a first look, mostly from 3 free models. 234 of its 289 answers come from Claude Opus, Kimi, DeepSeek, which cost nothing to ask.
 
-[Three bars](../README.md#what-becomes-a-command) decide what becomes a command. Even the lowest takes three wordings, and so far 26 of the 26 goals have had that many.
+[Three bars](../README.md#what-becomes-a-command) decide what becomes a command. Even the lowest takes three wordings, and so far all 26 goals have had that many.
 
 Every maker has one vote per wording. [Round 4](round-4.md) isn't in here, because it's about installing Hound.
 
@@ -60,9 +62,9 @@ Everything that more than one answer has, with its share of the votes.
 | Files that exist several times and should be there once. (`extra-copies`) | 3 | `dedupe` 100% | `--keep` 33%, `--dry-run` 22% | `(path)` 67% |
 | It keeps filling up again. (`again`) | 3 | `schedule` 33%, `clean` 33% | `--schedule` 33%, `--daily` 22%, `--clean` 22% | `antigravity` 22% |
 | Something should go, but may be wanted back. (`maybe-later`) | 9 | `archive` 18%, `clean` 16%, `-d` 11%, no command 11% | `--retention` 16%, `--yes` 11%, `-d` 11%, `-k` 11%, `--trash` 11% | `(path)` 47%, `Recordings` 11%, `cursor` 8% |
-| A messy folder. (`messy`) | 3 | `organize` 89% | `--dry-run` 44%, `--group-by` 22% | `(path)` 100%, `cafe` 22% |
+| A messy folder. (`messy`) | 3 | `organize` 89% | `--dry-run` 44%, `--group-by` 22% | `(path)` 100% |
 | Something must never be touched. (`never-touch`) | 3 | `exclude` 56%, `protect` 22%, `config` 22% | `--system` 44%, `--global` 33% | `(path)` 100%, `add` 22% |
-| Another disk has the room. (`other-disk`) | 3 | `move` 67%, `clean` 22% | `--older-than` 22%, `--move-to` 22% | `(path)` 89%, `docker` 22%, `*test*` 22% |
+| Another disk has the room. (`other-disk`) | 3 | `move` 67%, `clean` 22% | `--older-than` 22%, `--move-to` 22% | `(path)` 78%, `docker` 22% |
 | Go on with what Hound has just shown. (`go-on`) | 3 | `clean` 78%, `delete` 22% | `--apply` 33% | `(ID)` 67% |
 | Take back what Hound has just done. (`take-back`) | 3 | `undo` 56%, `restore` 44% |  |  |
 | What did Hound do last week? (`last-week`) | 3 | `history` 100% | `--since` 22% |  |
@@ -333,7 +335,6 @@ Only once: as first word `(sentence)`, `move`, `--archive`, `quarantine`, `--cle
 | Flag | `--dry-run` | 44% | 3 of 3 | 2 of 3 | in 1, with 1 | **works** |
 | Flag | `--group-by` | 22% | 1 of 3 | 2 of 3 | in 1, with 0 | needs 2 more wordings |
 | Target | `(path)` | 100% | 3 of 3 | 3 of 3 | in 3, with 3 | **works** |
-| Target | `cafe` | 22% | 1 of 3 | 2 of 3 | in 1, with 0 | needs 2 more wordings |
 
 Only once: as first word `scan`; as flag `--by-type`, `--data`, `--models`, `--trackers`, `--by`
 
@@ -363,9 +364,8 @@ Only once: as flag `--add`; as target `exclude`
 | First word | `clean` | 22% | 1 of 3 | 2 of 3 | in 1, with 0 | needs 2 more wordings |
 | Flag | `--older-than` | 22% | 1 of 3 | 2 of 3 | in 1, with 0 | needs 2 more wordings |
 | Flag | `--move-to` | 22% | 1 of 3 | 2 of 3 | in 1, with 0 | needs 2 more wordings |
-| Target | `(path)` | 89% | 3 of 3 | 3 of 3 | in 3, with 3 | **works** |
+| Target | `(path)` | 78% | 3 of 3 | 3 of 3 | in 3, with 3 | **works** |
 | Target | `docker` | 22% | 1 of 3 | 2 of 3 | in 1, with 0 | needs 2 more wordings |
-| Target | `*test*` | 22% | 1 of 3 | 2 of 3 | in 1, with 0 | needs 2 more wordings |
 
 Only once: as first word `docker`; as flag `--symlink`, `--to`, `--type`, `--name`, `--dest`, `--pattern`; as target `move`
 

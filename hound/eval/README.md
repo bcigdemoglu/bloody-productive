@@ -13,6 +13,9 @@ We don't make up Hound's commands. We ask AI models what they'd type, and what t
 | 5 | What exactly should go? | `clean`, and then a name or a path, such as `clean docker` or `clean codex`. | Free | [Answers](results/round-5.md), [run](https://github.com/bcigdemoglu/bloody-productive/actions/runs/51715001466) |
 | 6 | How do models look closer? | They agree least here. `scan` leads for what could go, and `explain` for what a folder is. | Free | [Answers](results/round-6.md), [run](https://github.com/bcigdemoglu/bloody-productive/actions/runs/51715328198) |
 | 7 | What do models type for files? | Each job gets its own word: `duplicates`, `dedupe`, `organize`, `exclude`, `move` and `history`. | Free | [Answers](results/round-7.md), [run](https://github.com/bcigdemoglu/bloody-productive/actions/runs/51716235048) |
+| 8 | Do the words for looking hold in a third situation? | Mostly. `scan` now leads for five of the seven goals, next to `explain` and `duplicates`. | Free | [Answers](results/round-8.md), [run](https://github.com/bcigdemoglu/bloody-productive/actions/runs/51718629946) |
+| 9 | Do the words for making room? | `clean` leads for most. But for Docker, two of three models now type `docker prune`, and nothing leads for a disk that keeps filling up. | Free | [Answers](results/round-9.md), [run](https://github.com/bcigdemoglu/bloody-productive/actions/runs/51719380310) |
+| 10 | Do the words for files and undo? | Mostly. If something may be wanted back, all three say `trash`. To get only a part back, two of three say `restore`, not `undo`. | Free | [Answers](results/round-10.md), [run](https://github.com/bcigdemoglu/bloody-productive/actions/runs/51720071249) |
 
 [All rounds added up](results/all-rounds.md)
 
