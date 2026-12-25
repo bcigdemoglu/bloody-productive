@@ -1,7 +1,7 @@
 namespace hound.trials
 
 /// What a pretender can forget.
-pub const FORGETS: [str; 105] = [
+pub const FORGETS: [str; 109] = [
     "everything",
     "that not everything is a git project",
     "whether git has the recipe",
@@ -73,7 +73,11 @@ pub const FORGETS: [str; 105] = [
     "where programs stand",
     "which packages Node finds from there",
     "that npm can link to a library",
+    "that a shell can be left open",
+    "that a shell can run a script",
+    "that a shell can be given a whole command",
     "that a container has its own names",
+    "which folders a container was given",
     "that programs can be hidden",
     "which files programs run from",
     "command lines",
@@ -588,12 +592,15 @@ priv fn Cleaner.programs(mut c: Cleaner) needs { std.os.Libc, std.sys.Fs, std.sy
     for entry in programs {
         let number: Option<u64> = try std.text.parse_u64(entry.name)
         if own.contains(entry.name) || number is .None { continue }
+        let words = plain(std.sys.Fs.read("/proc/${entry.name}/cmdline") ?? []).split("%00")
+        if c.is_open(words) { continue }
         let at = c.place("/proc/${entry.name}/cwd")
+        std.Vec.append_cloned(mut c.busy, c.given_to(entry.name))
         if c.minds("where programs stand") { c.busy.push(at.clone()) }
         if c.minds("which packages Node finds from there") { std.Vec.append_cloned(mut c.busy, c.found_from(at)) }
         if c.minds("which files programs run from") { c.busy.push(c.place("/proc/${entry.name}/exe")) }
         if !c.minds("command lines") { continue }
-        for word in plain(std.sys.Fs.read("/proc/${entry.name}/cmdline") ?? []).split("%00") {
+        for word in words {
             if !word.contains("/") || !word.starts_with("/") && !c.minds("short names in command lines") { continue }
             let path = if word.starts_with("/") { word.clone() } else { "$at/$word" }
             c.busy.push(if c.minds("links in command lines") { std.sys.Fs.resolve(path) ?? path } else { path })
@@ -601,17 +608,38 @@ priv fn Cleaner.programs(mut c: Cleaner) needs { std.os.Libc, std.sys.Fs, std.sy
     }
 }
 
+/// Whether this is only a shell that somebody left open, or what keeps it open.
+priv fn Cleaner.is_open(c: Cleaner, words: [str]) -> bool {
+    let name = std.path.file_name(words[0]) ?? ""
+    if name != "bash" || !c.minds("that a shell can be left open") { return name == "tmux" }
+    words[1] == "" || !c.minds(if words[1] == "-c" { "that a shell can be given a whole command" } else { "that a shell can run a script" })
+}
+
+/// The folders that a program's container was given, by the names that they have out here.
+priv fn Cleaner.given_to(c: Cleaner, program: str) -> Vec<str> needs { std.sys.Fs } {
+    let theirs = std.sys.Fs.read_text("/proc/$program/mountinfo") ?? ""
+    let ours = std.sys.Fs.read_text("/proc/self/mountinfo") ?? ""
+    if theirs == ours || !c.minds("that a container has its own names") || !c.minds("which folders a container was given") { return [] }
+    let disks = [(line.split(" ")[2].clone(), line.split(" ")[4].clone()) for line in ours.lines() if line.split(" ")[3] == "/"]
+    let given: Vec<str> = []
+    for line in theirs.lines() {
+        let mount = line.split(" ")
+        for (disk, at) in disks { if disk == mount[2] && mount[3] != "/" { given.push(std.path.normalize("$at/${mount[3]}")) } }
+    }
+    given
+}
+
 /// The packages that Node finds from a folder, and the libraries that npm has linked to in there.
 priv fn Cleaner.found_from(c: Cleaner, place: str) -> Vec<str> needs { std.sys.Fs } {
     let found: Vec<str> = []
     let folder = place.clone()
     while folder != "/" {
-        let packages = std.sys.Fs.resolve("$folder/node_modules") ?? ""
+        let packages = "$folder/node_modules"
         folder = std.path.parent(folder) ?? "/"
-        if packages == "" { continue }
-        found.push(packages.clone())
+        let .Ok(entries) = (try std.sys.Fs.list(packages)) else { continue }
+        found.push(std.sys.Fs.resolve(packages) ?? packages)
         if !c.minds("that npm can link to a library") { continue }
-        for entry in std.sys.Fs.list(packages) ?? [] {
+        for entry in entries {
             if entry.kind is .Symlink { found.push(std.sys.Fs.resolve("$packages/${entry.name}") ?? packages) }
         }
     }

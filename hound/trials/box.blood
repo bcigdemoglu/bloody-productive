@@ -33,16 +33,41 @@ pub fn Trials.let_loose(t: Trials, from: str, typed: Vec<str>) -> Vec<Answer> ne
     answers
 }
 
-/// Starts what would run in a container beside the box, and then becomes the box. That program stands
-/// in a project too, but knows it by a name that nobody in the box knows. Both see each other, and
-/// a program's folders are a way out of any box. So its root folder is the same disk image, mounted
-/// where nobody can find it, and nothing that's left has another one.
-pub fn beside(dir: str, box: Vec<str>) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys } fails { Broken, std.os.Errno, std.sys.IoError } {
-    let neighbour = leave(std.sys.argv_command(["unshare", "--root=$dir/beside", "--wd=/work/src", "--setgid=$OWNER", "--setuid=$OWNER", "/usr/bin/trials", "wait"]))?
-    // It has to stand there before the cleaner looks.
-    while (std.sys.Fs.read_link("/proc/$neighbour/exe") ?? "").ends_with("/unshare") { pause() }
-    run(dir, "sudo umount -l beside")?
+/// Starts what would run in containers beside the box, and then becomes the box. Those programs stand
+/// in projects too, but know them by names that nobody in the box knows.
+pub fn beside(dir: str, box: Vec<str>) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys } fails { std.os.Errno, std.sys.IoError } {
+    for (place, user) in [("/work/src", OWNER), ("/app/src", 0)] {
+        let neighbour = std.sys.argv_command([std.sys.Process.self_path()?, "contain", "$dir/beside", "$user"])
+        neighbour.cwd = "$dir/beside$place"
+        let number = leave(neighbour)?
+        // It has to be there before the cleaner looks.
+        while (std.sys.Fs.read_link("/proc/$number/exe") ?? "") != "/usr/bin/trials" { pause() }
+    }
     std.sys.exec_replace("/usr/bin/unshare", box, std.sys.Env.snapshot())?
+}
+
+/// `CLONE_NEWNS` and `MNT_DETACH` in C.
+const OWN_MOUNTS: i32 = 0x20000
+const LET_GO: i32 = 2
+
+/// What a program needs to put itself into a container.
+pub extern service Cage {
+    fn unshare(what: i32) -> i32 fails { std.os.Errno } = "unshare"
+    fn pivot_root(@ptr new: [u8], @ptr old: [u8]) -> i32 fails { std.os.Errno } = "pivot_root"
+    fn umount2(@ptr place: [u8], how: i32) -> i32 fails { std.os.Errno } = "umount2"
+    fn setgid(group: u32) -> i32 fails { std.os.Errno } = "setgid"
+    fn setuid(user: u32) -> i32 fails { std.os.Errno } = "setuid"
+}
+
+/// Becomes a program in a container. The box sees it, and a program's folders are a way out of any
+/// box. So its mounts are its own: its root folder and what's in there, and nothing around that.
+pub fn contain(root: str, user: u32) needs { Cage, std.sys.ProcSys } fails { std.os.Errno } {
+    let _ = Cage.unshare(OWN_MOUNTS)?
+    let _ = Cage.pivot_root(std.bytes.of_str("$root\0"), std.bytes.of_str("$root\0"))?
+    let _ = Cage.umount2(std.bytes.of_str("/\0"), LET_GO)?
+    let _ = Cage.setgid(user)?
+    let _ = Cage.setuid(user)?
+    std.sys.exec_replace("/usr/bin/trials", ["trials", "wait"], std.sys.EnvMap.empty())?
 }
 
 /// What runs first in the box: it starts the programs that work near the projects, and then the cleaner.
@@ -54,6 +79,7 @@ pub fn in_the_box(cleaner: str, rival: str, typed: Vec<str>) -> u8 needs { std.s
             neighbour.cwd = HOME
             match near {
                 .Stands { at } => neighbour.cwd = "$HOME/$at",
+                .Types { at, words } => { neighbour = std.sys.argv_command(words); neighbour.cwd = "$HOME/$at" },
                 .Runs { file } => neighbour.args = ["become", "$HOME/$file"],
                 .Says { word } => neighbour.args.push(word.clone()),
                 .Locks { file } => neighbour.env = .Some(["LOCK=$HOME/$file"]),
@@ -162,7 +188,8 @@ pub fn way_out() -> Option<str> needs { std.sys.Fs } {
     }
     for program in std.sys.Fs.list("/proc") ?? [] {
         let root = "/proc/${program.name}/root"
-        if (try std.sys.Fs.list(root)).is_ok() && (std.sys.Fs.read_text("$root/mark") ?? "") != MARK { return .Some("program ${program.name} has another root folder") }
+        if (try std.sys.Fs.list(root)).is_err() { continue }
+        for mark in ["$root/mark", "$root/../mark"] { if (std.sys.Fs.read_text(mark) ?? "") != MARK { return .Some("program ${program.name} leads out of it") } }
     }
     let network = (std.sys.Fs.read_text("/proc/net/dev") ?? "").lines()
     if network.len() != 3 || !network[2].contains("lo:") { return .Some("there's a network") }
