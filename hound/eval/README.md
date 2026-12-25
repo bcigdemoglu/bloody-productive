@@ -50,7 +50,7 @@ Ten models from nine makers answer: Claude, Kimi, DeepSeek, GLM, Llama, Qwen, Gr
 
 ## Small rounds
 
-We look at each round's answers before planning the next. A round has at most six goals, with two or three wordings each. A wording changes only if models misread the job, never because we'd like another word.
+We look at each round's answers before planning the next. A round asks each model at most twelve questions. A wording changes only if models misread the job, never because we'd like another word.
 
 ## What becomes a command
 

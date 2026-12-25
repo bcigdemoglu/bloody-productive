@@ -1,10 +1,28 @@
 # All rounds so far
 
+## Works in Hound
+
+Each of these has at least 10% of a goal's votes, from at least three wordings, so Hound has to understand it there. `(path)` stands for any file or folder.
+
+| | | For these goals |
+|---|---|---|
+| First word | `scan` | `space-went`, `could-go` |
+| First word | `explain` | `big-folder` |
+| First word | `inspect` | `big-folder` |
+| First word | `duplicates` | `twice` |
+| Flag | `--dry-run` | `could-go` |
+| Flag | `--sort` | `grew-lately` |
+| Flag | `--since` | `grew-lately` |
+| Flag | `--inodes` | `says-full` |
+| Target | `(path)` | `space-went`, `could-go`, `grew-lately`, `big-folder`, `says-full`, `twice` |
+
+## Where this comes from
+
 This is a first look, mostly from 3 free models. 177 of its 232 answers come from Claude Opus, Kimi, DeepSeek, which cost nothing to ask.
 
 [Three bars](../README.md#what-becomes-a-command) decide what becomes a command. Even the lowest takes three wordings, and so far 7 of the 26 goals have had that many.
 
-Every maker has one vote per wording. `(path)` stands for any file or folder. [Round 4](round-4.md) isn't in here, because it's about installing Hound.
+Every maker has one vote per wording. [Round 4](round-4.md) isn't in here, because it's about installing Hound.
 
 ## At a glance
 

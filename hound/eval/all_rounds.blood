@@ -34,11 +34,12 @@ pub fn all_rounds(set: Questions, trial: Questions, record: Record) -> str {
     let free = distinct(from_free)
     let ready = [votes.len() for (_, votes) in counted if wordings_in(votes).len() >= 3].len()
 
-    let out = "# All rounds so far\n\n"
-    out.push("This is a first look${if from_free.len() * 2 > all.len() { ", mostly from ${free.len()} free models" } else { "" }}. ")
+    let out = "# All rounds so far\n\n## Works in Hound\n\n"
+    out.push("Each of these has at least 10% of a goal's votes, from at least three wordings, so Hound has to understand it there. `(path)` stands for any file or folder.\n\n${working(counted)}\n")
+    out.push("## Where this comes from\n\nThis is a first look${if from_free.len() * 2 > all.len() { ", mostly from ${free.len()} free models" } else { "" }}. ")
     out.push("${from_free.len()} of its ${all.len()} answers come from ${std.text.join(free, ", ")}, which cost nothing to ask.\n\n")
     out.push("[Three bars](../README.md#what-becomes-a-command) decide what becomes a command. Even the lowest takes three wordings, and so far ${if ready == 0 { "none" } else { "$ready" }} of the ${set.goals.len()} goals have had that many.\n\n")
-    out.push("Every maker has one vote per wording. `(path)` stands for any file or folder. [Round 4](round-4.md) isn't in here, because it's about installing Hound.\n\n")
+    out.push("Every maker has one vote per wording. [Round 4](round-4.md) isn't in here, because it's about installing Hound.\n\n")
     out.push("## At a glance\n\nEverything that more than one answer has, with its share of the votes.\n\n${glance(counted)}\n")
     out.push("[Round 1](round-1.md) had five of these goals in other words, from before we had real cases. These are its answers with today's line about Hound. They don't count above.\n\n")
     out.push("${glance([(goal.clone(), votes_for(trial, goal, record)) for goal in trial.goals])}\n")
@@ -68,6 +69,26 @@ priv fn taken_apart(reply: str) -> Vec<Vec<str>> {
     let line = Line.find(reply) ?? return [["no command"], [], []]
     if line.asks_for_help() { return [["asked for help"], [], []] }
     [[line.word.clone()], line.flags.clone(), [if is_path(t) { "(path)" } else if t.contains(" ") { "(sentence)" } else { t.clone() } for t in line.targets]]
+}
+
+/// What reaches the first bar, and for which goals. What does so for the most goals comes first.
+priv fn working(counted: Vec<(Goal, Vec<Vote>)>) -> str {
+    let out = "| | | For these goals |\n|---|---|---|\n"
+    let is_empty = true
+    for kind in 0..KINDS.len() {
+        let found: Vec<(str, Vec<str>)> = []
+        for (goal, votes) in counted {
+            for thing in things(votes, kind) {
+                if !works(thing, votes) { continue }
+                let at = found.find_index(|f| f.0 == thing.what) ?? { found.push((thing.what.clone(), [])); found.len() - 1 }
+                found[at].1.push(code(goal.id))
+            }
+        }
+        found.sort_by(|a, b| b.1.len().cmp(a.1.len()))
+        for (what, goals) in found { out.push("| ${KINDS[kind]} | ${named(what)} | ${std.text.join(goals, ", ")} |\n") }
+        is_empty = is_empty && found.is_empty()
+    }
+    if is_empty { "Nothing yet.\n" } else { out }
 }
 
 /// A table with a row for each goal that has answers.
@@ -133,12 +154,19 @@ priv fn is_ahead(t: Thing, votes: Vec<Vote>) -> bool {
     own > 0
 }
 
-/// The README's bars that it reaches, or what's missing for the lowest one.
+/// Whether it reaches the README's first bar.
+priv fn works(t: Thing, votes: Vec<Vote>) -> bool {
+    !is_no_word(t.what) && weight(t.votes) * 10 >= weight(votes) && wordings_in(t.votes).len() >= 3
+}
+
+/// The README's bars that it reaches, or what's missing for the first one.
 priv fn bar(t: Thing, votes: Vec<Vote>) -> str {
     if is_no_word(t.what) { return "isn't a command" }
     if weight(t.votes) * 10 < weight(votes) { return "under 10%" }
-    let wordings = wordings_in(t.votes).len()
-    if wordings < 3 { return "needs ${3 - wordings} more wording${if wordings == 1 { "s" } else { "" }}" }
+    if !works(t, votes) {
+        let missing = 3 - wordings_in(t.votes).len()
+        return "needs $missing more wording${if missing > 1 { "s" } else { "" }}"
+    }
     let (ahead_in, ahead_with) = leads(t, votes)
     if ahead_in.len() >= 9 && ahead_with >= 7 { return "**works, and it's the one we show**" }
     if [n for n in ahead_in if n <= 5].len() == 5 && ahead_with >= 7 { return "**works, and the goal can drop out**" }
