@@ -113,4 +113,5 @@ What turned out differently than we expected, for whoever works here next. Times
 - **2026-12-25 17:15** · On a completely full btrfs, even deleting can fail for lack of room, if several threads do it at once. Alone, the same thing worked a moment later.
 - **2026-12-25 17:15** · If a sandbox makes `.git` read-only, moving a folder in there fails with “Invalid cross-device link”, and not with “Read-only file system”.
 - **2026-12-25 17:15** · Whoever asks where a link leads reads it, and the disk writes that down. So Hound’s own first look made every project with npm workspaces look used just now, and none of them would ever have gone.
+- **2026-12-25 18:50** · `npm ci` also empties the `node_modules` of every workspace part, even of one outside the project or behind a link. What somebody had put there by hand was gone, and npm said that all went well.
 - **2026-12-25 18:50** · `chmod -R` renews the only date that nobody can set back, in every file. After that, Hound couldn’t tell a changed package from a new one, although nobody had touched a date on purpose. Only npm’s own list still knew when.
