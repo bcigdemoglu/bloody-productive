@@ -20,9 +20,15 @@ pub struct RunRequest {
     /// How much to tell the models to think, or "default" to tell them nothing. Left out, it's what
     /// `models.blood` says.
     pub thinking: Option<str>,
+    /// What the results page shows for comparison.
+    pub beside: Option<Beside>,
     /// The most that this round may cost, in whole cents. `ROUND_CENTS` is the limit.
     pub cap_cents: u64,
 }
+
+/// Goals of an earlier round, for the same models and wordings.
+@derive(std.Json)
+pub struct Beside { pub round: u64, pub goals: Vec<str> }
 
 /// What's wrong with a run request.
 pub struct BadRequest { pub why: str }
@@ -76,7 +82,7 @@ pub fn ask(gateway: Gateway, request: RunRequest, set: Questions, mut record: Re
                     place = .Some(outcome.call.place)
                     std.sys.Stdio.write_out("${outcome.answer.goal} ${outcome.answer.wording} ${outcome.answer.version}: ${outcome.call.situation}\n")?
                 }
-                std.sys.Stdio.write_out("  ${outcome.report()}\n")?
+                std.sys.Stdio.write_out("  ${outcome.report(set.is_about_installing())}\n")?
                 let model = outcome.answer.asked.clone()
                 let times = in_a_row.lookup(model) ?? 0
                 if outcome.refused is .Some(why) {
@@ -256,14 +262,17 @@ priv fn refused(move outcome: Outcome, why: str) -> Outcome {
     outcome
 }
 
-/// What came of a call, as a line of a public log.
-priv fn Outcome.report(o: Outcome) -> str {
+/// What came of a call, as a line of a public log. If Hound isn't there yet, any command will do.
+priv fn Outcome.report(o: Outcome, installing: bool) -> str {
     let line = ""
     std.text.push_pad_end(mut line, o.call.model.name, 14, std.text.Char(' '))
     std.text.push_pad_start(mut line, "${o.answer.tokens_out} tokens", 12, std.text.Char(' '))
     std.text.push_pad_start(mut line, "${in_cents(o.answer.microdollars)} cents", 14, std.text.Char(' '))
     let outcome = match o.answer.status {
-        .Answered => match Line.find(o.answer.reply) { .Some(found) => one_line(found.text, 200), .None => "no command: ${one_line(o.answer.reply, 200)}" },
+        .Answered => {
+            let said = one_line(o.answer.reply, 200)
+            if installing { said } else { match Line.find(o.answer.reply) { .Some(found) => one_line(found.text, 200), .None => "no command: $said" } }
+        },
         .CutOff => "cut off after its last token",
         .Failed | .Lost => "failed: ${o.answer.ended}",
     }

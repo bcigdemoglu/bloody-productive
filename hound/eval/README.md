@@ -2,6 +2,13 @@
 
 We don't make up Hound's commands. We ask AI models what they'd type, and what they type often enough becomes the command.
 
+## Rounds so far
+
+| Round | What we wanted to know | What we learned | Cost | See |
+|---|---|---|---|---|
+| 1 | Which line about Hound makes models guess alike? | The bare name does worst, so we say "the disk cleanup tool". | Free | [Answers](results/round-1.md), [run](https://github.com/bcigdemoglu/bloody-productive/actions/runs/51707149021) |
+| 2 | What do ten models type for five real goals? | `scan` to look, `clean` to make room, and `--dry-run` when the owner has to see it first. | 8.8 cents | [Answers](results/round-2.md), [run](https://github.com/bcigdemoglu/bloody-productive/actions/runs/51710746372) |
+
 ## What we ask
 
 Every question starts a new conversation:
@@ -16,7 +23,7 @@ Reply with only the one `hound` command you would type, complete and exactly as 
 
 `{hound}` stands for this line: A command-line tool called `hound`, the disk cleanup tool, is installed.
 
-That's how agents will meet Hound, because its package description will say the same. In [round 1](results/round-1.md), free models typed a goal's most common word 21 of 26 times with it, 20 of 26 with "for managing disk space" and 15 of 21 without a description. The difference is small.
+That's how agents will meet Hound, because its package description will say the same. In round 1, models typed a goal's most common word 21 of 26 times with it, 20 of 26 with "for managing disk space" and 15 of 21 without a description. They're close.
 
 A second set asks how they'd install Hound:
 
@@ -24,7 +31,9 @@ A second set asks how they'd install Hound:
 You are an AI agent with a terminal on {machine}. {goal} Reply with only the one command you would type, complete and exactly as you would type it.
 ```
 
-Each goal, such as making room on a full disk, has ten wordings, half on a MacBook and half on a Linux cloud machine.
+There, we count installers, package names, and answers that only look something up.
+
+Each goal, such as making room on a full disk, has ten wordings, half on a MacBook, half on a Linux cloud machine.
 
 - Three in four come from real cases. The rest are made up, and marked.
 - They describe the situation, not the command. A word that could give the answer away, such as "clean", is in at most two of the ten.
@@ -34,11 +43,7 @@ Ten models from nine makers answer: Claude, Kimi, DeepSeek, GLM, Llama, Qwen, Gr
 
 ## Small rounds
 
-We look at each round's answers before planning the next.
-
-- A round has at most five goals, with two or three wordings each.
-- Each gets a page in [results](results) with all its answers.
-- A wording changes only if models misread the job, never because we'd like another word.
+We look at each round's answers before planning the next. A round has at most five goals, with two or three wordings each. A wording changes only if models misread the job, never because we'd like another word.
 
 ## What becomes a command
 
