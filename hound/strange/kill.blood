@@ -14,6 +14,7 @@ install() { # that many packages with that many files, and a link to something t
         mkdir -p node_modules/$$n/lib; fallocate -l 256K node_modules/$$n/lib/big; for f in package.json index.js $$(seq -f lib/%g.js $$2); do echo {} > node_modules/$$n/$$f; done
         list=\"$$list,\\\"node_modules/$$n\\\":{$$fact}\"
     done
+    echo {} > node_modules/p3/twin.js; ln node_modules/p3/twin.js node_modules/p4 # such as esbuild
     ln -s ../p2/index.js node_modules/.bin/p2; ln -s /home/me/mine node_modules/p2/mine; echo {} | tee node_modules/.cache/tool/x > package.json; echo node_modules > .gitignore
     echo \"{\\\"packages\\\":{\\\"\\\":{}$$list}}\" > package-lock.json; echo \"{\\\"packages\\\":{$${list#,}}}\" > node_modules/.package-lock.json
 }
@@ -47,6 +48,7 @@ priv fn obstacles() -> Vec<Obstacle> {
         Obstacle { about: "a file that nobody may delete, in what a killed Hound left behind", build: "mv now/home/me/shop/node_modules now/home/me/shop/.git/hound-N; chattr +i now/home/me/shop/.git/hound-N/p2/index.js", says: "/home/me/shop/.git/hound-N    except /home/me/shop/.git/hound-N/p2 (Operation not permitted)\n", code: 1, end: "chattr -i now/home/me/shop/.git/hound-N/p2/index.js" },
         // Its numbers don't tell that it's somebody's own folder, because it's on the same disk.
         Obstacle { about: "somebody's own folder, mounted in there", build:"mv now/home/me/shop/node_modules now/home/me/shop/.git/hound-N; mount --bind now/home/me/mine now/home/me/shop/.git/hound-N/p2/lib", says: "/home/me/shop/.git/hound-N    except /home/me/shop/.git/hound-N/p2 (Device or resource busy)\n", code: 1, end: "umount now/home/me/shop/.git/hound-N/p2/lib" },
+        Obstacle { about: "an old folder that somebody moved in right before Hound was killed", build: "mv now/home/me/native/node_modules/p1 now/home/me/shop/node_modules/p2/lib; mv now/home/me/shop/node_modules now/home/me/shop/.git/hound-look-N", says: "/home/me/shop/.git/hound-look-N    Hound was stopped there, or somebody changed something at the last moment. A person decides.\n", code: 0, end: "mv now/home/me/shop/.git/hound-look-N now/home/me/shop/.git/hound-N" },
         Obstacle { about: "a sandbox in which git's folder is read-only", build: "mount --bind now/home/me/shop/.git now/home/me/shop/.git; mount -o remount,bind,ro now/home/me/shop/.git", says: "/home/me/shop/node_modules    Hound isn't allowed to write into /home/me/shop/.git. A person decides.\n", code: 0, end: "umount now/home/me/shop/.git" },
     ]
 }
@@ -85,13 +87,15 @@ priv fn on_a_copy(dir: str, image: str, script: str) -> Vec<str> needs { std.sys
 priv const BEGIN: str = "clean exec > /dev/null & p=now/home/me/shop
     while [ -e /proc/$$! ] && [ -d $$p/node_modules ] && ! [ $$p/node_modules -nt $$p/package.json ]; do :; done; s=$${EPOCHREALTIME/[.,]}"
 
-/// Kills Hound at `times` moments, spread evenly from its first change to its end. Says how often some of
-/// the folders were still there, and adds what's wrong.
+/// Lets Hound finish once, and then kills it at `times` moments, spread evenly from its first change to its
+/// end. Says how often some of the folders were still there, and adds what's wrong.
 priv fn kill_often(dir: str, image: str, times: u64, mut faults: Vec<str>) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
     let (before, moves) = whole(dir, image)?
     let is_full = image == "full.img"
-    let took = on_a_copy(dir, image, "$BEGIN; wait; echo $$(($${EPOCHREALTIME/[.,]} - s))")?[0].trim().parse_u64() ?? 0
-    let (middle, halves) = (0u64, 0u64)
+    let whole_run = on_a_copy(dir, image, "$BEGIN; wait; echo $$(($${EPOCHREALTIME/[.,]} - s)); echo ----; list")?
+    faults.append_move(what_stays(before, facts_in(whole_run[1], moves), []))
+    let took = whole_run[0].trim().parse_u64() ?? 0
+    let (middle, halves, stays) = (0u64, 0u64, 0u64)
     for n in 0..times {
         let at = took * n / times
         let answer = on_a_copy(dir, image, "$BEGIN; while [ $$(($${EPOCHREALTIME/[.,]} - s)) -lt $at ]; do :; done; kill -KILL $$!; wait; list; clean; echo code $$?; echo ----; list")?
@@ -101,12 +105,15 @@ priv fn kill_often(dir: str, image: str, times: u64, mut faults: Vec<str>) -> st
         if goes().any({ g => after.contains_str(g.0) }) { middle += 1 }
         if !half.is_empty() { halves += 1 }
         if !answer[1].ends_with("\ncode 0\n") { wrong.push("the next one says: ${answer[1]}") }
-        // The next one can't know who did that to a package. So it leaves its folder alone, and says why.
-        let is_told = !half.is_empty() && answer[1].contains(" was changed after npm put it there. A person decides.\n")
-        wrong.append_move(what_stays(before, facts_in(answer[2], moves), if is_told { half[0] } else { "" }))
+        // If packages went in their place, the next one can't know who did that. So it can leave their folder
+        // alone, but it has to say so.
+        let told = answer[1].split("\nHound leaves these alone")
+        let may_stay = if is_full && told.len() == 2 { moves.filter({ m => told[1].contains(" /${m.0} ") || told[1].contains(" /${m.1} ") }).map({ m => m.1.clone() }) } else { [] }
+        if !may_stay.is_empty() { stays += 1 }
+        wrong.append_move(what_stays(before, facts_in(answer[2], moves), may_stay))
         if !wrong.is_empty() { faults.push("killed after $at of $took microseconds: ${wrong[0]}") }
     }
-    "$times kills, $middle of them before the last folder was gone${if is_full { ", and $halves left half a package" } else { "" }}"
+    "$times kills, $middle of them before the last folder was gone${if is_full { ". $halves left half a package, and after $stays the next one left something for a person" } else { "" }}"
 }
 
 /// What's wrong when Hound cleans with this in its way, and once more without it.
@@ -118,24 +125,25 @@ priv fn check_with(it: Obstacle, dir: str) -> Vec<str> needs { std.sys.Process }
     let wrong = compare(before, facts_in(answer[2], moves), false, mut [])
     if !answer[1].contains(it.says.replace("N", number)) || !answer[1].ends_with("\ncode ${it.code}\n") { wrong.push(answer[1].clone()) }
     if !answer[3].ends_with("\ncode 0\n") { wrong.push("the next one says: ${answer[3]}") }
-    wrong.append_move(what_stays(before, facts_in(answer[4], moves), ""))
+    wrong.append_move(what_stays(before, facts_in(answer[4], moves), []))
     wrong
 }
 
-/// Everything on a disk as it was made, and how the folders of `goes()` are called there after a move.
+/// Everything on a disk as it was made, and how the folders of `goes()` are called there after a move: first
+/// all names that come after the last look, and then those before it.
 priv fn whole(dir: str, image: str) -> (Map<str, Fact>, Vec<(str, str)>) needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
     let all = facts_in(on_a_copy(dir, image, "list")?[0], [])
     let moves: Vec<(str, str)> = []
-    for (folder, git) in goes() { if all.get_view(folder) is .Some(f) { moves.push(("$git/hound-${f.id.split(" ")[1]}", folder.clone())) } }
+    for step in ["", "look-"] { for (folder, git) in goes() { if all.get_view(folder) is .Some(f) { moves.push(("$git/hound-$step${f.id.split(" ")[1]}", folder.clone())) } } }
     (all, moves)
 }
 
-/// What's wrong after a cleaning that nothing stopped: something else has changed, or something is left.
-/// Only the folder with the package `half` may stay, if there's one.
-priv fn what_stays(before: Map<str, Fact>, after: Map<str, Fact>, half: str) -> Vec<str> {
+/// What's wrong after a cleaning that nothing stopped: something else has changed, or something is left that
+/// isn't in one of the folders that `may_stay`.
+priv fn what_stays(before: Map<str, Fact>, after: Map<str, Fact>, may_stay: Vec<str>) -> Vec<str> {
     let wrong: Vec<str> = []
-    for fault in compare(before, after, !half.is_empty(), mut []) { wrong.push("at the end, $fault") }
-    for path in after.keys_view() { if goes().any({ g => (path == g.0 || path.starts_with("${g.0}/")) && !half.starts_with("${g.0}/") }) { wrong.push("$path is left at the end"); break } }
+    for fault in compare(before, after, !may_stay.is_empty(), mut []) { wrong.push("at the end, $fault") }
+    for path in after.keys_view() { if goes().any({ g => (path == g.0 || path.starts_with("${g.0}/")) && !may_stay.contains(g.0) }) { wrong.push("$path is left at the end"); break } }
     wrong
 }
 
@@ -148,8 +156,8 @@ priv fn compare(before: Map<str, Fact>, after: Map<str, Fact>, is_full: bool, mu
         let path = after.keys_view()[i]
         let fact = after.values_view()[i]
         let .Some(was) = before.get_view(path) else { wrong.push("$path is new"); continue }
-        // The dates of a folder change when something in it goes.
-        let is_around = fact.id.starts_with("d") && goes().any({ g => path == g.0 || path.starts_with("${g.0}/") || path == g.1 || g.0 == "$path/node_modules" })
+        // The dates of a folder change when something in it goes, and those of a file when its other name does.
+        let is_around = path.ends_with("/twin.js") || fact.id.starts_with("d") && goes().any({ g => path == g.0 || path.starts_with("${g.0}/") || path == g.1 || g.0 == "$path/node_modules" })
         if fact.id != was.id || (fact.rest != was.rest && !is_around) { wrong.push("$path has changed") }
     }
     for path in before.keys_view() {

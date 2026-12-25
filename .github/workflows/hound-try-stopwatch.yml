@@ -93,10 +93,11 @@ jobs:
               # Nothing here may ever reach the Mac's own disk.
               assert os.path.ismount(DISK) and os.stat(DISK).st_dev != os.stat('/').st_dev and os.stat(DISK).st_dev != os.stat(TEMP).st_dev
           def detach():
-              for n in range(40):
-                  if subprocess.run(['hdiutil', 'detach', '-force', DISK], stdout=subprocess.PIPE, stderr=subprocess.STDOUT).returncode == 0: return
-                  time.sleep(0.25)
-              raise RuntimeError('detach')
+              for n in range(60):
+                  q = subprocess.run(['hdiutil', 'detach', '-force', DISK], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+                  if q.returncode == 0 or not os.path.ismount(DISK): return
+                  time.sleep(0.5)
+              raise RuntimeError('detach: ' + q.stdout.decode(errors='replace'))
           def clone(a, b):
               if libc.clonefile(a.encode(), b.encode(), 0): raise OSError(ctypes.get_errno(), 'clonefile')
 
@@ -158,8 +159,12 @@ jobs:
 
           def as_(who): return {'stdin': subprocess.DEVNULL, 'stderr': subprocess.STDOUT, 'env': {'HOME': HOME}, 'cwd': '/', **({} if who == 'root' else {'user': UID, 'group': GID, 'extra_groups': []})}
           def start(who='me', out=subprocess.DEVNULL, where=NOW, hound=HOUND): return subprocess.Popen([hound, 'clean', where], stdout=out, start_new_session=True, **as_(who))
-          def finish(hound=HOUND):
-              p = subprocess.run([hound, 'clean', NOW], stdout=subprocess.PIPE, **as_('me')); return p.returncode, p.stdout.decode(errors='replace')
+          def finish(hound=HOUND, where=None):
+              p = subprocess.run([hound, 'clean', where or NOW], stdout=subprocess.PIPE, **as_('me')); return p.returncode, p.stdout.decode(errors='replace')
+          def tell(p, way):
+              """Sends a signal. A Mac answers EPERM if that program has just ended."""
+              try: os.killpg(p.pid, way)
+              except (ProcessLookupError, PermissionError): pass
           def wait_for_change(p, until):
               """Until the first folder moves. Answers whether it did."""
               old = {f: os.lstat(f'{NOW}/{os.path.dirname(f)}').st_mtime_ns for f in GOES}
@@ -185,7 +190,7 @@ jobs:
                       q = subprocess.run(['git', '--no-optional-locks', *words], stdout=subprocess.PIPE, **{**as_('me'), 'cwd': f'{NOW}/{at}'}); all += f'{at} {words[0]} {q.returncode} {q.stdout.decode(errors="replace")}\n'
               return all
           def fresh():
-              subprocess.run(['rm', '-rf', DISK + '/now'], check=True); clone(DISK + '/template', NOW)
+              subprocess.run(['rm', '-rf', DISK + '/now'], check=True); subprocess.run(['cp', '-Rp', DISK + '/template', NOW], check=True)
           def after(t, before, note, is_full=False):
               """Compares, lets the next one finish, and compares again."""
               wrong, fate = judge(before, listing(), is_full); asked = git_says() if t.n % 10 == 0 else ''; code, said = finish(); t.codes[f'the next one: {code}'] += 1
@@ -198,8 +203,11 @@ jobs:
 
           print(sh('sw_vers', '-productVersion').strip(), sh('uname', '-m').strip())
           image = TEMP + '/stop.dmg'; work = TEMP + '/work.dmg'; sh('hdiutil', 'create', '-size', '600m', '-fs', 'APFS', '-volname', 'Stop', image); attach(image); make(40); os.rename(NOW, DISK + '/template')
-          fresh(); before = listing(); GIT = git_says(); print(GIT[:600]); fresh(); before = listing(); p = start(out=subprocess.PIPE); begin = time.time(); moved = wait_for_change(p, begin + 20); first = time.time() - begin; said = p.communicate()[0].decode(errors='replace'); took = time.time() - begin
-          print(said); wrong, fate = judge(before, listing()); print(f'{len(before)} names, first change after {first * 1000:.0f} ms, end after {took * 1000:.0f} ms, code {p.returncode}, {fate} {wrong[:3]}', flush=True)
+          fresh(); before = listing(); GIT = git_says(); print(GIT[:600]); fresh(); before = listing(); p = start(out=subprocess.PIPE); begin = time.time(); moved = wait_for_change(p, begin + 20); first = time.time() - begin
+          def is_over(): return not any(os.path.lexists(f'{NOW}/{f}') for f in GOES) and not any(x.startswith('hound') for g in set(GOES.values()) for x in os.listdir(f'{NOW}/{g}'))
+          while not is_over() and time.time() < begin + 60: pass
+          took = time.time() - begin; said = p.communicate()[0].decode(errors='replace'); whole = time.time() - begin
+          print(said); wrong, fate = judge(before, listing()); print(f'{len(before)} names, first change after {first * 1000:.0f} ms, everything gone after {took * 1000:.0f} ms, end after {whole * 1000:.0f} ms, code {p.returncode}, {fate} {wrong[:3]}', flush=True)
           if wrong or set(fate.values()) != {'gone'}: sys.exit('the first run is wrong already')
           middle = max(took - first, 0.005)
 
@@ -207,7 +215,7 @@ jobs:
               t = Tally('stops'); until = time.time() + SECONDS
               WAYS = [signal.SIGKILL] * 6 + [signal.SIGTERM, signal.SIGINT, signal.SIGHUP, signal.SIGQUIT, 'pipe', 'terminal']; ways = collections.Counter()
               while time.time() < until:
-                  fresh(); before = listing(); way = r.choice(WAYS); at = r.random() * middle * 1.1; ways[str(way)] += 1
+                  fresh(); before = listing(); way = r.choice(WAYS); at = r.choice([0, 0, 1]) * r.random() * middle * 1.1; ways[str(way)] += 1
                   if way == 'pipe':
                       a, b = os.pipe(); p = start(out=b); os.close(b); n = r.randint(0, 600); got = 0
                       while got < n:
@@ -223,8 +231,7 @@ jobs:
                       wait_for_change(P(), time.time() + first * 1.5); time.sleep(at); os.close(fd); s = os.waitpid(pid, 0)[1]; t.codes[f'terminal: {s}'] += 1; p = None
                   else:
                       p = start(); wait_for_change(p, time.time() + 20); time.sleep(at)
-                      try: os.killpg(p.pid, way)
-                      except ProcessLookupError: pass
+                      tell(p, way)
                   if p: p.wait(60); t.codes[f'{way}: {p.returncode}'] += 1
                   after(t, before, f'{way} after {at * 1000:.0f} ms')
               t.end(); print(dict(ways))
@@ -238,8 +245,7 @@ jobs:
                   for p, dies in all:
                       if dies:
                           time.sleep(r.random() * middle)
-                          try: os.killpg(p.pid, signal.SIGKILL)
-                          except ProcessLookupError: pass
+                          tell(p, signal.SIGKILL)
                   wrong = []
                   for p, dies in all:
                       out = p.communicate()[0].decode(errors='replace')
@@ -271,6 +277,11 @@ jobs:
                       with open(f'{DISK}/rest{n}', 'wb') as f: f.write(os.urandom(size)); f.flush(); os.fsync(f.fileno())
                       n += 1
                   except OSError: size //= 2
+              k, end = 0, time.time() + 40; os.makedirs(DISK + '/names')
+              while time.time() < end:
+                  try: open(f"{DISK}/names/{k}{'n' * 200}", 'w').close(); k += 1
+                  except OSError: break
+              print(k, 'empty files fill the rest,', os.statvfs(DISK).f_bavail * os.statvfs(DISK).f_frsize >> 10, 'KB usable')
               def is_full():
                   try: os.rename(NOW + '/mine', NOW + '/mine2'); os.rename(NOW + '/mine2', NOW + '/mine'); return 'no: there is room for a new name'
                   except OSError as e: return errno.errorcode[e.errno]
@@ -284,8 +295,7 @@ jobs:
                   if m == 0:
                       code, said = finish(); print(f'full, undisturbed: {code} {judge(before, listing(), True)}\n{said}', flush=True); m = 1; detach(); continue
                   p = start(); wait_for_change(p, time.time() + 20); at = r.random() * middle * 2; time.sleep(at)
-                  try: os.killpg(p.pid, signal.SIGKILL)
-                  except ProcessLookupError: pass
+                  tell(p, signal.SIGKILL)
                   p.wait(60); after(t, before, f'full, killed after {at * 1000:.0f} ms', True); detach()
               t.end()
 
@@ -298,11 +308,11 @@ jobs:
                   if os.path.exists(work): os.unlink(work)
                   clone(old, work); attach(work)
                   if m == 0:
-                      begin = time.time(); p = start(hound=HONEST, out=subprocess.PIPE); wait_for_change(p, begin + 20); first = time.time() - begin; out = p.communicate()[0].decode(errors='replace'); print(f'first change after {first * 1000:.0f} ms, {len(names())} names left\n{out}'); m = 1; detach(); continue
-                  at = first * (0.3 + 0.8 * r.random()); target = f"{NOW}/{r.choice(['shop', 'other'])}/node_modules/hand"; p = start(out=subprocess.PIPE, hound=HONEST); time.sleep(at)
+                      begin = time.time(); p = start(hound=HONEST, out=subprocess.PIPE, where=NOW + '/shop'); wait_for_change(p, begin + 20); first = time.time() - begin; out = p.communicate()[0].decode(errors='replace'); print(f'first change after {first * 1000:.0f} ms, {len(names())} names left\n{out}'); m = 1; detach(); continue
+                  at = first * (0.3 + 0.8 * r.random()); target = f"{NOW}/shop/node_modules/{r.choice(['hand', 'one/hand', 'five/lib/hand'])}"; p = start(out=subprocess.PIPE, hound=HONEST, where=NOW + '/shop'); time.sleep(at)
                   try: os.rename(NOW + '/hand', target); did = True
                   except OSError: did = False
-                  out = p.communicate()[0].decode(errors='replace'); places = [q for q in names() if q.endswith('hand/work')]; code, said = finish(HONEST); later = [q for q in names() if q.endswith('hand/work')]
+                  out = p.communicate()[0].decode(errors='replace'); places = [q for q in names() if q.endswith('hand/work')]; code, said = finish(HONEST, NOW + '/shop'); later = [q for q in names() if q.endswith('hand/work')]
                   t.codes['moved in' if did else 'too late'] += 1; t.add([] if places and later else [f'LOST: {places} {later} {out[-600:]!r}'], {}, f'after {at * 1000:.0f} of {first * 1000:.0f} ms'); detach()
               t.end()
 
@@ -347,7 +357,7 @@ jobs:
                       except OSError: size //= 2
                   def left(): return {os.path.basename(p): (len(os.listdir(p + '/node_modules')) if os.path.isdir(p + '/node_modules') else 0) for p in ([shop] + [f'{NOW}/t{k}' for k in (1, 2, 3)]) if os.path.isdir(p)}
                   print(f'-- real, {kind}: packages in there {left()}, {os.statvfs(DISK).f_bavail * os.statvfs(DISK).f_frsize >> 10} KB usable')
-                  for again in range(2): code, said = finish(HONEST); print(f'code {code}, packages in there now {left()}\n{said}')
+                  for which in (['shop', 'shop'] if kind != 'copies' else ['shop', 't1', 't2', 't3']): code, said = finish(HONEST, f'{NOW}/{which}'); print(f'hound clean {which}: code {code}, packages in there now {left()}\n{said}')
                   sys.stdout.flush(); detach()
 
           for part in (dates, real, stops, together, power, full_disk, moves_in):

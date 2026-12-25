@@ -161,13 +161,13 @@ pub fn path_of(folder: std.os.DirFd) -> Option<std.bytes.Bytes> needs { std.os.L
     } catch { std.os.Errno { .. } => .None }
 }
 
-/// Hands every name in `folder` to `each`. Answers whether it could see all of them. A name that
-/// vanishes meanwhile isn't missed.
-pub fn read_folder(folder: std.os.DirFd, mut buf: std.bytes.Bytes, each: ([u8], Entry) -> () from {}) -> bool needs { std.os.Libc, Sys } {
+/// Hands every name in `folder` to `each`. Answers with an error, or 0 if it could see all of them. If
+/// only names were missing that have just vanished, that's `ENOENT`.
+pub fn read_folder(folder: std.os.DirFd, mut buf: std.bytes.Bytes, each: ([u8], Entry) -> () from {}) -> i32 needs { std.os.Libc, Sys } {
     if std.os.target() is .MacOs { return mac_read_folder(folder, mut buf, each) }
     let s = std.os.zero_statx()
     let names = std.os.DirCursor.new()
-    let saw_all = true
+    let worst: i32 = 0
     // Otherwise the folder would look as if somebody had used it today. Works for its owner and root.
     let _ = (try std.os.Libc.fcntl(folder.raw_fd(), std.os.F_SETFL, NO_TRACE)).is_ok()
     try {
@@ -175,15 +175,15 @@ pub fn read_folder(folder: std.os.DirFd, mut buf: std.bytes.Bytes, each: ([u8], 
             try {
                 folder.statx_in(buf, e.name_off, e.name_len, NO_SURPRISES, WANTED, mut s)?
                 each(buf.view_range(e.name_off, e.name_off + e.name_len), entry_of(s))
-            } catch { std.os.Errno { code } => if code != std.os.ENOENT { saw_all = false } }
+            } catch { std.os.Errno { code } => if !is_closed(worst) { worst = code } }
         }
-    } catch { std.os.Errno { code } => if code != std.os.ENOENT { saw_all = false } }
-    saw_all
+    } catch { std.os.Errno { code } => if !is_closed(worst) { worst = code } }
+    worst
 }
 
-/// Whether an error means that a folder is there but can't be opened. If it's gone, or something
+/// Whether an error means that something is there but can't be opened. If it's gone, or something
 /// else has its name now, there's nothing to miss.
-pub fn is_closed(code: i32) -> bool { code != std.os.ENOENT && code != std.os.ENOTDIR && code != std.os.ELOOP }
+pub fn is_closed(code: i32) -> bool { code != 0 && code != std.os.ENOENT && code != std.os.ENOTDIR && code != std.os.ELOOP }
 
 priv const BUFFER: u64 = 65536;
 /// All the usual facts, and when it was made.
