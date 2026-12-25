@@ -1,0 +1,64 @@
+namespace hound
+
+@target(os: "macos")
+test "the volumes of a Mac are one disk with the room that df says" {
+    provide { std.sys.Host, std.os.Libc, Sys } {
+        let all = disks(b"/")
+        assert all.len() == 1 && all[0].path == b"/" && all[0].folders[0].0 == b"/" && !all[0].room.is_read_only
+        for (path, _) in all[0].folders { assert path != std.bytes.of_str(DATA) && folder_at(path)?.0 == path.view_of() }
+        let agrees = false
+        for _n in 0..50 {
+            let before = room_at(b"/")
+            let df: Vec<u64> = []
+            for word in bash("df -k / | tail -1 | tr -s ' ' '\\n'")?.lines() { df.push((std.num.parse_u64(word) ?? 0) * 1024) }
+            let after = room_at(b"/")
+            if df[1] == after.used + after.usable && is_between(df[3], before.usable, after.usable) { agrees = true; break }
+        }
+        assert agrees
+    }
+}
+
+@target(os: "macos")
+test "a folder on a Mac has the name that people know" {
+    provide { std.os.Libc, Sys } {
+        for (asked, path) in [("/", "/"), ("/Users", "/Users"), ("/uSERS/shared/", "/Users/Shared"), ("/System/Volumes/Data/Users", "/Users"), ("/tmp", "/private/tmp")] {
+            assert folder_at(std.bytes.of_str(asked))?.0 == std.bytes.of_str(path)
+        }
+    }
+}
+
+@target(os: "macos")
+test "guarded folders are left out until somebody names them" {
+    provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        let a = t.path().clone()
+        put("$a/me/Documents/file", 3000)?
+        put("$a/me/Library/Group Containers/file", 2000)?
+        put("$a/you/Desktop/file", 1000)?
+        put("$a/you/shop/Desktop/file", 4000)?
+        let start = folder_at(std.bytes.of_str(a))?
+        let disk = Disk { path: start.0.clone(), room: room_at(start.0), is_minor: false, folders: [start.clone()], reopened: [], left_out: guarded_in(a) }
+        let names: Vec<str> = []
+        for (path, _) in disk.left_out { names.push(path.clone().into_str_lossy().replace(a, "")) }
+        names.sort()
+        assert names == ["/me/Documents", "/me/Library/Group Containers", "/you/Desktop"]
+        assert look([disk.clone()]).places[0].bytes == du("$a/you/shop")?
+        let documents = folder_at(std.bytes.of_str("$a/me/Documents"))?
+        assert look(disks_for(documents, documents, [disk])).places[0].bytes == du("$a/me/Documents")?
+    }
+}
+
+test "what's only in the cloud isn't opened" {
+    // An answer from macOS about a folder `x`: its flags, whether something is mounted on it, and
+    // whether Hound stays out.
+    for (flags, mounted, stays_out) in [(0u32, 0u32, false), (0x40000000, 0, true), (0x8000, 0, false), (0, 1, true)] {
+        let raw = std.bytes.Bytes.new()
+        for n in [72u32, 0xA204000B, 0, 0xC, 0, 0, 0, 40, 2, 5, 2, flags, 7, 0, mounted, 4096, 0, 0x78] {
+            for i in 0u32..4 { raw.push_byte((n >> (i * 8) & 0xFF).to_u8()) }
+        }
+        let (name, e, code) = entry_in(raw, 0)
+        assert name == b"x" && code == 0 && e.is_folder && e.bytes == 4096 && e.dev == 5 && e.ino == 7
+        assert (e.mount != 0) == stays_out
+    }
+}
