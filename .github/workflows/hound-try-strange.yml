@@ -1,0 +1,179 @@
+# Does Hound hang or say something untrue when a network drive is dead, in real containers, or in
+# Linux on Windows? This file goes again once we know.
+name: Hound try strange
+
+on:
+  push:
+    branches: [claude/stoic-keller-llmhqb]
+    paths: [.github/workflows/hound-try-strange.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Blood
+        run: sh .github/install-blood.sh
+      - name: Build Hound
+        working-directory: hound
+        env:
+          BLOOD_CPU: generic
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends musl-dev
+          mkdir "$RUNNER_TEMP/out"
+          blood build --target x86_64-unknown-linux-musl --opt z -o "$RUNNER_TEMP/out/hound"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: strange-hound
+          path: ${{ runner.temp }}/out/hound
+
+  network:
+    name: Network drives
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: strange-hound
+      - name: Share a folder and mount it three ways
+        run: |
+          sudo install -m 755 hound /usr/bin/hound
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install --yes --no-install-recommends nfs-kernel-server samba cifs-utils
+          sudo mkdir -p /srv/share/project/sub /nas4 /nas3 /smb
+          sudo dd if=/dev/urandom of=/srv/share/project/old bs=1M count=50 status=none
+          echo "/srv/share 127.0.0.1(rw,sync,no_root_squash,no_subtree_check,insecure)" | sudo tee /etc/exports
+          sudo exportfs -ra
+          sudo systemctl restart nfs-server
+          printf '[global]\nmap to guest = bad user\nserver min protocol = SMB2\n[share]\npath = /srv/share\nguest ok = yes\nread only = no\nforce user = root\n' | sudo tee /etc/samba/smb.conf
+          sudo systemctl restart smbd
+          sudo mount -t nfs -o vers=4.2 127.0.0.1:/srv/share /nas4
+          sudo mount -t nfs -o vers=3,nolock,nosharecache 127.0.0.1:/srv/share /nas3
+          sudo mount -t cifs -o guest,vers=3.1.1 //127.0.0.1/share /smb
+          grep -E ' (/nas|/smb)' /proc/self/mountinfo
+      - name: The server works
+        run: |
+          echo "=== at /"; cd /; time hound
+          echo "=== in the project on the drive"; cd /nas4/project; hound; echo "code $?"
+          for d in /nas4 /nas3 /smb; do echo "=== hound $d"; hound $d; du -sh $d; done
+      - name: Are the sizes up to date?
+        run: |
+          cd /
+          stale() { for d in /nas4 /nas3 /smb; do echo "$1: $d: hound says$(hound $d | grep '^Stays' | sed 's/^Stays,//; s/ in .*//'), the server has $(sudo du -sh /srv/share | cut -f1), du says $(du -sh $d | cut -f1), hound then says$(hound $d | grep '^Stays' | sed 's/^Stays,//; s/ in .*//')"; done; }
+          sudo dd if=/dev/urandom of=/srv/share/project/old bs=1M count=300 status=none
+          stale "right after the server's file grew from 50 MB to 300 MB"
+          sudo truncate -s 1M /srv/share/project/old
+          sleep 75
+          stale "75 seconds after it shrank to 1 MB"
+          for d in /nas4 /nas3 /smb; do
+            sudo dd if=/dev/urandom of=$d/project/new bs=1M count=200 status=none
+            echo "right after writing 200 MB to $d: hound says$(hound $d | grep '^Stays' | sed 's/^Stays,//; s/ in .*//'), du says $(du -sh $d | cut -f1)"
+            sudo rm $d/project/new
+          done
+      - name: The server is gone
+        run: |
+          cd /
+          for port in 2049 445 111; do sudo iptables -A INPUT -p tcp --dport $port -j DROP; sudo iptables -A INPUT -p tcp --sport $port -j DROP; done
+          sleep 75
+          try() { s=$(date +%s%N); timeout -s KILL 25 "$@" > page 2>&1; c=$?; echo "--- $*: code $c after $(( ($(date +%s%N) - s) / 1000000 )) ms"; }
+          cd "$RUNNER_TEMP"
+          try hound; cat page
+          try sudo hound; head -3 page
+          try stat /nas4; try stat /nas3; try stat /smb
+          try df -h
+          try sudo du -sx /
+          try hound /nas4; try hound /smb
+          echo 3 | sudo tee /proc/sys/vm/drop_caches
+          try hound; head -3 page
+      - name: Let go of the drives
+        if: always()
+        run: |
+          sudo iptables -F INPUT
+          for d in /nas4 /nas3 /smb; do timeout 20 sudo umount -f -l $d || true; done
+
+  containers:
+    name: Containers
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: strange-hound
+      - name: Docker
+        run: |
+          chmod 755 hound; mkdir project; fallocate -l 300M project/model; docker pull -q alpine
+          try() { echo; echo "=== docker run $*"; timeout -s KILL 60 docker run --rm -v "$PWD/hound:/usr/bin/hound:ro" "$@"; echo "code $?"; }
+          try alpine sh -c 'cat /proc/self/mountinfo; df -B1; hound'
+          try -v big:/data alpine sh -c 'fallocate -l 2G /data/dump; cat /proc/self/mountinfo | grep data; df -B1 / /data; hound'
+          try -v "$PWD/project:/app" -w /app alpine hound
+          try --read-only -v "$PWD/project:/app" -w /app alpine hound
+          try --read-only -v "$PWD/project:/app" -w / alpine sh -c 'hound; echo; echo "--- hound /"; hound /'
+          try --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges --user 1000:1000 -v "$PWD/project:/app" -w /usr alpine hound
+          try --memory 32m --cpus 0.25 --pids-limit 4 --user 1000:1000 alpine hound
+          try -v /:/host alpine sh -c 'time hound /host'
+          try -v /:/host:ro alpine sh -c 'time hound'
+          docker volume rm big
+          echo; echo "=== docker build: RUN hound"
+          printf 'FROM alpine\nCOPY hound /usr/bin/hound\nRUN hound\nRUN --mount=type=cache,target=/root/.cache sh -c "fallocate -l 50M /root/.cache/x; cd /root/.cache; hound"\n' > Dockerfile
+          docker build --progress plain --no-cache . 2>&1 | grep -vE '^#[0-9]+ (sha|extr)' | tail -60
+      - name: Podman without root
+        run: |
+          podman --version
+          try() { echo; echo "=== podman run $*"; timeout -s KILL 90 podman run --rm -v "$PWD/hound:/usr/bin/hound:ro" "$@"; echo "code $?"; }
+          try docker.io/library/alpine sh -c 'cat /proc/self/mountinfo | head -5; hound'
+          try --read-only -v "$PWD/project:/app" -w / docker.io/library/alpine hound
+      - name: The machine around them
+        run: |
+          docker run -d --name neighbour -v big:/data alpine sh -c 'fallocate -l 2G /data/dump; fallocate -l 1G /root/log; sleep 600'
+          sleep 5
+          sudo sh -c 'cd /; time ./usr/bin/env "$0"' "$PWD/hound"
+          sudo du -shx /
+
+  windows:
+    name: Linux on Windows
+    needs: build
+    runs-on: windows-2025
+    timeout-minutes: 25
+    env:
+      WSL_UTF8: 1
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: strange-hound
+      - name: Install a small Linux twice
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          wsl --version
+          wsl --status
+          curl.exe -sSLo root.tar.gz https://dl-cdn.alpinelinux.org/alpine/v3.22/releases/x86_64/alpine-minirootfs-3.22.1-x86_64.tar.gz
+          mkdir C:\one, C:\two
+          wsl --import one C:\one root.tar.gz --version 1
+          wsl --import two C:\two root.tar.gz --version 2
+          wsl --list --verbose
+          exit 0
+      - name: Version 1
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          $here = (wsl -d one -- wslpath -a ($PWD.Path -replace '\\','/'))
+          wsl -d one --cd / -- sh -c "uname -a; cat /proc/self/mountinfo; df -h; cp $here/hound /usr/bin/hound; chmod 755 /usr/bin/hound; time timeout 100 hound; echo code `$?"
+          exit 0
+      - name: Version 2
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          $here = (wsl -d two -- wslpath -a ($PWD.Path -replace '\\','/'))
+          wsl -d two --cd / -- sh -c "uname -a; cat /proc/self/mountinfo; df -h; cp $here/hound /usr/bin/hound; chmod 755 /usr/bin/hound; time timeout 100 hound; echo code `$?"
+          wsl -d two -- sh -c "pwd; time timeout 100 hound; echo code `$?; time timeout 100 hound .; echo code `$?; du -sh ."
+          exit 0
