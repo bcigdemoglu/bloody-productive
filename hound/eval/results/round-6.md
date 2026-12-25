@@ -32,7 +32,7 @@ How many answers have each flag.
 | Goal | label |
 |---|---|
 | What here could go? (`could-go`) | `--dry-run` 3 |
-| What has been growing? (`grew-lately`) | `--sort` 4, `--since` 3, `--until` 2, `--limit` 1, `--size` 1, `--mtime` 1, `-2h` 1, `--modified-after` 1, `--modified-before` 1 |
+| What has been growing? (`grew-lately`) | `--sort` 4, `--since` 3, `--until` 2, `--limit` 1, `--size` 1, `--mtime` 1, `--modified-after` 1, `--modified-before` 1 |
 | What is this big thing, and does it matter? (`big-folder`) | none |
 | It says full, but the disk has room. (`says-full`) | `--inodes` 2 |
 | What hasn't been used for months? (`unused`) | `--type` 3, `--unused-for` 2, `--dry-run` 2, `--unused` 2, `--images` 2, `--volumes` 2, `--older-than` 2, `--min-size` 1, `--unused-since` 1 |

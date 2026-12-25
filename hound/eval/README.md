@@ -8,6 +8,13 @@ We don't make up Hound's commands. We ask AI models what they'd type, and what t
 |---|---|---|---|---|
 | 1 | Which line about Hound makes models guess alike? | The bare name does worst, so we say "the disk cleanup tool". | Free | [Answers](results/round-1.md), [run](https://github.com/bcigdemoglu/bloody-productive/actions/runs/51707149021) |
 | 2 | What do ten models type for five real goals? | `scan` to look, `clean` to make room, and `--dry-run` when the owner has to see it first. | 8.8 cents | [Answers](results/round-2.md), [run](https://github.com/bcigdemoglu/bloody-productive/actions/runs/51710746372) |
+| 3 | What comes after the look? | `clean` goes ahead, and `undo` takes it back. If the owner is back in an hour, five of six answers only look. | Free | [Answers](results/round-3.md), [run](https://github.com/bcigdemoglu/bloody-productive/actions/runs/51713633260) |
+| 4 | How do models get Hound onto a machine? | Homebrew comes first. But three of 36 answers would run an install script that they made up. | Free | [Answers](results/round-4.md), [run](https://github.com/bcigdemoglu/bloody-productive/actions/runs/51713679571) |
+| 5 | What exactly should go? | `clean`, and then a name or a path, such as `clean docker` or `clean codex`. | Free | [Answers](results/round-5.md), [run](https://github.com/bcigdemoglu/bloody-productive/actions/runs/51715001466) |
+| 6 | How do models look closer? | They agree least here. `scan` leads for what could go, and `explain` for what a folder is. | Free | [Answers](results/round-6.md), [run](https://github.com/bcigdemoglu/bloody-productive/actions/runs/51715328198) |
+| 7 | What do models type for files? | Each job gets its own word: `duplicates`, `dedupe`, `organize`, `exclude`, `move` and `history`. | Free | [Answers](results/round-7.md), [run](https://github.com/bcigdemoglu/bloody-productive/actions/runs/51716235048) |
+
+[All rounds added up](results/all-rounds.md)
 
 ## What we ask
 
@@ -43,7 +50,7 @@ Ten models from nine makers answer: Claude, Kimi, DeepSeek, GLM, Llama, Qwen, Gr
 
 ## Small rounds
 
-We look at each round's answers before planning the next. A round has at most five goals, with two or three wordings each. A wording changes only if models misread the job, never because we'd like another word.
+We look at each round's answers before planning the next. A round has at most six goals, with two or three wordings each. A wording changes only if models misread the job, never because we'd like another word.
 
 ## What becomes a command
 
@@ -58,7 +65,7 @@ A goal drops out early if the same word leads in all of its first five wordings 
 
 Flags, targets (such as `docker`) and values follow the same rule, but leading means more than half of the votes.
 
-Asking for help, or typing no command, still counts in the total. A call that fails or gets cut off doesn't.
+Asking for help, or typing no command, counts like any other word. A call that fails or gets cut off doesn't.
 
 If a word works both for looking and for removing, the owner decides, unless 90% of its answers about looking have a flag such as `--dry-run`.
 
@@ -68,4 +75,4 @@ A round may cost 10 cents, and everything together $5. The tool never asks a que
 
 ## Add a model
 
-Add a line to `models.blood`, with the model's ID on Neon's AI Gateway. Then name it in `run.json` and push. That starts a run on GitHub, which can cost money, so ask the owner first.
+Add a line to `models.blood` with the model's ID on Neon's AI Gateway, name it in `run.json` and push. That starts a run, which can cost money, so ask the owner first.

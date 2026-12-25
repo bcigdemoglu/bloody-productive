@@ -1,0 +1,173 @@
+namespace hound.eval
+
+/// One vote, in parts. Every maker has one per wording, and its models share it.
+const VOTE: u64 = 60
+
+/// What a command consists of.
+const KINDS: [str; 3] = ["First word", "Flag", "Target"]
+
+/// Answers that stay in the total, but can't become a command.
+const NO_WORD: [str; 2] = ["asked for help", "no command"]
+
+/// An answer that counts.
+priv struct Vote {
+    wording: u64,
+    maker: str,
+    model: str,
+    is_free: bool,
+    /// Its part of the maker's vote.
+    weight: u64,
+    /// What it has of each kind, in the order of `KINDS`.
+    typed: Vec<Vec<str>>,
+}
+
+/// Something that was typed for a goal, with the votes that have it.
+priv struct Thing { kind: u64, what: str, votes: Vec<Vote> }
+
+/// All rounds added up, as Markdown: what was typed for each goal, how many votes that has, and how
+/// far it is from the README's bars. `trial` is the set of round 1.
+pub fn all_rounds(set: Questions, trial: Questions, record: Record) -> str {
+    let counted = [(goal.clone(), votes_for(set, goal, record)) for goal in set.goals]
+    let all: Vec<Vote> = []
+    for (_, votes) in counted { all.append_cloned(votes) }
+    let from_free = [v.model.clone() for v in all if v.is_free]
+    let free = distinct(from_free)
+    let ready = [votes.len() for (_, votes) in counted if wordings_in(votes).len() >= 3].len()
+
+    let out = "# All rounds so far\n\n"
+    out.push("This is a first look${if from_free.len() * 2 > all.len() { ", mostly from ${free.len()} free models" } else { "" }}. ")
+    out.push("${from_free.len()} of its ${all.len()} answers come from ${std.text.join(free, ", ")}, which cost nothing to ask.\n\n")
+    out.push("[Three bars](../README.md#what-becomes-a-command) decide what becomes a command. Even the lowest takes three wordings, and so far ${if ready == 0 { "none" } else { "$ready" }} of the ${set.goals.len()} goals have had that many.\n\n")
+    out.push("Every maker has one vote per wording. `(path)` stands for any file or folder. [Round 4](round-4.md) isn't in here, because it's about installing Hound.\n\n")
+    out.push("## At a glance\n\nEverything that more than one answer has, with its share of the votes.\n\n${glance(counted)}\n")
+    out.push("[Round 1](round-1.md) had five of these goals in other words, from before we had real cases. These are its answers with today's line about Hound. They don't count above.\n\n")
+    out.push("${glance([(goal.clone(), votes_for(trial, goal, record)) for goal in trial.goals])}\n")
+    out.push("## Goal by goal\n\n\"Leads\" says in how many wordings, and with how many makers, something is ahead. A first word is ahead with the most votes, and a flag or target with more than half.\n")
+    for (goal, votes) in counted { out.push(details(goal, votes)) }
+    out
+}
+
+/// The answers for a goal that count.
+priv fn votes_for(set: Questions, goal: Goal, record: Record) -> Vec<Vote> {
+    let votes: Vec<Vote> = []
+    for n in set.numbers(goal) {
+        let question = set.question(goal, n, set.versions()[0]) ?? continue
+        let here: Vec<Vote> = []
+        for model in MODELS {
+            let answer = record.latest(question, model) ?? continue
+            if answer.status is .Answered {
+                here.push(Vote { wording: n, maker: model.maker.clone(), model: model.name.clone(), is_free: answer.microdollars == 0, weight: VOTE, typed: taken_apart(answer.reply) })
+            }
+        }
+        for vote in here { votes.push(Vote { weight: VOTE / [v.weight for v in here if v.maker == vote.maker].len(), ..vote.clone() }) }
+    }
+    votes
+}
+
+priv fn taken_apart(reply: str) -> Vec<Vec<str>> {
+    let line = Line.find(reply) ?? return [["no command"], [], []]
+    if line.asks_for_help() { return [["asked for help"], [], []] }
+    [[line.word.clone()], line.flags.clone(), [if is_path(t) { "(path)" } else if t.contains(" ") { "(sentence)" } else { t.clone() } for t in line.targets]]
+}
+
+/// A table with a row for each goal that has answers.
+priv fn glance(counted: Vec<(Goal, Vec<Vote>)>) -> str {
+    let out = "| Goal | Makers | First words | Flags | Targets |\n|---|---|---|---|---|\n"
+    for (goal, votes) in counted {
+        if votes.is_empty() { continue }
+        out.push("| ${goal.about} (${code(goal.id)}) | ${makers_in(votes).len()} |")
+        for kind in 0..KINDS.len() {
+            out.push(" ${std.text.join(["${named(t.what)} ${percent(t.votes, votes)}%" for t in things(votes, kind) if t.votes.len() > 1], ", ")} |")
+        }
+        out.push("\n")
+    }
+    out
+}
+
+/// Everything about a goal.
+priv fn details(goal: Goal, votes: Vec<Vote>) -> str {
+    let out = "\n### ${goal.about} (${code(goal.id)})\n\n"
+    if votes.is_empty() { return "${out}Not asked yet.\n" }
+    let wordings = wordings_in(votes).len()
+    let makers = makers_in(votes).len()
+    let table = "| | | Share | Wordings | Makers | Leads | Bar |\n|---|---|---|---|---|---|---|\n"
+    let once: Vec<str> = []
+    for kind in 0..KINDS.len() {
+        let rare: Vec<str> = []
+        for thing in things(votes, kind) {
+            if thing.votes.len() == 1 { rare.push(named(thing.what)); continue }
+            let ahead = leads(thing, votes)
+            table.push("| ${KINDS[kind]} | ${named(thing.what)} | ${percent(thing.votes, votes)}% | ${wordings_in(thing.votes).len()} of $wordings | ${makers_in(thing.votes).len()} of $makers |")
+            table.push(" ${if ahead.0.is_empty() && ahead.1 == 0 { "nowhere" } else { "in ${ahead.0.len()}, with ${ahead.1}" }} | ${bar(thing, votes)} |\n")
+        }
+        if !rare.is_empty() { once.push("as ${std.text.lower(KINDS[kind])} ${std.text.join(rare, ", ")}") }
+    }
+    out.push("${weight(votes) / VOTE} votes, from $wordings wordings and $makers makers.\n\n$table")
+    if !once.is_empty() { out.push("\nOnly once: ${std.text.join(once, "; ")}\n") }
+    out
+}
+
+/// Everything of a kind that was typed. What has the most votes comes first.
+priv fn things(votes: Vec<Vote>, kind: u64) -> Vec<Thing> {
+    let names: Vec<str> = []
+    for vote in votes { names.append_cloned(vote.typed[kind]) }
+    let all = [Thing { kind, what: name.clone(), votes: [v.clone() for v in votes if v.typed[kind].contains(name)] } for name in distinct(names)]
+    all.sort_by(|a, b| weight(b.votes).cmp(weight(a.votes)))
+    all
+}
+
+/// The wordings where it leads, and with how many makers it does.
+priv fn leads(t: Thing, votes: Vec<Vote>) -> (Vec<u64>, u64) {
+    (
+        [n for n in wordings_in(votes) if is_ahead(t, [v.clone() for v in votes if v.wording == n])],
+        [m.clone() for m in makers_in(votes) if is_ahead(t, [v.clone() for v in votes if v.maker == m])].len(),
+    )
+}
+
+/// Whether it leads among some votes. A tie isn't a lead, and neither is being ahead of all other
+/// words if more answers asked for help or had no command.
+priv fn is_ahead(t: Thing, votes: Vec<Vote>) -> bool {
+    let own = weight([v.clone() for v in votes if v.typed[t.kind].contains(t.what)])
+    if t.kind > 0 { return own * 2 > weight(votes) }
+    for other in things(votes, 0) { if other.what != t.what && weight(other.votes) >= own { return false } }
+    own > 0
+}
+
+/// The README's bars that it reaches, or what's missing for the lowest one.
+priv fn bar(t: Thing, votes: Vec<Vote>) -> str {
+    if is_no_word(t.what) { return "isn't a command" }
+    if weight(t.votes) * 10 < weight(votes) { return "under 10%" }
+    let wordings = wordings_in(t.votes).len()
+    if wordings < 3 { return "needs ${3 - wordings} more wording${if wordings == 1 { "s" } else { "" }}" }
+    let (ahead_in, ahead_with) = leads(t, votes)
+    if ahead_in.len() >= 9 && ahead_with >= 7 { return "**works, and it's the one we show**" }
+    if [n for n in ahead_in if n <= 5].len() == 5 && ahead_with >= 7 { return "**works, and the goal can drop out**" }
+    "**works**"
+}
+
+priv fn is_no_word(what: str) -> bool { NO_WORD.find_index(|n| n == what) is .Some(_) }
+
+priv fn weight(votes: Vec<Vote>) -> u64 { votes.fold(0u64) { sum, v => sum + v.weight } }
+
+/// A share in whole percent. Just under 10% stays 9, because 10 is a bar.
+priv fn percent(part: Vec<Vote>, all: Vec<Vote>) -> u64 {
+    let rounded = (weight(part) * 100 + weight(all) / 2) / weight(all)
+    if rounded == 10 && weight(part) * 10 < weight(all) { 9 } else { rounded }
+}
+
+priv fn wordings_in(votes: Vec<Vote>) -> Vec<u64> {
+    let all: Vec<u64> = []
+    for v in votes { if !all.contains(v.wording) { all.push(v.wording) } }
+    all
+}
+
+priv fn makers_in(votes: Vec<Vote>) -> Vec<str> { distinct([v.maker.clone() for v in votes]) }
+
+priv fn distinct(names: Vec<str>) -> Vec<str> {
+    let all: Vec<str> = []
+    for name in names { if !all.contains(name) { all.push(name.clone()) } }
+    all
+}
+
+/// Something typed, for people to read.
+priv fn named(what: str) -> str { if what == "(nothing)" { "just `hound`" } else if is_no_word(what) { what.clone() } else { code(what) } }
