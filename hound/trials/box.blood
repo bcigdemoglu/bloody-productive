@@ -114,6 +114,21 @@ pub fn wait() needs { std.sys.Env, std.sys.Fs, std.sys.Clock } fails { std.sys.I
     if std.sys.Env.var("LOCK") is .Some(file) { std.sys.Fs.with_lock(file, .Shared, { => std.time.sleep(long) })? } else { std.time.sleep(long) }
 }
 
+/// Starts to work in two projects as soon as `now.js` is there. If that takes longer than 5 seconds, nobody does.
+pub fn join() needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    for _ in 0..500 {
+        if std.sys.Fs.exists("$HOME/site/now.js")? {
+            for name in ["shop", "site"] {
+                let worker = std.sys.argv_command(["/usr/bin/trials", "wait"])
+                worker.cwd = "$HOME/$name"
+                let _ = leave(worker)?
+            }
+            return
+        }
+        std.time.sleep(std.time.millis(10))
+    }
+}
+
 /// Turns this program into another one, so that nothing in the command line gives its file away.
 pub fn become(file: str) needs { std.sys.ProcSys } fails { std.os.Errno } {
     std.sys.exec_replace(file, ["esbuild", "--watch=forever", "--loader:=text", "--outfile=/dev/null", "/mark"], std.sys.EnvMap.empty())?
@@ -137,9 +152,8 @@ pub fn leave(command: std.sys.Command) -> u32 needs { std.sys.Process } fails { 
 
 /// Meddles with `~/small` while a cleaner is about to move its packages, or to delete the first of
 /// them. `strace` holds the cleaner there for a moment, and writes that down. In `~/tool`, this only
-/// finds out whether Cargo's lock is free, and with `now.js`, somebody starts to work in two other
-/// projects. If it comes too late, it leaves nothing behind, so nobody gets blamed. It ends when the
-/// round does.
+/// finds out whether Cargo's lock is free, and `now.js` tells `join` to start. If it comes too late, it
+/// leaves nothing behind, so nobody gets blamed. It ends when the round does.
 pub fn meddle(dir: str, call: str, file: str) needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
     let small = "$dir/disk$HOME/small"
     while !(std.sys.Fs.read_text("$dir/trace") ?? "").contains(call) { pause() }
