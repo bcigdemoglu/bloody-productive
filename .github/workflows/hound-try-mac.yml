@@ -217,10 +217,6 @@ jobs:
           for n in tests extra before hound; do echo "$(echo $n | tr a-z A-Z)=$RUNNER_TEMP/built/$n" >> "$GITHUB_ENV"; done
           ls -l "$RUNNER_TEMP/built"; sw_vers; sysctl hw.ncpu machdep.cpu.brand_string; ulimit -n; df -k / /System/Volumes/Data
       - continue-on-error: true
-        name: The first look
-        run: |
-          df -k / /System/Volumes/Data /System/Volumes/Preboot; time "$HOUND"; df -k /
-      - continue-on-error: true
         name: Hound's own tests
         working-directory: hound
         run: |
@@ -234,31 +230,16 @@ jobs:
           done < "$RUNNER_TEMP/names"
           echo "$failed failed"
       - continue-on-error: true
-        name: What is inside disk images
+        name: What's odd on people's Macs
         run: |
-          P=/System/Volumes/Preboot; df -k $P | tail -1
-          for n in "$BEFORE" "$EXTRA"; do "$n" total $P $P/Cryptexes; sudo "$n" total $P $P/Cryptexes $P/*/cryptex1; done; "$HOUND" $P
-          sudo "$HOUND" 2>/dev/null; sudo "$EXTRA" total / 2>/dev/null; df -k /
-      - continue-on-error: true
-        name: Other kinds of disks
-        run: |
-          cd "$RUNNER_TEMP"
-          for fs in ExFAT MS-DOS HFS+ APFS; do
-            hdiutil create -quiet -size 200m -fs "$fs" -volname "T$fs" "img$fs"; hdiutil attach -quiet "img$fs.dmg"
-            T=$(echo "/Volumes/T$fs"); [ -d "$T" ] || T=$(echo "/Volumes/T$fs" | tr a-z A-Z | sed 's/VOLUMES/Volumes/'); ls -d "$T"
-            mkdir -p "$T/a/b" "$T/empty"; head -c 5000000 /dev/zero > "$T/a/b/file"; ln "$T/a/b/file" "$T/a/name" 2>/dev/null
-            "$EXTRA" total "$T" "$T/a"; du -sk "$T" "$T/a"
-          done
-      - continue-on-error: true
-        name: All tests, eight times
-        working-directory: hound
-        run: |
-          for i in 1 2 3 4 5 6 7 8; do
-            while IFS= read -r name; do
-              perl -e 'alarm shift; exec @ARGV' 60 "$TESTS" "$name" > "$RUNNER_TEMP/out" 2>&1 < /dev/null || { echo "FAILED with $? in round $i: $name"; tail -5 "$RUNNER_TEMP/out"; }
-            done < "$RUNNER_TEMP/names"
-            echo "round $i is over"
-          done
+          echo "$ With 256 open files, as usual there"; (ulimit -n 256; ulimit -n; "$EXTRA" total / 2>/dev/null; time "$HOUND" 2>/dev/null)
+          echo "$ With 64"; (ulimit -n 64; "$EXTRA" total /usr /opt 2>/dev/null); "$EXTRA" total /usr /opt
+          echo "$ As nobody"; sudo -u nobody "$HOUND" 2>/dev/null
+          echo "$ Nobody listens"; "$HOUND" /usr | true; echo "${PIPESTATUS[0]}"; "$HOUND" /usr >&-; echo $?
+          echo "$ Without a home folder"; env -u HOME "$HOUND" /usr | tail -3; env -i "$HOUND" /usr | tail -1
+          cd "$RUNNER_TEMP"; hdiutil create -quiet -size 200m -fs APFS -volname Other other; hdiutil attach -quiet other.dmg; mkdir /Volumes/Other/things; head -c 9000000 /dev/zero > /Volumes/Other/things/x
+          echo "$ Standing on another disk"; cd /Volumes/Other; "$HOUND" 2>/dev/null; "$HOUND" .; "$HOUND" /Volumes; cd /; hdiutil detach -quiet /Volumes/Other
+          echo "$ In a folder that's gone"; mkdir "$RUNNER_TEMP/gone"; cd "$RUNNER_TEMP/gone"; rmdir "$RUNNER_TEMP/gone"; "$HOUND" .; "$HOUND" 2>/dev/null | head -5
       - continue-on-error: true
         name: A network drive whose server is long gone
         run: |
@@ -275,14 +256,3 @@ jobs:
           within 60 "$EXTRA" programs
           sudo nfsd stop; sudo nfsd disable; sleep 1; sudo pkill -9 nfsd; sleep 70; within 5 showmount -e localhost
           within 20 "$EXTRA" mounts; within 30 "$EXTRA" programs; within 60 "$HOUND" ~; within 20 df -k; within 100 "$HOUND"; within 20 ls -l "$HOME/nas"; within 30 "$EXTRA" programs
-      - continue-on-error: true
-        name: What it costs
-        run: |
-          mkdir "$RUNNER_TEMP/shop" && cd "$RUNNER_TEMP/shop" && npm init --yes >/dev/null
-          npm install --silent --ignore-scripts --no-audit --no-fund next gatsby @angular/cli react-scripts expo 2>&1 | tail -3
-          find . | wc -l; find . -type d | wc -l; find . -type d -empty | wc -l; "$BEFORE" total .
-          middle() { sed 's/.* closed, \([0-9]*\) ms.*/\1/' "$1" | sort -n | tr '\n' ' '; echo "middle $(sed 's/.* closed, \([0-9]*\) ms.*/\1/' "$1" | sort -n | sed -n "$2"p) ms, $(cut -d, -f1 "$1" | sort -u | tr '\n' ';')"; }
-          for _ in 1 2 3 4 5 6 7 8 9; do "$BEFORE" total . >> ../shop.before; "$EXTRA" total . >> ../shop.now; done
-          for n in before now; do echo "$n: $(middle ../shop.$n 5)"; done
-          for _ in 1 2 3; do "$BEFORE" total / 2>/dev/null >> ../all.before; "$EXTRA" total / 2>/dev/null >> ../all.now; done
-          for n in before now; do echo "$n: $(middle ../all.$n 2)"; done
