@@ -64,3 +64,5 @@ What turned out differently than we expected, for whoever works here next. Times
 - **2026-12-25 13:01** · One call can weigh more than a whole file of code. In Blood 0.0.22, the first `str.replace` added 16 KB to our program, and `hex_str` 33 KB. Plain ways to do the same cost next to nothing.
 - **2026-12-25 13:12** · Checking every installed package isn’t enough. After `npm ci --omit=dev`, each one was in npm’s cache, and still nothing came back offline: plain `npm ci` also wants the development packages, and those had never been downloaded.
 - **2026-12-25 13:12** · A git project in a layer of a Docker image looks just like a normal one, and root can clean it. The image would be broken, and nobody would know why.
+- **2026-12-25 13:16** · In a container, a sandbox’s own folders aren’t on a “disk”. Linux calls them `overlay`, so our Hound left them out: 90 of 160 MB, npm’s cache of all things.
+- **2026-12-25 13:16** · Two to four copies of a project make the worst list: too few to count as one thing, so Hound named pieces of them, nine folders deep. Git already says which is a copy: there, `.git` is a file.
