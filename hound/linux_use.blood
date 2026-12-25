@@ -17,10 +17,10 @@ priv fn mounts_of(number: str) -> Option<Vec<(str, Vec<u8>, Vec<u8>)>> needs { s
 /// Whether Hound can tell who uses what's at `path`. On a Mac, that depends on the disk.
 pub fn can_tell_use(path: [u8]) -> bool needs { Sys } { if std.os.target() is .MacOs { mac_can_tell_use(path) } else { true } }
 
-/// Every file and folder that a program stands in, runs, was started with or was given in a container,
-/// and which program. They go by their two numbers, because links and containers have other names for
-/// them. The program is empty if it's only Hound, what started Hound, or the rest of the same line,
-/// such as `| tail`. `None` if Linux doesn't tell. `hound` is the number of Hound, or just `self`.
+/// Every file and folder that a program stands in, runs, names in its command line or was given in a
+/// container, and which program. They go by their two numbers, because links and containers have
+/// other names for them. The program is empty if it's only Hound, what started Hound, or the rest of
+/// the same line, such as `| tail`. `None` if Linux doesn't tell. `hound` is Hound's number, or `self`.
 pub fn in_use(move hound: str) -> Option<Map<FileId, str>> needs { std.os.Libc, Sys } {
     if std.os.target() is .MacOs { return mac_in_use(std.os.current_pid().to_i32()) }
     let ours: Vec<str> = []
@@ -33,47 +33,68 @@ pub fn in_use(move hound: str) -> Option<Map<FileId, str>> needs { std.os.Libc, 
     let all: Map<FileId, str> = Map.new()
     let here = mounts_of("self")?
     let seen: Set<Vec<u8>> = Set.new()
+    let buf = [0u8; 4096]
     try {
         let proc = std.os.DirFd.open_dir("/proc")?
         defer std.os.DirFd.close_quiet(move proc)
-        let outputs: Vec<u64> = []
+        let outputs: Vec<FileId> = []
         // Hound itself comes first, and then usually whatever started first. So what writes into a pipe
         // comes before what reads it.
         for e in proc.list_dir()? {
             // That's only a part of Hound, and it has a number of its own.
             if e.name == "thread-self" { continue }
             let .Some(p) = program(e.name) else { continue }
-            let reads = pipe(proc, "${e.name}/fd/0")
-            let is_ours = ours.contains(p.0) || (reads != 0 && outputs.contains(reads))
-            if is_ours { outputs.push(pipe(proc, "${e.name}/fd/1")) }
-            let who = if is_ours { "" } else { "${quoted(std.bytes.of_str(p.1))} (${p.0})" }
-            let own = "/proc/${e.name}/"
+            let (input, kind) = at(proc, std.bytes.of_str("${e.name}/fd/0"))
+            let is_ours = ours.contains(p.0) || (kind == PIPE && outputs.contains(input))
+            if is_ours { outputs.push(at(proc, std.bytes.of_str("${e.name}/fd/1")).0) }
+            // Of other people's programs, Linux shows only their command line and what's mounted for them.
+            let words = read_plain(std.bytes.of_str("/proc/${e.name}/cmdline")) ?? std.bytes.Bytes.new()
+            let used: Vec<FileId> = [at(proc, std.bytes.of_str("${e.name}/exe")).0]
             // A container has other names for the folders that it was given. All its programs have the same
             // list of them, and no other list starts with the same number.
             let first = [0u8; 64]
             let _ = try { let list = proc.open_file_at("${e.name}/mountinfo")?; defer std.os.close_quiet(move list); list.read(mut first)? } catch { std.os.Errno { .. } => 0 }
             let theirs = if seen.insert(first.to_vec()) { mounts_of(e.name) ?? [] } else { [] }
-            for t in theirs { for o in here { if o.0 == t.0 && !here.contains(t) && inside(t.1, o.1) is .Some(rest) {
-                let s = at(proc, under(o.2, rest))
-                all.insert(FileId { dev: s.dev(), ino: s.ino }, who.clone())
-            } } }
-            // Of other people's programs, Linux shows only their command line and what's mounted for them.
-            let words = read_plain(std.bytes.of_str("${own}cmdline")) ?? std.bytes.Bytes.new()
-            words.push_str("\0${own}cwd\0${own}exe\0")
-            // From there upwards, Node looks for packages. A link can lead to those of another project.
-            for up in 0..20 { words.push_str("${"../".repeat(up)}node_modules\0") }
-            let start: u64 = 0
-            for i in 0..words.len() {
-                // Paths are also in `--config=/a/b` and `-v /a:/b`.
-                if std.bytes.find_byte(b"\0=:,", 0, 4, words.byte(i)) == 4 { continue }
-                let s = at(proc, under(std.bytes.of_str("${own}cwd"), words.view_range(start, i)))
-                start = i + 1
-                let id = FileId { dev: s.dev(), ino: s.ino }
-                if !(is_ours && all.contains(id)) { all.insert(id, who.clone()) }
-            }
+            for t in theirs { for o in here { if o.0 == t.0 && !here.contains(t) && inside(t.1, o.1) is .Some(rest) { used.push(at(proc, under(o.2, rest)).0) } } }
+            let len = try { std.os.readlinkat(proc, "${e.name}/cwd", mut buf)? } catch { std.os.Errno { .. } => 0 }
+            note(mut all, p.1, p.0, is_ours, words, buf[0..len], used) { path => at(proc, under(std.bytes.of_str("/proc/${e.name}/cwd"), path)).0 }
         }
         .Some(all)
     } catch { std.os.Errno { .. } => .None }
+}
+
+/// Notes what a program uses, on both systems: what's in `used` already, the `folder` it stands in, the
+/// packages that Node would find from there, and what its command line names. `look` says what's at a
+/// path, seen from there.
+pub fn note(mut all: Map<FileId, str>, name: str, number: str, is_ours: bool, words: [u8], folder: [u8], move used: Vec<FileId>, look: |[u8]| -> FileId) {
+    // These only hold what runs in them, even if they were started with the name of a project.
+    let is_holder = name.starts_with("tmux") || name == "screen"
+    // A shell without a script or a whole command is only open. People have many of those.
+    let end = std.bytes.find_byte(words, 0, words.len, 0)
+    let is_open = name is "sh" | "bash" | "zsh" | "fish" && (end + 1 >= words.len || words[end + 1] == '-') && std.bytes.rfind_byte(words, ' ') is .None
+    if is_ours || !(is_open || is_holder) {
+        used.push(look(b""))
+        // From there upwards, Node looks for packages. A link can lead to those of another project.
+        for up in 0..std.bytes.count_byte(folder, '/') + 1 { used.push(look(std.bytes.of_str("${"../".repeat(up)}node_modules"))) }
+    }
+    // Paths are also in `--config=/a/b`, in `-v /a:/b` and in `node -e 'require("/a/b")'`. A name can have any
+    // of that in it, so there are several ways to cut. And a line such as `ls /a/b; hound` is done with `/a`.
+    let ways: Vec<[u8]> = [b"\0", b"\0=:,", b"\0 ", b"\0'\"`", b"\0=:, \t\n'\"`()[]{}<>;|&"]
+    let tried: Set<Vec<u8>> = Set.new()
+    for cuts in ways[..if is_ours { 2 } else { ways.len() }] {
+        let start: u64 = 0
+        for i in 0..if is_holder { 0 } else { words.len + 1 } {
+            if i < words.len && std.bytes.find_byte(cuts, 0, cuts.len, words[i]) == cuts.len { continue }
+            let path = words[start..i]
+            start = i + 1
+            // No path is longer than 4096. Where nothing is, such as at `/a/*.js`, the folder above can tell.
+            while path.len > 0 && path.len < 4096 && tried.insert(path.to_vec()) {
+                used.push(look(path))
+                path = if is_ours || used[used.len() - 1].ino != 0 { b"" } else { around(path) }
+            }
+        }
+    }
+    for id in used { if !(is_ours && all.contains(id)) { all.insert(id, if is_ours { "" } else { "${quoted(std.bytes.of_str(name))} ($number)" }) } }
 }
 
 /// A program's number, its name, and the number of what started it.
@@ -88,18 +109,13 @@ priv fn program(number: str) -> Option<(str, str, str)> needs { std.os.Libc } {
     } catch { std.NotFound { .. } => .None }
 }
 
-/// The number of the pipe at `path`, or 0 if it isn't one.
-priv fn pipe(proc: std.os.DirFd, path: str) -> u64 needs { std.os.Libc } {
-    let s = at(proc, std.bytes.of_str(path))
-    if (s.mode & 0xF000) == 0x1000 { s.ino } else { 0 }
-}
-
-/// What's at `path` after all links. Everything is 0 if there's nothing.
-priv fn at(proc: std.os.DirFd, path: [u8]) -> std.os.StatxBuf needs { std.os.Libc } {
+/// What's at `path` after all links: its numbers and its kind. All of them are 0 if there's nothing.
+priv fn at(proc: std.os.DirFd, path: [u8]) -> (FileId, u16) needs { std.os.Libc } {
     let name = std.bytes.Bytes.with_capacity(path.len + 1)
     name.push_bytes(path)
     name.push_byte(0)
     let s = std.os.zero_statx()
     // Mount nothing by looking at it, and don't ask a server that can be left alone.
-    try { proc.statx_in(name, 0, path.len, 0x800 | 0x4000, std.os.STATX_LITE, mut s)?; s } catch { std.os.Errno { .. } => std.os.zero_statx() }
+    try { proc.statx_in(name, 0, path.len, 0x800 | 0x4000, std.os.STATX_LITE, mut s)? } catch { std.os.Errno { .. } => s = std.os.zero_statx() }
+    (FileId { dev: s.dev(), ino: s.ino }, s.mode & 0xF000)
 }

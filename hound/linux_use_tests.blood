@@ -4,9 +4,8 @@ namespace hound
 priv fn user_of(path: str, hound: str) -> str needs { std.os.Libc, Sys } fails { std.os.Errno } {
     let root = std.os.DirFd.open_dir("/")?
     defer std.os.DirFd.close_quiet(move root)
-    let s = at(root, std.bytes.of_str(path))
     match in_use(hound.clone()) {
-        .Some(all) => match all.get_view(FileId { dev: s.dev(), ino: s.ino }) { .Some(who) => "$who", .None => "-" },
+        .Some(all) => match all.get_view(at(root, std.bytes.of_str(path)).0) { .Some(who) => "$who", .None => "-" },
         .None => "Linux doesn't tell",
     }
 }
@@ -18,23 +17,29 @@ test "Hound sees which program uses a file or a folder, under any name" {
         defer { std.r#test.TempDir.close_quiet(move t) }
         let a = t.path().clone()
         put("$a/p/src/index", 1)?
-        let _ = bash("cd '$a'; mkdir near; cp /bin/sleep 'p/to) ol'; ln -s p link; ln -s ../p/src/index near/linked; mkfifo pipe; mkdir near/deep p/node_modules; ln -s ../p/node_modules near")?
+        let _ = bash("cd '$a'; mkdir near; cp /bin/sleep 'p/to) ol'; ln -s p link; ln -s ../p/src/index near/linked; mkfifo pipe; mkdir p/node_modules 'p/a=\"b\", c' 'p/e=f;g'; mkdir -p near$$(printf '/%s' {1..30}); ln -s ../p/node_modules near; cp /bin/tail 'tmux: server'; cp /bin/sleep screen; echo 'read -t 20 <> ../../pipe' > wait")?
         assert user_of("$a/p/src", "self")? == "-"
         for (command, used, who) in [
             ("cd ../p/src; exec sleep 20", "src", "sleep"), ("exec -a sleep '../p/to) ol' 20", "to) ol", "'to) ol'"),
             ("exec tail -f '$a/link/src/index'", "src/index", "tail"), ("exec tail -f linked", "src/index", "tail"), ("cd ..; exec tail -f p/src/index", "src/index", "tail"),
-            ("cd deep; exec sleep 20", "node_modules", "sleep"),
+            ("cd .$$(printf '/%s' {1..30}); exec sleep 20", "node_modules", "sleep"),
             ("exec bash -c 'read -t 20 <> ../pipe' x -v '$a/p/src:/app'", "src", "bash"), ("exec bash -c 'read -t 20 <> ../pipe' x --mount 'type=bind,source=$a/p/src,target=/app'", "src", "bash"),
+            // Some names hold what others divide words with, some words hold a whole command, and some paths aren't there.
+            ("exec bash -c 'read -t 20 <> ../pipe' x '$a/p/a=\"b\", c'", "a=\"b\", c", "bash"), ("exec bash -c 'read -t 20 <> ../pipe' x '--dir=$a/p/to) ol'", "to) ol", "bash"),
+            ("exec bash -c 'read -t 20 <> ../pipe' x 'node $a/p/e=f;g'", "e=f;g", "bash"), ("exec bash -c 'read -t 20 <> ../pipe' x 'require(\"$a/p/to) ol\")'", "to) ol", "bash"),
+            ("exec bash -c 'read -t 20 <> ../pipe' x 'npm run clean $a/p/src/index; true'", "src/index", "bash"),
+            ("exec bash -c 'read -t 20 <> ../pipe' x '$a/p/src/*/*.js'", "src", "bash"),
+            // A shell that's only open doesn't use the folder that it's in, and what holds shells uses nothing.
+            ("cd ../p/src; exec bash --rcfile none <> ../../pipe", "src", ""), ("cd ../p; exec bash --rcfile src/index <> ../pipe", "src/index", "bash"),
+            ("cd ../p/src; exec bash ../../wait", "src", "bash"), ("cd ../p/src; exec bash -c 'read -t 20 <> ../../pipe'", "src", "bash"),
+            ("cd ../p/src; exec '../../tmux: server' -f index", "src", ""), ("cd ../p/src; exec '../../tmux: server' -f index", "src/index", ""), ("cd ../p/src; exec ../../screen 20", "src", ""),
         ] {
-            let number = bash("cd '$a/near'; { $command; } > /dev/null 2>&1 < /dev/null & echo $$!")?.trim().clone()
-            let seen = ""
-            // It takes a moment to start.
-            for _n in 0..500 {
-                seen = user_of("$a/p/$used", "self")?
-                if seen == "$who ($number)" { break }
-            }
-            let _ = bash("kill $number")?
-            assert seen == "$who ($number)"
+            // It takes a moment to start. Until then, its command line is still that of the shell.
+            let number = bash("cd '$a/near'; { $command; } > /dev/null 2>&1 < /dev/null & while grep -q \"near'; {\" /proc/$$!/cmdline; do sleep 0.01; done; echo $$!")?.trim().clone()
+            let seen = user_of("$a/p/$used", "self")?
+            // Nobody uses anything if it's gone already.
+            let _ = bash("grep -q . /proc/$number/cmdline && kill -9 $number")?
+            assert "$command: $seen" == "$command: ${if who.is_empty() { "-" } else { "$who ($number)" }}"
         }
     }
 }
@@ -46,23 +51,30 @@ test "what started Hound and what reads from it is no stranger, but a server in 
         defer { std.r#test.TempDir.close_quiet(move t) }
         let a = t.path().clone()
         // All of this is one line in a shell. What wrote into `a` plays Hound, and what wrote into `b` is
-        // the server. They stand in `here`, just like the shell that started them.
-        let _ = bash("cd '$a'; mkdir above here next last around
+        // the server. They stand in `here`, just like the shell that started them. It only mentions `past`.
+        let _ = bash("cd '$a'; mkdir above here next last around past; ls $a/past; gone=$a/past/gone
 (cd above; (cd ../here; (echo $$BASHPID > ../b; exec tail -f /dev/null) & (echo $$BASHPID > ../a; exec tail -f /dev/null) | (cd ../next; exec cat) | (cd ../last; exec cat)); true) 2> /dev/null | (cd around; exec cat > /dev/null 2>&1) &
 until [ -s a ] && [ -s b ]; do sleep 0.01; done")?
         let hound = bash("cat '$a/a'")?.trim().clone()
         let server = bash("cat '$a/b'")?.trim().clone()
-        let wanted = ["", "", "", "", "tail ($server)"]
+        let wanted = ["", "", "", "", "tail ($server)", "-"]
         let seen: Vec<str> = []
         for _n in 0..500 {
             seen.clear()
-            for folder in ["above", "next", "last", "around", "here"] { seen.push(user_of("$a/$folder", hound)?) }
+            for folder in ["above", "next", "last", "around", "here", "past"] { seen.push(user_of("$a/$folder", hound)?) }
             if seen == wanted { break }
         }
         // For anybody else, they're all strangers.
         let others = user_of("$a/last", "self")?
         let _ = bash("kill $hound $server")?
         assert seen == wanted && others.starts_with("cat (")
+        // Whoever types `hound` in a shell that's only open works where that is.
+        let _ = bash("cd '$a'; mkdir open; mkfifo typed; (cd open; exec bash <> ../typed > /dev/null 2>&1) &
+echo '(cd /; exec tail -f /dev/null) & echo $$! $$$$ > ../c' > typed; until [ -s c ]; do sleep 0.01; done")?
+        let numbers = bash("cat '$a/c'")?.trim().split(" ")
+        let user = user_of("$a/open", numbers[0])?
+        let _ = bash("kill ${numbers[0]} ${numbers[1]}")?
+        assert user == ""
     }
 }
 

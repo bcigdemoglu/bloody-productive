@@ -108,26 +108,26 @@ test "a Mac tells which program uses a file or a folder, under any name" {
         defer { std.r#test.TempDir.close_quiet(move t) }
         let a = t.path().clone()
         // All of this is one line in a shell. What wrote into `a` plays Hound, and what wrote into `b` is
-        // a server that has nothing to do with it.
-        let _ = bash("cd '$a'; mkdir above here next last app packages; echo x > file; ln -s ../file here/link; ln -s packages node_modules; mkfifo pipe
-(cd above; (cd ../here; (sh -c 'echo $$PPID' > ../b; exec bash -c 'read -t 60 <> ../pipe' x link --config='$a/app:/app') & (sh -c 'echo $$PPID' > ../a; exec tail -f /dev/null) | (cd ../next; exec cat) | (cd ../last; exec cat)); true) > /dev/null 2>&1 &
-until [ -s a ] && [ -s b ]; do sleep 0.01; done")?
+        // a server that has nothing to do with it. In `open`, somebody only left a shell open.
+        let _ = bash("cd '$a'; mkdir above here next last app packages open; echo x > file; ln -s ../file here/link; ln -s packages node_modules; mkfifo pipe typed
+(cd above; (cd ../here; (sh -c 'echo $$PPID' > ../b; exec bash -c 'read -t 60 <> ../pipe' x link --config='$a/app:/app') & (cd ../open; sh -c 'echo $$PPID' > ../c; exec bash --norc <> ../typed) & (sh -c 'echo $$PPID' > ../a; exec tail -f /dev/null) | (cd ../next; exec cat) | (cd ../last; exec cat)); true) > /dev/null 2>&1 &
+until [ -s a ] && [ -s b ] && [ -s c ]; do sleep 0.01; done")?
         let hound = bash("cat '$a/a'")?.trim().clone()
         let server = bash("cat '$a/b'")?.trim().clone()
         // It has the pipe open, without saying so.
-        let wanted = ["", "", "", "bash ($server)", "bash ($server)", "bash ($server)", "bash ($server)", "bash ($server)", "-"]
+        let wanted = ["", "", "", "bash ($server)", "bash ($server)", "bash ($server)", "bash ($server)", "bash ($server)", "-", "-"]
         let seen: Vec<str> = []
         // It takes a moment to start.
         for _n in 0..100 {
             seen.clear()
             let all = mac_in_use((std.num.parse_u64(hound) ?? 0).to_i32()) ?? Map.new()
-            for path in ["above", "next", "last", "here", "file", "app", "packages", "pipe", "b"] {
+            for path in ["above", "next", "last", "here", "file", "app", "packages", "pipe", "b", "open"] {
                 let e = facts_about(std.bytes.of_str("$a/$path"), 0)?.1
                 seen.push(match all.get_view(e.id) { .Some(who) => "$who", .None => "-" })
             }
             if seen == wanted { break }
         }
-        let _ = bash("kill $hound $server")?
+        let _ = bash("kill $hound $server $$(cat '$a/c')")?
         assert seen == wanted
         assert (mac_mounts() ?? []).any { m => m == std.bytes.of_str(DATA) }
         // Whatever isn't one of Apple's own disks could be anything.
