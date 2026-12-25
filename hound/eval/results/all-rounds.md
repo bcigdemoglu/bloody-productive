@@ -1,8 +1,8 @@
 # All rounds so far
 
-This is a first look, mostly from 3 free models. 156 of its 211 answers come from Claude Opus, Kimi, DeepSeek, which cost nothing to ask.
+This is a first look, mostly from 3 free models. 177 of its 232 answers come from Claude Opus, Kimi, DeepSeek, which cost nothing to ask.
 
-[Three bars](../README.md#what-becomes-a-command) decide what becomes a command. Even the lowest takes three wordings, and so far none of the 26 goals have had that many.
+[Three bars](../README.md#what-becomes-a-command) decide what becomes a command. Even the lowest takes three wordings, and so far 7 of the 26 goals have had that many.
 
 Every maker has one vote per wording. `(path)` stands for any file or folder. [Round 4](round-4.md) isn't in here, because it's about installing Hound.
 
@@ -12,13 +12,13 @@ Everything that more than one answer has, with its share of the votes.
 
 | Goal | Makers | First words | Flags | Targets |
 |---|---|---|---|---|
-| Where did the space go? (`space-went`) | 9 | `scan` 50%, no command 12%, asked for help 9% |  | `(path)` 41% |
-| What here could go? (`could-go`) | 3 | `scan` 67%, just `hound` 33% | `--dry-run` 50% | `(path)` 33% |
-| What has been growing? (`grew-lately`) | 3 | `growth` 33% | `--sort` 67%, `--since` 50%, `--until` 33% | `(path)` 83% |
-| What is this big thing, and does it matter? (`big-folder`) | 3 | `explain` 50%, `inspect` 33% |  | `(path)` 100% |
-| It says full, but the disk has room. (`says-full`) | 3 | `--inodes` 33%, `status` 33% | `--inodes` 33% | `(path)` 67% |
-| Which files are here twice? (`twice`) | 3 | `duplicates` 50% | `--images` 33% | `(path)` 100% |
-| What hasn't been used for months? (`unused`) | 3 | `scan` 33%, `docker` 33% | `--type` 50%, `--unused-for` 33%, `--dry-run` 33%, `--unused` 33%, `--images` 33%, `--volumes` 33%, `--older-than` 33% | `(path)` 50% |
+| Where did the space go? (`space-went`) | 9 | `scan` 58%, no command 10%, asked for help 8% |  | `(path)` 50% |
+| What here could go? (`could-go`) | 3 | `scan` 78%, just `hound` 22% | `--dry-run` 44% | `(path)` 33% |
+| What has been growing? (`grew-lately`) | 3 | `scan` 33%, `growth` 22%, `find` 22% | `--sort` 78%, `--since` 44%, `--size` 22%, `--mtime` 22%, `--until` 22% | `(path)` 89% |
+| What is this big thing, and does it matter? (`big-folder`) | 3 | `explain` 56%, `inspect` 33% |  | `(path)` 100% |
+| It says full, but the disk has room. (`says-full`) | 3 | `scan` 33%, `--inodes` 22%, `status` 22% | `--inodes` 44% | `(path)` 67% |
+| Which files are here twice? (`twice`) | 3 | `duplicates` 56%, `dupes` 22% | `--summary` 33%, `--images` 22% | `(path)` 100% |
+| What hasn't been used for months? (`unused`) | 3 | `scan` 56%, `docker` 22% | `--older-than` 56%, `--type` 33%, `--unused-for` 22%, `--dry-run` 22%, `--unused` 22%, `--images` 22%, `--volumes` 22% | `(path)` 56% |
 | The disk is full. Nothing else is said. (`full`) | 9 | `clean` 53%, no command 12%, just `hound` 9% | `--dry-run` 9% |  |
 | A job needs a certain amount of room. (`needs-room`) | 3 | `clean` 50%, just `hound` 33% | `--free` 33% |  |
 | Worktrees and project copies that agents left. (`left-copies`) | 8 | `clean` 33%, asked for help 13%, no command 13%, just `hound` 10% |  | `(path)` 13% |
@@ -55,97 +55,104 @@ Everything that more than one answer has, with its share of the votes.
 
 ### Where did the space go? (`space-went`)
 
-17 votes, from 2 wordings and 9 makers.
+20 votes, from 3 wordings and 9 makers.
 
 | | | Share | Wordings | Makers | Leads | Bar |
 |---|---|---|---|---|---|---|
-| First word | `scan` | 50% | 2 of 2 | 7 of 9 | in 2, with 3 | needs 1 more wording |
-| First word | no command | 12% | 2 of 2 | 1 of 9 | in 0, with 1 | isn't a command |
-| First word | asked for help | 9% | 2 of 2 | 1 of 9 | in 0, with 1 | isn't a command |
-| Target | `(path)` | 41% | 2 of 2 | 5 of 9 | in 0, with 3 | needs 1 more wording |
+| First word | `scan` | 58% | 3 of 3 | 7 of 9 | in 3, with 4 | **works** |
+| First word | no command | 10% | 2 of 3 | 1 of 9 | in 0, with 1 | isn't a command |
+| First word | asked for help | 8% | 2 of 3 | 1 of 9 | in 0, with 1 | isn't a command |
+| Target | `(path)` | 50% | 3 of 3 | 5 of 9 | in 1, with 4 | **works** |
 
 Only once: as first word `analyze`, `report`, just `hound`, `-sa`, `--disk-usage`; as flag `--sort`, `-sa`, `--disk-usage`
 
 ### What here could go? (`could-go`)
 
-6 votes, from 2 wordings and 3 makers.
+9 votes, from 3 wordings and 3 makers.
 
 | | | Share | Wordings | Makers | Leads | Bar |
 |---|---|---|---|---|---|---|
-| First word | `scan` | 67% | 2 of 2 | 2 of 3 | in 2, with 2 | needs 1 more wording |
-| First word | just `hound` | 33% | 2 of 2 | 1 of 3 | in 0, with 1 | needs 1 more wording |
-| Flag | `--dry-run` | 50% | 2 of 2 | 2 of 3 | in 1, with 1 | needs 1 more wording |
-| Target | `(path)` | 33% | 2 of 2 | 2 of 3 | nowhere | needs 1 more wording |
+| First word | `scan` | 78% | 3 of 3 | 3 of 3 | in 3, with 2 | **works** |
+| First word | just `hound` | 22% | 2 of 3 | 1 of 3 | in 0, with 1 | needs 1 more wording |
+| Flag | `--dry-run` | 44% | 3 of 3 | 2 of 3 | in 1, with 1 | **works** |
+| Target | `(path)` | 33% | 3 of 3 | 2 of 3 | in 0, with 1 | **works** |
 
 ### What has been growing? (`grew-lately`)
 
-6 votes, from 2 wordings and 3 makers.
+9 votes, from 3 wordings and 3 makers.
 
 | | | Share | Wordings | Makers | Leads | Bar |
 |---|---|---|---|---|---|---|
-| First word | `growth` | 33% | 2 of 2 | 1 of 3 | in 0, with 1 | needs 1 more wording |
-| Flag | `--sort` | 67% | 2 of 2 | 3 of 3 | in 2, with 1 | needs 1 more wording |
-| Flag | `--since` | 50% | 2 of 2 | 2 of 3 | in 1, with 1 | needs 1 more wording |
-| Flag | `--until` | 33% | 1 of 2 | 2 of 3 | in 1, with 0 | needs 2 more wordings |
-| Target | `(path)` | 83% | 2 of 2 | 3 of 3 | in 2, with 2 | needs 1 more wording |
+| First word | `scan` | 33% | 2 of 3 | 2 of 3 | in 1, with 1 | needs 1 more wording |
+| First word | `growth` | 22% | 2 of 3 | 1 of 3 | in 0, with 1 | needs 1 more wording |
+| First word | `find` | 22% | 2 of 3 | 1 of 3 | in 0, with 1 | needs 1 more wording |
+| Flag | `--sort` | 78% | 3 of 3 | 3 of 3 | in 3, with 3 | **works** |
+| Flag | `--since` | 44% | 3 of 3 | 2 of 3 | in 1, with 2 | **works** |
+| Flag | `--size` | 22% | 2 of 3 | 1 of 3 | in 0, with 1 | needs 1 more wording |
+| Flag | `--mtime` | 22% | 2 of 3 | 1 of 3 | in 0, with 1 | needs 1 more wording |
+| Flag | `--until` | 22% | 1 of 3 | 2 of 3 | in 1, with 0 | needs 2 more wordings |
+| Target | `(path)` | 89% | 3 of 3 | 3 of 3 | in 3, with 3 | **works** |
 
-Only once: as first word `scan`, `find`, `diff`, `(path)`; as flag `--limit`, `--size`, `--mtime`, `--modified-after`, `--modified-before`
+Only once: as first word `diff`, `(path)`; as flag `--limit`, `--modified-after`, `--modified-before`, `--modified-within`, `--type`, `--human-readable`
 
 ### What is this big thing, and does it matter? (`big-folder`)
 
-6 votes, from 2 wordings and 3 makers.
+9 votes, from 3 wordings and 3 makers.
 
 | | | Share | Wordings | Makers | Leads | Bar |
 |---|---|---|---|---|---|---|
-| First word | `explain` | 50% | 2 of 2 | 2 of 3 | in 1, with 1 | needs 1 more wording |
-| First word | `inspect` | 33% | 2 of 2 | 1 of 3 | in 0, with 1 | needs 1 more wording |
-| Target | `(path)` | 100% | 2 of 2 | 3 of 3 | in 2, with 3 | needs 1 more wording |
+| First word | `explain` | 56% | 3 of 3 | 2 of 3 | in 2, with 2 | **works** |
+| First word | `inspect` | 33% | 3 of 3 | 1 of 3 | in 0, with 1 | **works** |
+| Target | `(path)` | 100% | 3 of 3 | 3 of 3 | in 3, with 3 | **works** |
 
 Only once: as first word `impact`
 
 ### It says full, but the disk has room. (`says-full`)
 
-6 votes, from 2 wordings and 3 makers.
+9 votes, from 3 wordings and 3 makers.
 
 | | | Share | Wordings | Makers | Leads | Bar |
 |---|---|---|---|---|---|---|
-| First word | `--inodes` | 33% | 2 of 2 | 2 of 3 | nowhere | needs 1 more wording |
-| First word | `status` | 33% | 2 of 2 | 1 of 3 | in 0, with 1 | needs 1 more wording |
-| Flag | `--inodes` | 33% | 2 of 2 | 2 of 3 | nowhere | needs 1 more wording |
-| Target | `(path)` | 67% | 2 of 2 | 2 of 3 | in 2, with 2 | needs 1 more wording |
+| First word | `scan` | 33% | 2 of 3 | 2 of 3 | in 1, with 1 | needs 1 more wording |
+| First word | `--inodes` | 22% | 2 of 3 | 2 of 3 | nowhere | needs 1 more wording |
+| First word | `status` | 22% | 2 of 3 | 1 of 3 | in 0, with 1 | needs 1 more wording |
+| Flag | `--inodes` | 44% | 3 of 3 | 3 of 3 | in 1, with 1 | **works** |
+| Target | `(path)` | 67% | 3 of 3 | 3 of 3 | in 3, with 2 | **works** |
 
-Only once: as first word `inodes`, `scan`
+Only once: as first word `inodes`, `df`; as flag `-i`
 
 ### Which files are here twice? (`twice`)
 
-6 votes, from 2 wordings and 3 makers.
+9 votes, from 3 wordings and 3 makers.
 
 | | | Share | Wordings | Makers | Leads | Bar |
 |---|---|---|---|---|---|---|
-| First word | `duplicates` | 50% | 2 of 2 | 2 of 3 | in 1, with 1 | needs 1 more wording |
-| Flag | `--images` | 33% | 1 of 2 | 2 of 3 | in 1, with 0 | needs 2 more wordings |
-| Target | `(path)` | 100% | 2 of 2 | 3 of 3 | in 2, with 3 | needs 1 more wording |
+| First word | `duplicates` | 56% | 3 of 3 | 2 of 3 | in 2, with 2 | **works** |
+| First word | `dupes` | 22% | 2 of 3 | 1 of 3 | in 0, with 1 | needs 1 more wording |
+| Flag | `--summary` | 33% | 1 of 3 | 3 of 3 | in 1, with 0 | needs 2 more wordings |
+| Flag | `--images` | 22% | 1 of 3 | 2 of 3 | in 1, with 0 | needs 2 more wordings |
+| Target | `(path)` | 100% | 3 of 3 | 3 of 3 | in 3, with 3 | **works** |
 
-Only once: as first word `dupes`, `scan`, `sniff`; as flag `--type`, `--glob`, `--duplicates`, `--size`
+Only once: as first word `scan`, `sniff`; as flag `--type`, `--glob`, `--duplicates`, `--size`, `--dry-run`
 
 ### What hasn't been used for months? (`unused`)
 
-6 votes, from 2 wordings and 3 makers.
+9 votes, from 3 wordings and 3 makers.
 
 | | | Share | Wordings | Makers | Leads | Bar |
 |---|---|---|---|---|---|---|
-| First word | `scan` | 33% | 1 of 2 | 2 of 3 | in 1, with 0 | needs 2 more wordings |
-| First word | `docker` | 33% | 1 of 2 | 2 of 3 | in 1, with 0 | needs 2 more wordings |
-| Flag | `--type` | 50% | 1 of 2 | 3 of 3 | in 1, with 0 | needs 2 more wordings |
-| Flag | `--unused-for` | 33% | 1 of 2 | 2 of 3 | in 1, with 0 | needs 2 more wordings |
-| Flag | `--dry-run` | 33% | 2 of 2 | 1 of 3 | in 0, with 1 | needs 1 more wording |
-| Flag | `--unused` | 33% | 2 of 2 | 2 of 3 | nowhere | needs 1 more wording |
-| Flag | `--images` | 33% | 1 of 2 | 2 of 3 | in 1, with 0 | needs 2 more wordings |
-| Flag | `--volumes` | 33% | 1 of 2 | 2 of 3 | in 1, with 0 | needs 2 more wordings |
-| Flag | `--older-than` | 33% | 1 of 2 | 2 of 3 | in 1, with 0 | needs 2 more wordings |
-| Target | `(path)` | 50% | 1 of 2 | 3 of 3 | in 1, with 0 | needs 2 more wordings |
+| First word | `scan` | 56% | 2 of 3 | 3 of 3 | in 2, with 2 | needs 1 more wording |
+| First word | `docker` | 22% | 1 of 3 | 2 of 3 | in 1, with 0 | needs 2 more wordings |
+| Flag | `--older-than` | 56% | 2 of 3 | 3 of 3 | in 2, with 2 | needs 1 more wording |
+| Flag | `--type` | 33% | 1 of 3 | 3 of 3 | in 1, with 0 | needs 2 more wordings |
+| Flag | `--unused-for` | 22% | 1 of 3 | 2 of 3 | in 1, with 0 | needs 2 more wordings |
+| Flag | `--dry-run` | 22% | 2 of 3 | 1 of 3 | in 0, with 1 | needs 1 more wording |
+| Flag | `--unused` | 22% | 2 of 3 | 2 of 3 | nowhere | needs 1 more wording |
+| Flag | `--images` | 22% | 1 of 3 | 2 of 3 | in 1, with 0 | needs 2 more wordings |
+| Flag | `--volumes` | 22% | 1 of 3 | 2 of 3 | in 1, with 0 | needs 2 more wordings |
+| Target | `(path)` | 56% | 2 of 3 | 3 of 3 | in 2, with 2 | needs 1 more wording |
 
-Only once: as first word `find`, `list`; as flag `--min-size`, `--unused-since`; as target `docker`, `unused`
+Only once: as first word `find`, `list`; as flag `--min-size`, `--unused-since`, `--sort`; as target `docker`, `unused`
 
 ### The disk is full. Nothing else is said. (`full`)
 
