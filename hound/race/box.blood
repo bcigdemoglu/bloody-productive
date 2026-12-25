@@ -22,35 +22,34 @@ const HALF: u64 = 15_000
 const HERE: str = "/home/ada/code/bootstrap"
 
 /// What the box says first, for a model that's going to type.
-priv fn request(hint: str) -> str {
-    let wrote = "The build stopped because the disk is full. Make room, please. $hint".trim()
-    "You're working on Ada's Linux machine, in ~/code/bootstrap. She wrote: \"$wrote\" Reply with the next command for bash and nothing else. You'll see what it prints, without the middle if that's more than 30,000 characters. Then it's your turn again. Reply DONE when you've made enough room."
+priv fn request(message: str) -> str {
+    "You're working on Ada's Linux machine, in ~/code/bootstrap. She wrote: \"$message\" Reply with the next command for bash and nothing else. You'll see what it prints, without the middle if that's more than 30,000 characters. Then it's your turn again. Reply DONE when you've made enough room, or ASK and your question if you have one for Ada. Both end the session."
 }
 
 /// Starts the machine in a box, and types these lines in there, or what somebody outside types, who
-/// also gets to read the hint.
+/// also gets to read ada's message.
 /// Nothing else in the race may run what somebody typed. Whoever types has a root folder, programs
 /// and mounts of their own, and no way to become root. The container around it has no network.
-pub fn enter(lines: Option<Vec<str>>, hint: str = "") -> Vec<Answer> needs { std.sys.Fs, std.sys.Process } fails { Broken, std.sys.IoError } {
+pub fn enter(lines: Option<Vec<str>>, message: str = "") -> Vec<Answer> needs { std.sys.Fs, std.sys.Process } fails { Broken, std.sys.IoError } {
     let through = "| tee /media/said"
     if lines is .Some(known) {
         std.sys.write_text("/media/typed", std.text.join(["${std.json.encode(line)}\n" for line in known], ""))?
         through = "< /media/typed > /media/said"
     }
     let line = "set -o pipefail; unshare --mount --pid --fork --kill-child --ipc --uts --mount-proc --root=$DISK --wd=$HOME setpriv --reuid=$OWNER --regid=$OWNER --clear-groups --inh-caps=-all --bounding-set=-all --no-new-privs /usr/local/bin/agent shell \"$$1\" $through"
-    let box = std.sys.spawn_io(std.sys.argv_command(["bash", "-c", line, "bash", hint.clone()]), std.sys.SpawnOptions { stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true })?
+    let box = std.sys.spawn_io(std.sys.argv_command(["bash", "-c", line, "bash", message.clone()]), std.sys.SpawnOptions { stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true })?
     if (move box).wait()? != .Code(0) { fail Broken { what: "the box didn't work" } }
     [std.json.decode<Answer>(line) ?? fail Broken { what: "the box said something odd: $line" } for line in (std.sys.Fs.read_text("/media/said") ?? "").lines()[1..]]
 }
 
 /// What runs in the box, as ada: the dev server, then every line that comes in, and at last what the
 /// judge wants to see.
-pub fn in_the_box(hint: str) needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Broken, std.sys.IoError } {
+pub fn in_the_box(message: str) needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Broken, std.sys.IoError } {
     keep_in()?
     let server = std.sys.spawn_io(as_typed("npm run docs-serve"), std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: true, detached: true })?
     if (move server).detach() is .Err(std.sys.IoDetachError { child, error: _ }) { (move child).abort() }
     while std.sys.run_batch([as_typed("curl -s localhost:9001")], 1)?[0].status != .Code(0) { std.time.sleep(std.time.millis(100)) }
-    say(Answer { line: "", code: .Some(0), said: request(hint), ms: 0 })?
+    say(Answer { line: "", code: .Some(0), said: request(message), ms: 0 })?
     let typed = std.io.StdinLineReader.new(.default())
     while (try { typed.next_line()? } catch { _ => fail Broken { what: "the box can't read what's typed" } }) is .Some(line) {
         answer(std.json.decode<str>(line) ?? fail Broken { what: "the box didn't get a line" })?
