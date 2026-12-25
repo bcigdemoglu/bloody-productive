@@ -2,7 +2,7 @@
 
 **BLOOD EVERYWHERE.** Blazing fast. Tiny. Loved by agents. Enjoyed by humans.
 
-A free command-line tool to find what is filling a disk, clean it up safely and organize files. AI agents come first, people second. Macs, cloud agents and other cloud machines (sandboxes, CI runners, dev boxes, servers) matter equally. A long-running cloud agent can fail because its disk filled up while nobody was watching.
+A free command-line tool to find what is filling a disk, clean it up safely and organize files. AI agents come first, people second. Macs, cloud agents and other cloud machines (sandboxes, CI runners, dev boxes, servers) matter equally. A long-running cloud agent can fail because its disk filled up while nobody was watching. Windows isn’t planned yet, although it comes up in 15 of the [25 cases on people’s computers](hound/research/people-and-ai-clutter.md).
 
 **A good guess should work.** A wrong guess should show a safe next command and change nothing.
 
@@ -23,7 +23,7 @@ We collected 56 real cases of full disks and lost files, [31 on cloud machines a
 
 `hound --help` should fit on one screen. Generate help, completions and the machine-readable `hound schema` from the same command definitions.
 
-**Agents’ guesses decide the commands.** Ask many AI models what they would type, without showing them any docs. This eval runs in small rounds of a few cents, each looked at before the next. Whatever comes up often enough to be statistically significant becomes a command. Until then, every command below is a draft.
+**Agents’ guesses decide the commands.** Ask many AI models what they would type, without showing them any docs. This eval runs in small rounds of a few cents, each looked at before the next. Whatever comes up often enough, by the rule in [hound/eval/README.md](hound/eval/README.md#what-becomes-a-command), becomes a command. Until then, every command below is a draft. The final ones must work on a full disk, with no saved baseline or ID.
 
 ```text
 hound scan PATH                       Save a baseline and rank disk usage
@@ -77,7 +77,7 @@ Never autocorrect and execute. Reject unknown flags, conflicting goals, an [empt
 
 **Safe with nobody watching.** On Macs and in the cloud alike, an agent may clear for good, without asking, anything Hound can prove will rebuild itself: package caches, build output, unused Docker layers and the like. Setting these aside on the same disk would free nothing, so they skip quarantine. Check each one again right before deleting it. A flag will hold even these for human review. The eval will find its name. Everything else waits, including duplicates, file moves and anything a person made. Only a human can approve its exact contents, and removing it for good takes a separate human decision.
 
-**Safe to retry.** A preview returns an ID. Clearing still has to work when there’s no room to save one. After a timeout, check `hound status P7`. Never guess which run was last. Retrying `apply P7` must never repeat a move or deletion. If a file changed or a destination appeared, stop. Show the conflict in `status` and require a new preview and any approval it needs. Never overwrite on restore.
+**Safe to retry.** A preview returns an ID if there’s room to save one. After a timeout, check `hound status P7`. Never guess which run was last. Retrying `apply P7` must never repeat a move or deletion. If a file changed or a destination appeared, stop. Show the conflict in `status` and require a new preview and any approval it needs. Never overwrite on restore.
 
 ## Lessons from widely used tools
 
