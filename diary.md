@@ -30,3 +30,5 @@ What turned out differently than we expected, for whoever works here next. Times
 - **2026-12-25 10:04** · With a slash at the end of its name, Linux follows a link even if you ask it not to (`O_NOFOLLOW`).
 - **2026-12-25 10:04** · A sandbox that lets an agent write only to its project mounts the project over itself. Skip every mount, and you skip exactly that project. We saw it with mounts of our own, not in a real sandbox.
 - **2026-12-25 10:04** · `du -x` counts a folder twice if it’s mounted at a second place on the same disk.
+- **2026-12-25 10:45** · In a container that’s locked down (`docker run --read-only`), Hound found no disk to look at and waited forever. All tests on normal machines were green. Try the strange machines first.
+- **2026-12-25 10:45** · gVisor, a sandbox for agents, says that 8192 PB are free, and `df` believes it. An endless disk means that nobody knows.
