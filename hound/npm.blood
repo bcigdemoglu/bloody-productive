@@ -22,16 +22,17 @@ pub fn npm_list(path: [u8]) -> Option<NpmList> needs { std.os.Libc } {
     try { .Some(std.json.decode<NpmList>(read_plain(path)?.into_str()?)?) } catch { std.json.Bad { .. } | std.Malformed { .. } => .None }
 }
 
-/// What speaks against npm bringing back the package that's at `path` now. Only the packages that
-/// are there matter, because npm lists some that it never installed.
-pub fn npm_doubt(installed: NpmList, recipe: NpmList, path: str, is_link: bool) -> Option<str> {
-    let .Some(p) = installed.packages.get_view(path) else { return .Some("npm didn't put ${quoted(path)} there") }
+/// What speaks against npm bringing back what's at `path` now, a file, a folder or a link. Only what's
+/// there matters, because npm lists some packages that it never installed.
+pub fn npm_doubt(installed: NpmList, recipe: NpmList, path: [u8], kind: u16) -> Option<str> {
+    let name = std.text.from_utf8_lossy(path)
+    let .Some(p) = installed.packages.get_view(name) else { return .Some("npm didn't put ${quoted(path)} there") }
     // pnpm and Deno link to a hidden folder in here. If npm installs over it, its recipe has only the
     // links, and the next time they lead nowhere.
-    if p.link != is_link || p.resolved.starts_with("node_modules/") { return .Some("something else than npm put ${quoted(path)} there") }
-    if recipe.packages.get_view(path) != .Some(p) { return .Some("package-lock.json doesn't have the same ${quoted(path)}") }
+    if kind != (if p.link { LINK } else { FOLDER }) || p.resolved.starts_with("node_modules/") { return .Some("something else than npm put ${quoted(path)} there") }
+    if recipe.packages.get_view(name) != .Some(p) { return .Some("package-lock.json doesn't have the same ${quoted(path)}") }
     // A link to a part of the project comes back, and what's inside another package comes with that.
-    if is_link || (p.is_inside && p.resolved.is_empty()) { return .None }
+    if p.link || (p.is_inside && p.resolved.is_empty()) { return .None }
     // From git, npm doesn't look at the checksum. Without an address, it asks its usual server.
     let is_from_a_server = p.resolved.is_empty() || p.resolved.starts_with("http")
     if is_from_a_server && !p.integrity.is_empty() { .None } else { .Some("${quoted(path)} may exist nowhere else") }
@@ -39,8 +40,8 @@ pub fn npm_doubt(installed: NpmList, recipe: NpmList, path: str, is_link: bool) 
 
 /// Whether npm can bring this package back without the internet, from its cache. That's usually
 /// `~/.npm`.
-pub fn is_in_npm_cache(cache: [u8], installed: NpmList, path: str) -> bool needs { std.os.Libc } {
-    let .Some(p) = installed.packages.get_view(path) else { return false }
+pub fn is_in_npm_cache(cache: [u8], installed: NpmList, path: [u8]) -> bool needs { std.os.Libc } {
+    let .Some(p) = installed.packages.get_view(std.text.from_utf8_lossy(path)) else { return false }
     // A link, or a package inside another one, needs nothing of its own.
     if p.integrity.is_empty() { return true }
     // Without an address, npm asks its server first.
