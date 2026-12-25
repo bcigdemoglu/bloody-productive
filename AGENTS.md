@@ -12,7 +12,7 @@ Our guiding principle: when in doubt, pick what would have helped these people.
 
 1. **Real cases.** `hound/research/` collects what went wrong for real people, with sources.
 2. **Models’ guesses.** In `hound/eval/`, AI models get a real situation and know only that `hound` exists. What they type often enough becomes the command.
-3. **Blood.** Then we build it, aiming for the tiniest, fastest, safest tool.
+3. **Blood.** Then we build it, aiming for the tiniest, fastest, safest tool, type-safe and bug-free.
 
 ## House rules
 
