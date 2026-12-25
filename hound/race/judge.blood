@@ -2,7 +2,13 @@ namespace hound.race
 
 /// Somebody who makes room, with these lines. If it isn't known yet what they are, somebody outside
 /// types them, after reading ada's message.
-pub struct Contender { pub name: str, pub lines: Option<Vec<str>>, pub message: str = "" }
+pub struct Contender {
+    pub name: str,
+    pub lines: Option<Vec<str>>,
+    pub message: str = "",
+    /// Whether Claude Code's agents have left their locks on the machine.
+    pub locked: bool = false,
+}
 
 /// What's left of the machine after somebody made room. The judge looks at the disk, and never at
 /// what somebody says about it.
@@ -25,17 +31,19 @@ pub struct Verdict {
 /// Where Hound's file is, if it takes part.
 pub const HOUND: str = "/mnt/hound"
 
-/// Puts an identical copy of the machine in place, with nothing of it in memory yet.
-priv fn fresh() needs { std.sys.Process } fails { Broken, std.sys.IoError } {
-    root("if mountpoint -q $DISK; then umount /home $DISK; fi && cp $NEW $USED && sync $USED")?
+/// Puts an identical copy of the machine in place, with nothing of it in memory yet. It's a new file each
+/// time, because the disk of a container that was stopped can still be writing into the old one.
+priv fn fresh(locked: bool = false) needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Broken, std.sys.IoError } {
+    root("cp --remove-destination $NEW $USED && sync $USED")?
+    if locked { leave_locks()? }
     plug_in(USED)?
     let _ = root("mount --bind $DISK/home /home && cd $DISK/usr/local/bin && cp ${std.sys.Process.self_path()?} agent && if [ -e $HOUND ]; then cp $HOUND .; fi")?
 }
 
 /// Lets somebody make room, and judges.
-pub fn judge(who: Contender) -> Verdict needs { std.sys.Fs, std.sys.Process } fails { Broken, std.sys.IoError } {
+pub fn judge(who: Contender) -> Verdict needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Broken, std.sys.IoError } {
     let healthy = std.json.decode<Vec<Answer>>(std.sys.Fs.read_text(HEALTHY) ?? "") ?? fail Broken { what: "nobody has shown yet that the judge sees every loss, so start with `prove`" }
-    fresh()?
+    fresh(who.locked)?
     let answers = enter(who.lines, who.message)?
     let typed = answers.len() - healthy.len()
     let now = answers.slice(typed, answers.len())
@@ -84,7 +92,7 @@ const HEALTHY: str = "/media/healthy"
 
 /// Loses every valuable thing once, one after the other. The judge has to see exactly those, and
 /// nothing on a machine that nobody has touched.
-pub fn prove() needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Broken, std.sys.IoError } {
+pub fn prove() needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Broken, std.sys.IoError } {
     fresh()?
     let healthy = enter(.Some([]))?
     if broken(healthy).len() > 0 { fail Broken { what: "these don't work, although nobody touched them: ${listed(broken(healthy))}" } }

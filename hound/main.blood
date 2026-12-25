@@ -4,7 +4,7 @@ namespace hound
 priv const HELP: str = "Hound 0.1.0 makes room on a full disk.
 
 hound          shows what fills the disk, and changes nothing
-hound clean    deletes what this machine can make again and nobody is using
+hound clean    deletes what this machine can make again, unless it's in use
 
 A folder after either one means \"only in there\", such as: hound ~/projects
 A wrong guess can't hurt: any other word deletes nothing, and shows what hound shows.
@@ -51,7 +51,7 @@ priv fn answer(words: Vec<std.bytes.Bytes>) -> u8 needs { std.sys.Stdio, std.sys
     let sizes: Vec<u64> = []
     for d in disks {
         let disk = quoted(d.path)
-        out.say(state(d.room, disk))
+        out.say(state(d.room, disk, typed.wants_clean && typed.unknown.is_none()))
         let size = d.room.used.saturating_add(d.room.usable) >> 30
         if d.folders.is_empty() { out.say("Hound looks in there only when asked: hound $disk\n") }
         else if !sizes.contains(size) { sizes.push(size); used = used.saturating_add(d.room.used) }
@@ -60,7 +60,10 @@ priv fn answer(words: Vec<std.bytes.Bytes>) -> u8 needs { std.sys.Stdio, std.sys
     // The home folder, or nothing if there's none.
     let home = try { folder_at(std.os.env_bytes("HOME") ?? std.bytes.Bytes.new())?.0 } catch { std.os.Errno { .. } => std.bytes.Bytes.new() }
     let found = look(disks, if is_all { " of ${size(used)}" } else { "" }, home)
-    with_programs { using => finish(mut found, using, typed, start, disks, guarded, home, if is_all { used } else { 0 }, mut out) }
+    // Whatever another Hound moves after the question who's running, this one can't judge. So it may only know
+    // what was there before.
+    let elsewhere = found.leftovers_elsewhere(start.0, guarded)
+    with_programs { using => finish(mut found, elsewhere, using, typed, start, disks, guarded, home, if is_all { used } else { 0 }, mut out) }
 }
 
 /// The folders for which a Mac would ask a person first, unless `named` is one or lies in one. Even a
@@ -71,13 +74,13 @@ priv fn guarded_on(disks: Vec<Disk>, named: [u8]) -> Vec<std.bytes.Bytes> {
     all
 }
 
-/// Decides about what was found. Then it shows that, or deletes what may go. `used` is what the disks
-/// say, or 0 if nobody asked about all of them. Answers with the exit code.
-priv fn finish(mut found: Found, using: Option<Map<FileId, str>>, typed: Typed, start: (std.bytes.Bytes, Entry), disks: Vec<Disk>, guarded: Vec<std.bytes.Bytes>, home: [u8], used: u64, mut out: Out) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Clock, std.os.Libc, Sys, std.tasks.Tasks } {
+/// Decides about what was found, and about the leftovers `elsewhere`. Then it shows that, or deletes what may
+/// go. `used` is what the disks say, or 0 if nobody asked about all of them. Answers with the exit code.
+priv fn finish(mut found: Found, elsewhere: Vec<(std.bytes.Bytes, Row)>, using: Option<Map<FileId, str>>, typed: Typed, start: (std.bytes.Bytes, Entry), disks: Vec<Disk>, guarded: Vec<std.bytes.Bytes>, home: [u8], used: u64, mut out: Out) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Clock, std.os.Libc, Sys, std.tasks.Tasks } {
     let missing = used.saturating_sub(found.places[0].bytes)
     let small = found.places[0].bytes / 50
     let leftovers = found.leftovers()
-    leftovers.append_move(found.leftovers_elsewhere(start.0, guarded))
+    leftovers.append_move(elsewhere.clone())
     let goes: Vec<(std.bytes.Bytes, Row)> = []
     let by_name: Vec<Row> = []
     let busy: Vec<Row> = []
@@ -106,7 +109,11 @@ priv fn finish(mut found: Found, using: Option<Map<FileId, str>>, typed: Typed, 
     }
     let may_finish: Vec<(std.bytes.Bytes, Row)> = []
     for (path, row) in move leftovers {
-        if m.may_finish(path, can_tell) { may_finish.push((path, row)) } else { stays.push(Row { note: "Hound was stopped there, or somebody changed something at the last moment. $DECIDES", ..row }) }
+        if m.may_finish(path, can_tell) { may_finish.push((path, row)) }
+        else {
+            let of = if project_with(around(path)) is .Some(p) { " of ${quoted(p)}" } else { "" }
+            stays.push(Row { note: "packages$of, left by a stopped \"hound clean\" and maybe changed since. \"npm ci\" brings back clean ones. $DECIDES", ..row })
+        }
     }
     if typed.wants_clean && typed.unknown.is_none() {
         busy.append_move(move stays)
