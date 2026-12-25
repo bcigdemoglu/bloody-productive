@@ -16,7 +16,7 @@ Our guiding principle: when in doubt, pick what would have helped these people.
 
 ## House rules
 
-- Write tools only in Blood, helpers included.
+- Write tools only in Blood, helpers included. Workflow files hold no code in any language: they say when and where, and start a Blood program.
 - Stay tiny. Each tool should fit on a 1.44 MB floppy disk.
 - Never make up a command or a flag. The eval decides. If something is missing, bring a real case.
 - An agent may clear on its own only what Hound can prove will rebuild itself. Everything else waits for a person.
