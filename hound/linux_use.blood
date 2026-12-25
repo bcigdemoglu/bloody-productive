@@ -2,7 +2,8 @@
 namespace hound
 
 /// All places where something is mounted. `None` if Linux doesn't tell.
-pub fn mounts() -> Option<Vec<std.bytes.Bytes>> needs { std.os.Libc } {
+pub fn mounts() -> Option<Vec<std.bytes.Bytes>> needs { std.os.Libc, Sys } {
+    if std.os.target() is .MacOs { return mac_mounts() }
     let list = try { read_plain(b"/proc/self/mountinfo")?.into_str()? } catch { std.Malformed { .. } => return .None }
     let all: Vec<std.bytes.Bytes> = []
     for line in list.lines() { all.push(unescape(line.split(" ")[4])) }
@@ -13,12 +14,15 @@ pub fn mounts() -> Option<Vec<std.bytes.Bytes>> needs { std.os.Libc } {
 /// They go by their two numbers, because links and containers have other names for them. The
 /// program is empty if it's only Hound, what started Hound, or the rest of the same line, such as
 /// `| tail`. `None` if Linux doesn't tell. `hound` is the number of Hound, or just `self`.
-pub fn in_use(move hound: str) -> Option<Map<FileId, str>> needs { std.os.Libc } {
+pub fn in_use(move hound: str) -> Option<Map<FileId, str>> needs { std.sys.Clock, std.os.Libc, Sys } {
+    if std.os.target() is .MacOs { return mac_in_use(std.os.current_pid().to_i32()) }
     let ours: Vec<str> = []
     while program(hound) is .Some(p) {
         ours.push(p.0)
         hound = p.2
     }
+    // At least Hound itself is running.
+    if ours.is_empty() { return .None }
     let all: Map<FileId, str> = Map.new()
     try {
         let proc = std.os.DirFd.open_dir("/proc")?
@@ -27,6 +31,8 @@ pub fn in_use(move hound: str) -> Option<Map<FileId, str>> needs { std.os.Libc }
         // Hound itself comes first, and then usually whatever started first. So what writes into a pipe
         // comes before what reads it.
         for e in proc.list_dir()? {
+            // That's only a part of Hound, and it has a number of its own.
+            if e.name == "thread-self" { continue }
             let .Some(p) = program(e.name) else { continue }
             let reads = pipe(proc, "${e.name}/fd/0")
             let is_ours = ours.contains(p.0) || (reads != 0 && outputs.contains(reads))
@@ -46,9 +52,8 @@ pub fn in_use(move hound: str) -> Option<Map<FileId, str>> needs { std.os.Libc }
                 if !(is_ours && all.contains(id)) { all.insert(id, who.clone()) }
             }
         }
-    } catch { std.os.Errno { .. } => return .None }
-    // At least Hound itself is running.
-    if all.is_empty() { .None } else { .Some(all) }
+        .Some(all)
+    } catch { std.os.Errno { .. } => .None }
 }
 
 /// A program's number, its name, and the number of what started it.
