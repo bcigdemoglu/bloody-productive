@@ -19,7 +19,7 @@ There’s nothing else to learn, because **a wrong guess can’t hurt**. Any oth
 
 Two kinds of folders so far: npm’s `node_modules`, and what Cargo keeps for itself in a Rust project’s `target`. `hound clean` deletes one at once, without a question, if it can prove three things. A check that can’t be made counts as failed.
 
-1. **This machine can make it again, even without the internet.** Git has the recipe, such as `package-lock.json`, and every package it brought is still in npm’s or Cargo’s own cache.
+1. **This machine can make it again.** Git has the recipe, such as `package-lock.json`. All of npm’s packages are still in its own cache, so the folder comes back even without the internet. With Cargo, what could be built before can be built after, because it needs its own cache either way.
 2. **Nothing in it is yours.** Every package in there comes from the recipe, no file was changed by hand, and git has nothing in there. Finished programs in `target` stay.
 3. **Nobody is using it.** The project has been quiet for a week, or for an hour if the disk was nearly full at the start (under 10% and under 20 GB usable). No program works there, and you aren’t standing in it.
 
