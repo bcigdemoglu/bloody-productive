@@ -2,7 +2,7 @@
 
 The steps that only the owner can do. Agents prepare the rest, and nothing gets released without you. On GitHub, use the account that this repo belongs to: other accounts don’t see its settings, and the workflow makes no release for them.
 
-**It isn’t released yet, and it isn’t ready.** The workflow below won’t make a release until Hound gets through [its trials](trials/README.md).
+**It isn’t released yet, and it isn’t ready.** The workflow below only makes a release if Hound gets through [its trials](trials/README.md).
 
 ## Once, before the first release
 

@@ -2,9 +2,9 @@
 
 **Before a folder goes, all of this has to be proven, right then.** Every check is here because something went wrong without it, or would have. If one can’t be made, it counts as failed, and the folder stays.
 
-This is the plan for [Hound](../Hound.md). We tried it by hand first, with throwaway scripts: we installed 13 public projects with npm or Yarn, among them React, webpack and TypeScript, built and tested them, deleted `node_modules` and brought it back. Of 465,701 files, folders and links, 465,699 came back identical. The other two were npm’s own lists. Six projects came back with no internet at all. Two Rust programs, ripgrep and bat, still passed their 504 and 595 tests.
+This page belongs to [Hound](../Hound.md), which clears npm’s `node_modules` so far. We tried it by hand first, with throwaway scripts: we installed 13 public projects with npm or Yarn, among them React, webpack and TypeScript, built and tested them, deleted `node_modules` and brought it back. Of 465,701 files, folders and links, 465,699 came back identical. The other two were npm’s own lists. Six projects came back with no internet at all.
 
-## npm’s `node_modules`
+## What’s in it, and whether it comes back
 
 | Check | Without it |
 |---|---|
@@ -24,21 +24,7 @@ It goes by itself only if this holds too. Otherwise it goes when you name the pr
 | Every package that the recipe asks for is still in npm’s cache, that cache belongs to the project’s owner, and the file there isn’t empty. Only optional ones that aren’t installed may be missing, because they’re for other systems. | With no cache and no internet, nothing came back. The same after `npm ci --omit=dev`, because plain `npm ci` wants the rest too. |
 | No package was compiled during the install (it has no `build/Release`). | After an update to npm 12, `npm ci` ended without an error, but the compiled package didn’t start. |
 
-## Cargo’s part of `target`
-
-This part comes after npm’s and isn’t built yet. We tried it on 12 known projects: 82% of `target` could go, 10.2 of 12.5 GB, and all 12 came back with no internet, in 10 seconds to 4 minutes.
-
-| Check | Without it |
-|---|---|
-| Git has the `Cargo.toml` beside `target` and nothing inside it, and `target/CACHEDIR.TAG` says that Cargo made it. | A folder called `target` can be anything, and git can have a build. |
-| Only `build`, `deps`, `incremental` and `.fingerprint` go, and only right beside a `.cargo-lock`. | `cargo clean` takes everything, also finished programs and the benchmark history in `target/criterion`. Another cleaner [could take a Solana program’s key](https://github.com/appandflow/stim/issues/6043) out of `target/deploy`, and a new build makes a different one. |
-| Hound gets that `.cargo-lock` for itself alone, and keeps it until all four are moved. | It would pull files away from a running build. This way, a new build waits politely. |
-| Reading counts as use in there, too. | `cargo run` and `cargo test` write nothing when there’s nothing to build. A project that’s used every day would look untouched. |
-| Every name in there is one that Cargo gives. | A file that somebody put in there by hand would be lost. |
-
-**Hound doesn’t look into Cargo’s cache.** Cargo needs its packages there even with a full `target`, so what could be built before can be built after. In 600 random cases, that check said no 130 times and never prevented a loss. It would only have kept the oldest projects.
-
-## Both
+## Where it is, and who uses it
 
 | Check | Without it |
 |---|---|
@@ -91,7 +77,6 @@ On a Mac, Codex’s sandbox keeps Hound from writing into `.git`, so nothing goe
 - One made within ten minutes after npm put the package there, or one written right into a file that kept its old date, such as with `cp -p`.
 - One in a folder that was copied later without its dates, such as with `cp -r`. Then every file looks equally new. `cp -cR` on a Mac only does that to folders, so there it’s an old file that somebody had moved in.
 - A whole package that somebody replaced by hand, if another `npm install`, a `chmod -R` or a copy came later, or less than ten minutes before. Then npm’s list still names the published one. The same goes for an old file in a project’s only package, if that has no folders.
-- A file that somebody put into one of Cargo’s own folders that has a code in its name.
 
 **Use.** If Hound misses one of these, a program stops until `npm ci` has run. Only what it writes into the packages at that very moment is lost:
 - Reading, on disks that don’t record it, and a second reading on the same day on most Linux disks. A Mac records only the first reading after a change, so there, “nobody read the packages” proves nothing.
@@ -105,7 +90,6 @@ On a Mac, Codex’s sandbox keeps Hound from writing into `.git`, so nothing goe
 - A program that comes from the packages of a copy inside the project, but stands somewhere else.
 - A link to the packages from somewhere else, if you only ask about one folder and no program stands there. After `npm link`, it then doesn’t even see a running one.
 - That the project’s own server runs the agent, if the agent names that project.
-- A finished Rust program that loads a library from `target/debug/build`. It starts again after the next `cargo build`.
 
 **Whether `npm ci` works:**
 - What a package’s own install script wants from the internet. 13 of 18 well-known projects had such a package when we looked, mostly `esbuild`.
@@ -116,3 +100,19 @@ If a network drive’s server is gone and git’s folder or npm’s cache is on 
 ## Break it
 
 If you can make Hound delete something that can’t be made again, tell us. No other report is worth more.
+
+## Later: Cargo’s part of `target`
+
+**This isn’t built yet. Hound leaves `target` alone.** We tried it by hand on 12 known projects: 82% of `target` could go, 10.2 of 12.5 GB, and all 12 came back with no internet, in 10 seconds to 4 minutes. In an earlier try, ripgrep and bat still passed their 504 and 595 tests.
+
+| Check | Without it |
+|---|---|
+| Git has the `Cargo.toml` beside `target` and nothing inside it, and `target/CACHEDIR.TAG` says that Cargo made it. | A folder called `target` can be anything, and git can have a build. |
+| Only `build`, `deps`, `incremental` and `.fingerprint` go, and only right beside a `.cargo-lock`. | `cargo clean` takes everything, also finished programs and the benchmark history in `target/criterion`. Another cleaner [could take a Solana program’s key](https://github.com/appandflow/stim/issues/6043) out of `target/deploy`, and a new build makes a different one. |
+| Hound gets that `.cargo-lock` for itself alone, and keeps it until all four are moved. | It would pull files away from a running build. This way, a new build waits politely. |
+| Reading counts as use in there, too. | `cargo run` and `cargo test` write nothing when there’s nothing to build. A project that’s used every day would look untouched. |
+| Every name in there is one that Cargo gives. | A file that somebody put in there by hand would be lost. |
+
+**Hound doesn’t look into Cargo’s cache.** Cargo needs its packages there even with a full `target`, so what could be built before can be built after. In 600 random cases, that check said no 130 times and never prevented a loss. It would only have kept the oldest projects.
+
+Two things nobody could see there: a file that somebody put into one of Cargo’s own folders that has a code in its name, and a finished program that loads a library from `target/debug/build`. That one starts again after the next `cargo build`.
