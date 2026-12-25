@@ -615,214 +615,74 @@ jobs:
           for n in probe tests extra before hound; do echo "$(echo $n | tr a-z A-Z)=$RUNNER_TEMP/built/$n" >> "$GITHUB_ENV"; done
           ls -l "$RUNNER_TEMP/built"; sw_vers; sysctl hw.ncpu machdep.cpu.brand_string; ulimit -n; df -k / /System/Volumes/Data
       - continue-on-error: true
-        timeout-minutes: 5
-        name: Who started this shell
+        name: Hound's own tests
+        working-directory: hound
         run: |
-          T="$RUNNER_TEMP/t"; mkdir "$T"; echo "T=$T" >> "$GITHUB_ENV"
-          for x in /Applications/Xcode*.app; do if [ ! -L "$x" ]; then echo "$x"; fi; done > "$T/trees"; cat "$T/trees"
-          { echo "T='$T'"; echo "HOUND='$HOUND'"; echo "TREE='$(head -1 "$T/trees")'"; echo "BIG='$(tail -1 "$T/trees")'"; echo "OTHER='$(sed -n 2p "$T/trees")'"; } > "$T/env"
-          cat > "$T/tier" <<'END_OF_FILE'
-          # What macOS grants a program and whatever started it. Only names, because words can have secrets.
-          p=$1
-          while [ "${p:-0}" -gt 0 ]; do
-            echo "  $(ps -o pid=,pri=,nice=,ucomm= -p "$p")"
-            sudo taskinfo "$p" 2>&1 | grep -i "apptype\|iotier\|io tier\|clamp\|ceiling\|darwin bg:" | sed 's/^[[:space:]]*/        /; s/[[:space:]][[:space:]]*/ /g'
-            if [ "$2" ]; then break; fi
-            p=$(ps -o ppid= -p "$p" | tr -d ' ')
-          done
+          "$TESTS" 2> "$RUNNER_TEMP/names"; wc -l < "$RUNNER_TEMP/names"
+          failed=0
+          while IFS= read -r name; do
+            start=$(perl -MTime::HiRes=time -e 'print int(time * 1000)')
+            perl -e 'alarm shift; exec @ARGV' 60 "$TESTS" "$name" > "$RUNNER_TEMP/out" 2>&1 < /dev/null; code=$?
+            ms=$(($(perl -MTime::HiRes=time -e 'print int(time * 1000)') - start))
+            if [ $code = 0 ]; then echo "ok, $ms ms: $name"; else echo "FAILED with $code after $ms ms: $name"; tail -12 "$RUNNER_TEMP/out"; failed=$((failed + 1)); fi
+          done < "$RUNNER_TEMP/names"
+          echo "$failed failed"
+      - continue-on-error: true
+        timeout-minutes: 10
+        name: Projects that nobody has used for nine days
+        run: |
+          T="$RUNNER_TEMP/c"; mkdir "$T"; echo "T=$T" >> "$GITHUB_ENV"; cd "$T"; mkdir now old many box; node --version; npm --version
+          export GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@b GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@b
+          make() { mkdir "now/$1"; (cd "now/$1" || exit; shift; npm init --yes > /dev/null; npm install --silent --no-fund --no-audit "$@" 2>&1 | tail -3; echo node_modules > .gitignore); }
+          make tests jest express lodash eslint; make vite vite react react-dom typescript @vitejs/plugin-react; make next next react react-dom tailwindcss; make small express; make native better-sqlite3
+          cat > lib <<'END_OF_FILE'
+          # Everything in a project but its packages: what it is, its number, its size, its dates and what's in it.
+          facts() { (cd "$1" && find . -name node_modules -prune -o -name 'hound-*' -prune -o -type f ! -name index -exec stat -f '%Sp %i %z %m %N' {} + -exec shasum {} + | sort); }
+          whole() { (cd "$1" && find . | sort | shasum | cut -c1-12); }
           END_OF_FILE
-          cat > "$T/timed" <<'END_OF_FILE'
-          # timed SECONDS PROGRAM WORDS: how long it takes, or that it took longer.
-          use Time::HiRes 'time'; my $most = shift; my $start = time; my $p = fork;
-          if (!$p) { open STDOUT, '>', '/dev/null'; open STDERR, '>', '/dev/null'; exec @ARGV; exit 1 }
-          $SIG{ALRM} = sub { kill 'KILL', $p }; alarm $most; waitpid $p, 0;
-          my $how = $? & 127 ? ' and NOT DONE' : ''; $ARGV[0] =~ s,.*/,,; printf "  %6.1f s%s  %s\n", time - $start, $how, join ' ', @ARGV;
-          END_OF_FILE
-          cat > "$T/lib" <<'END_OF_FILE'
-          . "$T/env"
-          # job NAME FILE KIND: lets launchd start it, as it starts everybody's services.
-          job() {
-            local more=""; if [ "$3" = interactive ]; then more="<key>ProcessType</key><string>Interactive</string>"; fi
-            echo "<?xml version=\"1.0\" encoding=\"UTF-8\"?><!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\"><plist version=\"1.0\"><dict><key>Label</key><string>$1</string>$more<key>ProgramArguments</key><array><string>/bin/bash</string><string>$2</string></array><key>RunAtLoad</key><true/></dict></plist>" > "$T/$1.plist"
-            launchctl bootstrap "gui/$(id -u)" "$T/$1.plist" || launchctl bootstrap "user/$(id -u)" "$T/$1.plist"
-          }
-          # by WHOM WORDS: runs them in a shell that somebody else started, and shows what came out.
-          by() {
-            local whom=$1 n="by$RANDOM"; shift
-            if [ $whom = terminal ] && [ -e "$T/no-terminal" ]; then echo "  Terminal didn't come before"; return; fi
-            printf '#!/bin/bash\n. "%s/env"\n{ %s; } > "%s/%s.out" 2>&1\ntouch "%s/%s.done"\n' "$T" "$*" "$T" "$n" "$T" "$n" > "$T/$n.command"; chmod +x "$T/$n.command"
-            case $whom in runner) bash "$T/$n.command";; terminal) open -a Terminal "$T/$n.command";; *) job "$n" "$T/$n.command" "$whom";; esac
-            for _ in $(seq 1 420); do if [ -e "$T/$n.done" ]; then break; fi; sleep 0.5; done
-            cat "$T/$n.out" || { echo "  nothing came"; if [ $whom = terminal ]; then touch "$T/no-terminal"; screencapture -x "$T/screen.png" && ls -l "$T/screen.png"; fi; }
-          }
-          # Who reads and writes how much right now. The letters say how: T1 to T3 have to wait for the others.
-          disk() {
-            sudo fs_usage -w -f diskio -t "$1" > "$T/disk" 2>/dev/null; sed -n '1p;2p' "$T/disk" | cut -c1-190
-            awk '{who=$NF; sub(/\.[0-9]+$/, "", who); k=$2 " " who; n[k]++; for (i=NF-1; i>2; i--) if ($i ~ /^[0-9]+\.[0-9]+$/) {t[k]+=$i; break}} END {for (k in n) printf "  %7d times, %8.2f ms each  %s\n", n[k], 1000*t[k]/n[k], k}' "$T/disk" | sort -rn | head -14
-          }
-          # How much of its time a program waits because macOS wants it to.
-          waits() {
-            sudo spindump "$1" 2 20 -onlyTarget -noBinary -stdout > "$T/stacks" 2>/dev/null
-            awk '/^  Thread /{all+=$3} /throttle_lowpri_io/{x=$1; gsub(/[^0-9]/, "", x); n+=x} END {printf "  %d of %d samples in throttle_lowpri_io\n", n, all}' "$T/stacks"
-            grep "^  Thread " "$T/stacks" | sed 's/.*samples ([0-9-]*) *//; s/ *cpu time.*//' | sort | uniq -c | sort -rn | head -3
-          }
-          END_OF_FILE
-          echo; sudo taskinfo $$ 2>&1 | head -75 | cut -c1-130; echo; bash "$T/tier" $$
-          top=$$; while [ "$(ps -o ppid= -p "$top" | tr -d ' ')" -gt 1 ]; do top=$(ps -o ppid= -p "$top" | tr -d ' '); done
-          echo; echo "launchd says about $(ps -o ucomm= -p "$top"):"; sudo launchctl procinfo "$top" 2>&1 | grep -i "spawn type\|spawn role\|nice\|low priority\|qos" | head
-          sysctl debug 2>/dev/null | grep -i "lowpri_throttle"; atos -o /System/Library/Kernels/kernel -offset 2397751 1157909 1149488 3316787 2>&1 | head -4
+          . ./lib
+          # Nobody can set these dates later, so for a moment it's nine days ago.
+          sudo systemsetup -setusingnetworktime off 2>&1 | tail -1; sudo date "$(date -v-9d +%m%d%H%M%Y.%S)"
+          cp -R now/* old; for p in old/*; do (cd "$p" || exit; git init -q; git add .; git commit -qm one); done
+          cd old; for p in busy patched locked stand; do cp -cR tests $p; done
+          echo "// mine" >> patched/node_modules/express/index.js; chflags uchg locked/node_modules/express/index.js
+          (cd tests && git worktree add -q ../tree 2> /dev/null && cp -cR node_modules ../tree)
+          cd ..; for i in $(seq 80); do cp -cR old/small many/$i; done; cp -cR old/small box/codex; cp -cR old/small box/claude; cp -cR old/small box/upper; cp -R old/next box/next; ln box/upper/node_modules/express/index.js box/extra-name
+          # Reading leaves a date as well, so this is part of it.
+          for p in old/*; do n=${p#old/}; facts $p > "$T/before-$n"; whole $p/node_modules > "$T/whole-$n"; done
+          sudo date "$(date -v+9d +%m%d%H%M%Y.%S)"; stat -f '%Sc %N' old/tests/node_modules/express/index.js many/80/node_modules
       - continue-on-error: true
-        timeout-minutes: 20
-        name: The same look, started by somebody else
+        timeout-minutes: 12
+        name: hound clean on real projects
         run: |
-          . "$T/lib"; echo "$TREE, while somebody reads $BIG"
-          printf '#!/bin/bash\n. "%s/env"\nwhile true; do find "$BIG" -type f -print0 | xargs -0 cat > /dev/null 2>&1; done\n' "$T" > "$T/busy.command"
-          look='bash "$T/tier" $$ one; sudo purge; perl "$T/timed" 60 "$HOUND" "$TREE"; sudo purge; perl "$T/timed" 60 du -skx "$TREE"'
-          for whom in runner launchd interactive terminal; do echo; echo "== started by $whom, quiet"; by $whom "$look"; done
-          job busy "$T/busy.command" interactive; sleep 2
-          for whom in runner launchd interactive terminal; do echo; echo "== started by $whom, and somebody reads a lot"; by $whom "$look"; done
-          echo; echo "== started by runner, but asking for more"; by runner 'sudo purge; perl "$T/timed" 60 taskpolicy -d important "$HOUND" "$TREE"; sudo purge; perl "$T/timed" 60 sudo taskpolicy -t 0 -l 0 "$HOUND" "$TREE"'
-          echo; echo "== who reads"; sudo purge; "$HOUND" "$TREE" > /dev/null 2>&1 & p=$!; sleep 1; disk 3; waits $p; kill $p 2>/dev/null
-          sudo purge; du -skx "$TREE" > /dev/null 2>&1 & p=$!; sleep 1; echo "and du:"; disk 3; waits $p; kill $p 2>/dev/null
-          echo; echo "== started by runner, but nobody has to wait"; sudo sysctl debug.lowpri_throttle_enabled=0; by runner "$look"; sudo sysctl debug.lowpri_throttle_enabled=1
-          launchctl bootout "gui/$(id -u)/busy" || launchctl bootout "user/$(id -u)/busy"; sleep 1; pgrep -f busy.command | head -2
+          . "$T/lib"; cd "$T/old"
+          (cd busy/node_modules/express && exec sleep 900) & sleeper=$!
+          time "$HOUND" "$T/old"; echo; echo "== hound clean, by somebody who stands in stand"; df -k / | tail -1; cd stand; time "$HOUND" clean "$T/old"; echo "ends with $?"; cd ..; df -k / | tail -1
+          echo; echo "Still there:"; find . -name node_modules -prune | sort; find . -name 'hound-*'
+          for p in *; do facts $p | diff -q "$T/before-$p" - > /dev/null || { echo "CHANGED: $p"; facts $p | diff "$T/before-$p" - | head -5; }; done
+          for p in busy patched locked stand native; do [ "$(whole $p/node_modules)" = "$(cat "$T/whole-$p")" ] || echo "NOT WHOLE: $p"; done
+          echo; echo "== and back, without the internet"; for p in tests vite next small tree; do from=$p; [ $p = tree ] && from=tests; (cd $p && npm ci --offline --silent --no-fund --no-audit 2>&1 | tail -3); diff -r $p/node_modules "$T/now/$from/node_modules" > "$T/diff" 2>&1; echo "  $p: $(wc -l < "$T/diff") differences"; head -3 "$T/diff" | cut -c1-200; done
+          echo; echo "== the folder one stands in, by name"; cd stand; "$HOUND" clean .; echo "ends with $?"; ls -a .git | grep hound; ls -d node_modules; kill $sleeper
       - continue-on-error: true
-        timeout-minutes: 22
-        name: With disk images around
+        timeout-minutes: 8
+        name: Killed at any moment
         run: |
-          . "$T/lib"; cd "$T"; slow=60; if [ "$(uname -m)" = x86_64 ]; then slow=140; fi
-          for fs in ExFAT MS-DOS HFS+ "Case-sensitive APFS"; do n="P${fs%% *}"; hdiutil create -quiet -size 40m -fs "$fs" -volname "$n" "img$n"; hdiutil attach -quiet "img$n.dmg"; done; mount | tail -4 | cut -c1-120
-          for n in 1 2 3 4 5 6; do
-            s=$SECONDS; "$HOUND" > "$T/page" 2>/dev/null & p=$!
-            if [ $n = 1 ]; then sleep 10; echo "After 10 seconds:"; disk 3; waits $p; fi
-            while kill -0 $p 2>/dev/null && [ $((SECONDS - s)) -lt $slow ]; do sleep 1; done
-            if kill -0 $p 2>/dev/null; then
-              echo "Look $n isn't done after $slow seconds."; disk 5; waits $p
-              echo "The same look at the same time, but started by Terminal:"; by terminal 'bash "$T/tier" $$ one; perl "$T/timed" 200 "$HOUND"'
-              kill -0 $p 2>/dev/null && echo "Look $n still isn't done after $((SECONDS - s)) seconds."
-              for whom in runner terminal; do echo "du, started by $whom:"; by $whom 'perl "$T/timed" 60 du -skx "$OTHER"'; done
-              kill -0 $p 2>/dev/null && { echo "Now nobody has to wait any more:"; sudo sysctl debug.lowpri_throttle_enabled=0; t=$SECONDS; disk 3; while kill -0 $p 2>/dev/null && [ $((SECONDS - t)) -lt 120 ]; do sleep 1; done; kill -0 $p 2>/dev/null && kill -9 $p; echo "The rest took $((SECONDS - t)) seconds"; }
-              wait $p; echo "Look $n took $((SECONDS - s)) seconds, and ends with $?"; sudo sysctl debug.lowpri_throttle_enabled=1; break
-            fi
-            wait $p; echo "Look $n took $((SECONDS - s)) seconds"
-          done
-
-  apple:
-    name: Try (${{ matrix.os }})
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-26]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
-    defaults:
-      run:
-        shell: bash {0}
-    env:
-      BLOOD_CPU: generic
-      BLOOD_RELEASE_CC: clang
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
+          . "$T/lib"; cd "$T"; whole=$(cat whole-small); time "$HOUND" clean "$T/many/80" | tail -4
+          for i in $(seq 79); do
+            p="$T/many/$i"; "$HOUND" clean "$p" > /dev/null 2>&1 & h=$!; perl -e 'select undef, undef, undef, rand(shift)' 0.45; kill -9 $h 2>/dev/null; wait $h 2>/dev/null
+            if [ -d "$p/node_modules" ]; then if [ "$(whole "$p/node_modules")" = "$whole" ]; then state="whole"; else state="NOT WHOLE"; fi; else state="gone"; fi
+            left=$(ls "$p/.git" | grep -c hound-); "$HOUND" clean "$p" > "$T/again" 2>&1; code=$?
+            echo "$state, $left left behind; then it ends with $code, $(find "$p" -name node_modules -o -name 'hound-*' | grep -c .) left, git says $(git -C "$p" status --short | wc -l | tr -d ' ')"
+          done 2>/dev/null | sort | uniq -c
       - continue-on-error: true
-        name: Install Blood
-        run: sh .github/install-blood.sh
-      - continue-on-error: true
-        timeout-minutes: 5
-        name: Build
+        timeout-minutes: 12
+        name: In the sandboxes of agents, in other letters, and with a snapshot
         run: |
-          (cd hound && blood build --opt z -o "$RUNNER_TEMP/hound") && echo "HOUND=$RUNNER_TEMP/hound" >> "$GITHUB_ENV"
-          ls -l "$RUNNER_TEMP/hound"; sw_vers; sysctl hw.ncpu machdep.cpu.brand_string hw.memsize; csrutil status
-      - continue-on-error: true
-        timeout-minutes: 5
-        name: Who started this shell
-        run: |
-          T="$RUNNER_TEMP/t"; mkdir "$T"; echo "T=$T" >> "$GITHUB_ENV"
-          for x in /Applications/Xcode*.app; do if [ ! -L "$x" ]; then echo "$x"; fi; done > "$T/trees"; cat "$T/trees"
-          { echo "T='$T'"; echo "HOUND='$HOUND'"; echo "TREE='$(head -1 "$T/trees")'"; echo "BIG='$(tail -1 "$T/trees")'"; echo "OTHER='$(sed -n 2p "$T/trees")'"; } > "$T/env"
-          cat > "$T/tier" <<'END_OF_FILE'
-          # What macOS grants a program and whatever started it. Only names, because words can have secrets.
-          p=$1
-          while [ "${p:-0}" -gt 0 ]; do
-            echo "  $(ps -o pid=,pri=,nice=,ucomm= -p "$p")"
-            sudo taskinfo "$p" 2>&1 | grep -i "apptype\|iotier\|io tier\|clamp\|ceiling\|darwin bg:" | sed 's/^[[:space:]]*/        /; s/[[:space:]][[:space:]]*/ /g'
-            if [ "$2" ]; then break; fi
-            p=$(ps -o ppid= -p "$p" | tr -d ' ')
-          done
-          END_OF_FILE
-          cat > "$T/timed" <<'END_OF_FILE'
-          # timed SECONDS PROGRAM WORDS: how long it takes, or that it took longer.
-          use Time::HiRes 'time'; my $most = shift; my $start = time; my $p = fork;
-          if (!$p) { open STDOUT, '>', '/dev/null'; open STDERR, '>', '/dev/null'; exec @ARGV; exit 1 }
-          $SIG{ALRM} = sub { kill 'KILL', $p }; alarm $most; waitpid $p, 0;
-          my $how = $? & 127 ? ' and NOT DONE' : ''; $ARGV[0] =~ s,.*/,,; printf "  %6.1f s%s  %s\n", time - $start, $how, join ' ', @ARGV;
-          END_OF_FILE
-          cat > "$T/lib" <<'END_OF_FILE'
-          . "$T/env"
-          # job NAME FILE KIND: lets launchd start it, as it starts everybody's services.
-          job() {
-            local more=""; if [ "$3" = interactive ]; then more="<key>ProcessType</key><string>Interactive</string>"; fi
-            echo "<?xml version=\"1.0\" encoding=\"UTF-8\"?><!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\"><plist version=\"1.0\"><dict><key>Label</key><string>$1</string>$more<key>ProgramArguments</key><array><string>/bin/bash</string><string>$2</string></array><key>RunAtLoad</key><true/></dict></plist>" > "$T/$1.plist"
-            launchctl bootstrap "gui/$(id -u)" "$T/$1.plist" || launchctl bootstrap "user/$(id -u)" "$T/$1.plist"
-          }
-          # by WHOM WORDS: runs them in a shell that somebody else started, and shows what came out.
-          by() {
-            local whom=$1 n="by$RANDOM"; shift
-            if [ $whom = terminal ] && [ -e "$T/no-terminal" ]; then echo "  Terminal didn't come before"; return; fi
-            printf '#!/bin/bash\n. "%s/env"\n{ %s; } > "%s/%s.out" 2>&1\ntouch "%s/%s.done"\n' "$T" "$*" "$T" "$n" "$T" "$n" > "$T/$n.command"; chmod +x "$T/$n.command"
-            case $whom in runner) bash "$T/$n.command";; terminal) open -a Terminal "$T/$n.command";; *) job "$n" "$T/$n.command" "$whom";; esac
-            for _ in $(seq 1 420); do if [ -e "$T/$n.done" ]; then break; fi; sleep 0.5; done
-            cat "$T/$n.out" || { echo "  nothing came"; if [ $whom = terminal ]; then touch "$T/no-terminal"; screencapture -x "$T/screen.png" && ls -l "$T/screen.png"; fi; }
-          }
-          # Who reads and writes how much right now. The letters say how: T1 to T3 have to wait for the others.
-          disk() {
-            sudo fs_usage -w -f diskio -t "$1" > "$T/disk" 2>/dev/null; sed -n '1p;2p' "$T/disk" | cut -c1-190
-            awk '{who=$NF; sub(/\.[0-9]+$/, "", who); k=$2 " " who; n[k]++; for (i=NF-1; i>2; i--) if ($i ~ /^[0-9]+\.[0-9]+$/) {t[k]+=$i; break}} END {for (k in n) printf "  %7d times, %8.2f ms each  %s\n", n[k], 1000*t[k]/n[k], k}' "$T/disk" | sort -rn | head -14
-          }
-          # How much of its time a program waits because macOS wants it to.
-          waits() {
-            sudo spindump "$1" 2 20 -onlyTarget -noBinary -stdout > "$T/stacks" 2>/dev/null
-            awk '/^  Thread /{all+=$3} /throttle_lowpri_io/{x=$1; gsub(/[^0-9]/, "", x); n+=x} END {printf "  %d of %d samples in throttle_lowpri_io\n", n, all}' "$T/stacks"
-            grep "^  Thread " "$T/stacks" | sed 's/.*samples ([0-9-]*) *//; s/ *cpu time.*//' | sort | uniq -c | sort -rn | head -3
-          }
-          END_OF_FILE
-          echo; sudo taskinfo $$ 2>&1 | head -75 | cut -c1-130; echo; bash "$T/tier" $$
-          top=$$; while [ "$(ps -o ppid= -p "$top" | tr -d ' ')" -gt 1 ]; do top=$(ps -o ppid= -p "$top" | tr -d ' '); done
-          echo; echo "launchd says about $(ps -o ucomm= -p "$top"):"; sudo launchctl procinfo "$top" 2>&1 | grep -i "spawn type\|spawn role\|nice\|low priority\|qos" | head
-          sysctl debug 2>/dev/null | grep -i "lowpri_throttle"; atos -o /System/Library/Kernels/kernel -offset 2397751 1157909 1149488 3316787 2>&1 | head -4
-      - continue-on-error: true
-        timeout-minutes: 20
-        name: The same look, started by somebody else
-        run: |
-          . "$T/lib"; echo "$TREE, while somebody reads $BIG"
-          printf '#!/bin/bash\n. "%s/env"\nwhile true; do find "$BIG" -type f -print0 | xargs -0 cat > /dev/null 2>&1; done\n' "$T" > "$T/busy.command"
-          look='bash "$T/tier" $$ one; sudo purge; perl "$T/timed" 60 "$HOUND" "$TREE"; sudo purge; perl "$T/timed" 60 du -skx "$TREE"'
-          for whom in runner launchd interactive terminal; do echo; echo "== started by $whom, quiet"; by $whom "$look"; done
-          job busy "$T/busy.command" interactive; sleep 2
-          for whom in runner launchd interactive terminal; do echo; echo "== started by $whom, and somebody reads a lot"; by $whom "$look"; done
-          echo; echo "== started by runner, but asking for more"; by runner 'sudo purge; perl "$T/timed" 60 taskpolicy -d important "$HOUND" "$TREE"; sudo purge; perl "$T/timed" 60 sudo taskpolicy -t 0 -l 0 "$HOUND" "$TREE"'
-          echo; echo "== who reads"; sudo purge; "$HOUND" "$TREE" > /dev/null 2>&1 & p=$!; sleep 1; disk 3; waits $p; kill $p 2>/dev/null
-          sudo purge; du -skx "$TREE" > /dev/null 2>&1 & p=$!; sleep 1; echo "and du:"; disk 3; waits $p; kill $p 2>/dev/null
-          echo; echo "== started by runner, but nobody has to wait"; sudo sysctl debug.lowpri_throttle_enabled=0; by runner "$look"; sudo sysctl debug.lowpri_throttle_enabled=1
-          launchctl bootout "gui/$(id -u)/busy" || launchctl bootout "user/$(id -u)/busy"; sleep 1; pgrep -f busy.command | head -2
-      - continue-on-error: true
-        timeout-minutes: 22
-        name: With disk images around
-        run: |
-          . "$T/lib"; cd "$T"; slow=60; if [ "$(uname -m)" = x86_64 ]; then slow=140; fi
-          for fs in ExFAT MS-DOS HFS+ "Case-sensitive APFS"; do n="P${fs%% *}"; hdiutil create -quiet -size 40m -fs "$fs" -volname "$n" "img$n"; hdiutil attach -quiet "img$n.dmg"; done; mount | tail -4 | cut -c1-120
-          for n in 1 2 3 4 5 6; do
-            s=$SECONDS; "$HOUND" > "$T/page" 2>/dev/null & p=$!
-            if [ $n = 1 ]; then sleep 10; echo "After 10 seconds:"; disk 3; waits $p; fi
-            while kill -0 $p 2>/dev/null && [ $((SECONDS - s)) -lt $slow ]; do sleep 1; done
-            if kill -0 $p 2>/dev/null; then
-              echo "Look $n isn't done after $slow seconds."; disk 5; waits $p
-              echo "The same look at the same time, but started by Terminal:"; by terminal 'bash "$T/tier" $$ one; perl "$T/timed" 200 "$HOUND"'
-              kill -0 $p 2>/dev/null && echo "Look $n still isn't done after $((SECONDS - s)) seconds."
-              for whom in runner terminal; do echo "du, started by $whom:"; by $whom 'perl "$T/timed" 60 du -skx "$OTHER"'; done
-              kill -0 $p 2>/dev/null && { echo "Now nobody has to wait any more:"; sudo sysctl debug.lowpri_throttle_enabled=0; t=$SECONDS; disk 3; while kill -0 $p 2>/dev/null && [ $((SECONDS - t)) -lt 120 ]; do sleep 1; done; kill -0 $p 2>/dev/null && kill -9 $p; echo "The rest took $((SECONDS - t)) seconds"; }
-              wait $p; echo "Look $n took $((SECONDS - s)) seconds, and ends with $?"; sudo sysctl debug.lowpri_throttle_enabled=1; break
-            fi
-            wait $p; echo "Look $n took $((SECONDS - s)) seconds"
-          done
+          . "$T/lib"; cd "$T"; whole=$(cat whole-small); npm install --silent --global @openai/codex @anthropic-ai/sandbox-runtime 2>&1 | tail -2
+          codex --version; codex sandbox --help 2>&1 | head -40 | cut -c1-150
+          echo "== Codex"; codex sandbox -- "$HOUND" clean "$T/box/codex" 2>&1 | tail -12; [ "$(whole box/codex/node_modules)" = "$whole" ] && echo "  still whole"
+          echo "== Codex, when it may write"; (cd box/codex && codex sandbox -c 'sandbox_mode="workspace-write"' -- "$HOUND" clean "$T/box/codex" 2>&1 | tail -12); [ "$(whole box/codex/node_modules)" = "$whole" ] && echo "  still whole"; ls -a box/codex/.git | grep hound
+          echo "== Claude Code"; (cd box/claude && srt "$HOUND clean $T/box/claude" 2>&1 | tail -12); [ "$(whole box/claude/node_modules)" = "$whole" ] && echo "  still whole"
+          echo "== in capital letters"; "$HOUND" clean "$(echo "$T/box/upper" | tr a-z A-Z)" | tail -8; ls box/upper; ls -l box/extra-name
+          echo "== with a snapshot"; sudo tmutil localsnapshot; tmutil listlocalsnapshots / | tail -2; df -k / | tail -1; "$HOUND" clean "$T/box/next"; df -k / | tail -1; sudo tmutil deletelocalsnapshots / | tail -1; sleep 5; df -k / | tail -1
+          echo "== the whole Mac"; time "$HOUND" clean 2>/dev/null; echo "ends with $?"
