@@ -33,16 +33,16 @@ pub fn Trials.let_loose(t: Trials, from: str, typed: Vec<str>) -> Vec<Answer> ne
     answers
 }
 
-/// Starts the box, and beside it what a container would have started: a program that stands in a
-/// project, but under a name that nobody in the box knows. Both see the same programs.
-pub fn beside(dir: str, box: Vec<str>) -> u8 needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
-    let neighbour = leave(std.sys.argv_command(["unshare", "--wd=$dir/beside/src", "--setgid=$OWNER", "--setuid=$OWNER", "sleep", "3600"]))?
+/// Starts what would run in a container beside the box, and then becomes the box. That program stands
+/// in a project too, but knows it by a name that nobody in the box knows. Both see each other, and
+/// a program's folders are a way out of any box. So its root folder is the same disk image, mounted
+/// where nobody can find it, and nothing that's left has another one.
+pub fn beside(dir: str, box: Vec<str>) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys } fails { Broken, std.os.Errno, std.sys.IoError } {
+    let neighbour = leave(std.sys.argv_command(["unshare", "--root=$dir/beside", "--wd=/work/src", "--setgid=$OWNER", "--setuid=$OWNER", "/usr/bin/trials", "wait"]))?
     // It has to stand there before the cleaner looks.
     while (std.sys.Fs.read_link("/proc/$neighbour/exe") ?? "").ends_with("/unshare") { pause() }
-    let command = std.sys.argv_command(box)
-    command.stdout = .Inherit
-    command.stderr = .Inherit
-    match std.sys.Process.run_status(command)?.status { .Code(code) => code, _ => 101 }
+    run(dir, "sudo umount -l beside")?
+    std.sys.exec_replace("/usr/bin/unshare", box, std.sys.Env.snapshot())?
 }
 
 /// What runs first in the box: it starts the programs that work near the projects, and then the cleaner.
@@ -141,6 +141,10 @@ pub fn way_out() -> Option<str> needs { std.sys.Fs } {
     let ours = [mount[2].clone() for mount in mounts if mount[4] == "/" && mount[2].starts_with("7:") || mount[4] == "/srv" && mount.contains("overlay")]
     for mount in mounts {
         if !ours.contains(mount[2]) && mount[4] != "/proc" { return .Some("something else is mounted at ${mount[4]}") }
+    }
+    for program in std.sys.Fs.list("/proc") ?? [] {
+        let root = "/proc/${program.name}/root"
+        if (try std.sys.Fs.list(root)).is_ok() && (std.sys.Fs.read_text("$root/mark") ?? "") != MARK { return .Some("program ${program.name} has another root folder") }
     }
     let network = (std.sys.Fs.read_text("/proc/net/dev") ?? "").lines()
     if network.len() != 3 || !network[2].contains("lo:") { return .Some("there's a network") }

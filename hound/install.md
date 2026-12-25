@@ -51,4 +51,4 @@ GitHub builds every file in public and signs which commit it came from. Its own 
 gh attestation verify hound-Linux-x86_64 --repo bcigdemoglu/bloody-productive
 ```
 
-Or trust nobody and build it yourself. [The lines are here](https://github.com/bcigdemoglu/bloody-productive/blob/main/.github/workflows/hound-release.yml), and for Linux, the same commit gives the same bytes.
+Or trust nobody and build it yourself. [The lines are here](https://github.com/bcigdemoglu/bloody-productive/blob/main/.github/workflows/hound-release.yml), and the same commit gives the same bytes. On a Mac, that takes the same Xcode too.

@@ -32,5 +32,7 @@ Our guiding principle: when in doubt, pick what would have helped these people.
 - `hound/checks.md`: what Hound has to prove before a folder goes, and why
 - `hound/research/`: real cases, and why loved tools stick (`what-sticks.md`)
 - `hound/eval/`: models’ guesses
+- `hound/trials/`: a messy machine in a box, full of traps
+- `hound/install.md` and `hound/release.md`: how people will get Hound, and what only the owner can do
 - `hound/ideas/`: open ideas
 - `diary.md`: what surprised us, short and dated. Read it before you start, and add yours.
