@@ -61,20 +61,27 @@ If the move fails, the folder stays, and Hound says why. That happens when `.git
 
 ## What it can’t see
 
-- A change made within ten minutes after an install, or one that kept the file’s old date.
+**Changes**, which would be lost:
+- One made within ten minutes after an install, or one that kept the file’s old date.
 - A whole package that somebody replaced by hand, if npm installed something else later. Then npm’s list is newer and names the published one.
+- A file that somebody put into one of Cargo’s own folders that has a code in its name.
+
+**Use.** If Hound misses one of these, a program stops until `npm ci` has run, and nothing is lost:
 - Reading, on disks that don’t record it, and a second reading on the same day on most Linux disks. A Mac records only the first reading after a change, so there, “nobody read the packages” proves nothing.
-- Much about other people’s programs, unless it runs as root. Then it only sees their command lines and, on Linux, which folders a container was given.
-- Programs outside of its own container or sandbox. On a Mac, those in containers too, because they run in a Linux machine of their own.
-- A program that stands somewhere else and doesn’t say where it comes from. Some change their own name, or get the path only through `NODE_PATH` or `NODE_OPTIONS`. Hound doesn’t read those, because keys are often kept in the same place.
 - What isn’t running right now, such as a job that starts every night and changes nothing in the project.
-- That the project’s own server runs the agent, if the agent names that project.
-- A link to the packages from somewhere else, if you only ask about one folder and no program stands there. After `npm link`, it then doesn’t even see a running one.
+- Programs outside of its own container or sandbox. On a Mac, those in containers too, because they run in a Linux machine of their own.
+- Much about other people’s programs, unless it runs as root. It only sees their command lines and, on Linux, whether a container was given the project. If the container was given a folder further up, Hound doesn’t know which project it works in.
+- A program that stands somewhere else and doesn’t say where it comes from. Some change their own name, get the path only through `NODE_PATH` or `NODE_OPTIONS`, or load `../lib` or a git submodule. Hound doesn’t read those two variables, because keys are often kept in the same place.
 - A program that comes from the packages of a copy inside the project, but stands somewhere else.
-- What’s on a network drive whose server is gone. If git’s folder or npm’s cache is there, Hound waits, as every other program does.
-- What a package’s own install script wants from the internet. 13 of 18 well-known projects had such a package when we looked, mostly `esbuild`.
+- A link to the packages from somewhere else, if you only ask about one folder and no program stands there. After `npm link`, it then doesn’t even see a running one.
+- That the project’s own server runs the agent, if the agent names that project.
 - A finished Rust program that loads a library from `target/debug/build`. It starts again after the next `cargo build`.
+
+**Whether `npm ci` works:**
+- What a package’s own install script wants from the internet. 13 of 18 well-known projects had such a package when we looked, mostly `esbuild`.
 - Whether the recipe still fits. If `npm ci` refuses because `package.json` was changed since, `npm install` helps.
+
+If a network drive’s server is gone and git’s folder or npm’s cache is on there, Hound waits, as every other program does.
 
 ## Break it
 
