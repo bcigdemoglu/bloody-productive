@@ -60,7 +60,7 @@ npm and pip come installed, though Codex’s and Cursor’s pages don’t say. S
 | [GitHub Actions](https://docs.github.com/en/actions/concepts/runners/private-networking) | Open | A workflow step |
 | [Codespaces](https://docs.github.com/en/codespaces/reference/security-in-github-codespaces) | Open | [`postCreateCommand`](https://docs.github.com/en/codespaces/about-codespaces/deep-dive) |
 
-**Install Hound before the disk fills.** On test disks, a 2.3 MB program needed 2.4 MB as a plain download, 3.7 with pip and 4 with npm. With nothing free, npm worked only with its cache and install folder in memory (Linux’s `/dev/shm`). In Docker, no program can start from there, but root can use `/dev`. On a normal Ubuntu machine it’s the other way round. Homebrew’s package list is 17 MB.
+**Install Hound before the disk fills.** On test disks, a 2.3 MB program needed 2.4 MB as a plain download, 3.7 with pip and 4 with npm. With nothing free, npm worked only with its cache and install folder in memory (Linux’s `/dev/shm`). In Docker, no program can start from there, but root can use `/dev`. On a normal Ubuntu machine it’s the other way round. On a full Mac, npm and Homebrew give up too, and [a disk made of memory](../install.md) works. Homebrew’s package list is 17 MB.
 
 ## What each channel proves
 
@@ -96,4 +96,3 @@ For anything dangerous, turn on [private reports](https://docs.github.com/en/cod
 
 - Whether `@bloody-productive` is free on npm. npm doesn’t know that name yet, but only signing up tells.
 - Which internet setting Codex starts with.
-- How Homebrew copes with a full disk.
