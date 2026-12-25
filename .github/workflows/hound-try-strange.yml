@@ -16,7 +16,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, ubuntu-24.04-arm]
+        os: [ubuntu-24.04]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     steps:
@@ -535,18 +535,8 @@ jobs:
           cd strange
           blood lint
           blood build --opt z -o "$RUNNER_TEMP/strange"
-      - name: Look at little machines that are each strange in one way
-        run: |
-          echo "=== before"; sudo "$RUNNER_TEMP/strange" "$RUNNER_TEMP/before/hound" | grep -E "^(ok|WRONG)" || true
-          echo "=== after"; time sudo "$RUNNER_TEMP/strange" "$RUNNER_TEMP/after/hound"
-      - name: Look at this machine and at a locked-down container
-        run: |
-          (cd "$RUNNER_TEMP/after"; df -h /; time sudo ./hound; time sudo du -xsh /)
-          printf 'FROM scratch\nCOPY hound /\n' | docker build --quiet --tag hound --file - "$RUNNER_TEMP/after"
-          docker run --rm --read-only -v data:/data hound /hound
       - name: Look at a ZFS pool
         if: matrix.os == 'ubuntu-24.04'
-        continue-on-error: true
         run: |
           sudo DEBIAN_FRONTEND=noninteractive apt-get install --yes --no-install-recommends zfsutils-linux
           sudo modprobe zfs
@@ -561,7 +551,14 @@ jobs:
           sudo dd if=/dev/urandom of=/box/home/mine bs=1M count=700 status=none
           sudo cp "$RUNNER_TEMP/after/hound" /box/hound
           sync; sleep 6
-          zpool list; zfs list -o space
+          sudo zpool list; sudo zfs list -o space
           grep ' /box' /proc/self/mountinfo
           df -h /box /box/home; sudo du -sxch /box /box/home
+          sudo unshare --mount --pid --fork --kill-child --mount-proc --root=/box /hound
+          echo "=== asked for the pool's folder from outside"
+          sudo "$RUNNER_TEMP/after/hound" /box
+          echo "=== a quota on one part of the pool"
+          sudo zfs set quota=1500M tank/home
+          sync; sleep 6
+          df -h /box /box/home
           sudo unshare --mount --pid --fork --kill-child --mount-proc --root=/box /hound
