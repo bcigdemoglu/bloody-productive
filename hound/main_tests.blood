@@ -1,11 +1,14 @@
 namespace hound
 
 /// What Hound prints for these words, and then its exit code. An empty line is one empty word.
-priv fn hound(line: str) -> str needs { std.sys.Stdio, std.sys.Stdio.CaptureControl, std.sys.Env, std.sys.Clock, std.os.Libc, Sys, std.tasks.Tasks } fails { std.sys.IoError, std.Malformed } {
+priv fn hound(line: str) -> str needs { std.sys.Stdio, std.sys.Stdio.CaptureControl, std.sys.Env, std.sys.Clock, std.os.Libc, Sys, std.tasks.Tasks } fails { std.Malformed } {
+    // It really deletes. So it only ever gets a folder that a test has just made, and never all of
+    // somebody's machine.
+    assert !line.contains("clean") || line.contains("/.hound.blood-tmp-")
     let words: Vec<std.bytes.Bytes> = []
     for w in line.split(" ") { words.push(std.bytes.Bytes.from_vec(std.bytes.of_str(w))) }
     std.sys.Stdio.CaptureControl.clear_stdout()
-    let code = answer(words)?
+    let code = answer(words)
     "${std.sys.Stdio.CaptureControl.stdout_text()?}$code"
 }
 
@@ -20,13 +23,12 @@ test "every guess is a look, and only a look" {
             // The first line can change any time, and says more if the disk here is nearly full.
             let list = "\n\nHound leaves all of $a alone, 94 MB, biggest first:\n    89 MB  $a/shop/node_modules    isn't in a git project. A person decides.\n   4.0 MB  $a/shop/src/x    A person decides.\n   1.5 MB  everything else    A person decides.\n\n"
             let closer = "Look everywhere: hound\n"
-            let not_yet = "Nothing was deleted, because this version of Hound can only look.\n"
             assert page.contains(" usable on ") && page.ends_with("$list${closer}0")
             for look in ["scan", "explain", "inspect", "--dry-run"] {
                 assert hound("$look $a")?.ends_with("$list${closer}0")
                 assert hound("$a clean $look")?.ends_with("$list${closer}0")
             }
-            assert hound("clean $a")?.ends_with("$list$not_yet${closer}1")
+            assert hound("clean $a")?.ends_with("\nNothing was deleted.\n\nHound leaves these alone, 89 MB:\n    89 MB  $a/shop/node_modules    isn't in a git project. A person decides.\n\nSee what else fills the disk: hound\n0")
             let odd = hound("prune $a --all")?
             assert odd.starts_with("Hound has no \"prune\". Nothing was deleted.\n\n") && odd.ends_with("$list${closer}2")
 
@@ -55,9 +57,9 @@ test "every list has its reason, and the numbers add up" {
             std.sys.Env.TestControl.set("npm_config_cache", "$a/1/cache")
             std.sys.Clock.TestControl.advance(std.time.nanos(now + (200u64 * 3600 << 30)))
             let page = hound(a)?
-            assert page.contains("\n\n\"hound clean $a\" deletes these without asking, 89 MB. Nobody has used them for an hour,\nand \"npm ci\" in the project brings each one back, even offline:\n    89 MB  $a/1/shop/node_modules\n\n")
+            assert page.contains("\n\n\"hound clean $a\" deletes these without asking, 89 MB. No program is running there, nothing changed for an hour,\nand \"npm ci\" in the project brings each one back, even offline:\n    89 MB  $a/1/shop/node_modules\n\n")
             assert page.contains("\n\nDeleted only if you type the folder after \"hound clean\", 50 MB:\n    50 MB  $a/2/shop/node_modules    a package was compiled for this machine\n\n")
-            assert page.contains("\n\nIn use, so not now, 30 MB:\n    30 MB  $a/3/shop/node_modules    used 0 minutes ago, can go after an hour without use\n\n")
+            assert page.contains("\n\nIn use, so not now, 30 MB:\n    30 MB  $a/3/shop/node_modules    used just now, can go after an hour without use\n\n")
             // Those three don't count twice.
             assert page.contains("\n\nHound leaves the rest of $a alone, 31 MB, biggest first:\n    21 MB  $a/4/shop    A person decides.\n   9.4 MB  $a/4/shop/node_modules    npm didn't put node_modules/mine there. A person decides.\n")
             assert page.ends_with("\n\nNext: hound clean $a\n0")
@@ -65,12 +67,19 @@ test "every list has its reason, and the numbers add up" {
             // Whoever names a project, or anything in there, wants it.
             for named in ["$a/2/shop", "$a/2/shop/node_modules"] {
                 page = hound(named)?
-                assert page.contains("\n\n\"hound clean $named\" deletes these without asking, 50 MB. Nobody has used them for an hour,\nand \"npm ci\" in the project brings each one back:\n    50 MB  $a/2/shop/node_modules    a package was compiled for this machine\n\n")
+                assert page.contains("\n\n\"hound clean $named\" deletes these without asking, 50 MB. No program is running there, nothing changed for an hour,\nand \"npm ci\" in the project brings each one back:\n    50 MB  $a/2/shop/node_modules    a package was compiled for this machine\n\n")
                 assert page.ends_with("\n\nNext: hound clean $named\n0")
             }
             page = hound("clean $a/2")?
-            assert page.contains("\n\nDeleted only if you type the folder after \"hound clean\", 50 MB:\n    50 MB  $a/2/shop/node_modules    a package was compiled for this machine\n\n")
-            assert page.contains("\n\nNothing was deleted, because this version of Hound can only look.\n")
+            assert page.ends_with("\n\nNothing was deleted.\n\nDeleted only if you type the folder after \"hound clean\", 50 MB:\n    50 MB  $a/2/shop/node_modules    a package was compiled for this machine\n\nSee what else fills the disk: hound\n0")
+
+            page = hound("clean $a")?
+            assert page.contains("\n\nDeleted. No program was running there, nothing had changed for an hour, and \"npm ci\" in the project brings each one back, even offline:\n    89 MB  $a/1/shop/node_modules\n")
+            assert page.contains("\n\nHound leaves these alone, 40 MB:\n    30 MB  $a/3/shop/node_modules    used just now, can go after an hour without use\n   9.4 MB  $a/4/shop/node_modules    npm didn't put node_modules/mine there. A person decides.\n\nDeleted only if you type the folder after \"hound clean\", 50 MB:\n    50 MB  $a/2/shop/node_modules    a package was compiled for this machine\n\nSee what else fills the disk: hound\n0")
+            page = hound("clean $a/2/shop")?
+            assert page.contains("\n\nDeleted. No program was running there, nothing had changed for an hour, and \"npm ci\" in the project brings each one back:\n    50 MB  $a/2/shop/node_modules    a package was compiled for this machine\n")
+            assert page.contains(" more.") && page.ends_with("\n\nSee what else fills the disk: hound\n0")
+            assert bash("cd '$a' && ls -d */shop/node_modules */shop/.git/hound-* 2> /dev/null; true")? == "3/shop/node_modules\n4/shop/node_modules\n"
         }
     }
 }
@@ -78,9 +87,11 @@ test "every list has its reason, and the numbers add up" {
 test "help names the version" {
     provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
         let version = std.sys.Fs.read_text("package.blood")?.split("\"")[3].clone()
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
         provide { std.sys.Env.Test, std.sys.Stdio.Capture } {
             for word in ["help", "--help", "-h"] {
-                let page = hound("clean $word")?
+                let page = hound("clean $word ${t.path()}")?
                 assert page.starts_with("Hound $version ") && page.ends_with("\n0")
             }
         }
@@ -149,6 +160,6 @@ test "an old Linux is told apart from a broken disk" {
 
 test "it isn't well if nobody can read it" {
     provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
-        provide { std.sys.Env.Test, std.sys.Stdio.Full } { assert (try answer([std.bytes.Bytes.from_vec(std.bytes.of_str("help"))])) is .Err(_) }
+        provide { std.sys.Env.Test, std.sys.Stdio.Full } { assert answer([std.bytes.Bytes.from_vec(std.bytes.of_str("help"))]) == 1 }
     }
 }

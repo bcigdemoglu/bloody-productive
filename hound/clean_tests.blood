@@ -1,0 +1,191 @@
+namespace hound
+
+/// The names of everything in `$a/$folder`, with a space after each.
+priv fn names_in(a: str, folder: str) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } { bash("cd '$a/$folder' && find . | sort | sed 's,^[.]/,,' | grep -v '^[.]$$' | tr '\\n' ' '")? }
+
+priv fn bytes_of(text: str) -> std.bytes.Bytes { std.bytes.Bytes.from_vec(std.bytes.of_str(text)) }
+
+priv fn open_folder(path: str) -> std.os.DirFd needs { std.os.Libc } fails { std.os.Errno } { std.os.DirFd.open_path_bytes(std.bytes.of_str(path), true)? }
+
+test "what a stopped cleaning left behind goes, and nothing that only looks like it" {
+    provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        let a = t.path().clone()
+        // Every name has the right number, except for the one in `copied`. `outside` isn't git's folder, and
+        // `linked` and `file` don't have a folder. What's inside of the first one doesn't go on its own.
+        let _ = bash("set -e; cd '$a'; mkdir -p big/.git small/.git/worktrees/x copied/.git outside linked/.git file/.git mine
+echo | tee big/.git/HEAD small/.git/worktrees/x/HEAD copied/.git/HEAD linked/.git/HEAD file/.git/HEAD > mine/file
+name() { set -- \"$$1\" $$(ls -di new); mv new \"$$1/hound-$$2\"; }
+mkdir -p new/x/node_modules/y/node_modules; fallocate -l 9000K new/file; name big/.git
+mkdir new; name small/.git/worktrees/x; mkdir -p copied/.git/hound-1/x outside/.git; mkdir new; name outside/.git
+ln -s ../../mine new; name linked/.git; echo > new; name file/.git")?
+        let names: Vec<str> = []
+        for folder in ["big/.git", "small/.git/worktrees/x"] { names.push("$a/$folder/${bash("ls '$a/$folder' | grep hound")?.trim()}") }
+        let others = names_in(a, ".")?.split(" ").filter({ n => !n.contains(".git/hound-") || n.starts_with("copied/") || n.starts_with("outside/") || n.starts_with("linked/") || n.starts_with("file/") })
+        others.retain { n => !n.starts_with("small/.git/worktrees/x/hound-") }
+        provide { std.sys.Env.Test, std.sys.Stdio.Capture } {
+            let page = hound(a)?
+            assert page.contains("deletes these without asking") && !page.contains("node_modules") && !page.contains("hound-1 ")
+            for name in names { assert page.contains("  $name    a stopped \"hound clean\" left it\n") }
+            page = hound("clean $a")?
+            for name in names { assert page.contains("  $name    a stopped \"hound clean\" left it\n") }
+            assert page.ends_with("\n0") && page.contains("\n\nDeleted. ") && !page.contains("Hound leaves these alone")
+        }
+        assert names_in(a, ".")? == std.text.join(others, " ")
+    }
+}
+
+test "all folders of a project and of its copies go" {
+    provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        let a = t.path().clone()
+        make_shop(a, "git worktree add -q ../tree 2> /dev/null; cp -R node_modules ../tree; cp -R node_modules package*.json src; git add src/package*.json; git commit -qm two; fallocate -l 9000K node_modules/ms/big")?
+        let now = std.sys.Clock.wall().ns.to_u64()
+        provide { std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Test } {
+            std.sys.Env.TestControl.set("npm_config_cache", "$a/cache")
+            std.sys.Clock.TestControl.advance(std.time.nanos(now + (200u64 * 3600 << 30)))
+            let page = hound("clean $a")?
+            for folder in ["shop", "shop/src", "tree"] { assert page.contains("  $a/$folder/node_modules\n") }
+            assert page.ends_with("\n0") && !page.contains("Hound leaves these alone")
+        }
+        assert bash("cd '$a' && find . -name node_modules -o -name 'hound-*'")? == ""
+    }
+}
+
+test "a cleaning doesn't stop when nobody reads what it says" {
+    provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        let a = t.path().clone()
+        make_shop(a, "cp -R node_modules package*.json src; git add src/package*.json; git commit -qm two")?
+        let now = std.sys.Clock.wall().ns.to_u64()
+        provide { std.sys.Env.Test, std.sys.Stdio.BrokenPipe, std.sys.Clock.Test } {
+            std.sys.Env.TestControl.set("npm_config_cache", "$a/cache")
+            std.sys.Clock.TestControl.advance(std.time.nanos(now + (200u64 * 3600 << 30)))
+            assert a.contains("/.hound.blood-tmp-") && answer([bytes_of("clean"), bytes_of(a)]) == 1
+        }
+        assert bash("cd '$a' && find . -name node_modules -o -name 'hound-*'")? == ""
+    }
+}
+
+test "a log that's full gets everything as soon as there's room" {
+    let out = Out {}
+    provide { std.sys.Stdio.Full } { out.say("one\n"); out.say("two\n") }
+    assert out.code(0) == 1
+    provide { std.sys.Stdio.Capture } {
+        out.say("three\n")
+        assert std.sys.Stdio.CaptureControl.stdout_text()? == "one\ntwo\nthree\n" && out.code(0) == 0
+    }
+}
+
+test "what somebody changes or swaps at the last moment goes back" {
+    provide { std.sys.Host, std.os.Libc, Sys } {
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        let a = t.path().clone()
+        make_shop(a, "")?
+        let (folder, git) = (bytes_of("$a/shop/node_modules"), bytes_of("$a/shop/.git"))
+        let all = names_in(a, "shop")?
+        let id = id_of("$a/shop/node_modules")?
+        // Everything in there is new right now.
+        assert quiet_machine(a, 0).move_away(folder, id, git) is .Later(why) && why == "somebody just changed something in it"
+        let m = quiet_machine(a, 200)
+        assert m.move_away(folder, FileId { ino: 1, ..id }, git) is .Later(why) && why == "somebody just put something else there"
+        assert names_in(a, "shop")? == all && id_of("$a/shop/node_modules")? == id
+
+        let new = "$a/shop/.git/hound-${id.ino}"
+        assert m.move_away(folder, id, git) is .Done(path) && path == std.bytes.of_str(new)
+        assert m.move_away(folder, id, git) is .Later(why) && why == GONE
+        // Somebody has installed everything again.
+        put("$a/shop/node_modules/new", 1)?
+        let (from, to) = (open_folder("$a/shop")?, open_folder("$a/shop/.git")?)
+        defer { std.os.DirFd.close_quiet(move from); std.os.DirFd.close_quiet(move to) }
+        assert bring_back(from, to, std.bytes.of_str(new), "changed") is .Failed(why) && why == "changed, and it can't go back. It's in $new now, and the next \"hound clean\" deletes it"
+        assert names_in(a, "shop/node_modules")? == "new "
+        let _ = bash("rm -r '$a/shop/.git'")?
+        assert m.move_away(folder, id, git) is .Later(_)
+    }
+}
+
+/// Puts 80 folders with 8 packages each into `$a/shop/.git`, as if Hound had been stopped there again and
+/// again. Answers how they're called.
+priv fn leave_behind(a: str) -> Vec<str> needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    bash("set -e; cd '$a'; mkdir -p shop/.git; echo > shop/.git/HEAD
+for i in $$(seq 80); do mkdir -p new/{1,2,3,4,5,6,7,8}/lib; touch new/{1,2,3,4,5,6,7,8}/lib/{a,b,c}; set -- $$(ls -di new); mv new shop/.git/hound-$$1; echo hound-$$1; done")?.trim().split("\n")
+}
+
+/// Deletes them.
+priv fn delete_all(a: str, names: Vec<str>) -> u8 needs { std.sys.Clock, std.os.Libc, Sys, std.tasks.Tasks } {
+    let c = Cleaning { out: Out {}, heading: "", gone: Map.new(), by_name: [], kept: [], can_tell: true }
+    let leftovers = names.map { n => (bytes_of("$a/shop/.git/$n"), Row { bytes: 1, what: n.clone(), note: "" }) }
+    provide { std.sys.Stdio.Capture } { c.run(quiet_machine(a, 200), FileId { dev: 0, ino: 0 }, leftovers, [], []) }
+}
+
+test "two that delete the same don't mind each other" {
+    provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        let a = t.path().clone()
+        let names = leave_behind(a)?
+        scope {
+            let other = fork { delete_all(a, names) }
+            assert delete_all(a, names) == 0
+            assert std.tasks.Task.join_ok(move other) == 0
+        }
+        assert names_in(a, "shop/.git")? == "HEAD "
+    }
+}
+
+/// Exchanges each of the folders `names` in `git` with one in `mine`, over and over.
+priv fn swap_all(git: std.os.DirFd, mine: std.os.DirFd, names: Vec<str>, is_over: std.sync.WaitFlag) needs { std.os.Libc } {
+    while !is_over.is_set() {
+        for i in 0..names.len() {
+            let (name, own) = (bytes_of(names[i]), bytes_of("$i"))
+            let _ = try git.rename_at_bytes(name, git, b"between")
+            let _ = try mine.rename_at_bytes(own, git, name)
+            let _ = try git.rename_at_bytes(b"between", mine, own)
+        }
+    }
+}
+
+test "somebody who swaps folders while Hound deletes loses nothing" {
+    provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        let a = t.path().clone()
+        let names = leave_behind(a)?
+        let _ = bash("cd '$a'; for i in $$(seq 0 79); do mkdir -p mine/$$i; touch mine/$$i/own{1,2,3,4,5}; done")?
+        let (git, mine, is_over) = (open_folder("$a/shop/.git")?, open_folder("$a/mine")?, std.sync.WaitFlag.new())
+        scope {
+            let swapping = fork { swap_all(git, mine, names, is_over) }
+            let _ = delete_all(a, names)
+            is_over.notify_all()
+            std.tasks.Task.join_ok(move swapping)
+        }
+        std.sync.WaitFlag.close(move is_over); std.os.DirFd.close_quiet(move git); std.os.DirFd.close_quiet(move mine)
+        assert bash("cd '$a'; find . -name 'own*' | wc -l")?.trim() == "400"
+    }
+}
+
+test "if there's no room for a new name, packages go one by one until there is" {
+    provide { std.sys.Host, std.os.Libc, Sys } {
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        let a = t.path().clone()
+        for project in ["1", "2", "3"] { put("$a/$project/x", 1)?; make_shop("$a/$project", "")? }
+        // In the second one, the move never works. The third one is in use.
+        for (project, hours, name, left, moved) in [("1", 200i64, "hound", "", "4 .package-lock.json"), ("2", 200, "no/hound", "", ""), ("3", 0, "hound", "5 .package-lock.json", "")] {
+            let shop = "$a/$project/shop"
+            let (from, to) = (open_folder(shop)?, open_folder("$shop/.git")?)
+            defer { std.os.DirFd.close_quiet(move from); std.os.DirFd.close_quiet(move to) }
+            let answer = match (try quiet_machine(a, hours).make_room(from, std.bytes.of_str("$shop/node_modules"), id_of("$shop/node_modules")?, to, std.bytes.of_str(name))) { .Ok(is_left) => "$is_left", .Err(_) => "no" }
+            assert "$project $answer" == match project { "1" => "1 true", "2" => "2 false", _ => "3 no" }
+            for (folder, wanted) in [("node_modules", left.clone()), (".git/hound", moved.clone())] {
+                let there = bash("cd '$shop/$folder' 2> /dev/null && echo $$(ls -A | wc -l) $$(ls -A | grep lock) || true")?
+                assert "$project $folder: ${there.trim()}" == "$project $folder: $wanted"
+            }
+        }
+    }
+}

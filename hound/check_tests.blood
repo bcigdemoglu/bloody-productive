@@ -83,9 +83,9 @@ test "a folder goes only after nobody has used it for a while" {
         // Two copies use the packages of `shop`, and `tree` has its own.
         make_shop(a, "for copy in inner/copy ../linked ../tree; do git worktree add -q $$copy 2> /dev/null; done; ln -s ../shop/node_modules ../linked; cp -R node_modules ../tree; mkdir ../other")?
         for (hours, is_full, locked, answer) in [
-            (0i64, true, "", "used 0 minutes ago, can go after an hour without use"), (3, true, "", "goes"), (3, false, "", "by name: used 3 hours ago"), (24 * 6, false, "", "by name: used 6 days ago"), (24 * 8, false, "", "goes"),
+            (0i64, true, "", "used just now, can go after an hour without use"), (3, true, "", "goes"), (3, false, "", "by name: used 3 hours ago"), (24 * 6, false, "", "by name: used 6 days ago"), (24 * 8, false, "", "goes"),
             // The clock was set back.
-            (-5, true, "", "used 0 minutes ago, can go after an hour without use"),
+            (-5, true, "", "used just now, can go after an hour without use"),
             (3, true, "tree", "goes"), (3, true, "linked", "by name: used 3 hours ago, and git has locked a copy"), (24 * 8, true, "copy", "goes"),
         ] {
             let m = quiet_machine(a, hours)
@@ -132,19 +132,26 @@ test "a folder goes only after nobody has used it for a while" {
 test "only root can take a file from somebody, so only root can test it" {
     provide { std.sys.Host, std.os.Libc, Sys } {
         let is_root = (std.os.current_euid() ?? 1) == 0
-        for (change, answer) in if is_root { [
+        let changes: Vec<(str, str)> = if is_root { [
             ("chown -h 1 node_modules/ms/index.js", "node_modules/ms/index.js belongs to somebody else. A person decides."), ("chown 1 node_modules", "belongs to somebody else than its project. A person decides."),
             ("chown 1 ../cache", "by name: needs the internet to come back"),
         ] } else { [
-            ("chmod 0 src", "Hound can't see everything in the project. A person decides."), ("chmod 0 node_modules/ms", "Hound can't see everything in it. A person decides."), ("chmod 0 node_modules/.package-lock.json", "Hound can't read npm's own list. A person decides."),
-        ] } {
+            ("chmod 0 src", "Hound can't see everything in the project. A person decides."), ("chmod 300 node_modules/ms", "Hound can't see everything in it. A person decides."), ("chmod 0 node_modules/.package-lock.json", "Hound can't read npm's own list. A person decides."),
+            ("chmod 500 .git", "Hound isn't allowed to write into HERE/shop/.git. A person decides."),
+        ] }
+        changes.push(("chmod 555 node_modules", "is protected against changes. A person decides."))
+        changes.push(("chmod 555 node_modules/ms", "node_modules/ms is protected against changes. A person decides."))
+        let (lock, unlock) = if std.os.target() is .MacOs { ("chflags uchg", "chflags -R nouchg") } else { ("chattr +i", "chattr -R -i") }
+        // On Linux, only root may do this.
+        if is_root || std.os.target() is .MacOs { changes.push(("$lock node_modules/ms/index.js", "node_modules/ms/index.js is protected against changes. A person decides.")) }
+        for (change, answer) in changes {
             let t = std.r#test.TempDir.with_prefix("hound")?
             defer { std.r#test.TempDir.close_quiet(move t) }
             let a = t.path().clone()
             make_shop(a, change)?
-            assert "$change: ${quiet_machine(a, 200).says(a, "shop")}" == "$change: $answer"
+            assert "$change: ${quiet_machine(a, 200).says(a, "shop")}" == "$change: ${answer.replace("HERE", a)}"
             // Otherwise nobody could tidy up.
-            let _ = bash("chmod -R u+rwx '$a'")?
+            let _ = bash("$unlock '$a' 2> /dev/null; chmod -R u+rwx '$a'")?
         }
     }
 }
