@@ -12,23 +12,31 @@ permissions:
   contents: read
 
 jobs:
-  # There's no Blood for Intel Macs, but those come at once. So Linux builds for them.
-  pack:
-    name: Build for Intel
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
+  apple:
+    name: Try (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash {0}
+    env:
+      BLOOD_CPU: generic
+      BLOOD_RELEASE_CC: clang
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Install Blood and a linker for Macs
+      - continue-on-error: true
+        name: Install Blood
+        run: sh .github/install-blood.sh
+      - continue-on-error: true
+        name: Build
         run: |
-          sh .github/install-blood.sh
-          sudo apt-get update
-          sudo apt-get install --yes --no-install-recommends clang-18 llvm-18 lld-18
-      - name: Build
-        run: |
-          export PATH="/usr/lib/llvm-18/bin:$PATH"
+          (cd hound && blood build --opt z -o ../hound-Darwin-arm64)
           mkdir "$RUNNER_TEMP/extra"
           cp hound/*.blood "$RUNNER_TEMP/extra"
           rm "$RUNNER_TEMP"/extra/*_tests.blood
@@ -133,126 +141,35 @@ jobs:
               }
           }
           END_OF_FILE
-          cat > "$RUNNER_TEMP/pack-tests.sh" <<'END_OF_FILE'
-          # Makes an ordinary program of all tests that a Mac can run: `tests` lists them, `tests NAME` runs one.
-          # There's no Blood for Intel Macs, but Linux can build programs for them.
-          from=$1; to=$2; other=${3:-linux}
-          mkdir "$to"
-          for f in "$from"/*.blood; do
-            case $f in
-              *_tests.blood) ;;
-              */main.blood) awk '/^pub fn main\(/ { out = 1 } !out { print } /^}/ { out = 0 }' "$f" > "$to/hound.blood" ;;
-              *) cp "$f" "$to" ;;
-            esac
-          done
-          # What the tests share stays as it is.
-          awk 'FNR == 1 { file = FILENAME; sub(/.*\//, "", file); sub(/_tests/, "_helpers", file); file = to "/" file }
-            /^@target/ { attribute = $0; next }
-            /^test "/ { out = 1; attribute = "" }
-            !out { sub(/^priv fn Found\./, "pub fn Found."); print > file }
-            /^}/ { out = 0 }' to="$to" "$from"/*_tests.blood
-          {
-            echo 'namespace hound'
-            echo
-            echo 'pub fn main() -> u8 {'
-            echo '    let wanted = provide { std.sys.Host } { std.os.args_bytes().get_cloned(0) ?? std.bytes.Bytes.new() }.into_str_lossy()'
-            awk -v other="$other" '/^@target/ { skip = index($0, other) > 0; next }
-              /^test "/ { if (skip) { out = 0; skip = 0; next }
-                out = 1; name = $0; sub(/^test /, "", name); sub(/ \{$/, "", name)
-                print "    if wanted == \"\" { provide { std.sys.Host } { std.sys.Stdio.eprintln(" name ") } }"
-                print "    if wanted == " name " {"
-                print "        try {"
-                # Not every test can fail in another way than by stopping.
-                print "        let _ = std.num.parse_u64(\"1\")?"; next }
-              /^}/ { if (out) { print "        } catch { e => { provide { std.sys.Host } { std.sys.Stdio.eprintln(\"it failed with an error\") }; return 1 } }"; print "    }" } out = 0; skip = 0 }
-              out { print "    " $0 }' "$from"/*_tests.blood
-            echo '    0'
-            echo '}'
-          } > "$to/main.blood"
-          END_OF_FILE
-          sh "$RUNNER_TEMP/pack-tests.sh" hound "$RUNNER_TEMP/tests"
-          cp -R "$RUNNER_TEMP/extra" "$RUNNER_TEMP/before" && sed -E '/entry.links == 0 && /d; s/folder: 0xE,/folder: 0xC,/' hound/mac.blood > "$RUNNER_TEMP/before/mac.blood" && { diff hound/mac.blood "$RUNNER_TEMP/before/mac.blood" || true; }
-          mkdir "$RUNNER_TEMP/out"
-          for package in "$RUNNER_TEMP/tests" "$RUNNER_TEMP/extra" "$RUNNER_TEMP/before" "$GITHUB_WORKSPACE/hound"; do
-            name=$(basename "$package") && work="$RUNNER_TEMP/$name-work" && mkdir "$work" && cd "$package"
-            blood build --target macos-x64 --emit ir -o "$work/ll" | tail -1
-            llvm-link "$work"/ll/*.ll -o "$work/all.bc" 2>/dev/null
-            llvm-dis "$work/all.bc" -o "$work/all.ll"
-            # On Intel, the old names still mean the old layouts.
-            sed -i -E 's/@(getfsstat|statfs|fstat|fstatat|lstat|stat)\(/@"\\01_\1$INODE64"(/g' "$work/all.ll"
-            clang --target=x86_64-apple-macos15.0 -Oz -w -c "$work/all.ll" -o "$work/all.o"
-            {
-              printf -- '--- !tapi-tbd\ntbd-version: 4\ntargets: [ x86_64-macos ]\ninstall-name: /usr/lib/libSystem.B.dylib\ncurrent-version: 1351\ncompatibility-version: 1\nexports:\n  - targets: [ x86_64-macos ]\n    symbols: [ dyld_stub_binder'
-              llvm-nm -u "$work/all.o" | awk 'NF {print $NF}' | sort -u | while read -r s; do printf ", '%s'" "$s"; done
-              printf ' ]\n...\n'
-            } > "$work/libSystem.tbd"
-            ld64.lld -arch x86_64 -platform_version macos 15.0 15.0 -o "$RUNNER_TEMP/out/$name" "$work/all.o" "$work/libSystem.tbd" -dead_strip
-          done
-          ls -l "$RUNNER_TEMP/out"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: intel
-          path: ${{ runner.temp }}/out
-
-  intel:
-    name: Try (macos-15-intel)
-    needs: pack
-    runs-on: macos-15-intel
-    timeout-minutes: 45
-    defaults:
-      run:
-        shell: bash {0}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: intel
-          path: ${{ runner.temp }}/built
+          cp -R "$RUNNER_TEMP/extra" "$RUNNER_TEMP/before" && sed -E 's/let is_empty = /let is_empty = false \&\& /; s/folder: 0xE,/folder: 0xC,/' hound/mac.blood > "$RUNNER_TEMP/before/mac.blood" && { diff hound/mac.blood "$RUNNER_TEMP/before/mac.blood" || true; }
+          mkdir "$RUNNER_TEMP/built" && cp hound-Darwin-arm64 "$RUNNER_TEMP/built/hound"
+          for n in extra before; do (cd "$RUNNER_TEMP/$n" && blood build --opt z -o "$RUNNER_TEMP/built/$n"); done
+          for n in extra before hound; do echo "$(echo $n | tr a-z A-Z)=$RUNNER_TEMP/built/$n" >> "$GITHUB_ENV"; done
+          ls -l "$RUNNER_TEMP/built"; file hound-Darwin-arm64; otool -L hound-Darwin-arm64; codesign -dv hound-Darwin-arm64
+          sw_vers; sysctl hw.ncpu machdep.cpu.brand_string hw.memsize; csrutil status
       - continue-on-error: true
-        name: What came out
+        name: The first look
         run: |
-          chmod +x "$RUNNER_TEMP"/built/*
-          for n in tests extra before hound; do echo "$(echo $n | tr a-z A-Z)=$RUNNER_TEMP/built/$n" >> "$GITHUB_ENV"; done
-          ls -l "$RUNNER_TEMP/built"; sw_vers; sysctl hw.ncpu machdep.cpu.brand_string; ulimit -n; df -k / /System/Volumes/Data
+          df -k / /System/Volumes/Data /System/Volumes/Preboot; time "$HOUND"; df -k /
       - continue-on-error: true
         name: Hound's own tests
-        working-directory: hound
         run: |
-          "$TESTS" 2> "$RUNNER_TEMP/names"; wc -l < "$RUNNER_TEMP/names"
-          failed=0
-          while IFS= read -r name; do
-            start=$(perl -MTime::HiRes=time -e 'print int(time * 1000)')
-            perl -e 'alarm shift; exec @ARGV' 60 "$TESTS" "$name" > "$RUNNER_TEMP/out" 2>&1 < /dev/null; code=$?
-            ms=$(($(perl -MTime::HiRes=time -e 'print int(time * 1000)') - start))
-            if [ $code = 0 ]; then echo "ok, $ms ms: $name"; else echo "FAILED with $code after $ms ms: $name"; tail -12 "$RUNNER_TEMP/out"; failed=$((failed + 1)); fi
-          done < "$RUNNER_TEMP/names"
-          echo "$failed failed"
+          cd hound && blood lint | tail -1; blood test --slowest 5
+          for i in 1 2 3 4 5; do BLOOD_NO_VERDICT_CACHE=1 blood test 2>&1 | grep -v "^skipped" | tail -8; done
       - continue-on-error: true
-        name: What's odd on people's Macs
+        name: What is inside disk images
         run: |
-          echo "$ With 256 open files, as usual there"; (ulimit -n 256; ulimit -n; "$EXTRA" total / 2>/dev/null; time "$HOUND" 2>/dev/null)
-          echo "$ With 64"; (ulimit -n 64; "$EXTRA" total /usr /opt 2>/dev/null); "$EXTRA" total /usr /opt
-          echo "$ As nobody"; sudo -u nobody "$HOUND" 2>/dev/null
-          echo "$ Nobody listens"; "$HOUND" /usr | true; echo "${PIPESTATUS[0]}"; "$HOUND" /usr >&-; echo $?
-          echo "$ Without a home folder"; env -u HOME "$HOUND" /usr | tail -3; env -i "$HOUND" /usr | tail -1
-          cd "$RUNNER_TEMP"; hdiutil create -quiet -size 200m -fs APFS -volname Other other; hdiutil attach -quiet other.dmg; mkdir /Volumes/Other/things; head -c 9000000 /dev/zero > /Volumes/Other/things/x
-          echo "$ Standing on another disk"; cd /Volumes/Other; "$HOUND" 2>/dev/null; "$HOUND" .; "$HOUND" /Volumes; cd /; hdiutil detach -quiet /Volumes/Other
-          echo "$ In a folder that's gone"; mkdir "$RUNNER_TEMP/gone"; cd "$RUNNER_TEMP/gone"; rmdir "$RUNNER_TEMP/gone"; "$HOUND" .; "$HOUND" 2>/dev/null | head -5
+          P=/System/Volumes/Preboot; df -k $P | tail -1
+          for n in "$BEFORE" "$EXTRA"; do "$n" total $P $P/Cryptexes; sudo "$n" total $P $P/Cryptexes $P/*/cryptex1; done; "$HOUND" $P
+          sudo "$HOUND" 2>/dev/null; sudo "$EXTRA" total / 2>/dev/null; df -k /
       - continue-on-error: true
-        name: A network drive whose server is long gone
+        name: What it costs
         run: |
-          # macOS has no `timeout`, and some programs that wait for a server can't even be stopped.
-          within() { local s=$1 p i; shift; echo "\$ $*"; "$@" & p=$!; for i in $(seq 1 $((s * 5))); do kill -0 $p 2>/dev/null || { wait $p; echo "  done after about $((i / 5)) seconds"; return; }; sleep 0.2; done; echo "  NOT DONE after $s seconds"; kill -9 $p; }
-          mkdir -p "$HOME/export/in/deep" "$HOME/export/empty" "$HOME/nas"; echo hi > "$HOME/export/file"; head -c 3000000 /dev/zero > "$HOME/export/in/deep/big"
-          echo "$HOME/export -alldirs -mapall=$(id -u) localhost" | sudo tee /etc/exports; sudo nfsd enable; sudo nfsd start; sleep 5
-          for options in resvport,nolocks resvport,locallocks resvport,vers=4; do
-            mount | grep nas || { within 20 sudo mount -t nfs -o $options "localhost:$HOME/export" "$HOME/nas"; sleep 3; }
-          done
-          mount | grep nas || exit 1
-          within 10 ls "$HOME/nas"; nfsstat -m; "$EXTRA" total "$HOME/nas"; du -sk "$HOME/nas"
-          (cd "$HOME/nas/in" && exec sleep 900) & (exec tail -f "$HOME/nas/file") & sleep 1
-          within 60 "$EXTRA" programs
-          sudo nfsd stop; sudo nfsd disable; sleep 1; sudo pkill -9 nfsd; sleep 70; within 5 showmount -e localhost
-          within 20 "$EXTRA" mounts; within 30 "$EXTRA" programs; within 60 "$HOUND" ~; within 20 df -k; within 100 "$HOUND"; within 20 ls -l "$HOME/nas"; within 30 "$EXTRA" programs
+          mkdir "$RUNNER_TEMP/shop" && cd "$RUNNER_TEMP/shop" && npm init --yes >/dev/null
+          npm install --silent --ignore-scripts --no-audit --no-fund next gatsby @angular/cli react-scripts expo 2>&1 | tail -3
+          find . | wc -l; find . -type d | wc -l; find . -type d -empty | wc -l; "$BEFORE" total .
+          middle() { sed 's/.* closed, \([0-9]*\) ms.*/\1/' "$1" | sort -n | tr '\n' ' '; echo "middle $(sed 's/.* closed, \([0-9]*\) ms.*/\1/' "$1" | sort -n | sed -n "$2"p) ms, $(cut -d, -f1 "$1" | sort -u | tr '\n' ';')"; }
+          for _ in 1 2 3 4 5 6 7 8 9; do "$BEFORE" total . >> ../shop.before; "$EXTRA" total . >> ../shop.now; done
+          for n in before now; do echo "$n: $(middle ../shop.$n 5)"; done
+          for _ in 1 2 3; do "$BEFORE" total / 2>/dev/null >> ../all.before; "$EXTRA" total / 2>/dev/null >> ../all.now; done
+          for n in before now; do echo "$n: $(middle ../all.$n 2)"; done
