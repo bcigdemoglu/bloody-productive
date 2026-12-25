@@ -41,6 +41,7 @@ This part comes after npm’s and isn’t built yet. We tried it on 12 known pro
 | Check | Without it |
 |---|---|
 | Everything in the folder belongs to the project’s owner, and nothing is mounted in it. | A library that was mounted there from the same disk lost its own files. |
+| On a Mac, it’s on a disk with one of Apple’s own formats, not on a network drive or on a stick with FAT or ExFAT. | On ExFAT, a file has one number in a list and another one by name. So Hound didn’t notice that a program had one of the project’s files open. |
 | It isn’t where container tools keep their data, such as Docker’s `overlay2`. | A project in an image looks like any other. Without its packages the image would be broken, and nobody would know. |
 | It isn’t in `/var/lib`, unless you name it. | Services keep their own things there. But so do build machines: 30 Buildkite agents [filled one disk](https://github.com/buildkite/elastic-ci-stack-for-aws/issues/1255) with their projects. |
 | Nobody wrote a file in the project for a week, by the date that nobody can set back, and nobody read the packages. If you name the project, or the disk is nearly full, an hour is enough. A date in the future counts as right now. | A tool that was started from its git clone now and then didn’t start any more. |
@@ -63,7 +64,7 @@ If the move fails, the folder stays, and Hound says why. That happens when `.git
 - A change made within ten minutes after an install, or one that kept the file’s old date.
 - A whole package that somebody replaced by hand, if npm installed something else later. Then npm’s list is newer and names the published one.
 - Reading, on disks that don’t record it, and a second reading on the same day on most Linux disks. A Mac records only the first reading after a change, so there, “nobody read the packages” proves nothing.
-- Other people’s programs, unless it runs as root, and programs outside of its own container or sandbox.
+- Other people’s programs, unless it runs as root, and programs outside of its own container or sandbox. On a Mac, those in containers too, because they run in a Linux machine of their own.
 - What a package’s own install script wants from the internet. 13 of 18 well-known projects had such a package when we looked, mostly `esbuild`.
 - A finished Rust program that loads a library from `target/debug/build`. It starts again after the next `cargo build`.
 - Whether the recipe still fits. If `npm ci` refuses because `package.json` was changed since, `npm install` helps.

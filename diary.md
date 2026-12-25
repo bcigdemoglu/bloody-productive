@@ -90,3 +90,6 @@ What turned out differently than we expected, for whoever works here next. Times
 - **2026-12-25 15:22** · After the update to Cargo 1.100, the old folders stay in `target` beside the new ones, and nothing uses them any more. One project went from 125 to 248 MB.
 - **2026-12-25 15:22** · Four of our traps for Rust projects say that the build needs the internet to come back, but it doesn’t. Cargo ignores a line in `Cargo.lock` that doesn’t fit, and takes what it has.
 - **2026-12-25 15:22** · Delete every folder called `target`, and you also hit the unpacked source code of the package `cc`, which 87 of 94 known Rust projects use. At first nothing shows. The next full build fails even with the internet, until the rest of `cc`’s folder is gone, too.
+- **2026-12-25 15:49** · A small fix made 207 of 221 GB vanish from a Mac’s page, and all 39 tests still passed. In the list of `/`, `/Users` and `/Applications` look as empty as the inside of a disk image. Only when you ask for them by name do they differ.
+- **2026-12-25 15:49** · On a stick with ExFAT, a Mac gives one file two numbers: 415 in the list of its folder, and 18446744073709551614 if you ask for it by name. So Hound would have cleared a project while `tail` had one of its files open.
+- **2026-12-25 15:49** · On ExFAT and FAT, `touch` also sets back the date that nobody can set back.
