@@ -45,7 +45,7 @@ When Hound then says `hound clean`, type the long name too, such as `/dev/shm/ho
 
 ## Check a file
 
-GitHub builds every file in public and signs which commit it came from:
+GitHub builds every file in public and signs which commit it came from. Its own tool `gh` checks that, once you’re logged in:
 
 ```sh
 gh attestation verify hound-Linux-x86_64 --repo bcigdemoglu/bloody-productive

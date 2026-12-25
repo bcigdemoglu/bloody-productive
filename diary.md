@@ -32,3 +32,8 @@ What turned out differently than we expected, for whoever works here next. Times
 - **2026-12-25 10:04** · `du -x` counts a folder twice if it’s mounted at a second place on the same disk.
 - **2026-12-25 10:45** · In a container that’s locked down (`docker run --read-only`), Hound found no disk to look at and waited forever. All tests on normal machines were green. Try the strange machines first.
 - **2026-12-25 10:45** · gVisor, a sandbox for agents, says that 8192 PB are free, and `df` believes it. An endless disk means that nobody knows.
+- **2026-12-25 10:53** · One commit, two machines, two different files. Blood picks the newest LLVM on the machine, and a bit of the newest GCC. With both pinned, GitHub’s machine, an empty container and ours made the same bytes.
+- **2026-12-25 10:53** · Cargo 1.100 has no `target/debug/deps` and no `.fingerprint` any more. GitHub’s machines have it already, and our trials stopped there before they began. With 1.99 they ran.
+- **2026-12-25 10:53** · GitHub gives up when no Mac comes within 15 minutes, and calls the run failed. An Intel Mac came at once.
+- **2026-12-25 10:53** · Yarn 3 and 4 run a shell script as JavaScript if it’s called `hound.sh`, but not if it’s called `hound.bin`. And Yarn 4 installs nothing that’s younger than a day.
+- **2026-12-25 10:53** · One outdated line in a recipe, and Homebrew refuses the whole tap, on Linux too, though the recipe is for Macs.
