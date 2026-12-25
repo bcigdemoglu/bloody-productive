@@ -34,7 +34,7 @@ jobs:
         run: |
           cat > new.patch <<'END_OF_FILE'
           diff --git a/hound/biggest_tests.blood b/hound/biggest_tests.blood
-          index 51f7624..0b81c4f 100644
+          index 15f6c9d..71a1c17 100644
           --- a/hound/biggest_tests.blood
           +++ b/hound/biggest_tests.blood
           @@ -1,7 +1,7 @@
@@ -47,7 +47,7 @@ jobs:
                defer { std.r#test.TempDir.close_quiet(move t) }
                let _ = bash("cd '${t.path()}' && set -e && $script")?
           diff --git a/hound/main.blood b/hound/main.blood
-          index e40cc97..c7b97ba 100644
+          index 1f3b047..8580633 100644
           --- a/hound/main.blood
           +++ b/hound/main.blood
           @@ -14,12 +14,30 @@ A wrong guess can't hurt: any other word deletes nothing, and shows what hound s
@@ -66,7 +66,7 @@ jobs:
           +/// starts no more threads than there are processors, unless a variable says so from the start. So
           +/// Hound takes its own place once, with that variable. If it can't, it's only slower.
           +priv fn start_over() needs { std.sys.Env, std.sys.ProcSys, std.os.Libc } {
-          +    if std.os.env_bytes("BLOOD_THREADS").is_some() { return }
+          +    if std.os.env_bytes("BLOOD_THREADS").is_some() || std.os.target() is .MacOs { return }
           +    let words: Vec<str> = ["hound"]
           +    for word in std.os.args_bytes() {
           +        // One that isn't UTF-8 would arrive as another.
@@ -90,12 +90,12 @@ jobs:
           +    let found = look(disks, used, home, tilde)
                let big = found.biggest(home)
                let page = stays(found, big, if is_all { "in all" } else { "in ${name(start.0, tilde)}" }, tilde)
-               let missing = used.saturating_sub(found.places[0].bytes)
-          @@ -89,6 +107,13 @@ priv fn disks_for(start: (std.bytes.Bytes, Entry), here: (std.bytes.Bytes, Entry
+               let left_out: Vec<str> = []
+          @@ -94,6 +112,13 @@ priv fn disks_for(start: (std.bytes.Bytes, Entry), here: (std.bytes.Bytes, Entry
                first
            }
  
-          +/// Says what was found so far.
+          +/// Says what was found so far, of all the bytes in use.
           +pub fn tell(found: Found, used: u64, home: [u8], tilde: [u8]) needs { std.sys.Stdio } {
           +    let text = stays(found, found.biggest(home), "of ${size(used)} found so far", tilde)
           +    // If nobody can read this, the last page will notice.
@@ -105,23 +105,46 @@ jobs:
            /// The biggest things, with what they take on disk.
            priv fn stays(found: Found, big: Vec<u32>, where: str, tilde: [u8]) -> str {
                let rest = found.places[0].bytes
+          diff --git a/hound/main_tests.blood b/hound/main_tests.blood
+          index d299a23..521cfe3 100644
+          --- a/hound/main_tests.blood
+          +++ b/hound/main_tests.blood
+          @@ -47,6 +47,19 @@ test "every guess is a look, and only a look" {
+               }
+           }
+ 
+          +test "a long look says what it found so far" {
+          +    provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
+          +        let t = std.r#test.TempDir.with_prefix("hound")?
+          +        defer { std.r#test.TempDir.close_quiet(move t) }
+          +        let _ = bash("cd '${t.path()}' && mkdir shop && fallocate -l 9000K shop/x")?
+          +        let found = look_in(t.path())?
+          +        provide { std.sys.Stdio.Capture } {
+          +            tell(found, 3 << 30, b"", b"")
+          +            assert std.sys.Stdio.CaptureControl.stdout_text()? == "\nStays, 8.8 MB of 3.0 GB found so far, biggest first:\n   8.8 MB  ${t.path()}/shop/x\n   8.0 KB  everything else\n\nStill looking.\n"
+          +        }
+          +    }
+          +}
+          +
+           test "help names the version" {
+               provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
+                   let version = std.sys.Fs.read_text("package.blood")?.split("\"")[3].clone()
           diff --git a/hound/walk.blood b/hound/walk.blood
-          index 48dbba2..b3e4916 100644
+          index 3dc51d8..b16436b 100644
           --- a/hound/walk.blood
           +++ b/hound/walk.blood
-          @@ -132,8 +132,9 @@ priv struct Folder {
+          @@ -134,8 +134,8 @@ priv struct Folder {
                priv shared_bytes: u64,
            }
  
           -/// Adds up what's in the folders of `disks`.
-          -pub fn look(disks: Vec<Disk>) -> Found needs { std.os.Libc, std.tasks.Tasks } {
-          +/// Adds up what's in the folders of `disks`. If that takes long, it says what it found so far, of
-          +/// `used` bytes, for somebody who lives in `home` and reads it as `tilde`.
-          +pub fn look(disks: Vec<Disk>, used: u64, home: [u8], tilde: [u8]) -> Found needs { std.os.Libc, std.tasks.Tasks, std.sys.Stdio } {
+          -pub fn look(disks: Vec<Disk>) -> Found needs { std.os.Libc, Sys, std.tasks.Tasks } {
+          +/// Adds up what's in the folders of `disks`. If that takes long, it tells what it found so far.
+          +pub fn look(disks: Vec<Disk>, used: u64 = 0, home: std.bytes.Bytes = std.bytes.Bytes.new(), tilde: std.bytes.Bytes = std.bytes.Bytes.new()) -> Found needs { std.os.Libc, Sys, std.tasks.Tasks, std.sys.Stdio } {
                let waiting: Vec<Next> = []
                let reopened: Vec<u64> = []
-               for d in disks {
-          @@ -156,8 +157,27 @@ pub fn look(disks: Vec<Disk>) -> Found needs { std.os.Libc, std.tasks.Tasks } {
+               let left_out: Vec<FileId> = []
+          @@ -160,8 +160,27 @@ pub fn look(disks: Vec<Disk>) -> Found needs { std.os.Libc, Sys, std.tasks.Tasks
                    waiting: move waiting,
                    busy: 0,
                })
@@ -151,39 +174,18 @@ jobs:
                let nameless: Map<u32, u32> = Map.new()
                for s in shared.values_view() {
           diff --git a/hound/walk_tests.blood b/hound/walk_tests.blood
-          index ba10df7..b16b12e 100644
+          index 9c75fc0..fc6bd2f 100644
           --- a/hound/walk_tests.blood
           +++ b/hound/walk_tests.blood
-          @@ -7,9 +7,9 @@ priv fn put(path: str, kb: u64) needs { std.sys.Fs } fails { std.sys.IoError, No
+          @@ -7,7 +7,7 @@ priv fn put(path: str, kb: u64) needs { std.sys.Fs } fails { std.sys.IoError, No
            }
  
            /// What Hound finds in `path`.
           -priv fn look_in(path: str) -> Found needs { std.os.Libc, Sys, std.tasks.Tasks } fails { std.os.Errno } {
           +priv fn look_in(path: str) -> Found needs { std.os.Libc, Sys, std.tasks.Tasks, std.sys.Stdio } fails { std.os.Errno } {
                let start = folder_at(std.bytes.of_str(path))?
-          -    look([Disk { path: start.0.clone(), room: room_at(start.0), is_minor: false, folders: [start], reopened: [] }])
-          +    look([Disk { path: start.0.clone(), room: room_at(start.0), is_minor: false, folders: [start], reopened: [] }], 0, b"", b"")
+               look([Disk { path: start.0.clone(), room: room_at(start.0), is_minor: false, folders: [start], reopened: [] }])
            }
- 
-           /// What `du` says about it, in bytes.
-          @@ -41,7 +41,7 @@ test "everything counts with what it takes on disk, just like in du" {
-                   assert found.at("$a/deep/") == du("$a/deep")?
-                   // What's small has no place of its own.
-                   assert found.at("$a/many/7/") == 0 && found.at("$a/many/") == du("$a/many")?
-          -        assert look([]).places[0].bytes == 0
-          +        assert look([], 0, b"", b"").places[0].bytes == 0
-               }
-           }
- 
-          @@ -138,7 +138,7 @@ test "folders that vanish meanwhile are no problem" {
-                               return true
-                           }
-                           let saw_all = true
-          -                for _n in 0..100 { if look(disks).closed > 0 { saw_all = false } }
-          +                for _n in 0..100 { if look(disks, 0, b"", b"").closed > 0 { saw_all = false } }
-                           is_done.with { mut d => d = true }
-                           saw_all
-                       } catch { std.os.Errno { .. } => false }
           END_OF_FILE
           git apply new.patch
           cd hound
@@ -309,3 +311,204 @@ jobs:
           name: ${{ matrix.what }} ${{ matrix.try }}
           path: keep
           retention-days: 3
+
+  mac:
+    name: Mac (${{ matrix.try }})
+    strategy:
+      fail-fast: false
+      matrix:
+        try: [1, 2]
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Blood
+        run: sh .github/install-blood.sh
+      - name: Build
+        run: |
+          cat > new.patch <<'END_OF_FILE'
+          diff --git a/hound/biggest_tests.blood b/hound/biggest_tests.blood
+          index 15f6c9d..71a1c17 100644
+          --- a/hound/biggest_tests.blood
+          +++ b/hound/biggest_tests.blood
+          @@ -1,7 +1,7 @@
+           namespace hound
+ 
+           /// What Hound would list if a script had made everything there is.
+          -priv fn biggest_after(script: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.os.Libc, Sys, std.tasks.Tasks } fails { std.sys.IoError, std.sys.Nonzero, std.os.Errno } {
+          +priv fn biggest_after(script: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.os.Libc, Sys, std.tasks.Tasks } fails { std.sys.IoError, std.sys.Nonzero, std.os.Errno } {
+               let t = std.r#test.TempDir.with_prefix("hound")?
+               defer { std.r#test.TempDir.close_quiet(move t) }
+               let _ = bash("cd '${t.path()}' && set -e && $script")?
+          diff --git a/hound/main.blood b/hound/main.blood
+          index 1f3b047..8580633 100644
+          --- a/hound/main.blood
+          +++ b/hound/main.blood
+          @@ -14,12 +14,30 @@ A wrong guess can't hurt: any other word deletes nothing, and shows what hound s
+           priv const EVERYWHERE: str = "Look everywhere: hound\n";
+ 
+           pub fn main() -> u8 {
+          -    provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
+          +    provide { std.sys.Host, std.sys.ProcSys, std.os.Libc, Sys, std.tasks.PoolTasks } {
+          +        start_over()
+                   // If nobody can read the answer, there's nobody to tell.
+                   try { answer(std.os.args_bytes())? } catch { std.sys.IoError { .. } => 1 }
+               }
+           }
+ 
+          +/// The first look at a disk mostly waits for it, and many disks can do 16 things at once. But Blood
+          +/// starts no more threads than there are processors, unless a variable says so from the start. So
+          +/// Hound takes its own place once, with that variable. If it can't, it's only slower.
+          +priv fn start_over() needs { std.sys.Env, std.sys.ProcSys, std.os.Libc } {
+          +    if std.os.env_bytes("BLOOD_THREADS").is_some() || std.os.target() is .MacOs { return }
+          +    let words: Vec<str> = ["hound"]
+          +    for word in std.os.args_bytes() {
+          +        // One that isn't UTF-8 would arrive as another.
+          +        match (try word.to_str()) { .Ok(w) => words.push(w), .Err(_) => return }
+          +    }
+          +    let _ = try {
+          +        let now = std.sys.EnvMap.from_entries_in(std.sys.EnvCase.host(), std.sys.Env.vars_bytes())?
+          +        std.sys.exec_replace(std.os.self_path()?, words, now.set("BLOOD_THREADS", "16")?)?
+          +        true
+          +    } catch { std.os.Errno { .. } => false, std.Malformed { .. } => false }
+          +}
+          +
+           /// Does what `words` ask for. Answers with the exit code.
+           priv fn answer(words: Vec<std.bytes.Bytes>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.os.Libc, Sys, std.tasks.Tasks } fails { std.sys.IoError } {
+               let typed = understand(words) { word => exists(word) }
+          @@ -47,7 +65,7 @@ priv fn answer(words: Vec<std.bytes.Bytes>) -> u8 needs { std.sys.Stdio, std.sys
+               }
+               say("Only what your tools can make again ever goes. Your own files stay.\n")?
+ 
+          -    let found = look(disks)
+          +    let found = look(disks, used, home, tilde)
+               let big = found.biggest(home)
+               let page = stays(found, big, if is_all { "in all" } else { "in ${name(start.0, tilde)}" }, tilde)
+               let left_out: Vec<str> = []
+          @@ -94,6 +112,13 @@ priv fn disks_for(start: (std.bytes.Bytes, Entry), here: (std.bytes.Bytes, Entry
+               first
+           }
+ 
+          +/// Says what was found so far, of all the bytes in use.
+          +pub fn tell(found: Found, used: u64, home: [u8], tilde: [u8]) needs { std.sys.Stdio } {
+          +    let text = stays(found, found.biggest(home), "of ${size(used)} found so far", tilde)
+          +    // If nobody can read this, the last page will notice.
+          +    let _ = try { say("${text}Still looking.\n")?; true } catch { std.sys.IoError { .. } => false }
+          +}
+          +
+           /// The biggest things, with what they take on disk.
+           priv fn stays(found: Found, big: Vec<u32>, where: str, tilde: [u8]) -> str {
+               let rest = found.places[0].bytes
+          diff --git a/hound/main_tests.blood b/hound/main_tests.blood
+          index d299a23..521cfe3 100644
+          --- a/hound/main_tests.blood
+          +++ b/hound/main_tests.blood
+          @@ -47,6 +47,19 @@ test "every guess is a look, and only a look" {
+               }
+           }
+ 
+          +test "a long look says what it found so far" {
+          +    provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
+          +        let t = std.r#test.TempDir.with_prefix("hound")?
+          +        defer { std.r#test.TempDir.close_quiet(move t) }
+          +        let _ = bash("cd '${t.path()}' && mkdir shop && fallocate -l 9000K shop/x")?
+          +        let found = look_in(t.path())?
+          +        provide { std.sys.Stdio.Capture } {
+          +            tell(found, 3 << 30, b"", b"")
+          +            assert std.sys.Stdio.CaptureControl.stdout_text()? == "\nStays, 8.8 MB of 3.0 GB found so far, biggest first:\n   8.8 MB  ${t.path()}/shop/x\n   8.0 KB  everything else\n\nStill looking.\n"
+          +        }
+          +    }
+          +}
+          +
+           test "help names the version" {
+               provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
+                   let version = std.sys.Fs.read_text("package.blood")?.split("\"")[3].clone()
+          diff --git a/hound/walk.blood b/hound/walk.blood
+          index 3dc51d8..b16436b 100644
+          --- a/hound/walk.blood
+          +++ b/hound/walk.blood
+          @@ -134,8 +134,8 @@ priv struct Folder {
+               priv shared_bytes: u64,
+           }
+ 
+          -/// Adds up what's in the folders of `disks`.
+          -pub fn look(disks: Vec<Disk>) -> Found needs { std.os.Libc, Sys, std.tasks.Tasks } {
+          +/// Adds up what's in the folders of `disks`. If that takes long, it tells what it found so far.
+          +pub fn look(disks: Vec<Disk>, used: u64 = 0, home: std.bytes.Bytes = std.bytes.Bytes.new(), tilde: std.bytes.Bytes = std.bytes.Bytes.new()) -> Found needs { std.os.Libc, Sys, std.tasks.Tasks, std.sys.Stdio } {
+               let waiting: Vec<Next> = []
+               let reopened: Vec<u64> = []
+               let left_out: Vec<FileId> = []
+          @@ -160,8 +160,27 @@ pub fn look(disks: Vec<Disk>) -> Found needs { std.os.Libc, Sys, std.tasks.Tasks
+                   waiting: move waiting,
+                   busy: 0,
+               })
+          -    let _ = std.tasks.run_workers<bool>(workers) { _i => help(work, plan); true }
+          +    let over = std.sync.Latch.new(workers)
+          +    let _ = std.tasks.run_workers<bool>(workers + 1) { i =>
+          +        if i > 0 {
+          +            help(work, plan)
+          +            over.count_down()
+          +            return true
+          +        }
+          +        // Many agents stop a command after ten seconds or two minutes. They get what's there by then.
+          +        for seconds in [8i64, 100] {
+          +            if over.wait_timeout(std.time.seconds(seconds)) { break }
+          +            let (found, shared) = work.with { mut w => (w.found.clone(), w.shared.clone()) }
+          +            tell(sum(move found, shared), used, home, tilde)
+          +        }
+          +        true
+          +    }
+               let Work { found, shared, .. } = std.sync.Mutex.into_inner(move work)
+          +    sum(move found, shared)
+          +}
+          +
+          +/// Gives the files with several names their places, and every folder what's in it.
+          +priv fn sum(move found: Found, shared: Map<FileId, Shared>) -> Found {
+               // For each place, the one inside it that has no name.
+               let nameless: Map<u32, u32> = Map.new()
+               for s in shared.values_view() {
+          diff --git a/hound/walk_tests.blood b/hound/walk_tests.blood
+          index 9c75fc0..fc6bd2f 100644
+          --- a/hound/walk_tests.blood
+          +++ b/hound/walk_tests.blood
+          @@ -7,7 +7,7 @@ priv fn put(path: str, kb: u64) needs { std.sys.Fs } fails { std.sys.IoError, No
+           }
+ 
+           /// What Hound finds in `path`.
+          -priv fn look_in(path: str) -> Found needs { std.os.Libc, Sys, std.tasks.Tasks } fails { std.os.Errno } {
+          +priv fn look_in(path: str) -> Found needs { std.os.Libc, Sys, std.tasks.Tasks, std.sys.Stdio } fails { std.os.Errno } {
+               let start = folder_at(std.bytes.of_str(path))?
+               look([Disk { path: start.0.clone(), room: room_at(start.0), is_minor: false, folders: [start], reopened: [] }])
+           }
+          END_OF_FILE
+          cat > times.py <<'END_OF_FILE'
+          # t.py ROUNDS CMD... : each CMD is run by a shell; alternates, prints the middle and best wall, user and system times
+          import sys, subprocess, time, os, resource
+          rounds, cmds = int(sys.argv[1]), sys.argv[2:]
+          res = {c: [] for c in cmds}
+          for r in range(rounds):
+              for c in cmds:
+                  a = resource.getrusage(resource.RUSAGE_CHILDREN)
+                  t = time.perf_counter()
+                  subprocess.run(['bash', '-c', c], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                  t = time.perf_counter() - t
+                  b = resource.getrusage(resource.RUSAGE_CHILDREN)
+                  res[c].append((t, b.ru_utime - a.ru_utime, b.ru_stime - a.ru_stime, b.ru_nvcsw - a.ru_nvcsw, b.ru_nivcsw - a.ru_nivcsw))
+          for c in cmds:
+              v = res[c]
+              mid = lambda i: sorted(x[i] for x in v)[len(v) // 2]
+              print(f'{mid(0)*1000:7.0f} ms middle, {min(x[0] for x in v)*1000:7.0f} best, user {mid(1)*1000:6.0f}, system {mid(2)*1000:6.0f}, waits {mid(3):7.0f}, pushed off {mid(4):6.0f}  {c}')
+          END_OF_FILE
+          git apply new.patch
+          cd hound
+          BLOOD_CPU=generic BLOOD_RELEASE_CC=clang blood build --opt z -o ../hound-new
+      - name: Look
+        run: |
+          sysctl -n hw.ncpu machdep.cpu.brand_string; sw_vers -productVersion
+          time ./hound-new
+          python3 times.py 7 "BLOOD_THREADS=1 ./hound-new /Applications" "BLOOD_THREADS=3 ./hound-new /Applications" "BLOOD_THREADS=8 ./hound-new /Applications" "BLOOD_THREADS=16 ./hound-new /Applications"
+          TIMEFORMAT="%R s"
+          for r in 1 2 3; do for n in 3 8 16; do sudo purge; echo "after a purge, $n threads"; time BLOOD_THREADS=$n ./hound-new /Applications > /dev/null; done; done
+          ./hound-new /Applications | tail -5
