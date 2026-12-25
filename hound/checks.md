@@ -12,14 +12,14 @@ This is the plan for [Hound](../Hound.md). We tried it by hand first, with throw
 | Git has nothing inside it, and nothing inside it is a git project. | Some projects keep their packages in git. npm itself does. And a clone in the place of a package can have commits that are nowhere else. |
 | npm’s own list, `.package-lock.json`, is inside. No package is a link into `node_modules` itself, and none is more than ten minutes newer than that list. | After somebody switched from npm to Bun, npm’s list was still there, and what Bun had added was lost. |
 | That list names every package folder, also those that npm put into another package, and nothing else lies beside them. Only names that start with a dot may, because tools put their own things there. | A package folder made by hand was lost for good, and `npm ci` reported success. |
-| Every package in the list has the same checksum in `package-lock.json`, for the same place, and none comes from a local file. Links to the project’s own parts need none. | A package added with `npm install --no-save` was lost. One from a local file that was gone came back only from npm’s cache. |
-| In each package, `package.json` and the newest other file are at most 10 minutes apart. Names that start with a dot don’t count. | Changes made by hand would be lost. After normal installs, the two were never more than 139 seconds apart, even on a slow line. |
+| Every package in the list has the same checksum in `package-lock.json`, for the same place, and none comes from a local file. Links to the project’s own parts need none. What’s marked as `extraneous` there doesn’t count, because npm doesn’t install it. | A package added with `npm install --no-save` was lost. One from a local file that was gone came back only from npm’s cache. |
+| In each package, `package.json` and the newest other file are at most 10 minutes apart, and nothing was written more than 10 minutes after the first file got there. | Changes made by hand would be lost. After normal installs, the two were never more than 139 seconds apart, even on a slow line. |
 
 It goes by itself only if this holds too. Otherwise it goes when you name the project:
 
 | Check | Without it |
 |---|---|
-| Every package that the recipe asks for is still in npm’s cache, and its file there isn’t empty. Only optional ones that aren’t installed may be missing, because they’re for other systems. | With no cache and no internet, nothing came back. The same after `npm ci --omit=dev`, because plain `npm ci` wants the rest too. |
+| Every package that the recipe asks for is still in npm’s cache, that cache belongs to the project’s owner, and the file there isn’t empty. Only optional ones that aren’t installed may be missing, because they’re for other systems. | With no cache and no internet, nothing came back. The same after `npm ci --omit=dev`, because plain `npm ci` wants the rest too. |
 | No package was compiled during the install (it has no `build/Release`). | After an update to npm 12, `npm ci` ended without an error, but the compiled package didn’t start. |
 
 ## Cargo’s part of `target`
@@ -41,8 +41,8 @@ This part comes after npm’s, and it’s still open: since version 1.100, Cargo
 | It isn’t where container tools keep their data, such as Docker’s `overlay2`. | A project in an image looks like any other. Without its packages the image would be broken, and nobody would know. |
 | It isn’t in `/var/lib`, unless you name it. | Services keep their own things there. But so do build machines: 30 Buildkite agents [filled one disk](https://github.com/buildkite/elastic-ci-stack-for-aws/issues/1255) with their projects. |
 | Nobody wrote a file in the project for a week, by the date that nobody can set back, and nobody read the packages. If you name the project, or the disk is nearly full, an hour is enough. A date in the future counts as right now. | A tool that was started from its git clone now and then didn’t start any more. |
-| No program that Hound can see works in the project. It looks at working folders, program files and command lines, and follows links. | A program in a container sees the same folder under another name. |
-| A main copy also waits until all of its worktrees are quiet. | A worktree can use the main copy’s packages, by looking upwards or through a link. |
+| No program that Hound can see works in the project. It looks at working folders, program files and command lines, and follows links. If a network drive whose server is gone holds that up, nothing goes. | A program in a container sees the same folder under another name. |
+| A main copy also waits until all of its worktrees are quiet. If Hound can’t see all of one, it goes only by name. | A worktree can use the main copy’s packages, by looking upwards or through a link. |
 | Git hasn’t locked the copy, unless you name it. | Claude Code locks the copies that its agents work in. When an agent dies, the lock [can stay behind](https://github.com/anthropics/claude-code/issues/57765), so it can’t protect a copy forever. |
 | You aren’t standing in it or in one of its worktrees, and the program that started Hound isn’t either, unless you name it. | An agent would lose the packages it’s working with, even after `cd /`. |
 
@@ -56,6 +56,7 @@ This part comes after npm’s, and it’s still open: since version 1.100, Cargo
 ## What it can’t see
 
 - A change made within ten minutes after an install, or one that kept the file’s old date.
+- A whole package that somebody replaced by hand, if npm installed something else later. Then npm’s list is newer and names the published one.
 - Reading, on disks that don’t record it, and a second reading on the same day on most Linux disks. A Mac records only the first reading after a change, so there, “nobody read the packages” proves nothing.
 - Other people’s programs, unless it runs as root, and programs outside of its own container or sandbox.
 - What a package’s own install script wants from the internet. 13 of 18 well-known projects had such a package when we looked, mostly `esbuild`.

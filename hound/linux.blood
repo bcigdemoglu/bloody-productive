@@ -132,6 +132,10 @@ priv fn entry_of(s: std.os.StatxBuf) -> Entry {
         links: s.nlink.to_u64(),
         id: FileId { dev: s.dev(), ino: s.ino },
         room: s.ino,
+        owner: s.uid,
+        written: s.mtime_sec,
+        changed: s.ctime_sec,
+        read: s.atime_sec,
     }
 }
 
@@ -141,7 +145,7 @@ pub fn folder_at(path: [u8]) -> (std.bytes.Bytes, Entry) needs { std.os.Libc, Sy
     let folder = std.os.DirFd.open_path_bytes(path, true)?
     defer std.os.DirFd.close_quiet(move folder)
     let s = std.os.zero_statx()
-    folder.statx_self(std.os.STATX_LITE, mut s)?
+    folder.statx_self(WANTED, mut s)?
     (path_of(folder) ?? std.bytes.Bytes.from_vec(path.to_vec()), entry_of(s))
 }
 
@@ -167,7 +171,7 @@ pub fn read_folder(folder: std.os.DirFd, mut buf: std.bytes.Bytes, each: ([u8], 
     try {
         while names.next(folder, mut buf, BUFFER)? is .Some(e) {
             try {
-                folder.statx_in(buf, e.name_off, e.name_len, NO_SURPRISES, std.os.STATX_LITE, mut s)?
+                folder.statx_in(buf, e.name_off, e.name_len, NO_SURPRISES, WANTED, mut s)?
                 each(buf.view_range(e.name_off, e.name_off + e.name_len), entry_of(s))
             } catch { std.os.Errno { code } => if code != std.os.ENOENT { saw_all = false } }
         }
@@ -180,6 +184,8 @@ pub fn read_folder(folder: std.os.DirFd, mut buf: std.bytes.Bytes, each: ([u8], 
 pub fn is_closed(code: i32) -> bool { code != std.os.ENOENT && code != std.os.ENOTDIR && code != std.os.ELOOP }
 
 priv const BUFFER: u64 = 65536;
+/// All the usual facts.
+priv const WANTED: u32 = 0x7FF;
 /// Don't renew the date of the last reading.
 priv const NO_TRACE: i32 = 0x40000;
 /// Follow no link, mount nothing by looking at it, and don't wait for a server.

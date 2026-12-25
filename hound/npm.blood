@@ -15,11 +15,16 @@ pub struct Package {
     integrity: str = "",
     link: bool = false,
     @std.Json(rename: "inBundle") is_inside: bool = false,
+    optional: bool = false,
+    extraneous: bool = false,
 }
 
 /// The list in the file at `path`, if it's one.
 pub fn npm_list(path: [u8]) -> Option<NpmList> needs { std.os.Libc } {
-    try { .Some(std.json.decode<NpmList>(read_plain(path)?.into_str()?)?) } catch { std.json.Bad { .. } | std.Malformed { .. } => .None }
+    let list = try { std.json.decode<NpmList>(read_plain(path)?.into_str()?)? } catch { std.json.Bad { .. } | std.Malformed { .. } => return .None }
+    // npm doesn't install what nothing needs any more, even if it's in there.
+    list.packages.retain { _, p => !p.extraneous }
+    .Some(list)
 }
 
 /// What speaks against npm bringing back what's at `path` now, a file, a folder or a link. Only what's
@@ -38,14 +43,23 @@ pub fn npm_doubt(installed: NpmList, recipe: NpmList, path: [u8], kind: u16) -> 
     if is_from_a_server && !p.integrity.is_empty() { .None } else { .Some("${quoted(path)} may exist nowhere else") }
 }
 
-/// Whether npm can bring this package back without the internet, from its cache. That's usually
-/// `~/.npm`.
-pub fn is_in_npm_cache(cache: [u8], installed: NpmList, path: [u8]) -> bool needs { std.os.Libc } {
-    let .Some(p) = installed.packages.get_view(std.text.from_utf8_lossy(path)) else { return false }
-    // A link, or a package inside another one, needs nothing of its own.
-    if p.integrity.is_empty() { return true }
-    // Without an address, npm asks its server first.
-    if p.resolved.is_empty() { return false }
+/// Whether npm can follow the recipe in `folder` without the internet, from its cache. That's usually
+/// `~/.npm`. It wants everything in there, even what nobody installed here.
+pub fn is_in_npm_cache(cache: [u8], recipe: NpmList, folder: [u8]) -> bool needs { std.os.Libc } {
+    for i in 0..recipe.packages.len() {
+        let name = recipe.packages.keys_view()[i]
+        let p = recipe.packages.values_view()[i]
+        // A part of the project is there, and what's inside another package comes with that one.
+        if p.link || !name.contains("node_modules/") || (p.is_inside && p.resolved.is_empty()) { continue }
+        // An optional one that nobody installed is for another system.
+        if !(p.is_cached(cache) || (p.optional && kind(under(folder, std.bytes.of_str(name))) == 0)) { return false }
+    }
+    true
+}
+
+priv fn Package.is_cached(p: Package, cache: [u8]) -> bool needs { std.os.Libc } {
+    // Without an address, npm asks its server first. Without a checksum, it can't find the file.
+    if p.resolved.is_empty() || p.integrity.is_empty() { return false }
     // The file's name is the checksum, but in hex and with a slash after the first and second byte.
     let dash = p.integrity.find("-") ?? 0
     let file = under(cache, std.bytes.of_str("_cacache/content-v2/${p.integrity[..dash]}/"))

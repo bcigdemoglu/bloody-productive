@@ -56,7 +56,7 @@ test "only a list that npm wrote is one" {
     }
 }
 
-test "a package is in npm's cache if there's something in the file with its checksum" {
+test "npm needs no internet if its cache has something for every checksum in the recipe" {
     provide { std.sys.Host, std.os.Libc } {
         let t = std.r#test.TempDir.with_prefix("hound")?
         defer { std.r#test.TempDir.close_quiet(move t) }
@@ -67,14 +67,31 @@ test "a package is in npm's cache if there's something in the file with its chec
         ] { put("${t.path()}/_cacache/content-v2/$file", 1)? }
         put("${t.path()}/_cacache/content-v2/sha256/58/fc/07e995e1e6088dadc87755b86214336d2f7736aba12b345cc3f168a5365f", 0)?
         for (integrity, is_there) in [
-            ("sha1-MrePUkTdcFkcKxDlJz9+YEq02Bc=", true), ("sha512-3db4uMWZm07hkdIlVm6APBb7n61zr5qhHGgmDJog1er8q1fhZq3SkIBdDrCY6EDy6mBtn+jagzkfnSfGhHD3bA==", true), ("", true),
+            ("sha1-MrePUkTdcFkcKxDlJz9+YEq02Bc=", true), ("sha512-3db4uMWZm07hkdIlVm6APBb7n61zr5qhHGgmDJog1er8q1fhZq3SkIBdDrCY6EDy6mBtn+jagzkfnSfGhHD3bA==", true), ("", false),
             // The file is empty, or it's another one.
             ("sha256-WPwH6ZXh5giNrch3VbhiFDNtL3c2q6ErNFzD8WilNl8=", false), ("sha1-MrePUkTdcFkcKxDlJz9+YEq02Bg=", false),
             ("sha512-", false), ("sha512", false), ("-", false), ("sha512-*", false), ("sha1-Mg==", false),
         ] {
-            let list = list_with(t.path(), "\"a\":{\"resolved\":\"https://server/a.tgz\",\"integrity\":\"$integrity\"}, \"no-address\":{\"integrity\":\"$integrity\"}")?
-            assert is_in_npm_cache(std.bytes.of_str(t.path()), list, b"a") == is_there
-            assert is_in_npm_cache(std.bytes.of_str(t.path()), list, b"no-address") == integrity.is_empty()
+            let list = list_with(t.path(), "\"\":{\"name\":\"shop\"}, \"node_modules/a\":{\"resolved\":\"https://server/a.tgz\",\"integrity\":\"$integrity\"}")?
+            assert is_in_npm_cache(std.bytes.of_str(t.path()), list, std.bytes.of_str(t.path())) == is_there
         }
+    }
+}
+
+test "only what the recipe can do without may be missing in npm's cache" {
+    provide { std.sys.Host, std.os.Libc } {
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        put("${t.path()}/node_modules/here/package.json", 1)?
+        for (entry, is_fine) in [
+            ("\"packages/part\":{\"version\":\"1.0.0\"}, \"node_modules/part\":{\"resolved\":\"packages/part\",\"link\":true}", true),
+            ("\"node_modules/npm/node_modules/ms\":{\"version\":\"2.1.3\",\"inBundle\":true}", true),
+            // For another system, or for this one.
+            ("\"node_modules/there\":{\"resolved\":\"https://server/there.tgz\",\"integrity\":\"sha512-eA==\",\"optional\":true}", true),
+            ("\"node_modules/here\":{\"resolved\":\"https://server/here.tgz\",\"integrity\":\"sha512-eA==\",\"optional\":true}", false),
+            // `npm ci --omit=dev` left this one out, but plain `npm ci` wants it. And it asks the server about one without an address.
+            ("\"node_modules/there\":{\"resolved\":\"https://server/there.tgz\",\"integrity\":\"sha512-eA==\",\"dev\":true}", false),
+            ("\"node_modules/there\":{\"version\":\"1.0.0\"}", false), ("\"packages/part/node_modules/there\":{\"version\":\"1.0.0\"}", false),
+        ] { assert is_in_npm_cache(std.bytes.of_str(t.path()), list_with(t.path(), entry)?, std.bytes.of_str(t.path())) == is_fine }
     }
 }

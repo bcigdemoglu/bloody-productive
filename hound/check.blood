@@ -1,0 +1,281 @@
+/// Decides which folders may go. What Hound can't check speaks against it.
+namespace hound
+
+/// What may happen to a folder, and what to say about it.
+pub enum Verdict {
+    /// There's only something to say if it goes because somebody named it.
+    Goes(str),
+    /// It only goes if somebody names it.
+    ByName(str),
+    /// It may go later.
+    InUse(str),
+    /// Whoever asks.
+    Stays(str),
+}
+
+/// What Hound has to know about the machine before it can decide.
+pub struct Machine {
+    /// What programs use, and which program. The name is empty if it's only Hound and what started it.
+    pub using: Map<FileId, str>,
+    pub mounts: Vec<std.bytes.Bytes>,
+    /// Where macOS may ask a person before Hound can look.
+    pub guarded: Vec<std.bytes.Bytes>,
+    pub npm_cache: std.bytes.Bytes,
+    /// In seconds since 1970.
+    pub now: i64,
+    /// The disks that were nearly full at the start. There, an hour without use is enough.
+    pub full: Set<u64>,
+    /// The project that somebody named, or nothing.
+    pub named: std.bytes.Bytes,
+    /// Who used the projects that were checked before. A main copy asks about its worktrees.
+    pub known: Map<FileId, Use>,
+}
+
+/// Who used a project last.
+pub struct Use {
+    /// When somebody changed a file in there, or read one of its packages.
+    priv last: i64 = 0,
+    /// A program that works in there, apart from Hound and what started it.
+    priv program: str = "",
+    /// Whether one of those does.
+    priv is_ours: bool = false,
+    priv saw_all: bool = true,
+}
+
+/// What speaks against deleting a folder.
+priv struct Case {
+    /// This does whoever asks.
+    priv doubt: str,
+    /// And these only as long as nobody names it.
+    priv reasons: Vec<str> = [],
+}
+
+/// A project, its packages, and the place of each of them in the list of all.
+priv struct Project { priv path: std.bytes.Bytes, priv folders: Vec<std.bytes.Bytes> = [], priv places: Vec<u64> = [] }
+
+/// Decides about all `folders`, which are called `node_modules`. Answers in the same order.
+pub fn Machine.decide(mut m: Machine, folders: Vec<std.bytes.Bytes>) -> Vec<Verdict> needs { std.os.Libc, Sys, std.tasks.Tasks } {
+    let verdicts: Vec<Verdict> = []
+    let projects: Map<FileId, Project> = Map.new()
+    for i in 0..folders.len() {
+        verdicts.push(.Stays("isn't in a git project"))
+        if project_of(around(folders[i])) is .Some(p) && (try folder_at(p)) is .Ok((path, e)) {
+            if room_at(path).is_tight() { let _ = m.full.insert(e.id.dev) }
+            let at = projects.ensure(e.id, Project { path })
+            projects.with_value_mut(at) { mut it => it.folders.push(folders[i].clone()); it.places.push(i) }
+        }
+    }
+    // Worktrees come first, because their main copy asks about them. There, `.git` is a file.
+    for is_worktree in [true, false] {
+        let some: Vec<u64> = []
+        for i in 0..projects.len() { if (kind(under(projects.values_view()[i].path, b".git")) == PLAIN) == is_worktree { some.push(i) } }
+        let answers = std.tasks.par_map_dynamic(some, 1) { i => m.check(projects.values_view()[i].path, projects.values_view()[i].folders) }
+        for n in 0..some.len() {
+            let its = projects.values_view()[some[n]]
+            for k in 0..its.places.len() { verdicts[its.places[k]] = answers[n].0[k].clone() }
+            if answers[n].1 is .Some(u) { m.known.insert(projects.keys_view()[some[n]], u.clone()) }
+        }
+    }
+    verdicts
+}
+
+/// Decides about some `folders` in `project`. Also says who used the project, if that mattered.
+pub fn Machine.check(m: Machine, project: [u8], folders: Vec<std.bytes.Bytes>) -> (Vec<Verdict>, Option<Use>) needs { std.os.Libc, Sys } {
+    let git = git_folder(project) ?? std.bytes.Bytes.new()
+    let names: Option<std.bytes.Bytes> = if git.is_empty() || m.is_guarded(git) { .None } else { git_names(read_plain(under(git, b"index")) ?? std.bytes.Bytes.new()) }
+    let u = Use { last: 0 }
+    let done: Vec<FileId> = []
+    let cases: Vec<Case> = []
+    for folder in folders {
+        // Most folders that stay do so for a reason that's quick to see.
+        let c = Case { doubt: m.first_doubt(project, names, folder) ?? "" }
+        if c.doubt.is_empty() && c.look(m, project, folder, mut u) is .Some(id) { done.push(id) }
+        cases.push(c)
+    }
+    let matters = cases.any { c => c.doubt.is_empty() }
+    let reasons: Vec<str> = []
+    if matters {
+        u.look(m, project, done)
+        // What git keeps for a worktree is in the main copy.
+        if git.view_of() != under(project, b".git") { u.look(m, git, []) }
+        if !u.saw_all { for c in mut cases { c.no("Hound can't see everything in the project") } }
+        // The packages of a main copy also serve all of its worktrees.
+        match worktrees(git) { .Some(all) => for w in all { u.look(m, w, []) }, .None => u.saw_all = false }
+        if u.is_ours { reasons.push("you're working in it") }
+        if kind(under(git, b"locked")) != 0 { reasons.push("git has locked this copy") }
+        if !u.saw_all { reasons.push("Hound can't see all of its worktrees") }
+    }
+    let age = m.now.saturating_sub(u.last)
+    let is_full = (try folder_at(project)) is .Ok((_, e)) && m.full.contains(e.id.dev)
+    if age < WEEK && !is_full { reasons.push("used ${ago(age)}") }
+    let verdicts: Vec<Verdict> = []
+    for c in cases {
+        let all = c.reasons.clone()
+        all.append_cloned(reasons)
+        // Whoever would wait for an hour wants to know first if that can't help.
+        verdicts.push(if !c.doubt.is_empty() { .Stays(c.doubt.clone()) }
+            else if !u.program.is_empty() { .InUse("${u.program} is running in there. A person decides.") }
+            else if age < HOUR { .InUse("used ${ago(age)}, can go after an hour without use") }
+            else if all.is_empty() || project == m.named { .Goes(std.text.join(all, ", ")) }
+            else { .ByName(std.text.join(all, ", ")) })
+    }
+    (verdicts, if matters { .Some(u) } else { .None })
+}
+
+/// What speaks against deleting `folder`, as far as that's quick to see. `list` is what git has.
+priv fn Machine.first_doubt(m: Machine, project: [u8], list: Option<std.bytes.Bytes>, folder: [u8]) -> Option<str> needs { std.os.Libc } {
+    if is_in_container(folder) { return .Some("belongs to a container") }
+    if m.mounts.any({ at => inside(at, folder).is_some() }) { return .Some("something is mounted in it") }
+    let .Some(names) = list else { return .Some("Hound can't read what git has") }
+    if git_doubt(names, inside(folder, project) ?? folder, ["package.json", "package-lock.json"]) is .Some(why) { return .Some(why) }
+    if kind(under(folder, LIST)) == PLAIN { .None } else { .Some("npm's own list isn't in it") }
+}
+
+priv fn Machine.is_guarded(m: Machine, path: [u8]) -> bool { m.guarded.any { g => inside(path, g).is_some() } }
+
+/// Goes through everything in `folder`, except for the folders that are `done`, and notes who used it.
+priv fn Use.look(mut u: Use, m: Machine, folder: [u8], done: Vec<FileId>) needs { std.os.Libc, Sys } {
+    if m.is_guarded(folder) { u.saw_all = false; return }
+    let (top, start) = match (try folder_at(folder)) {
+        .Ok(f) => f,
+        // A worktree that's gone is quiet.
+        .Err(e) => { if is_closed(e.code) { u.saw_all = false }; return }
+    }
+    u.note(m, start, false)
+    let buf = std.bytes.Bytes.new()
+    let waiting: Vec<(std.bytes.Bytes, FileId)> = [(top, start.id)]
+    while waiting.try_pop() is .Some((here, id)) {
+        if done.contains(id) { continue }
+        if m.known.get_view(id) is .Some(other) { u.add(other); continue }
+        if m.is_guarded(here) { u.saw_all = false; continue }
+        let is_package = std.bytes.find(here, 0, here.len(), b"/node_modules") < here.len()
+        let saw_all = read_at(here, mut buf) { name, e =>
+            u.note(m, e, is_package && name != LIST)
+            // Another disk can be far away.
+            if e.is_folder && (e.is_elsewhere || e.id.dev != start.id.dev) { u.saw_all = false }
+            else if e.is_folder { waiting.push((under(here, name), e.id)) }
+        }
+        if !saw_all { u.saw_all = false }
+    }
+}
+
+/// Notes what a file or folder says about it. Reading only counts for packages.
+priv fn Use.note(mut u: Use, m: Machine, e: Entry, is_package: bool) {
+    if !e.is_folder {
+        // A date that's missing or still to come can stand for right now.
+        let last = if e.changed == 0 { m.now } else if is_package { std.num.max(e.changed, e.read) } else { e.changed }
+        u.last = std.num.max(u.last, std.num.min(last, m.now))
+    }
+    if m.using.get_view(e.id) is .Some(who) { if who.is_empty() { u.is_ours = true } else { u.program = who.to_owned() } }
+}
+
+priv fn Use.add(mut u: Use, other: Use) {
+    u.last = std.num.max(u.last, other.last)
+    if !other.program.is_empty() { u.program = other.program.clone() }
+    u.is_ours = u.is_ours || other.is_ours
+    u.saw_all = u.saw_all && other.saw_all
+}
+
+/// Notes what speaks against it. The first reason is enough.
+priv fn Case.no(mut c: Case, why: str) { if c.doubt.is_empty() { c.doubt = why.clone() } }
+
+/// Where something lies in a `node_modules`: between the packages, in one of them and maybe right at
+/// its top, or in what some tool keeps there under a name that starts with a dot.
+@derive(Copy)
+priv enum Where { Between, In(u64, bool), Kept }
+
+/// What the dates in a package say.
+priv struct Dates {
+    priv path: std.bytes.Bytes,
+    /// When its `package.json` was written, and the newest of its other files.
+    priv recipe: i64 = 0,
+    priv others: i64 = 0,
+    /// The first change of anything in there, and the last one of a folder.
+    priv first: i64,
+    priv folders: i64,
+}
+
+/// Whether somebody changed it after npm put it there. `listed` is when npm wrote its list, which it
+/// does last.
+priv fn is_changed(d: Dates, listed: i64) -> bool {
+    // Some tools unpack files with old dates, so only the newest one says something.
+    let first = std.num.min(d.first, if d.others == 0 { d.recipe } else { std.num.min(d.recipe, d.others) })
+    d.recipe == 0 || std.num.max(d.recipe, d.others).saturating_sub(first) > TEN_MINUTES || d.folders.saturating_sub(listed) > TEN_MINUTES
+}
+
+/// Goes through what npm put into `folder`, and also notes who used it. Answers which folder that
+/// was, if Hound could look at it.
+priv fn Case.look(mut c: Case, m: Machine, project: [u8], folder: [u8], mut u: Use) -> Option<FileId> needs { std.os.Libc, Sys } {
+    let .Some(installed) = npm_list(under(folder, LIST)) else { c.no("Hound can't read npm's own list"); return .None }
+    let .Some(recipe) = npm_list(under(around(folder), b"package-lock.json")) else { c.no("Hound can't read its package-lock.json"); return .None }
+    let (start, owner) = try { (folder_at(folder)?.1, folder_at(project)?.1.owner) } catch { std.os.Errno { .. } => { c.no("Hound can't open it"); return .None } }
+    if start.owner != owner { c.no("belongs to somebody else than its project") }
+    u.note(m, start, true)
+    let own = Use { last: 0 }
+    let packages: Vec<Dates> = []
+    let listed: i64 = 0
+    let buf = std.bytes.Bytes.new()
+    let waiting: Vec<(std.bytes.Bytes, Where)> = [(std.bytes.Bytes.from_vec(folder.to_vec()), .Between)]
+    while waiting.try_pop() is .Some((here, at)) {
+        let saw_all = read_at(here, mut buf) { name, e =>
+            let path = under(here, name)
+            // In npm's lists, names start beside the folder.
+            let short = path.view_range(beside(folder).len, path.len())
+            own.note(m, e, name != LIST)
+            if e.owner != owner { c.no("${quoted(short)} belongs to somebody else") }
+            if e.is_folder && (e.is_elsewhere || e.id.dev != start.id.dev) { c.no("${quoted(short)} isn't on this disk") }
+            if name == b".git" { c.no("${quoted(around(short))} is a git project of its own") }
+            let next = at
+            match at {
+                .Between => if short == b"node_modules/.package-lock.json" { listed = e.changed }
+                    else if name[0] == '.' { next = .Kept }
+                    // A folder such as `@types` only has packages in it.
+                    else if !e.is_folder || name[0] != '@' {
+                        if npm_doubt(installed, recipe, short, if e.is_folder { FOLDER } else { kind(path) }) is .Some(why) { c.no(why) }
+                        next = .In(packages.len(), true)
+                        if e.is_folder { packages.push(Dates { path: path.clone(), first: e.changed, folders: e.changed }) }
+                    },
+                .In(i, is_top) => {
+                    next = if is_top && name == b"node_modules" { .Between } else { .In(i, false) }
+                    if e.is_folder { packages[i].folders = std.num.max(packages[i].folders, e.changed) }
+                    else {
+                        packages[i].first = std.num.min(packages[i].first, e.changed)
+                        if is_top && name == b"package.json" { packages[i].recipe = e.written } else { packages[i].others = std.num.max(packages[i].others, e.written) }
+                    }
+                },
+                .Kept => {},
+            }
+            if e.is_folder { waiting.push((path, next)) }
+        }
+        if !saw_all { c.no("Hound can't see everything in it") }
+    }
+    for p in packages { if is_changed(p, listed) { c.no("${quoted(p.path.view_range(beside(folder).len, p.path.len()))} was changed after npm put it there") } }
+    // Such as an agent that was installed there. Even if it names the folder, it would break.
+    if own.is_ours { c.no("something in there is running Hound right now") }
+    u.add(own)
+    // With `sudo`, that's the cache of somebody else.
+    let has_all = (try folder_at(m.npm_cache)) is .Ok((_, cache)) && cache.owner == owner && is_in_npm_cache(m.npm_cache, recipe, around(folder))
+    if !has_all { c.reasons.push("needs the internet to come back") }
+    if packages.any({ p => kind(under(p.path, b"build/Release")) != 0 }) { c.reasons.push("a package was compiled for this machine") }
+    if inside(folder, b"/var/lib").is_some() { c.reasons.push("in /var/lib, where services keep their things") }
+    .Some(start.id)
+}
+
+/// Hands everything in the folder at `path` to `each`. Answers whether it could see all of it.
+priv fn read_at(path: [u8], mut buf: std.bytes.Bytes, each: ([u8], Entry) -> () from {}) -> bool needs { std.os.Libc, Sys } {
+    match (try std.os.DirFd.open_path_bytes(path, false)) {
+        .Ok(folder) => { let saw_all = read_folder(folder, mut buf, each); std.os.DirFd.close_quiet(move folder); saw_all },
+        .Err(e) => !is_closed(e.code),
+    }
+}
+
+priv fn ago(seconds: i64) -> str {
+    let (n, unit) = if seconds < HOUR { (seconds / 60, "minute") } else if seconds < 24 * HOUR { (seconds / HOUR, "hour") } else { (seconds / (24 * HOUR), "day") }
+    "$n $unit${if n == 1 { "" } else { "s" }} ago"
+}
+
+/// npm's own list of what it put into a `node_modules`.
+priv const LIST: [u8; 18] = b".package-lock.json"
+priv const TEN_MINUTES: i64 = 600
+priv const HOUR: i64 = 3600
+priv const WEEK: i64 = 604800

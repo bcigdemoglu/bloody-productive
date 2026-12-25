@@ -1,7 +1,7 @@
 namespace hound
 
 /// Who uses `path`, as seen by the program with the number `hound`. `-` if nobody does.
-priv fn user_of(path: str, hound: str) -> str needs { std.os.Libc } fails { std.os.Errno } {
+priv fn user_of(path: str, hound: str) -> str needs { std.sys.Clock, std.os.Libc, Sys } fails { std.os.Errno } {
     let root = std.os.DirFd.open_dir("/")?
     defer std.os.DirFd.close_quiet(move root)
     let s = at(root, std.bytes.of_str(path))
@@ -13,7 +13,7 @@ priv fn user_of(path: str, hound: str) -> str needs { std.os.Libc } fails { std.
 
 @target(os: "linux")
 test "Hound sees which program uses a file or a folder, under any name" {
-    provide { std.sys.Host, std.os.Libc } {
+    provide { std.sys.Host, std.os.Libc, Sys } {
         let t = std.r#test.TempDir.with_prefix("hound")?
         defer { std.r#test.TempDir.close_quiet(move t) }
         let a = t.path().clone()
@@ -40,7 +40,7 @@ test "Hound sees which program uses a file or a folder, under any name" {
 
 @target(os: "linux")
 test "what started Hound and what reads from it is no stranger, but a server in the same folder is one" {
-    provide { std.sys.Host, std.os.Libc } {
+    provide { std.sys.Host, std.os.Libc, Sys } {
         let t = std.r#test.TempDir.with_prefix("hound")?
         defer { std.r#test.TempDir.close_quiet(move t) }
         let a = t.path().clone()
@@ -66,8 +66,28 @@ until [ -s a ] && [ -s b ]; do sleep 0.01; done")?
 }
 
 @target(os: "linux")
+test "Hound is no stranger, even while it does something else at the same time" {
+    provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
+        let is_back = std.sync.WaitFlag.new()
+        scope {
+            let asking = fork {
+                let all = in_use("self") ?? Map.new()
+                let me = program("thread-self") ?? ("nobody", "", "")
+                is_back.notify_all()
+                (me.0, all.values_view().any({ who => who.ends_with(" (${me.0})") }))
+            }
+            // Whoever joins it at once does it himself, and that isn't something else.
+            let _ = is_back.wait_timeout(9000000000)
+            let (me, is_stranger) = std.tasks.Task.join_ok(move asking)
+            assert me != "nobody" && me != "${std.os.current_pid()}" && !is_stranger
+        }
+        std.sync.WaitFlag.close(move is_back)
+    }
+}
+
+@target(os: "linux")
 test "Hound knows where something is mounted" {
-    provide { std.sys.Host, std.os.Libc } {
+    provide { std.sys.Host, std.os.Libc, Sys } {
         let all = mounts() ?? []
         assert all.any { m => m == b"/" } && all.any { m => m == b"/proc" }
     }
