@@ -1,0 +1,169 @@
+/// Kills Hound while it deletes, or gets in its way, and looks at what's left.
+namespace hound.strange
+
+/// Makes `old.img`, a little disk with projects that nobody has used for two months. The packages in the
+/// folders of `goes()` may go, those of `native` may not.
+priv const PROJECTS: str = "set -e
+truncate -s 300M old.img; mkfs.ext4 -q -m 0 -N 20000 -O ^has_journal old.img; mkdir now; mount -o loop old.img now
+export GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@b GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@b
+fact='\"version\":\"2.1.3\",\"resolved\":\"https://server/x.tgz\",\"integrity\":\"sha1-MrePUkTdcFkcKxDlJz9+YEq02Bc=\"'
+install() { # that many packages with that many files, and a link to something that has to stay
+    list=; mkdir -p node_modules/.bin node_modules/.cache/tool
+    for p in $$(seq $$1); do
+        case $$((p % 8)) in 0) n=@types/p$$p;; 1) n=p$$p/node_modules/deep; mkdir -p node_modules/$$n; echo {} > node_modules/p$$p/package.json; list=\"$$list,\\\"node_modules/p$$p\\\":{$$fact}\";; *) n=p$$p;; esac
+        mkdir -p node_modules/$$n/lib; fallocate -l 256K node_modules/$$n/lib/big; for f in package.json index.js $$(seq -f lib/%g.js $$2); do echo {} > node_modules/$$n/$$f; done
+        list=\"$$list,\\\"node_modules/$$n\\\":{$$fact}\"
+    done
+    ln -s ../p2/index.js node_modules/.bin/p2; ln -s /home/me/mine node_modules/p2/mine; echo {} | tee node_modules/.cache/tool/x > package.json; echo node_modules > .gitignore
+    echo \"{\\\"packages\\\":{\\\"\\\":{}$$list}}\" > package-lock.json; echo \"{\\\"packages\\\":{$${list#,}}}\" > node_modules/.package-lock.json
+}
+save() { git init -q; git add .; git commit -qm one; }
+cd now; mkdir -p proc tmp root/.npm/_cacache/content-v2/sha1/32/b7 home/me/mine home/me/shop/web home/me/other home/me/native; touch hound; seq 3000 > home/me/mine/notes
+echo hound > root/.npm/_cacache/content-v2/sha1/32/b7/8f5244dd70591c2b10e5273f7e604ab4d817
+cd home/me/shop; install 20 30; (cd web; install 5 20); save; git worktree add -q ../tree 2> /dev/null
+echo 'gitdir: /home/me/shop/.git/worktrees/tree' > ../tree/.git; echo /home/me/tree/.git > .git/worktrees/tree/gitdir
+cd ../tree; install 10 30; cd ../other; install 10 30; save; cd ../native; install 5 10; mkdir -p node_modules/p2/build/Release; save
+cd ../../..; ago='60 days ago'; find . -xdev -exec touch -h -d \"$$ago\" {} +; find . -xdev -printf \"set_inode_field <%i> ctime $$(date -u -d \"$$ago\" +%Y%m%d%H%M%S)\\n\" > ../dates
+cd ..; umount now; debugfs -w -f dates old.img &> /dev/null"
+
+/// The same on a btrfs that's so full that nothing can be moved any more.
+priv const FULL: str = "set -e
+mount -o loop,ro old.img now; truncate -s 150M full.img; mkfs.btrfs -q --mixed --rootdir now full.img; umount now
+mount -o loop full.img now; n=0; set +e
+for size in 64M 32M 16M 8M 4M 2M 1M 512K 256K 128K 64K 32K 16K 8K 4K; do while fallocate -l $$size now/home/me/rest$$((n++)); do :; done; done 2> /dev/null
+sync; mv now/home/me/other/node_modules now/home/me/other/.git/hound-1 2> /dev/null && { echo 'there is still room' >&2; exit 1; }
+umount now"
+
+/// The folders whose packages may go, and where git keeps things for each.
+priv fn goes() -> Vec<(str, str)> {
+    [("home/me/shop/node_modules", "home/me/shop/.git"), ("home/me/shop/web/node_modules", "home/me/shop/.git"), ("home/me/tree/node_modules", "home/me/shop/.git/worktrees/tree"), ("home/me/other/node_modules", "home/me/other/.git")]
+}
+
+/// Something that gets in Hound's way. `N` stands for the number of the folder in `shop`.
+priv struct Obstacle { priv about: str, priv build: str, priv says: str, priv code: u64, priv end: str }
+
+priv fn obstacles() -> Vec<Obstacle> {
+    [
+        Obstacle { about: "a file that nobody may delete, in what a killed Hound left behind", build: "mv now/home/me/shop/node_modules now/home/me/shop/.git/hound-N; chattr +i now/home/me/shop/.git/hound-N/p2/index.js", says: "/home/me/shop/.git/hound-N    except /home/me/shop/.git/hound-N/p2 (Operation not permitted)\n", code: 1, end: "chattr -i now/home/me/shop/.git/hound-N/p2/index.js" },
+        // Its numbers don't tell that it's somebody's own folder, because it's on the same disk.
+        Obstacle { about: "somebody's own folder, mounted in there", build:"mv now/home/me/shop/node_modules now/home/me/shop/.git/hound-N; mount --bind now/home/me/mine now/home/me/shop/.git/hound-N/p2/lib", says: "/home/me/shop/.git/hound-N    except /home/me/shop/.git/hound-N/p2 (Device or resource busy)\n", code: 1, end: "umount now/home/me/shop/.git/hound-N/p2/lib" },
+        Obstacle { about: "a sandbox in which git's folder is read-only", build: "mount --bind now/home/me/shop/.git now/home/me/shop/.git; mount -o remount,bind,ro now/home/me/shop/.git", says: "/home/me/shop/node_modules    Hound isn't allowed to write into /home/me/shop/.git. A person decides.\n", code: 0, end: "umount now/home/me/shop/.git" },
+    ]
+}
+
+/// What `find` says about a file or folder: what it is, its number, its owner and its rights, then its
+/// size and its dates. And whether it's in a folder that Hound has moved.
+priv struct Fact { priv id: str, priv rest: str, priv is_moved: bool }
+
+/// Everything on the disk, under the name that it had before Hound moved it. `moves` has the new and the
+/// old names.
+priv fn facts_in(list: str, moves: Vec<(str, str)>) -> Map<str, Fact> {
+    let all: Map<str, Fact> = Map.new()
+    for line in list.lines() {
+        let parts = line.split("\t")
+        if parts.len() != 3 { continue }
+        let path = parts[0].clone()
+        let is_moved = false
+        for (new, old) in moves { if path == new || path.starts_with("$new/") { path = "$old${path[new.len()..]}"; is_moved = true } }
+        all.insert(path, Fact { id: parts[1].clone(), rest: parts[2].clone(), is_moved })
+    }
+    all
+}
+
+/// What `script` prints about a fresh copy of the disk `image`, in parts. In there, `clean` runs `hound
+/// clean`, and `list` says what's on the disk. The folder `dir` has the images and Hound.
+priv fn on_a_copy(dir: str, image: str, script: str) -> Vec<str> needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    bash("cd $dir; cp --sparse=always $image now.img; mount -o loop now.img now; mount --bind hound now/hound; mount -t proc proc now/proc
+        clean() { \"$$@\" env -i HOME=/root unshare --mount --root=now --wd=/ /hound clean 2>&1; }
+        list() { find now -xdev \\( -path now/proc -o -path now/hound \\) -prune -o -printf '%P\\t%y %i %U %m\\t%s %T@ %C@\\n'; echo ----; }
+        $script
+        umount -R now")?.split("----\n")
+}
+
+/// Starts a cleaning, and waits until it changes something. That's always in `shop` first, and `s` is
+/// when, in microseconds.
+priv const BEGIN: str = "clean exec > /dev/null & p=now/home/me/shop
+    while [ -e /proc/$$! ] && [ -d $$p/node_modules ] && ! [ $$p/node_modules -nt $$p/package.json ]; do :; done; s=$${EPOCHREALTIME/[.,]}"
+
+/// Kills Hound at `times` moments, spread evenly from its first change to its end. Says how often some of
+/// the folders were still there, and adds what's wrong.
+priv fn kill_often(dir: str, image: str, times: u64, mut faults: Vec<str>) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let (before, moves) = whole(dir, image)?
+    let is_full = image == "full.img"
+    let took = on_a_copy(dir, image, "$BEGIN; wait; echo $$(($${EPOCHREALTIME/[.,]} - s))")?[0].trim().parse_u64() ?? 0
+    let (middle, halves) = (0u64, 0u64)
+    for n in 0..times {
+        let at = took * n / times
+        let answer = on_a_copy(dir, image, "$BEGIN; while [ $$(($${EPOCHREALTIME/[.,]} - s)) -lt $at ]; do :; done; kill -KILL $$!; wait; list; clean; echo code $$?; echo ----; list")?
+        let after = facts_in(answer[0], moves)
+        let half: Vec<str> = []
+        let wrong = compare(before, after, is_full, mut half)
+        if goes().any({ g => after.contains_str(g.0) }) { middle += 1 }
+        if !half.is_empty() { halves += 1 }
+        if !answer[1].ends_with("\ncode 0\n") { wrong.push("the next one says: ${answer[1]}") }
+        // The next one can't know who did that to a package. So it leaves its folder alone, and says why.
+        let is_told = !half.is_empty() && answer[1].contains(" was changed after npm put it there. A person decides.\n")
+        wrong.append_move(what_stays(before, facts_in(answer[2], moves), if is_told { half[0] } else { "" }))
+        if !wrong.is_empty() { faults.push("killed after $at of $took microseconds: ${wrong[0]}") }
+    }
+    "$times kills, $middle of them before the last folder was gone${if is_full { ", and $halves left half a package" } else { "" }}"
+}
+
+/// What's wrong when Hound cleans with this in its way, and once more without it.
+priv fn check_with(it: Obstacle, dir: str) -> Vec<str> needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let (_, moves) = whole(dir, "old.img")?
+    let number = moves[0].0.split("hound-")[1].clone()
+    let answer = on_a_copy(dir, "old.img", "set -e; ${it.build.replace("N", number)}; set +e; list; clean; echo code $$?; echo ----; list; set -e; ${it.end.replace("N", number)}; set +e; clean; echo code $$?; echo ----; list")?
+    let before = facts_in(answer[0], moves)
+    let wrong = compare(before, facts_in(answer[2], moves), false, mut [])
+    if !answer[1].contains(it.says.replace("N", number)) || !answer[1].ends_with("\ncode ${it.code}\n") { wrong.push(answer[1].clone()) }
+    if !answer[3].ends_with("\ncode 0\n") { wrong.push("the next one says: ${answer[3]}") }
+    wrong.append_move(what_stays(before, facts_in(answer[4], moves), ""))
+    wrong
+}
+
+/// Everything on a disk as it was made, and how the folders of `goes()` are called there after a move.
+priv fn whole(dir: str, image: str) -> (Map<str, Fact>, Vec<(str, str)>) needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let all = facts_in(on_a_copy(dir, image, "list")?[0], [])
+    let moves: Vec<(str, str)> = []
+    for (folder, git) in goes() { if all.get_view(folder) is .Some(f) { moves.push(("$git/hound-${f.id.split(" ")[1]}", folder.clone())) } }
+    (all, moves)
+}
+
+/// What's wrong after a cleaning that nothing stopped: something else has changed, or something is left.
+/// Only the folder with the package `half` may stay, if there's one.
+priv fn what_stays(before: Map<str, Fact>, after: Map<str, Fact>, half: str) -> Vec<str> {
+    let wrong: Vec<str> = []
+    for fault in compare(before, after, !half.is_empty(), mut []) { wrong.push("at the end, $fault") }
+    for path in after.keys_view() { if goes().any({ g => (path == g.0 || path.starts_with("${g.0}/")) && !half.starts_with("${g.0}/") }) { wrong.push("$path is left at the end"); break } }
+    wrong
+}
+
+/// What a stopped Hound may not leave behind. Every folder has to be whole in its place, or whole or in
+/// parts where Hound moved it, and nothing else may have changed. If the disk has no room for a move,
+/// packages go one by one, and `half` gets the one that's half gone.
+priv fn compare(before: Map<str, Fact>, after: Map<str, Fact>, is_full: bool, mut half: Vec<str>) -> Vec<str> {
+    let wrong: Vec<str> = []
+    for i in 0..after.len() {
+        let path = after.keys_view()[i]
+        let fact = after.values_view()[i]
+        let .Some(was) = before.get_view(path) else { wrong.push("$path is new"); continue }
+        // The dates of a folder change when something in it goes.
+        let is_around = fact.id.starts_with("d") && goes().any({ g => path == g.0 || path.starts_with("${g.0}/") || path == g.1 || g.0 == "$path/node_modules" })
+        if fact.id != was.id || (fact.rest != was.rest && !is_around) { wrong.push("$path has changed") }
+    }
+    for path in before.keys_view() {
+        if after.contains_str(path) { continue }
+        let .Some(i) = goes().find_index({ g => path == g.0 || path.starts_with("${g.0}/") }) else { wrong.push("$path is gone"); continue }
+        let folder = goes()[i].0.clone()
+        // It's all gone, or Hound moved it.
+        let is_going = match after.get_view(folder) { .Some(f) => f.is_moved, .None => true }
+        if is_going { continue }
+        let short = path[folder.len() + 1..].clone()
+        let package = "$folder/${short.split("/")[0]}"
+        if !is_full { wrong.push("$path is gone, but its folder hasn't moved") }
+        else if after.contains_str(package) && !half.contains(package) { half.push(package) }
+    }
+    if half.len() > 1 { wrong.push("${half[0]} and ${half[1]} are both half gone") }
+    wrong
+}
