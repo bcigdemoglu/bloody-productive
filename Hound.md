@@ -8,7 +8,7 @@
 
 ```text
 hound          shows what fills the disk, and changes nothing
-hound clean    deletes what this machine can make again and nobody is using
+hound clean    deletes what this machine can make again, unless it's in use
 ```
 
 A folder after either one means “only in there”, such as `hound ~/projects`.
@@ -21,7 +21,7 @@ Two kinds of folders so far: npm’s `node_modules`, and what Cargo keeps for it
 
 1. **This machine can make it again.** Git has the recipe, such as `package-lock.json`. All of npm’s packages are still in its own cache, so the folder comes back even without the internet. With Cargo, what could be built before can be built after, because it needs its own cache either way.
 2. **Nothing in it is yours.** Every package in there comes from the recipe, no file was changed by hand, and git has nothing in there. Finished programs in `target` stay.
-3. **Nobody is using it.** Nothing in the project changed for a week, or for an hour if the disk was nearly full at the start (under 10% and under 20 GB usable). No program works there, and you aren’t standing in it.
+3. **Nothing says that it’s in use.** Nothing in the project changed for a week, or for an hour if the disk was nearly full at the start (under 10% and under 20 GB usable). No program works there, and you aren’t standing in it.
 
 **Name the project**, such as `hound clean ~/projects/shop`, and an hour is always enough, even if you’re standing in it. A folder that needs the internet to come back goes too. `hound` shows the exact line for each.
 
