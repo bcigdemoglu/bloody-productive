@@ -1,44 +1,47 @@
-/// Adds up what everything takes on disk, with all cores, and remembers by name only what's big.
+/// Adds up what everything takes on disk, with all cores. Only folders and big files keep their
+/// names, so a disk with millions of files needs little memory.
 namespace hound
 
 /// What a look learns about a file or folder.
 @derive(Copy)
 pub struct Entry {
     pub is_folder: bool,
-    /// The number of the mount that starts here, even if it's from the same disk. 0 if none does.
-    pub mount: u64,
+    /// Whether it's from elsewhere, as far as the system tells: another disk, or only in the cloud.
+    pub is_elsewhere: bool,
     /// What it really takes on disk, without what's in it.
     pub bytes: u64,
-    /// How many names it has, and the two numbers that all of them share.
+    /// How many names it has.
     pub links: u64,
-    pub dev: u64,
-    pub ino: u64,
+    pub id: FileId,
     /// The number of its room on the disk. On a Mac, a copy has the same one as the original, until
     /// one of them changes.
     pub room: u64,
 }
 
-/// A folder or a big file. Small ones have no place of their own, they count for the folder around
-/// them. So a disk with millions of files needs little memory.
-@derive(Copy)
+/// Its disk, and its number there. All names of a file have the same, and so does a folder that's
+/// mounted at several places.
+@derive(Copy, Eq, Hash)
+pub struct FileId { pub dev: u64, pub ino: u64 }
+
+/// A folder or a big file. Small ones only count for the folder around them.
 pub struct Place {
-    /// The place around this one. It always comes earlier in the list.
+    /// The place around it. It always comes earlier in the list.
     pub around: u32,
-    priv name_at: u32,
+    /// Empty if it stands for files that have names in several folders around it.
+    pub name: std.bytes.Bytes,
+    pub is_folder: bool,
+    /// Whether it's a copy of a git project. Those have a file called `.git`, the others a folder.
+    pub is_copy: bool,
     /// Everything in it. While looking, only what isn't in another place inside it.
     pub bytes: u64,
 }
 
 /// What a look found. The first place stands for everything, and the folders that Hound was asked
-/// to look into are right inside it.
+/// to look into are right inside it. Their names are whole paths.
 pub struct Found {
     pub places: Vec<Place>,
-    /// All names back to back. The name of a folder ends with a slash. The one without a name
-    /// stands for the files that have names in several folders around it.
-    priv names: std.bytes.Bytes,
-    /// How many folders couldn't be seen, or only in part, and the shortest path of one.
-    pub closed: u64,
-    pub closed_at: std.bytes.Bytes,
+    /// The folders that couldn't be seen, or only in part.
+    pub closed: Vec<u32>,
 }
 
 pub fn Found.path(f: Found, place: u32) -> std.bytes.Bytes {
@@ -49,20 +52,18 @@ pub fn Found.path(f: Found, place: u32) -> std.bytes.Bytes {
         at = f.places[at.to_u64()].around
     }
     let path = std.bytes.Bytes.new()
-    while chain.try_pop() is .Some(at) { path.push_bytes(f.name(at)) }
+    while chain.try_pop() is .Some(at) { go(mut path, f.places[at.to_u64()].name) }
     path
 }
 
-pub fn Found.name(f: Found, place: u32) -> [u8] from { f } {
-    let i = place.to_u64()
-    let end = if i + 1 < f.places.len() { f.places[i + 1].name_at.to_u64() } else { f.names.len() }
-    f.names.view_range(f.places[i].name_at.to_u64(), end)
+/// From the folder at `path` to `name` in it.
+priv fn go(mut path: std.bytes.Bytes, name: [u8]) {
+    if !path.is_empty() && path != b"/" { path.push_byte('/') }
+    path.push_bytes(name)
 }
 
-priv fn Found.add(mut f: Found, around: u32, name: [u8], end: str, bytes: u64) -> u32 {
-    f.places.push(Place { around, name_at: f.names.len().to_u32(), bytes })
-    f.names.push_bytes(name)
-    f.names.push_str(end)
+priv fn Found.add(mut f: Found, around: u32, name: [u8], is_folder: bool, bytes: u64) -> u32 {
+    f.places.push(Place { around, name: std.bytes.Bytes.from_vec(name.to_vec()), is_folder, is_copy: false, bytes })
     (f.places.len() - 1).to_u32()
 }
 
@@ -76,95 +77,79 @@ priv fn Found.both(f: Found, a: u32, b: u32) -> u32 {
     x
 }
 
-/// Notes that the folder `name` in `around` couldn't be seen, except for the `bytes` it takes itself.
-priv fn Found.miss(mut f: Found, around: u32, name: [u8], bytes: u64) {
-    f.places[around.to_u64()].bytes += bytes
-    let path = f.path(around)
-    path.push_bytes(name)
-    f.closed += 1
-    // Always the same one, whichever worker comes first.
-    let is_first = path.len() < f.closed_at.len() || (path.len() == f.closed_at.len() && std.bytes.cmp(path, f.closed_at) == .Less)
-    if f.closed == 1 || is_first { f.closed_at = path }
-}
-
 /// Smaller things get no place of their own.
 priv const SMALL: u64 = 1048576;
 
-/// A file or folder that was just seen, and what it takes on disk itself.
-priv struct Seen { priv name: std.bytes.Bytes, priv bytes: u64 }
-
-priv fn Seen.new(name: [u8], bytes: u64) -> Seen { Seen { name: std.bytes.Bytes.from_vec(name.to_vec()), bytes } }
-
-/// A folder that nobody has read yet, the place around it, and its disk.
-priv struct Next { priv folder: Seen, priv around: u32, priv dev: u64 }
+/// A folder that nobody has read yet, and the place around it.
+priv struct Next { priv around: u32, priv name: std.bytes.Bytes, priv entry: Entry }
 
 /// A file with several names. It counts once, for the smallest place that has all of them.
 @derive(Copy)
 priv struct Shared { priv bytes: u64, priv missing: u64, priv around: u32, priv is_apart: bool }
 
-/// The two numbers that belong to one file or folder.
-@derive(Copy, Eq, Hash)
-pub struct FileId { pub dev: u64, pub ino: u64 }
-
 /// What the workers do together.
 priv struct Work {
     priv found: Found,
     priv shared: Map<FileId, Shared>,
+    /// What somebody left to the others.
     priv waiting: Vec<Next>,
-    /// How many of the workers are reading right now. More work can still come from them.
+    /// How many workers are reading right now. More work can still come from them.
     priv busy: u64,
 }
 
 /// What each of them has to know.
 priv struct Plan {
+    /// The folders that nobody enters on the way: those where the walk starts, so that everything
+    /// counts once, and those that are left out.
+    priv skipped: Set<FileId>,
     priv workers: u64,
     /// How many folders one may go down before it hands over. It keeps them all open.
     priv deep: u64,
-    /// The mounts to enter, and the folders not to enter.
-    priv reopened: Vec<u64>,
-    priv left_out: Vec<FileId>,
-    /// Counts what's waiting.
+    /// Counts what's waiting. When nothing is left, it lets everybody go home.
     priv ready: std.sync.Semaphore,
 }
 
-/// What's in one folder.
-priv struct Folder {
-    /// What it takes itself, together with its small files.
-    priv bytes: u64,
-    priv folders: Vec<Seen>,
-    priv files: Vec<Seen>,
-    priv shared: Vec<(FileId, Shared)>,
-    priv shared_bytes: u64,
+/// Adds up what's in the folders of `disks`. If that takes long, it tells what it found so far.
+pub fn look(disks: Vec<Disk>, so_far: str = "", home: std.bytes.Bytes = std.bytes.Bytes.new()) -> Found needs { std.os.Libc, Sys, std.tasks.Tasks, std.sys.Stdio } {
+    let skipped: Set<FileId> = Set.new()
+    let waiting: Vec<Next> = []
+    for d in disks {
+        for (path, e) in d.folders { if skipped.insert(e.id) { waiting.push(Next { around: 0, name: path.clone(), entry: e }) } }
+        for (_, id) in d.left_out { let _ = skipped.insert(id) }
+    }
+    // A first look mostly waits for the disk, and many disks can do 16 things at once.
+    let workers = std.num.clamp(std.tasks.Tasks.width(), 16, 32)
+    // Most systems let a program open 1024 files, some only 256.
+    let deep = std.num.min(std.os.nofile_soft_limit().saturating_sub(24 + workers) / workers, 24)
+    let plan = Plan { skipped, workers, deep, ready: std.sync.Semaphore.new(if waiting.is_empty() { workers } else { waiting.len() }) }
+    let everything = Found { places: [], closed: [] }
+    let _ = everything.add(0, b"", true, 0)
+    let work = std.sync.Mutex.new(Work { found: everything, shared: Map.new(), waiting: move waiting, busy: 0 })
+    let all_here = std.sync.Latch.new(workers)
+    let over = std.sync.Latch.new(workers)
+    let _ = std.tasks.run_workers<bool>(workers + 1) { i =>
+        if i == 0 {
+            // Some agents stop a command after ten seconds. By then they need something in their hands.
+            if !over.wait_timeout(std.time.seconds(8)) {
+                let (found, shared) = work.with { mut w => (w.found.clone(), w.shared.clone()) }
+                tell(sum(move found, shared), so_far, home)
+            }
+            return true
+        }
+        // Blood starts more threads than there are processors only while others wait. So they all wait
+        // for each other, but not for long, because some containers allow only a few.
+        all_here.count_down()
+        if !all_here.wait_timeout(std.time.millis(50)) { all_here.count_down_by(workers) }
+        help(work, plan)
+        over.count_down()
+        true
+    }
+    let Work { found, shared, .. } = std.sync.Mutex.into_inner(move work)
+    sum(move found, shared)
 }
 
-/// Adds up what's in the folders of `disks`.
-pub fn look(disks: Vec<Disk>) -> Found needs { std.os.Libc, Sys, std.tasks.Tasks } {
-    let waiting: Vec<Next> = []
-    let reopened: Vec<u64> = []
-    let left_out: Vec<FileId> = []
-    for d in disks {
-        reopened.append_copy(d.reopened)
-        for (_, id) in d.left_out { left_out.push(id) }
-        for (path, e) in d.folders {
-            // The root folder has no name but its slash, and every folder gets that.
-            let name = if path.len() == 1 { std.bytes.Bytes.new() } else { path.clone() }
-            waiting.push(Next { folder: Seen { name, bytes: e.bytes }, around: 0, dev: e.dev })
-        }
-    }
-    // Most systems let a program open 1024 files, some only 256.
-    let workers = std.num.min(std.tasks.Tasks.width(), 32)
-    let deep = std.num.min(std.os.nofile_soft_limit().saturating_sub(24 + workers) / workers, 24)
-    // Without any folder, all workers can go home at once.
-    let ready = std.sync.Semaphore.new(if waiting.is_empty() { workers } else { waiting.len() })
-    let plan = Plan { workers, deep, reopened, left_out, ready }
-    let work = std.sync.Mutex.new(Work {
-        found: Found { places: [Place { around: 0, name_at: 0, bytes: 0 }], names: std.bytes.Bytes.new(), closed: 0, closed_at: std.bytes.Bytes.new() },
-        shared: Map.new(),
-        waiting: move waiting,
-        busy: 0,
-    })
-    let _ = std.tasks.run_workers<bool>(workers) { _i => help(work, plan); true }
-    let Work { found, shared, .. } = std.sync.Mutex.into_inner(move work)
+/// Gives the files with several names their place, and each folder what's in it.
+priv fn sum(move found: Found, shared: Map<FileId, Shared>) -> Found {
     // For each place, the one inside it that has no name.
     let nameless: Map<u32, u32> = Map.new()
     for s in shared.values_view() {
@@ -174,7 +159,7 @@ pub fn look(disks: Vec<Disk>) -> Found needs { std.os.Libc, Sys, std.tasks.Tasks
         if s.is_apart || s.missing > 0 {
             place = match nameless.get_cloned(around) {
                 .Some(i) => i,
-                .None => { let i = found.add(around, b"", "", 0); nameless.insert(around, i); i },
+                .None => { let i = found.add(around, b"", false, 0); nameless.insert(around, i); i },
             }
         }
         found.places[place.to_u64()].bytes += s.bytes
@@ -190,17 +175,16 @@ pub fn look(disks: Vec<Disk>) -> Found needs { std.os.Libc, Sys, std.tasks.Tasks
 /// Reads what's waiting until there's nothing left.
 priv fn help(work: std.sync.Mutex<Work>, plan: Plan) needs { std.os.Libc, Sys } {
     let buf = std.bytes.Bytes.new()
-    let path = std.bytes.Bytes.new()
     while true {
         plan.ready.acquire(1)
-        let .Some(next) = work.with { mut w => w.take(mut path) } else { return }
+        let .Some((next, path)) = work.with { mut w => w.take() } else { return }
         try {
             let folder = std.os.DirFd.open_path_bytes(path, false)?
             defer std.os.DirFd.close_quiet(move folder)
             // Meanwhile, a folder around it can have become a link that leads somewhere else.
             if path_of(folder) is .Some(real) && real != path.view_of() { fail std.os.Errno { code: std.os.ELOOP } }
             let _ = visit(work, plan, folder, next, 0, mut buf)
-        } catch { std.os.Errno { code } => if is_closed(code) { work.with { mut w => w.found.miss(next.around, next.folder.name, next.folder.bytes) } } }
+        } catch { std.os.Errno { code } => work.with { mut w => w.miss(next, code) } }
         work.with { mut w =>
             w.busy -= 1
             // That was the last one, so nobody has to wait any more.
@@ -209,68 +193,64 @@ priv fn help(work: std.sync.Mutex<Work>, plan: Plan) needs { std.os.Libc, Sys } 
     }
 }
 
-/// The next folder to read. `path` leads there.
-priv fn Work.take(mut w: Work, mut path: std.bytes.Bytes) -> Option<Next> {
+priv fn Work.take(mut w: Work) -> Option<(Next, std.bytes.Bytes)> {
     let next = w.waiting.try_pop()?
-    path = w.found.path(next.around)
-    // Without a slash at the end, because with one, Linux would follow a link.
-    path.push_bytes(next.folder.name)
-    if path.is_empty() { path.push_byte('/') }
     w.busy += 1
-    .Some(move next)
+    let path = w.found.path(next.around)
+    go(mut path, next.name)
+    .Some((move next, path))
 }
+
+/// Notes that a folder couldn't be opened.
+priv fn Work.miss(mut w: Work, it: Next, code: i32) { if is_closed(code) { w.found.closed.push(w.found.add(it.around, it.name, true, it.entry.bytes)) } }
 
 /// Reads `folder` and everything in it. Answers whether another worker has nothing to do.
 priv fn visit(work: std.sync.Mutex<Work>, plan: Plan, folder: std.os.DirFd, it: Next, depth: u64, mut buf: std.bytes.Bytes) -> bool needs { std.os.Libc, Sys } {
-    let f = Folder { bytes: it.folder.bytes, folders: [], files: [], shared: [], shared_bytes: 0 }
+    let bytes = it.entry.bytes
+    let is_copy = false
+    let folders: Vec<(std.bytes.Bytes, Entry)> = []
+    let files: Vec<(std.bytes.Bytes, Entry)> = []
     let saw_all = read_folder(folder, mut buf) { name, e =>
         // In a container, a file can name another disk than the folder it's in. Folders don't.
-        if (e.mount != 0 && !plan.reopened.contains(e.mount)) || (e.is_folder && (e.dev != it.dev || plan.left_out.contains(FileId { dev: e.dev, ino: e.ino }))) { return }
-        if e.is_folder { f.folders.push(Seen.new(name, e.bytes)) }
-        else if e.links > 1 {
-            f.shared.push((FileId { dev: e.dev, ino: e.room }, Shared { bytes: e.bytes, missing: e.links, around: 0, is_apart: false }))
-            f.shared_bytes += e.bytes
+        if e.is_elsewhere || (e.is_folder && (e.id.dev != it.entry.id.dev || plan.skipped.contains(e.id))) { return }
+        if name == b".git" { is_copy = !e.is_folder }
+        if e.is_folder { folders.push((std.bytes.Bytes.from_vec(name.to_vec()), e)) }
+        else if e.links > 1 || e.bytes >= SMALL { files.push((std.bytes.Bytes.from_vec(name.to_vec()), e)) }
+        else { bytes += e.bytes }
+    }
+    let place = it.around
+    let help_wanted = work.with { mut w =>
+        if place != 0 && saw_all && folders.is_empty() && files.is_empty() && bytes < SMALL { w.found.places[place.to_u64()].bytes += bytes }
+        else {
+            place = w.found.add(place, it.name, true, bytes)
+            w.found.places[place.to_u64()].is_copy = is_copy
         }
-        else if e.bytes < SMALL { f.bytes += e.bytes }
-        else { f.files.push(Seen.new(name, e.bytes)) }
+        if !saw_all { w.found.closed.push(place) }
+        for (name, e) in files { if e.links > 1 { w.share(e, place) } else { let _ = w.found.add(place, name, false, e.bytes) } }
+        w.busy < plan.workers && w.waiting.is_empty()
     }
-    let (place, help_wanted) = work.with { mut w =>
-        if !saw_all { w.found.miss(it.around, it.folder.name, 0) }
-        (w.hand_in(f, it.around, it.folder.name), w.busy < plan.workers && w.waiting.is_empty())
-    }
-    while !f.folders.is_empty() {
-        let n = f.folders.len()
-        if (help_wanted && n > 1) || depth == plan.deep {
-            work.with { mut w => while f.folders.try_pop() is .Some(last) { w.waiting.push(Next { folder: last, around: place, dev: it.dev }) } }
+    while !folders.is_empty() {
+        if (help_wanted && folders.len() > 1) || depth == plan.deep {
+            let n = folders.len()
+            work.with { mut w => while folders.try_pop() is .Some((name, entry)) { w.waiting.push(Next { around: place, name: move name, entry }) } }
             plan.ready.release(n)
             return false
         }
-        if f.folders.try_pop() is .Some(last) {
-            let next = Next { folder: last, around: place, dev: it.dev }
-            try {
-                let inner = folder.open_dir_at_nofollow_bytes(next.folder.name)?
-                defer std.os.DirFd.close_quiet(move inner)
-                help_wanted = visit(work, plan, inner, next, depth + 1, mut buf)
-            } catch { std.os.Errno { code } => if is_closed(code) { work.with { mut w => w.found.miss(place, next.folder.name, next.folder.bytes) } } }
+        if folders.try_pop() is .Some((name, entry)) {
+            let next = Next { around: place, name: move name, entry }
+            match (try folder.open_dir_at_nofollow_bytes(next.name)) {
+                .Ok(f) => { help_wanted = visit(work, plan, f, next, depth + 1, mut buf); std.os.DirFd.close_quiet(move f) },
+                .Err(e) => work.with { mut w => w.miss(next, e.code) },
+            }
         }
     }
     help_wanted
 }
 
-/// Adds a folder to what was found, and answers which place it's in now.
-priv fn Work.hand_in(mut w: Work, f: Folder, around: u32, name: [u8]) -> u32 {
-    let place = around
-    if place != 0 && f.bytes + f.shared_bytes < SMALL && f.folders.is_empty() && f.files.is_empty() {
-        w.found.places[place.to_u64()].bytes += f.bytes
-    } else {
-        place = w.found.add(place, name, "/", f.bytes)
-    }
-    for file in f.files { let _ = w.found.add(place, file.name, "", file.bytes) }
-    for (id, s) in f.shared {
-        let i = w.shared.ensure(id, Shared { around: place, ..s })
-        let old = w.shared.values_view()[i]
-        let both = w.found.both(old.around, place)
-        w.shared.with_value_mut(i) { mut v => v = Shared { around: both, is_apart: old.is_apart || old.around != place, missing: old.missing.saturating_sub(1), ..old } }
-    }
-    place
+/// Notes one of the names of a file that has several. It's in the place `around`.
+priv fn Work.share(mut w: Work, e: Entry, around: u32) {
+    let i = w.shared.ensure(FileId { dev: e.id.dev, ino: e.room }, Shared { bytes: e.bytes, missing: e.links, around, is_apart: false })
+    let old = w.shared.values_view()[i]
+    let both = w.found.both(old.around, around)
+    w.shared.with_value_mut(i) { mut v => v = Shared { around: both, is_apart: old.is_apart || old.around != around, missing: old.missing.saturating_sub(1), ..old } }
 }

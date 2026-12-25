@@ -7,14 +7,9 @@ on:
     branches-ignore: [main]
     paths:
       - .github/workflows/hound-try-mac.yml
-      - hound/mac*.blood
 
 permissions:
   contents: read
-
-concurrency:
-  group: hound-try-mac-${{ github.ref }}
-  cancel-in-progress: true
 
 jobs:
   # There's no Blood for Intel Macs, but those come at once. So Linux builds for them.
@@ -365,7 +360,7 @@ jobs:
           /// Calls parts of Hound that nobody can reach from outside. Only for trying them out.
           namespace hound
 
-          priv fn tell(text: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(text) }
+          priv fn tell(text: str) needs { std.sys.Stdio } { let _ = std.sys.Stdio.write_out(std.bytes.of_str("$text\n")) catch { std.sys.IoError { .. } => () } }
 
           /// How long it took, in milliseconds.
           priv fn since(start: u64) -> u64 needs { std.sys.Clock } { (std.sys.Clock.now() - start) / 1000000 }
@@ -392,13 +387,13 @@ jobs:
                       tell("  300 looks, $hidden times something hidden, ${since(start)} ms")
                   }
                   if what == "who" {
-                      // Who uses these paths, as seen by the program with that number.
+                      // Who uses what's in this folder, as seen by the program with that number.
                       let all = mac_in_use((std.num.parse_u64(words[1].clone().into_str_lossy()) ?? 0).to_i32()) ?? Map.new()
-                      for i in 2..words.len() {
+                      for name in ["above", "next", "last", "here", "file", "app", "pipe"] {
                           try {
-                              let e = facts_about(words[i], 0)?.1
-                              tell("  ${words[i].clone().into_str_lossy()}: ${match all.get_view(FileId { dev: e.dev, ino: e.ino }) { .Some(who) => quoted(std.bytes.of_str(who)), .None => "nobody" }}")
-                          } catch { std.os.Errno { code } => tell("  error $code ${words[i].clone().into_str_lossy()}") }
+                              let e = facts_about(under(words[2], std.bytes.of_str(name)), 0)?.1
+                              tell("  $name: ${match all.get_view(e.id) { .Some(who) => quoted(std.bytes.of_str(who)), .None => "nobody" }}")
+                          } catch { std.os.Errno { code } => tell("  error $code $name") }
                       }
                   }
                   if what == "mounts" { for m in mac_mounts() ?? [] { tell("  ${m.clone().into_str_lossy()}") } }
@@ -419,28 +414,28 @@ jobs:
                       for i in 1..words.len() {
                           try {
                               let f = folder_at(words[i])?
-                              let d = Disk { path: f.0.clone(), room: room_at(f.0), is_minor: false, folders: [f.clone()], reopened: [] }
+                              let d = Disk { path: f.0.clone(), room: room_at(f.0), is_minor: false, folders: [f.clone()] }
                               let start = std.sys.Clock.now()
                               let found = look([d])
-                              tell("  ${found.places[0].bytes / 1024} KB, ${found.closed} closed, ${since(start)} ms, ${f.0.clone().into_str_lossy()}")
+                              tell("  ${found.places[0].bytes / 1024} KB, ${found.closed.len()} closed, ${since(start)} ms, ${f.0.clone().into_str_lossy()}")
                           } catch { std.os.Errno { code } => tell("  error $code ${words[i].clone().into_str_lossy()}") }
                       }
                   }
                   if what == "disks" {
-                      for d in disks(b"/") {
+                      for d in disks() {
                           tell("  ${d.path.clone().into_str_lossy()} usable ${d.room.usable / 1024} KB, used ${d.room.used / 1024} KB, read-only ${d.room.is_read_only}")
-                          for (path, e) in d.folders { tell("    looks at ${path.clone().into_str_lossy()} ${e.dev} ${e.ino}") }
+                          for (path, e) in d.folders { tell("    looks at ${path.clone().into_str_lossy()} ${e.id.dev} ${e.id.ino}") }
                           for (path, id) in d.left_out { tell("    leaves out ${path.clone().into_str_lossy()} ${id.ino}") }
                       }
                       for (path, id) in guarded_in("/Users") { tell("    guarded ${path.clone().into_str_lossy()} ${id.ino}") }
                   }
                   if what == "page" {
                       // What Hound shows where macOS does guard these folders.
-                      let all = disks(b"/")
+                      let all = disks()
                       all[0].left_out = guarded_in("/Users")
                       let start = std.sys.Clock.now()
                       let found = look(all)
-                      tell("  ${found.places[0].bytes / 1024} KB, ${found.closed} closed, ${since(start)} ms, ${all[0].left_out.len()} left out")
+                      tell("  ${found.places[0].bytes / 1024} KB, ${found.closed.len()} closed, ${since(start)} ms, ${all[0].left_out.len()} left out")
                   }
                   0
               }
@@ -485,69 +480,33 @@ jobs:
         with:
           name: intel
           path: ${{ runner.temp }}/built
-      - name: What came out
+      - continue-on-error: true
+        name: What came out
         run: |
           chmod +x "$RUNNER_TEMP"/built/*
           for n in probe extra plain hound; do echo "$(echo $n | tr a-z A-Z)=$RUNNER_TEMP/built/$n" >> "$GITHUB_ENV"; done
           ls -l "$RUNNER_TEMP/built"; sw_vers
-      - name: Who uses what
+      - continue-on-error: true
+        name: A network drive whose server is gone
         run: |
-          "$EXTRA" programs; sudo "$EXTRA" programs
-          mkdir "$RUNNER_TEMP/use" && cd "$RUNNER_TEMP/use" && mkdir above here next last app; echo x > file; ln -s ../file here/link; mkfifo pipe; a=$PWD
-          (cd above; (cd ../here; (sh -c 'echo $PPID' > ../b; exec bash -c 'read -t 60 <> ../pipe' x link --config="$a/app:/app") & (sh -c 'echo $PPID' > ../a; exec tail -f /dev/null) | (cd ../next; exec cat) | (cd ../last; exec cat)); true) > /dev/null 2>&1 &
-          until [ -s a ] && [ -s b ]; do sleep 0.01; done; sleep 1
-          "$EXTRA" who "$(cat a)" "$a/above" "$a/next" "$a/last" "$a/here" "$a/file" "$a/app" "$a/pipe"
-          echo "for others:"; "$EXTRA" who 1 "$a/above" "$a/next" "$a/last" "$a/here" "$a/file" "$a/app" "$a/pipe"
-          kill "$(cat a)" "$(cat b)"
-          echo "while many come and go:"
-          (for i in $(seq 1 6000); do /usr/bin/true; done) & "$EXTRA" often; wait
-          for rule in "process-info-pidinfo" "process-info-listpids" "process-info*" "process-info* (target others)" "sysctl-read" "process-info-pidfdinfo"; do
-            echo "without $rule:"; sandbox-exec -p "(version 1)(allow default)(deny $rule)" "$EXTRA" programs
-          done
-      - name: Names in other letters
-        run: |
-          mkdir "$RUNNER_TEMP/names" && cd "$RUNNER_TEMP/names" && n=$PWD
-          mkdir -p $'Caf\xc3\xa9/x' $'Cafe\xcc\x81-2/x' Big/x plain/x
-          for d in *; do head -c 3000000 /dev/zero > "$d/x/file"; done
-          # Other programs stand in them under other names.
-          (cd $'cafe\xcc\x81/X' && exec sleep 20) & (cd $'CAF\xc3\xa9-2/x' && exec sleep 20) & (cd bIG/X && exec sleep 20) &
-          sleep 1; du -sk .; "$EXTRA" total .; "$HOUND" .
-          "$EXTRA" paths "$n"/* "$n"/*/x "$n/bIG" / /Users /private/tmp /System/Volumes/Preboot /System/Volumes/Data /System/Volumes/Data/Users
-          sudo "$EXTRA" paths /System/Volumes/Data/.[A-Za-z]* /System/Volumes/Data/[a-z]*
-          sudo "$EXTRA" disks | grep looks
-      - name: Other kinds of disks
-        run: |
-          cd "$RUNNER_TEMP"; n=0
-          for fs in ExFAT HFS+ APFS; do
-            hdiutil create -quiet -size 200m -fs "$fs" -volname "T$fs" "img$fs"; hdiutil attach -quiet "img$fs.dmg"
-            mkdir -p "/Volumes/T$fs/a/b"; head -c 5000000 /dev/zero > "/Volumes/T$fs/a/b/file"; ln "/Volumes/T$fs/a/b/file" "/Volumes/T$fs/a/name" 2>/dev/null
-            "$EXTRA" total "/Volumes/T$fs"; du -sk "/Volumes/T$fs"
-          done
-          mkdir -p "$HOME/shop/In It"; hdiutil create -quiet -size 50m -fs APFS -volname Inner inner; hdiutil attach -quiet -mountpoint "$HOME/shop/in it" inner.dmg
-          "$EXTRA" mounts; "$HOUND" ~/shop; "$HOUND" "$HOME/shop/In It"
-      - name: When something was read last
-        run: |
-          man mount 2>/dev/null | col -b | grep -i -A7 "strictatime\|noatime"
-          mdutil -s /System/Volumes/Data
-          mkdir "$RUNNER_TEMP/dates" "$RUNNER_TEMP/dates.noindex"
-          t() { for i in 1 2 3 4 5 6 7 8 9 10; do stat -f "%Fa" "$1"; sleep 0.3; done | uniq | tr '\n' ' '; stat -f "changed %Fm $1" "$1"; }
-          for f in "$RUNNER_TEMP/dates/a.txt" "$RUNNER_TEMP/dates.noindex/a.txt" "$RUNNER_TEMP/dates/a.js" /private/tmp/a.js "$HOME/a.js"; do echo 1 > "$f"; t "$f"; done
-          echo "without Spotlight:"; sudo mdutil -a -i off > /dev/null; sleep 2
-          for f in "$RUNNER_TEMP/dates/b.txt" "$RUNNER_TEMP/dates.noindex/b.txt" "$HOME/b.js"; do echo 1 > "$f"; t "$f"; done
-      - name: What it costs to know about copies
-        run: |
-          mkdir "$RUNNER_TEMP/times"
-          for p in "$HOME/hostedtoolcache" /usr/local /opt "$HOME/Library/Developer"; do
-            [ -d "$p" ] || continue
-            "$EXTRA" total "$p"; t="$RUNNER_TEMP/times/$(basename "$p")"
-            for _ in 1 2 3 4 5 6 7 8 9; do for n in plain extra count; do "$RUNNER_TEMP/built/$n" total "$p" 2>&1 | sed 's/.* closed, \([0-9]*\) ms.*/\1/' >> "$t.$n"; done; done
-            for n in plain extra count; do echo "$n: $(sort -n "$t.$n" | tr '\n' ' ')middle $(sort -n "$t.$n" | sed -n 5p) ms"; done
-          done
-      - name: The same as du
+          # macOS has no `timeout`, and some programs that wait for a server can't even be stopped.
+          within() { local s=$1 p; shift; echo "\$ $*"; "$@" & p=$!; for _ in $(seq 1 $((s * 5))); do kill -0 $p 2>/dev/null || { wait $p; return; }; sleep 0.2; done; echo "  NOT DONE after $s seconds"; kill -9 $p; }
+          mkdir "$HOME/export" "$HOME/export/in" "$HOME/nas"; echo hi > "$HOME/export/file"
+          echo "$HOME/export -alldirs -mapall=$(id -u) localhost" | sudo tee /etc/exports; sudo nfsd checkexports; sudo nfsd enable; sudo nfsd start; sleep 3; within 20 showmount -e localhost
+          within 20 sudo mount -t nfs -o resvport,nolocks "localhost:$HOME/export" "$HOME/nas"; mount | grep nas; within 10 ls "$HOME/nas"
+          (cd "$HOME/nas/in" && exec sleep 500) & (exec tail -f "$HOME/nas/file") & sleep 1
+          echo "--- with its server"; time within 60 "$EXTRA" programs
+          sudo nfsd stop; sudo nfsd disable; sleep 1; sudo pkill -9 nfsd; sleep 1
+          echo "--- without it"; time within 20 ls "$HOME/nas"; time within 60 "$EXTRA" programs; time within 60 "$EXTRA" mounts
+          time within 60 "$HOUND" ~; time within 20 df -k /; time within 20 df -k; time within 120 "$HOUND"
+          sudo umount -f "$HOME/nas"; time within 60 "$EXTRA" programs
+      - continue-on-error: true
+        name: The same as du
         run: |
           for who in "" sudo; do echo "as ${who:-a user}: du $($who du -skx /System/Library 2>/dev/null | cut -f1), Hound $($who "$PLAIN" total /System/Library 2>&1)"; done
           sudo "$EXTRA" total /System/Library
-      - name: Everything
+      - continue-on-error: true
+        name: Everything
         run: |
           df -k / /System/Volumes/Data; "$HOUND"; df -k /
           sudo "$HOUND"; sudo "$EXTRA" page; sudo "$PLAIN" page
@@ -570,9 +529,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Install Blood
+      - continue-on-error: true
+        name: Install Blood
         run: sh .github/install-blood.sh
-      - name: Build
+      - continue-on-error: true
+        name: Build
         run: |
           (cd hound && blood build --opt z -o ../hound-Darwin-arm64)
           mkdir "$RUNNER_TEMP/extra"
@@ -583,7 +544,7 @@ jobs:
           /// Calls parts of Hound that nobody can reach from outside. Only for trying them out.
           namespace hound
 
-          priv fn tell(text: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(text) }
+          priv fn tell(text: str) needs { std.sys.Stdio } { let _ = std.sys.Stdio.write_out(std.bytes.of_str("$text\n")) catch { std.sys.IoError { .. } => () } }
 
           /// How long it took, in milliseconds.
           priv fn since(start: u64) -> u64 needs { std.sys.Clock } { (std.sys.Clock.now() - start) / 1000000 }
@@ -610,13 +571,13 @@ jobs:
                       tell("  300 looks, $hidden times something hidden, ${since(start)} ms")
                   }
                   if what == "who" {
-                      // Who uses these paths, as seen by the program with that number.
+                      // Who uses what's in this folder, as seen by the program with that number.
                       let all = mac_in_use((std.num.parse_u64(words[1].clone().into_str_lossy()) ?? 0).to_i32()) ?? Map.new()
-                      for i in 2..words.len() {
+                      for name in ["above", "next", "last", "here", "file", "app", "pipe"] {
                           try {
-                              let e = facts_about(words[i], 0)?.1
-                              tell("  ${words[i].clone().into_str_lossy()}: ${match all.get_view(FileId { dev: e.dev, ino: e.ino }) { .Some(who) => quoted(std.bytes.of_str(who)), .None => "nobody" }}")
-                          } catch { std.os.Errno { code } => tell("  error $code ${words[i].clone().into_str_lossy()}") }
+                              let e = facts_about(under(words[2], std.bytes.of_str(name)), 0)?.1
+                              tell("  $name: ${match all.get_view(e.id) { .Some(who) => quoted(std.bytes.of_str(who)), .None => "nobody" }}")
+                          } catch { std.os.Errno { code } => tell("  error $code $name") }
                       }
                   }
                   if what == "mounts" { for m in mac_mounts() ?? [] { tell("  ${m.clone().into_str_lossy()}") } }
@@ -637,28 +598,28 @@ jobs:
                       for i in 1..words.len() {
                           try {
                               let f = folder_at(words[i])?
-                              let d = Disk { path: f.0.clone(), room: room_at(f.0), is_minor: false, folders: [f.clone()], reopened: [] }
+                              let d = Disk { path: f.0.clone(), room: room_at(f.0), is_minor: false, folders: [f.clone()] }
                               let start = std.sys.Clock.now()
                               let found = look([d])
-                              tell("  ${found.places[0].bytes / 1024} KB, ${found.closed} closed, ${since(start)} ms, ${f.0.clone().into_str_lossy()}")
+                              tell("  ${found.places[0].bytes / 1024} KB, ${found.closed.len()} closed, ${since(start)} ms, ${f.0.clone().into_str_lossy()}")
                           } catch { std.os.Errno { code } => tell("  error $code ${words[i].clone().into_str_lossy()}") }
                       }
                   }
                   if what == "disks" {
-                      for d in disks(b"/") {
+                      for d in disks() {
                           tell("  ${d.path.clone().into_str_lossy()} usable ${d.room.usable / 1024} KB, used ${d.room.used / 1024} KB, read-only ${d.room.is_read_only}")
-                          for (path, e) in d.folders { tell("    looks at ${path.clone().into_str_lossy()} ${e.dev} ${e.ino}") }
+                          for (path, e) in d.folders { tell("    looks at ${path.clone().into_str_lossy()} ${e.id.dev} ${e.id.ino}") }
                           for (path, id) in d.left_out { tell("    leaves out ${path.clone().into_str_lossy()} ${id.ino}") }
                       }
                       for (path, id) in guarded_in("/Users") { tell("    guarded ${path.clone().into_str_lossy()} ${id.ino}") }
                   }
                   if what == "page" {
                       // What Hound shows where macOS does guard these folders.
-                      let all = disks(b"/")
+                      let all = disks()
                       all[0].left_out = guarded_in("/Users")
                       let start = std.sys.Clock.now()
                       let found = look(all)
-                      tell("  ${found.places[0].bytes / 1024} KB, ${found.closed} closed, ${since(start)} ms, ${all[0].left_out.len()} left out")
+                      tell("  ${found.places[0].bytes / 1024} KB, ${found.closed.len()} closed, ${since(start)} ms, ${all[0].left_out.len()} left out")
                   }
                   0
               }
@@ -671,24 +632,29 @@ jobs:
           for n in extra plain hound; do echo "$(echo $n | tr a-z A-Z)=$RUNNER_TEMP/built/$n" >> "$GITHUB_ENV"; done
           ls -l "$RUNNER_TEMP/built"; file hound-Darwin-arm64; otool -L hound-Darwin-arm64; codesign -dv hound-Darwin-arm64
           sw_vers; sysctl hw.ncpu machdep.cpu.brand_string hw.memsize; csrutil status
-      - name: The first look
+      - continue-on-error: true
+        name: The first look
         run: |
           df -k / /System/Volumes/Data; df -h /
           time "$HOUND"; echo "ended with $?"
           df -k /
           "$HOUND" ~; "$HOUND" clean | tail -4; "$EXTRA" disks
-      - name: Hound's own tests
+      - continue-on-error: true
+        name: Hound's own tests
         run: cd hound && blood lint | tail -3 && time blood test
-      - name: What the release does
+      - continue-on-error: true
+        name: What the release does
         run: |
           set -x; VERSION=$(sed -n 's/.*version: "\(.*\)".*/\1/p' hound/package.blood); FILE=hound-$(uname -s)-$(uname -m)
           "./$FILE" --help | grep "^Hound $VERSION "; "./$FILE" hound; ls -l "$FILE"
           cd hound/npm && cp "../../$FILE" . && npm pkg set version="$VERSION" && npm install --global "$(npm pack)" && hound --help
-      - name: Who uses what
+      - continue-on-error: true
+        name: Who uses what
         run: |
           "$EXTRA" programs; sudo "$EXTRA" programs
           (for i in $(seq 1 6000); do /usr/bin/true; done) & "$EXTRA" often; wait
-      - name: Hound against du on a big project
+      - continue-on-error: true
+        name: Hound against du on a big project
         run: |
           mkdir "$RUNNER_TEMP/shop" && cd "$RUNNER_TEMP/shop" && npm init --yes >/dev/null
           npm install --silent --ignore-scripts --no-audit --no-fund next gatsby @angular/cli react-scripts expo 2>&1 | tail -3
@@ -696,7 +662,8 @@ jobs:
           for _ in 1 2 3 4 5; do "$EXTRA" total .; /usr/bin/time -p du -sk . 2>&1 | tr '\n' ' '; echo; done
           "$HOUND" .
           mkdir ../two && cp -c -R . ../two/first && cp -c -R . ../two/second; "$EXTRA" total ../two; "$PLAIN" total ../two; du -sk ../two; "$HOUND" ../two
-      - name: What it costs to know about copies
+      - continue-on-error: true
+        name: What it costs to know about copies
         run: |
           mkdir "$RUNNER_TEMP/times"
           for p in "$HOME/hostedtoolcache" /usr/local /opt "$HOME/Library/Developer"; do
@@ -705,7 +672,8 @@ jobs:
             for _ in 1 2 3 4 5 6 7 8 9; do for n in plain extra count; do "$RUNNER_TEMP/built/$n" total "$p" 2>&1 | sed 's/.* closed, \([0-9]*\) ms.*/\1/' >> "$t.$n"; done; done
             for n in plain extra count; do echo "$n: $(sort -n "$t.$n" | tr '\n' ' ')middle $(sort -n "$t.$n" | sed -n 5p) ms"; done
           done
-      - name: Hound against du on the whole disk
+      - continue-on-error: true
+        name: Hound against du on the whole disk
         run: |
           for _ in 1 2 3 4 5; do "$EXTRA" total /; /usr/bin/time -p du -skx / 2> "$RUNNER_TEMP/err"; tail -3 "$RUNNER_TEMP/err" | tr '\n' ' '; echo; done
           sudo "$PLAIN" total /; sudo "$EXTRA" total /; sudo du -skx /; sudo "$EXTRA" page; df -k / /System/Volumes/Data

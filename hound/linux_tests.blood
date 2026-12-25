@@ -6,7 +6,6 @@ priv fn shown(disks: Vec<Disk>) -> str {
     for d in disks {
         text.push(" ${quoted(d.path)}:")
         for (path, _) in d.folders { text.push(" ${quoted(path)}") }
-        for number in d.reopened { text.push(" +$number") }
         if d.is_minor { text.push(" minor") }
     }
     text.trim().clone()
@@ -22,11 +21,14 @@ test "every disk is found once, with all its parts" {
         for (list, disks) in [
             ("20 1 8:1 / T/a rw,noatime shared:1 - ext4 /dev/vda1 rw", "T/a: T/a"),
             // A sandbox: read-only, except for the project, which is mounted at its own place.
-            ("20 1 8:1 / T/a ro - ext4 /dev/vda1 rw\\n21 20 8:1 /shop T/a/shop rw - ext4 /dev/vda1 rw", "T/a/shop: T/a +21"),
-            // The same folder at another place is nothing new.
-            ("20 1 8:1 / T/a rw - ext4 /dev/vda1 rw\\n21 20 8:1 /shop T/b rw - ext4 /dev/vda1 rw", "T/a: T/a"),
+            ("20 1 8:1 / T/a ro - ext4 /dev/vda1 rw\\n21 20 8:1 /shop T/a/shop rw - ext4 /dev/vda1 rw", "T/a/shop: T/a T/a/shop"),
+            // The same in a container.
+            ("20 1 0:50 / / ro - overlay overlay ro\\n21 20 0:50 /shop T/a/shop rw - overlay overlay rw", "T/a/shop: / T/a/shop"),
+            // Two on top of each other, and a folder that's mounted twice.
+            ("20 1 0:24 / T/a ro - tmpfs tmpfs rw\\n21 1 8:1 / T/a rw - ext4 /dev/vda1 rw", "T/a: T/a"),
+            ("20 1 8:1 / T/a rw - ext4 /dev/vda1 rw\\n21 1 8:1 / T/b/../a rw - ext4 /dev/vda1 rw", "T/a: T/a"),
             // A container sees only some parts, and some of them are files.
-            ("20 1 8:1 /x/hosts T/a/shop/file rw - ext4 /dev/vda1 rw\\n21 1 8:1 /x/data T/a rw - ext4 /dev/vda1 rw\\n22 1 8:1 /y T/b rw - ext4 /dev/vda1 rw", "T/b: T/b T/a"),
+            ("20 1 8:1 /x/hosts T/a/shop/file rw - ext4 /dev/vda1 rw\\n21 1 8:1 /x/data T/a rw - ext4 /dev/vda1 rw\\n22 1 8:1 /y T/b rw - ext4 /dev/vda1 rw", "T/a: T/a T/b"),
             ("20 1 8:1 /x/hosts T/a/shop/file rw - ext4 /dev/vda1 rw", ""),
             ("20 1 8:1 / T/b/my\\040files rw - ext4 /dev/vda1 rw", "'T/b/my files': 'T/b/my files'"),
             ("20 1 8:1 / T/a rw - ext4 /dev/vda1 rw\\n21 1 8:2 / T/b rw - xfs /dev/vdb rw", "T/a: T/a T/b: T/b"),
@@ -34,24 +36,22 @@ test "every disk is found once, with all its parts" {
             ("20 1 8:1 / T/a ro - squashfs /dev/loop3 ro", ""), ("20 1 8:1 / T/a rw - ext4 /dev/vda1 ro", ""), ("20 1 0:50 / T/a rw - nfs4 server:/a rw", ""),
             ("20 1 0:50 / T/a rw - fuse.sshfs me@server:/a rw", ""), ("20 1 0:50 / T/a rw - fuse.portal /dev/fuse rw", ""), ("20 1 8:1 / T/gone rw - ext4 /dev/vda1 rw", ""),
             ("20 1 0:50 / T/a rw - cifs //server/a rw", ""),
-            // Shared by the machine around this one. It only counts for somebody who stands on it.
-            ("20 1 0:50 / T/a rw - 9p none rw", "T/a: T/a"), ("20 1 0:50 / T/b rw - virtiofs share rw", ""),
+            ("20 1 0:50 / T/a rw - 9p none rw", ""),
             ("20 1 0:50 / T/a rw - tmpfs tmpfs rw", "T/a: T/a minor"), ("20 1 0:6 / T/a rw - devtmpfs dev rw", "T/a: T/a minor"), ("20 1 0:50 /home T/a rw - zfs tank/home rw", "T/a: T/a"),
             ("", ""), ("20 1 8:1 / \\\\\\x\\9 rw - ext4 /dev/vda1 rw", ""), ("nonsense", ""), ("20 1 8:1 / T/a rw -", ""), ("- - - - - - -", ""),
         ] {
             let text = list.replace("\\n", "\n").replace("T", t.path())
-            assert shown(disks_in(text, std.bytes.of_str("${t.path()}/a/shop"))).replace(t.path(), "T") == disks
+            assert shown(disks_in(text)).replace(t.path(), "T") == disks
         }
         // What a container has for its root counts, even if it comes from a program, as in Podman.
-        let number = entry_at(b"/")?.mount
-        assert shown(disks_in("$number 1 0:50 / / rw - fuse.fuse-overlayfs fuse-overlayfs rw", b"/")) == "/: /"
+        assert shown(disks_in("20 1 0:50 / / rw - fuse.fuse-overlayfs fuse-overlayfs rw")) == "/: /"
     }
 }
 
 @target(os: "linux")
 test "the room is what df says" {
     provide { std.sys.Host, std.os.Libc, Sys } {
-        let all = disks(b"/")
+        let all = disks()
         for d in all {
             // While other programs write to the disk, it can take a few tries.
             let agrees = false

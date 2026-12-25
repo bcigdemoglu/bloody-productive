@@ -34,7 +34,7 @@ priv fn mac_disks() -> Vec<Disk> needs { std.os.Libc, MacSys } {
     let folders: Vec<(std.bytes.Bytes, Entry)> = []
     for path in paths { if (try facts_about(std.bytes.of_str(path), 1)) is .Ok(f) { folders.push(f) } }
     // The volume with the system itself is always read-only.
-    [Disk { path: std.bytes.Bytes.from_vec(std.bytes.of_str("/")), room: mac_room_at(std.bytes.of_str(DATA)), is_minor: false, folders, reopened: [], left_out }]
+    [Disk { path: std.bytes.Bytes.from_vec(std.bytes.of_str("/")), room: mac_room_at(std.bytes.of_str(DATA)), is_minor: false, folders, left_out }]
 }
 
 /// The guarded folders of everyone whose home is in `homes`.
@@ -45,7 +45,7 @@ priv fn guarded_in(homes: str) -> Vec<(std.bytes.Bytes, FileId)> needs { std.os.
         for folder in folders_in("$homes/$name/Pictures") { if folder.ends_with(".photoslibrary") { paths.push("$homes/$name/Pictures/$folder") } }
     }
     let found: Vec<(std.bytes.Bytes, FileId)> = []
-    for path in paths { if (try facts_about(std.bytes.of_str(path), 1)) is .Ok(f) { found.push((f.0, FileId { dev: f.1.dev, ino: f.1.ino })) } }
+    for path in paths { if (try facts_about(std.bytes.of_str(path), 1)) is .Ok(f) { found.push((f.0, f.1.id)) } }
     found
 }
 
@@ -53,7 +53,7 @@ priv fn guarded_in(homes: str) -> Vec<(std.bytes.Bytes, FileId)> needs { std.os.
 priv fn folders_in(path: str) -> Vec<str> needs { std.os.Libc, MacSys } {
     let names: Vec<str> = []
     if (try std.os.DirFd.open_dir(path)) is .Ok(folder) {
-        let _ = mac_read_folder(folder, mut std.bytes.Bytes.new()) { name, e => if e.is_folder && e.mount == 0 { names.push(std.text.from_utf8_lossy(name)) } }
+        let _ = mac_read_folder(folder, mut std.bytes.Bytes.new()) { name, e => if e.is_folder && !e.is_elsewhere { names.push(std.text.from_utf8_lossy(name)) } }
         std.os.DirFd.close_quiet(move folder)
     }
     names
@@ -193,7 +193,7 @@ priv fn entry_in(raw: [u8], at: u64) -> ([u8], Entry, i32) from { raw } {
     // A folder that's only in the cloud takes nothing, and a look inside would download it.
     let is_elsewhere = mounted != 0 || (is_folder && (flags & 0x40000000) != 0)
     // No file takes more than 512 TB, but a broken disk can say anything.
-    (text_at(raw, name), Entry { is_folder, mount: if is_elsewhere { 1 } else { 0 }, bytes: std.num.min(bytes, 1 << 49), links, dev, ino, room }, code)
+    (text_at(raw, name), Entry { is_folder, is_elsewhere, bytes: std.num.min(bytes, 1 << 49), links, id: FileId { dev, ino }, room }, code)
 }
 
 /// The next number in an answer, or 0 if it isn't there.
