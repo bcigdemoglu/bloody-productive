@@ -1,5 +1,5 @@
 # Builds Hound on one machine of each kind and tries it out there. When the owner starts this by
-# hand on main, it also prepares a release. That's a draft: nobody else sees it until a person
+# hand on main, it also prepares a release. That's a draft, and it isn't public until a person
 # publishes it. hound/release.md says how.
 name: Hound release
 
@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
   # To try a change before it's on main. A push never prepares a release.
   push:
-    branches: ["**"]
+    branches-ignore: [main]
     paths:
       - .github/install-blood.sh
       - .github/workflows/hound-release.yml
@@ -41,14 +41,6 @@ jobs:
           # Named after what `uname` says there, so that one download line fits every machine.
           echo "FILE=hound-$(uname -s)-$(uname -m)" >> "$GITHUB_ENV"
           echo "VERSION=$(sed -n 's/.*version: "\(.*\)".*/\1/p' hound/package.blood)" >> "$GITHUB_ENV"
-      - name: Hound can't run on a Mac yet, so a tiny program stands in for it
-        if: runner.os == 'macOS'
-        working-directory: hound
-        run: |
-          rm ./*.blood
-          printf '%s\n' 'Package {' '    name: "hound"' '    version: "0.1.0"' '    toolchain: "0.0.22"' '    entry: "hound.main"' '    ffi: Ffi {}' '}' > package.blood
-          printf '%s\n' '/// Stands in for Hound on a Mac.' 'namespace hound' '' 'pub fn main() -> u8 {' '    provide { std.sys.Host } { try { std.sys.Stdio.write_out("Hound 0.1.0 makes room on a full disk.\n")?; 0 } catch { std.sys.IoError { .. } => 1 } }' '}' > main.blood
-          printf '%s\n' 'namespace hound' '' 'test "a letter is a letter" { assert "a".len() == 1 }' > main_tests.blood
       - name: Test
         working-directory: hound
         run: |
@@ -93,96 +85,14 @@ jobs:
           name: ${{ env.FILE }}
           path: ${{ env.FILE }}
           if-no-files-found: error
-      # The rest of this job only answers questions, and it goes away once they're answered.
-      - name: Do two Macs build the same file? The eval's tool is a bigger example
-        if: runner.os == 'macOS'
-        continue-on-error: true
-        working-directory: hound/eval
+      # Last, because it lets Hound loose as root.
+      - name: Get through the trials
+        if: runner.os == 'Linux'
+        working-directory: hound/trials
         run: |
-          xcodebuild -version
-          clang --version | head -1
-          blood pkg fetch
-          blood build --opt z -o "$RUNNER_TEMP/hound-eval"
-          mkdir -p "$RUNNER_TEMP/another/folder" "$RUNNER_TEMP/out"
-          cp -R . "$RUNNER_TEMP/another/folder/eval"
-          cd "$RUNNER_TEMP/another/folder/eval"
-          BLOOD_OBJ_CACHE=0 blood build --opt z -o "$RUNNER_TEMP/out/hound-eval"
-          cd "$RUNNER_TEMP"
-          shasum -a 256 hound-eval out/hound-eval
-          ls -l hound-eval
-          gzip -9 < hound-eval | wc -c
-          file hound-eval
-          otool -L hound-eval
-          otool -l hound-eval | grep -A 4 LC_BUILD_VERSION
-          codesign --display --verbose=2 hound-eval
-          codesign --verify --strict --verbose=2 hound-eval
-      - name: npm 10, 11 and 12, and the launcher under Rosetta
-        if: runner.os == 'macOS'
-        continue-on-error: true
-        run: |
-          set +e
-          cp hound/npm/*.tgz "$RUNNER_TEMP/hound.tgz"
-          cd "$RUNNER_TEMP"
-          for v in 10 11 12; do
-            npm install --silent --prefix "npm$v" "npm@$v"
-            echo "== npm $("npm$v/node_modules/.bin/npm" --version)"
-            "npm$v/node_modules/.bin/npm" install --silent --global --prefix "$RUNNER_TEMP/global$v" "$RUNNER_TEMP/hound.tgz"
-            "global$v/bin/hound" --help
-            "npm$v/node_modules/.bin/npx" --yes --package="$RUNNER_TEMP/hound.tgz" hound --help
-          done
-          echo "== under Rosetta, this machine says it's $(arch -x86_64 uname -m)"
-          arch -x86_64 /bin/sh global12/bin/hound --help
-      - name: Homebrew, with a local file
-        if: runner.os == 'macOS'
-        continue-on-error: true
-        run: |
-          set +e
-          export HOMEBREW_NO_AUTO_UPDATE=1
-          brew --version
-          brew tap-new --no-git bloody-productive/tap > /dev/null
-          tap=$(brew --repository bloody-productive/tap)
-          rm -r "$tap/Formula"
-          hash=$(shasum -a 256 "$FILE" | cut -d " " -f 1)
-          sed "s/VERSION/$VERSION/; s/SHA256/$hash/" hound/hound.rb > "$tap/hound.rb"
-          echo "== style"; brew style bloody-productive/tap/hound
-          echo "== audit"; brew audit --strict --formula bloody-productive/tap/hound
-          sed -i '' "s#https://.*/hound-Darwin-arm64#file://$PWD/$FILE#" "$tap/hound.rb"
-          npm uninstall --global @bloody-productive/hound
-          echo "== install"; time brew install bloody-productive/tap/hound
-          command -v hound
-          hound --help
-          cmp "$(brew --prefix)/bin/hound" "$FILE" && echo "Homebrew didn't change the file."
-          echo "== test"; brew test bloody-productive/tap/hound
-          echo "== uninstall"; brew uninstall bloody-productive/tap/hound
-      - name: A file that came from a browser
-        if: runner.os == 'macOS'
-        continue-on-error: true
-        run: |
-          set +e
-          cp "$FILE" "$RUNNER_TEMP/from-a-browser"
-          cd "$RUNNER_TEMP"
-          xattr -w com.apple.quarantine "0083;$(printf %x "$(date +%s)");Safari;" from-a-browser
-          spctl --status
-          spctl --assess --type execute --verbose=2 from-a-browser
-          perl -e 'alarm 20; exec @ARGV' ./from-a-browser --help
-          echo "ended with $?"
-          xattr -d com.apple.quarantine from-a-browser
-          ./from-a-browser --help
-
-  newer-mac:
-    name: Start it on a newer Mac
-    needs: build
-    runs-on: macos-26
-    timeout-minutes: 10
-    steps:
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: hound-Darwin-arm64
-      - run: |
-          sw_vers
-          chmod +x hound-Darwin-arm64
-          ./hound-Darwin-arm64 --help
-          codesign --verify --strict --verbose=2 hound-Darwin-arm64
+          sudo apt-get install --yes strace
+          blood build --target "$(uname -m)-unknown-linux-musl" -o "$RUNNER_TEMP/trials"
+          sudo env "PATH=$PATH" "RUSTUP_HOME=$HOME/.rustup" "$RUNNER_TEMP/trials" "$GITHUB_WORKSPACE/$FILE"
 
   pack:
     name: Pack

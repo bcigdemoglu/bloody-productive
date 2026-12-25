@@ -42,3 +42,4 @@ What turned out differently than we expected, for whoever works here next. Times
 - **2026-12-25 11:15** · Silence looks like permission. We showed our screen to agents who had never heard of Hound. The most dangerous line was a big folder without a note.
 - **2026-12-25 11:15** · “Ask the owner” doesn’t stop an agent that thinks it’s the owner. “A person decides” does.
 - **2026-12-25 11:15** · Our most helpful tip was our worst trap. Clearing npm’s cache is safe, until you’ve deleted a `node_modules` that comes back from there.
+- **2026-12-25 11:22** · npm takes `files/hound.tgz` for a repo on GitHub, and only `./files/hound.tgz` for a file. Rehearse the last step too: this would have failed on release day.
