@@ -1,0 +1,80 @@
+# Temporary. Measures what it costs that Hound looks at projects a second time before it decides, above
+# all when nothing is in memory. It goes away once that's written down.
+name: Hound try cold
+
+on:
+  push:
+    branches-ignore: [main]
+    paths:
+      - .github/workflows/hound-try-cold.yml
+
+permissions:
+  contents: read
+
+jobs:
+  cold:
+    name: Try (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Install Blood
+        run: sh .github/install-blood.sh
+      - name: Build Hound as it is now, and as it was before it could decide
+        env:
+          BLOOD_CPU: generic
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends musl-dev
+          git worktree add "$RUNNER_TEMP/old" a2179bf749673013525dafd20df45ceb5b180dcf
+          (cd hound && blood build --target "$(uname -m)-unknown-linux-musl" --opt z -o "$RUNNER_TEMP/now")
+          (cd "$RUNNER_TEMP/old/hound" && blood build --target "$(uname -m)-unknown-linux-musl" --opt z -o "$RUNNER_TEMP/before")
+          ls -l "$RUNNER_TEMP/now" "$RUNNER_TEMP/before"
+      - name: Install four projects and six copies of them, just like agents do
+        run: |
+          mkdir ~/projects
+          git config --global user.name Ada
+          git config --global user.email ada@example.com
+          project() {
+            git init -q ~/projects/$1 && cd ~/projects/$1
+            git fetch -q --depth 1 https://github.com/$2 $3 && git reset -q --hard FETCH_HEAD
+            npm ci --ignore-scripts --no-audit --no-fund --loglevel=error > /dev/null
+            for copy in $4; do
+              git worktree add -q --detach ../$1-$copy && cd ../$1-$copy
+              npm ci --prefer-offline --ignore-scripts --no-audit --no-fund --loglevel=error > /dev/null
+            done
+          }
+          project bootstrap twbs/bootstrap 349bdb50b8ab6782248c1b296443087cd7222ead "1 2 3"
+          project playwright microsoft/playwright 4222ebe7f99e30789ee65f29b14ac9f29f7ff9bd "1 2"
+          project axios axios/axios 18688132587885a6e376057b1cf7daaffdeae9d0 "1"
+          project mocha mochajs/mocha 51a0cc5530d8e29272406384723e8871245821f1 ""
+          sync
+          du -sh ~/projects
+          echo "$(find ~/projects | wc -l) files and folders in there, $(sudo find / -xdev | wc -l) on the disk"
+          nproc; free -g | head -2
+      - name: Measure
+        run: |
+          TIMEFORMAT=%R
+          forget() { sync; echo 3 | sudo tee /proc/sys/vm/drop_caches > /dev/null; }
+          # What's cold or warm, how much memory there is, the folder, and then five times each.
+          measure() {
+            for which in before now before now before now before now before now; do
+              if [ "$1" = cold ]; then forget; else "$RUNNER_TEMP/$which" $3 > /dev/null 2>&1; fi
+              if [ "$2" = all ]; then t=$( { time "$RUNNER_TEMP/$which" $3 > /dev/null 2>&1; } 2>&1 )
+              else t=$( { time sudo systemd-run --quiet --scope -p MemoryMax=$2 -p MemorySwapMax=0 --uid=$(id -u) env HOME=$HOME "$RUNNER_TEMP/$which" $3 > /dev/null 2>&1; } 2>&1 ); fi
+              echo "$which $t"
+            done | sort | awk -v what="$1, $2 memory, ${3:-everything}" '{t[$1] = t[$1] " " $2} END {print what ": before" t["before"] ", now" t["now"]}'
+          }
+          for how in warm cold; do measure $how all ~/projects; measure $how all ""; done
+          measure cold 512M ~/projects
+          measure cold 512M ""
+          measure cold 200M ~/projects
+          "$RUNNER_TEMP/now" ~/projects
+          "$RUNNER_TEMP/now"

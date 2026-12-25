@@ -37,7 +37,9 @@ priv fn answer(words: Vec<std.bytes.Bytes>) -> u8 needs { std.sys.Stdio, std.sys
     let .Some(start) = start else { say(if asked == b"/" { "Look closer: hound .\n" } else { EVERYWHERE })?; return 2 }
     let is_all = start.0 == b"/"
     let here = if is_all { try { folder_at(b".")? } catch { std.os.Errno { .. } => start.clone() } } else { start.clone() }
-    let disks = disks_for(start, here, disks())
+    let all = disks()
+    let guarded = guarded_on(all, start.0)
+    let disks = disks_for(start, here, move all)
     let used: u64 = 0
     // A container and the folders it shares are often on the same disk, which then counts once.
     let sizes: Vec<u64> = []
@@ -60,7 +62,7 @@ priv fn answer(words: Vec<std.bytes.Bytes>) -> u8 needs { std.sys.Stdio, std.sys
         let is_late = !is_back.wait_timeout(3000000000)
         let using: Option<Map<FileId, str>> = if is_late { std.tasks.Task.cancel(move programs); .None } else { std.tasks.Task.join_ok(move programs) }
         // If nobody can read the answer, there's nobody to tell.
-        let is_said = (try say(page_about(move found, using, typed, start, disks, home, if is_all { used } else { 0 }))) is .Ok(_)
+        let is_said = (try say(page_about(move found, using, typed, start, guarded, home, if is_all { used } else { 0 }))) is .Ok(_)
         code = if !is_said { 1 } else if typed.unknown.is_some() { 2 } else if typed.wants_clean { 1 } else { 0 }
         // At the end of this block, Hound would wait for that drive, too.
         if is_late { std.os.exit(code) }
@@ -69,9 +71,17 @@ priv fn answer(words: Vec<std.bytes.Bytes>) -> u8 needs { std.sys.Stdio, std.sys
     code
 }
 
+/// The folders for which a Mac would ask a person first, unless `named` is one or lies in one. Even a
+/// project somewhere else can have worktrees there.
+priv fn guarded_on(disks: Vec<Disk>, named: [u8]) -> Vec<std.bytes.Bytes> {
+    let all: Vec<std.bytes.Bytes> = []
+    for d in disks { for (path, _) in d.left_out { if inside(named, path).is_none() { all.push(path.clone()) } } }
+    all
+}
+
 /// Decides about what was found, and puts it into words. `used` is what the disks say, or 0 if nobody
 /// asked about all of them.
-priv fn page_about(move found: Found, using: Option<Map<FileId, str>>, typed: Typed, start: (std.bytes.Bytes, Entry), disks: Vec<Disk>, home: [u8], used: u64) -> str needs { std.sys.Env, std.sys.Clock, std.os.Libc, Sys, std.tasks.Tasks } {
+priv fn page_about(move found: Found, using: Option<Map<FileId, str>>, typed: Typed, start: (std.bytes.Bytes, Entry), guarded: Vec<std.bytes.Bytes>, home: [u8], used: u64) -> str needs { std.sys.Env, std.sys.Clock, std.os.Libc, Sys, std.tasks.Tasks } {
     let page = ""
     let missing = used.saturating_sub(found.places[0].bytes)
     let small = found.places[0].bytes / 50
@@ -79,8 +89,6 @@ priv fn page_about(move found: Found, using: Option<Map<FileId, str>>, typed: Ty
     let by_name: Vec<Row> = []
     let busy: Vec<Row> = []
     let stays: Vec<Row> = []
-    let guarded: Vec<std.bytes.Bytes> = []
-    for d in disks { for (path, _) in d.left_out { guarded.push(path.clone()) } }
     if using is .Some(all) && mounts() is .Some(places) {
         let npm_cache = std.os.env_bytes("npm_config_cache") ?? std.os.env_bytes("NPM_CONFIG_CACHE") ?? under(home, b".npm")
         let named = std.bytes.Bytes.new()
@@ -117,7 +125,8 @@ priv fn page_about(move found: Found, using: Option<Map<FileId, str>>, typed: Ty
     rows.append_move(move stays)
     page.push(section(move rows, extra, "Hound leaves $rest alone", ", biggest first:"))
     page.push("\n${found.unseen()}")
-    if !guarded.is_empty() { page.push("Left out unless you name one, because macOS may ask a person first: ${std.text.join(guarded.map({ g => quoted(g) }), ", ")}\n") }
+    let left_out = guarded.filter { g => inside(g, start.0).is_some() }
+    if !left_out.is_empty() { page.push("Left out unless you name one, because macOS may ask a person first: ${std.text.join(left_out.map({ g => quoted(g) }), ", ")}\n") }
     if missing > 1 << 30 && missing > used / 10 {
         let hidden = if std.os.target() is .MacOs { "folders Hound left out or couldn't open" } else { "folders Hound couldn't open, outside this container" }
         page.push("${size(missing)} more are in use. That can be in $hidden, in snapshots, or in deleted files that a program still has open.\n")

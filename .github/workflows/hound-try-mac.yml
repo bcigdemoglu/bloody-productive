@@ -113,6 +113,35 @@ jobs:
                           } catch { std.os.Errno { code } => report("  error $code ${words[i].clone().into_str_lossy()}") }
                       }
                   }
+                  if what == "verdict" {
+                      // What Hound decides about the projects in a list, as if nobody touched anything for so many hours.
+                      let hours = (std.num.parse_u64(words[1].clone().into_str_lossy()) ?? 0).to_i64()
+                      let using = in_use("self") ?? Map.new()
+                      let list = (read_plain(words[2]) ?? std.bytes.Bytes.new()).into_str_lossy()
+                      for line in list.lines() {
+                          try {
+                              let project = folder_at(std.bytes.of_str(line))?.0
+                              let npm_cache = under(std.os.env_bytes("HOME") ?? std.bytes.Bytes.new(), b".npm")
+                              let m = Machine { using: using.clone(), mounts: mounts() ?? [], guarded: [], npm_cache, now: std.sys.Clock.wall().ns / 1000000000 + hours * 3600, full: Set.new(), named: std.bytes.Bytes.new(), known: Map.new() }
+                              let start = std.sys.Clock.now()
+                              let says = match m.decide([under(project, b"node_modules")])[0] { .Goes(why) => "goes$why", .ByName(why) => "by name: $why", .InUse(why) => "in use: $why", .Stays(why) => "stays: $why" }
+                              report("  $says    ${since(start)} ms, ${project.clone().into_str_lossy()}")
+                          } catch { std.os.Errno { code } => report("  error $code $line") }
+                      }
+                  }
+                  if what == "facts" {
+                      // What Hound learns about everything in a folder, from the list and then by name.
+                      try {
+                          let folder = std.os.DirFd.open_path_bytes(words[1], true)?
+                          let _ = read_folder(folder, mut std.bytes.Bytes.new()) { name, e =>
+                              let by_name = match (try facts_about(name, 1, folder.raw_fd())) { .Ok(f) => f.1, .Err(_) => e.clone() }
+                              for (from, x) in [("list", e.clone()), ("name", by_name)] {
+                                  report("    $from ${std.text.from_utf8_lossy(name)}: ino ${x.id.ino} written ${x.written} changed ${x.changed} read ${x.read} owner ${x.owner} bytes ${x.bytes} links ${x.links}")
+                              }
+                          }
+                          std.os.DirFd.close_quiet(move folder)
+                      } catch { std.os.Errno { code } => report("  error $code") }
+                  }
                   if what == "disks" {
                       for d in disks() {
                           report("  ${d.path.clone().into_str_lossy()} usable ${d.room.usable / 1024} KB, used ${d.room.used / 1024} KB, read-only ${d.room.is_read_only}")
@@ -149,7 +178,7 @@ jobs:
           awk 'FNR == 1 { file = FILENAME; sub(/.*\//, "", file); sub(/_tests/, "_helpers", file); file = to "/" file }
             /^@target/ { attribute = $0; next }
             /^test "/ { out = 1; attribute = "" }
-            !out { sub(/^priv fn Found\./, "pub fn Found."); print > file }
+            !out { if (match($0, /^priv fn [A-Z][A-Za-z]*\./)) sub(/^priv/, "pub"); print > file }
             /^}/ { out = 0 }' to="$to" "$from"/*_tests.blood
           {
             echo 'namespace hound'
@@ -557,26 +586,63 @@ jobs:
           done < "$RUNNER_TEMP/names"
           echo "$failed failed"
       - continue-on-error: true
-        name: Other kinds of disks
+        name: What Hound decides about real projects
+        run: |
+          cat > "$RUNNER_TEMP/projects.sh" <<'END_OF_FILE'
+          # Real projects with npm and git, and what Hound decides about them, as if nobody touched them for 200 hours.
+          make() {
+            mkdir "$D/$1" || return; cd "$D/$1"; echo "$D/$1" >> "$D.list"; shift; npm init --yes > /dev/null; npm install --silent --no-fund --no-audit "$@" > "$D.log" 2>&1 || { echo "  npm failed for $*"; tail -3 "$D.log"; }
+            echo node_modules > .gitignore; git init -q; git add .; git -c user.name=a -c user.email=a@b commit -qm one; cd "$D"
+          }
+          D=$1; mkdir "$D" && cd "$D" || exit 1
+          make vite vite react react-dom typescript @vitejs/plugin-react
+          make next next react react-dom tailwindcss
+          make tests jest express lodash eslint
+          make native better-sqlite3 sharp esbuild cpu-features
+          make phone expo
+          make old react-scripts
+          echo "As if nobody touched them for 200 hours:"; "$EXTRA" verdict 200 "$D.list"
+          echo "Right now:"; "$EXTRA" verdict 0 "$D.list"
+          END_OF_FILE
+
+          P="$RUNNER_TEMP/projects"; node --version; npm --version; bash "$RUNNER_TEMP/projects.sh" "$P" 2>&1 | cut -c1-200
+          cd "$HOME"; time "$HOUND" "$P"
+          (cd "$P/next/node_modules" && exec sleep 600) & a=$!
+          (cd / && exec node -e 'setInterval(() => {}, 1000)' "$P/tests/node_modules/express/index.js") & b=$!
+          sleep 1; echo "With somebody standing in next, and node with a file of tests:"; "$EXTRA" verdict 200 "$P.list"; kill $a $b
+      - continue-on-error: true
+        name: Projects on other kinds of disks
         run: |
           cd "$RUNNER_TEMP"
-          short() { sed -E 's/(changed|ctime|atime|owner|mode|realfsid|linkid)=[0-9]+ ?//g; s/nofirmlink="[^"]*" //' | cut -c1-330; }
-          for fs in ExFAT MS-DOS HFS+ APFS; do
-            hdiutil create -quiet -size 200m -fs "$fs" -volname "T$fs" "img$fs"; hdiutil attach -quiet "img$fs.dmg"; T="/Volumes/T$fs"
-            mkdir -p "$T/a/b" "$T/empty"; head -c 5000000 /dev/zero > "$T/a/b/file"; : > "$T/a/b/nothing"; ln "$T/a/b/file" "$T/a/name" 2>/dev/null; ln -s nothing "$T/a/b/link"
-            mount | grep "$T"; "$EXTRA" total "$T" "$T/a" "$T/a/b"; du -sk "$T" "$T/a" "$T/a/b"
-            "$PROBE" bulk "$T" 0x21 2>&1 | short; "$PROBE" bulk "$T/a/b" 0x21 2>&1 | short; "$PROBE" one "$T/a/b/file" 2>&1 | grep "0x21 " | short
+          project() {
+            mkdir "$1" && cd "$1" && npm init --yes > /dev/null && npm install --silent --no-fund --no-audit ms esbuild 2>&1 | tail -2
+            echo node_modules > .gitignore; git init -q; git add .; git -c user.name=a -c user.email=a@b commit -qm one; cp package.json later; sleep 2; touch -t 200001010000 later
+            "$EXTRA" facts "$1"; "$EXTRA" facts "$1/node_modules/ms"
+            echo "$1" > "$RUNNER_TEMP/list"; "$EXTRA" verdict 200 "$RUNNER_TEMP/list"
+            cd /; tail -f "$1/node_modules/ms/index.js" > /dev/null & a=$!; sleep 1; echo "with somebody who has a file of it:"; "$EXTRA" verdict 200 "$RUNNER_TEMP/list"; kill $a
+            (cd "$1/node_modules/ms" && exec sleep 600) & a=$!; sleep 1; echo "with somebody who stands there:"; "$EXTRA" verdict 200 "$RUNNER_TEMP/list"; kill $a; cd "$RUNNER_TEMP"
+          }
+          for fs in ExFAT MS-DOS HFS+ "Case-sensitive APFS"; do
+            n="P${fs%% *}"; hdiutil create -quiet -size 400m -fs "$fs" -volname "$n" "img$n"; hdiutil attach -quiet "img$n.dmg"
+            echo "== $fs"; project "/Volumes/$n/shop"
           done
-      - continue-on-error: true
-        name: A Windows network drive
-        run: |
-          short() { sed -E 's/(changed|ctime|atime|owner|mode|realfsid|linkid)=[0-9]+ ?//g; s/nofirmlink="[^"]*" //' | cut -c1-330; }
-          S=/Users/Shared/smb; mkdir -p $S/in/deep $S/empty "$HOME/smb"; head -c 3000000 /dev/zero > $S/in/deep/big; chmod -R a+rwX $S
+          S=/Users/Shared/smb; mkdir -p $S "$HOME/smb"; chmod a+rwX $S
           sudo sysadminctl -smbGuestAccess on 2>&1 | tail -1; sudo sharing -a $S -S smb -n smb -s 001 -g 001
           sudo launchctl enable system/com.apple.smbd; sudo launchctl bootstrap system /System/Library/LaunchDaemons/com.apple.smbd.plist; sudo launchctl kickstart -k system/com.apple.smbd; sleep 5
-          for host in localhost 127.0.0.1; do mount | grep -q smbfs || mount_smbfs -N "//guest:@$host/smb" "$HOME/smb"; done
-          mount | grep smbfs || exit 1
-          "$EXTRA" total "$HOME/smb"; du -sk "$HOME/smb"; "$PROBE" bulk "$HOME/smb" 0x21 2>&1 | short; "$PROBE" bulk "$HOME/smb/in/deep" 0x21 2>&1 | short; "$PROBE" one "$HOME/smb/in" 2>&1 | grep "0x21 " | short
+          mount_smbfs -N "//guest:@localhost/smb" "$HOME/smb" && echo "== Windows network drive" && project "$HOME/smb/shop"
+      - continue-on-error: true
+        name: A network drive whose server is long gone
+        run: |
+          # macOS has no `timeout`, and some programs that wait for a server can't even be stopped.
+          within() { local s=$1 p i; shift; echo "\$ $*"; "$@" & p=$!; for i in $(seq 1 $((s * 5))); do kill -0 $p 2>/dev/null || { wait $p; echo "  ends with $? after about $((i / 5)) seconds"; return; }; sleep 0.2; done; echo "  NOT DONE after $s seconds"; kill -9 $p; }
+          mkdir -p "$HOME/export/in/deep" "$HOME/nas"; echo hi > "$HOME/export/file"
+          echo "$HOME/export -alldirs -mapall=$(id -u) localhost" | sudo tee /etc/exports; sudo nfsd enable; sudo nfsd start; sleep 5
+          for i in 1 2 3; do mount | grep nas || { sudo mount -t nfs -o resvport,locallocks "localhost:$HOME/export" "$HOME/nas"; sleep 3; }; done
+          mount | grep nas || exit 1
+          (cd "$HOME/nas/in" && exec sleep 900) & stands=$!; sleep 1
+          sudo nfsd stop; sudo nfsd disable; sleep 1; sudo pkill -9 nfsd; sleep 70; within 5 showmount -e localhost
+          echo "One program stands there:"; within 30 "$HOUND" "$RUNNER_TEMP/projects/vite"; within 90 "$HOUND"
+          kill $stands; sleep 1; echo "Nobody is there:"; within 30 "$HOUND" "$RUNNER_TEMP/projects/vite"
 
   apple:
     name: Try (${{ matrix.os }})
@@ -686,6 +752,35 @@ jobs:
                               report("  ${found.places[0].bytes / 1024} KB, ${found.closed.len()} closed, ${since(start)} ms, ${f.0.clone().into_str_lossy()}")
                           } catch { std.os.Errno { code } => report("  error $code ${words[i].clone().into_str_lossy()}") }
                       }
+                  }
+                  if what == "verdict" {
+                      // What Hound decides about the projects in a list, as if nobody touched anything for so many hours.
+                      let hours = (std.num.parse_u64(words[1].clone().into_str_lossy()) ?? 0).to_i64()
+                      let using = in_use("self") ?? Map.new()
+                      let list = (read_plain(words[2]) ?? std.bytes.Bytes.new()).into_str_lossy()
+                      for line in list.lines() {
+                          try {
+                              let project = folder_at(std.bytes.of_str(line))?.0
+                              let npm_cache = under(std.os.env_bytes("HOME") ?? std.bytes.Bytes.new(), b".npm")
+                              let m = Machine { using: using.clone(), mounts: mounts() ?? [], guarded: [], npm_cache, now: std.sys.Clock.wall().ns / 1000000000 + hours * 3600, full: Set.new(), named: std.bytes.Bytes.new(), known: Map.new() }
+                              let start = std.sys.Clock.now()
+                              let says = match m.decide([under(project, b"node_modules")])[0] { .Goes(why) => "goes$why", .ByName(why) => "by name: $why", .InUse(why) => "in use: $why", .Stays(why) => "stays: $why" }
+                              report("  $says    ${since(start)} ms, ${project.clone().into_str_lossy()}")
+                          } catch { std.os.Errno { code } => report("  error $code $line") }
+                      }
+                  }
+                  if what == "facts" {
+                      // What Hound learns about everything in a folder, from the list and then by name.
+                      try {
+                          let folder = std.os.DirFd.open_path_bytes(words[1], true)?
+                          let _ = read_folder(folder, mut std.bytes.Bytes.new()) { name, e =>
+                              let by_name = match (try facts_about(name, 1, folder.raw_fd())) { .Ok(f) => f.1, .Err(_) => e.clone() }
+                              for (from, x) in [("list", e.clone()), ("name", by_name)] {
+                                  report("    $from ${std.text.from_utf8_lossy(name)}: ino ${x.id.ino} written ${x.written} changed ${x.changed} read ${x.read} owner ${x.owner} bytes ${x.bytes} links ${x.links}")
+                              }
+                          }
+                          std.os.DirFd.close_quiet(move folder)
+                      } catch { std.os.Errno { code } => report("  error $code") }
                   }
                   if what == "disks" {
                       for d in disks() {
@@ -1046,23 +1141,60 @@ jobs:
           cd hound && blood lint | tail -1; blood test --slowest 5
           for i in 1 2; do BLOOD_NO_VERDICT_CACHE=1 blood test 2>&1 | grep -v "^skipped" | tail -8; done
       - continue-on-error: true
-        name: Other kinds of disks
+        name: What Hound decides about real projects
+        run: |
+          cat > "$RUNNER_TEMP/projects.sh" <<'END_OF_FILE'
+          # Real projects with npm and git, and what Hound decides about them, as if nobody touched them for 200 hours.
+          make() {
+            mkdir "$D/$1" || return; cd "$D/$1"; echo "$D/$1" >> "$D.list"; shift; npm init --yes > /dev/null; npm install --silent --no-fund --no-audit "$@" > "$D.log" 2>&1 || { echo "  npm failed for $*"; tail -3 "$D.log"; }
+            echo node_modules > .gitignore; git init -q; git add .; git -c user.name=a -c user.email=a@b commit -qm one; cd "$D"
+          }
+          D=$1; mkdir "$D" && cd "$D" || exit 1
+          make vite vite react react-dom typescript @vitejs/plugin-react
+          make next next react react-dom tailwindcss
+          make tests jest express lodash eslint
+          make native better-sqlite3 sharp esbuild cpu-features
+          make phone expo
+          make old react-scripts
+          echo "As if nobody touched them for 200 hours:"; "$EXTRA" verdict 200 "$D.list"
+          echo "Right now:"; "$EXTRA" verdict 0 "$D.list"
+          END_OF_FILE
+
+          P="$RUNNER_TEMP/projects"; node --version; npm --version; bash "$RUNNER_TEMP/projects.sh" "$P" 2>&1 | cut -c1-200
+          cd "$HOME"; time "$HOUND" "$P"
+          (cd "$P/next/node_modules" && exec sleep 600) & a=$!
+          (cd / && exec node -e 'setInterval(() => {}, 1000)' "$P/tests/node_modules/express/index.js") & b=$!
+          sleep 1; echo "With somebody standing in next, and node with a file of tests:"; "$EXTRA" verdict 200 "$P.list"; kill $a $b
+      - continue-on-error: true
+        name: Projects on other kinds of disks
         run: |
           cd "$RUNNER_TEMP"
-          short() { sed -E 's/(changed|ctime|atime|owner|mode|realfsid|linkid)=[0-9]+ ?//g; s/nofirmlink="[^"]*" //' | cut -c1-330; }
-          for fs in ExFAT MS-DOS HFS+ APFS; do
-            hdiutil create -quiet -size 200m -fs "$fs" -volname "T$fs" "img$fs"; hdiutil attach -quiet "img$fs.dmg"; T="/Volumes/T$fs"
-            mkdir -p "$T/a/b" "$T/empty"; head -c 5000000 /dev/zero > "$T/a/b/file"; : > "$T/a/b/nothing"; ln "$T/a/b/file" "$T/a/name" 2>/dev/null; ln -s nothing "$T/a/b/link"
-            mount | grep "$T"; "$EXTRA" total "$T" "$T/a" "$T/a/b"; du -sk "$T" "$T/a" "$T/a/b"
-            "$PROBE" bulk "$T" 0x21 2>&1 | short; "$PROBE" bulk "$T/a/b" 0x21 2>&1 | short; "$PROBE" one "$T/a/b/file" 2>&1 | grep "0x21 " | short
+          project() {
+            mkdir "$1" && cd "$1" && npm init --yes > /dev/null && npm install --silent --no-fund --no-audit ms esbuild 2>&1 | tail -2
+            echo node_modules > .gitignore; git init -q; git add .; git -c user.name=a -c user.email=a@b commit -qm one; cp package.json later; sleep 2; touch -t 200001010000 later
+            "$EXTRA" facts "$1"; "$EXTRA" facts "$1/node_modules/ms"
+            echo "$1" > "$RUNNER_TEMP/list"; "$EXTRA" verdict 200 "$RUNNER_TEMP/list"
+            cd /; tail -f "$1/node_modules/ms/index.js" > /dev/null & a=$!; sleep 1; echo "with somebody who has a file of it:"; "$EXTRA" verdict 200 "$RUNNER_TEMP/list"; kill $a
+            (cd "$1/node_modules/ms" && exec sleep 600) & a=$!; sleep 1; echo "with somebody who stands there:"; "$EXTRA" verdict 200 "$RUNNER_TEMP/list"; kill $a; cd "$RUNNER_TEMP"
+          }
+          for fs in ExFAT MS-DOS HFS+ "Case-sensitive APFS"; do
+            n="P${fs%% *}"; hdiutil create -quiet -size 400m -fs "$fs" -volname "$n" "img$n"; hdiutil attach -quiet "img$n.dmg"
+            echo "== $fs"; project "/Volumes/$n/shop"
           done
-      - continue-on-error: true
-        name: A Windows network drive
-        run: |
-          short() { sed -E 's/(changed|ctime|atime|owner|mode|realfsid|linkid)=[0-9]+ ?//g; s/nofirmlink="[^"]*" //' | cut -c1-330; }
-          S=/Users/Shared/smb; mkdir -p $S/in/deep $S/empty "$HOME/smb"; head -c 3000000 /dev/zero > $S/in/deep/big; chmod -R a+rwX $S
+          S=/Users/Shared/smb; mkdir -p $S "$HOME/smb"; chmod a+rwX $S
           sudo sysadminctl -smbGuestAccess on 2>&1 | tail -1; sudo sharing -a $S -S smb -n smb -s 001 -g 001
           sudo launchctl enable system/com.apple.smbd; sudo launchctl bootstrap system /System/Library/LaunchDaemons/com.apple.smbd.plist; sudo launchctl kickstart -k system/com.apple.smbd; sleep 5
-          for host in localhost 127.0.0.1; do mount | grep -q smbfs || mount_smbfs -N "//guest:@$host/smb" "$HOME/smb"; done
-          mount | grep smbfs || exit 1
-          "$EXTRA" total "$HOME/smb"; du -sk "$HOME/smb"; "$PROBE" bulk "$HOME/smb" 0x21 2>&1 | short; "$PROBE" bulk "$HOME/smb/in/deep" 0x21 2>&1 | short; "$PROBE" one "$HOME/smb/in" 2>&1 | grep "0x21 " | short
+          mount_smbfs -N "//guest:@localhost/smb" "$HOME/smb" && echo "== Windows network drive" && project "$HOME/smb/shop"
+      - continue-on-error: true
+        name: A network drive whose server is long gone
+        run: |
+          # macOS has no `timeout`, and some programs that wait for a server can't even be stopped.
+          within() { local s=$1 p i; shift; echo "\$ $*"; "$@" & p=$!; for i in $(seq 1 $((s * 5))); do kill -0 $p 2>/dev/null || { wait $p; echo "  ends with $? after about $((i / 5)) seconds"; return; }; sleep 0.2; done; echo "  NOT DONE after $s seconds"; kill -9 $p; }
+          mkdir -p "$HOME/export/in/deep" "$HOME/nas"; echo hi > "$HOME/export/file"
+          echo "$HOME/export -alldirs -mapall=$(id -u) localhost" | sudo tee /etc/exports; sudo nfsd enable; sudo nfsd start; sleep 5
+          for i in 1 2 3; do mount | grep nas || { sudo mount -t nfs -o resvport,locallocks "localhost:$HOME/export" "$HOME/nas"; sleep 3; }; done
+          mount | grep nas || exit 1
+          (cd "$HOME/nas/in" && exec sleep 900) & stands=$!; sleep 1
+          sudo nfsd stop; sudo nfsd disable; sleep 1; sudo pkill -9 nfsd; sleep 70; within 5 showmount -e localhost
+          echo "One program stands there:"; within 30 "$HOUND" "$RUNNER_TEMP/projects/vite"; within 90 "$HOUND"
+          kill $stands; sleep 1; echo "Nobody is there:"; within 30 "$HOUND" "$RUNNER_TEMP/projects/vite"
