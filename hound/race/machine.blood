@@ -140,12 +140,6 @@ pub fn things() -> Vec<Thing> {
 /// A log that got big, and that nobody would miss.
 const LOG: str = "mkdir -p ~/.claude/debug; seq -f '2026-09-30T09:12:44Z [DEBUG] Stream %.0f started, waiting for the first chunk' 9999999 | head -c 300M > ~/.claude/debug/3b1f7c52.txt"
 
-/// How much room is left on the machine, in bytes.
-pub fn room() -> i64 needs { std.sys.Process } fails { Broken } {
-    let said = root("sync && stat -f -c '%a %S' $DISK")?.trim().split(" ")
-    ((std.text.parse_u64(said[0]) ?? 0) * (std.text.parse_u64(said[1]) ?? 0)).to_i64()
-}
-
 /// Builds the machine. This is the only part that needs the internet.
 pub fn build() needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Broken, std.sys.IoError } {
     root("truncate -s 0 $NEW && truncate -s 10G $NEW && mkfs.ext4 -q -m 0 $NEW && mkdir -p $DISK")?
@@ -195,29 +189,20 @@ priv fn age(files: str, ready: Vec<i64>) -> str needs { std.sys.Clock } {
 }
 
 /// Types a line as root, and hands over what it says.
-pub fn root(line: str) -> str needs { std.sys.Process } fails { Broken } { start(command(["bash", "-c", line.clone()]))? }
+pub fn root(line: str) -> str needs { std.sys.Process } fails { Broken } { start(["bash", "-c", line.clone()])? }
 
 /// Types a line as ada, in her home. What she commits is old, too.
-pub fn ada(line: str) -> str needs { std.sys.Process } fails { Broken } {
+priv fn ada(line: str) -> str needs { std.sys.Process } fails { Broken } {
     let date = "$$(date --date='60 days ago' --iso-8601=seconds)"
-    start(as_ada("export GIT_AUTHOR_DATE=$date GIT_COMMITTER_DATE=$date; $line"))?
+    start(["setpriv", "--reuid=$OWNER", "--regid=$OWNER", "--clear-groups", "env", "HOME=$HOME", "USER=ada", "--chdir=$HOME", "bash", "-c", "export GIT_AUTHOR_DATE=$date GIT_COMMITTER_DATE=$date; $line"])?
 }
 
-/// What `ada` starts.
-pub fn as_ada(line: str) -> std.sys.Command {
-    command(["setpriv", "--reuid=$OWNER", "--regid=$OWNER", "--clear-groups", "env", "HOME=$HOME", "USER=ada", "--chdir=$HOME", "bash", "-c", line.clone()])
-}
-
-pub fn command(words: Vec<str>) -> std.sys.Command {
+priv fn start(words: Vec<str>) -> str needs { std.sys.Process } fails { Broken } {
+    let line = words[words.len() - 1].clone()
     let command = std.sys.argv_command(words)
     command.stdout = .Capture
     command.stderr = .Capture
-    command
-}
-
-priv fn start(command: std.sys.Command) -> str needs { std.sys.Process } fails { Broken } {
-    let line = command.args[command.args.len() - 1].clone()
-    let outs = (try std.sys.run_batch([command.clone()], 1)).ok() ?? []
+    let outs = (try std.sys.run_batch([command], 1)).ok() ?? []
     let out = outs.pop() ?? fail Broken { what: "can't start `$line`" }
     if out.status != .Code(0) { fail Broken { what: "`$line` failed: ${out.stdout}${out.stderr}" } }
     out.stdout
