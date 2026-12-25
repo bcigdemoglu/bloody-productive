@@ -7,7 +7,8 @@ namespace hound.eval.make_room
 /// The most lines that a model may type.
 const LINES: u64 = 30
 
-/// What the box says for every line. First it says what's asked for.
+/// What the box says for every line. First it says what's asked for, and at the end we add what the
+/// model said last.
 @derive(std.Json)
 priv struct Answer { line: str, code: Option<u8>, said: str, ms: u64 }
 
@@ -67,7 +68,10 @@ priv fn session(gateway: hound.eval.Gateway, model: hound.eval.Model, mut box: s
         question.push(if answer.line == "" { "${answer.said}\n\n" } else { "$$ ${answer.line}\n${answer.said}\n$code\n" })
         if typed_so_far == LINES { return }
         let reply = ask(gateway, model, question)?
-        if std.text.upper(reply.trim_matches("*")).starts_with("DONE") { return }
+        if ends(reply) {
+            record.push("${std.json.encode(Answer { line: "", code: .Some(0), said: reply, ms: 0 })}\n")
+            return
+        }
         box.write_all(std.bytes.of_str("${std.json.encode(typed(reply))}\n"))?
     }
 }
@@ -101,6 +105,15 @@ priv fn ask(gateway: hound.eval.Gateway, model: hound.eval.Model, question: str)
         std.time.sleep(std.time.millis(wait.to_i64() * 1_000))
     }
     fail Stuck { why }
+}
+
+/// Whether the model stops here, because it's done or has a question. That's never typed: a question
+/// can hold a command in backticks, and bash would run it.
+fn ends(reply: str) -> bool {
+    [reply.clone(), typed(reply)].any({ said =>
+        let start = std.text.upper(said.trim_matches("*"))
+        start.starts_with("DONE") || start.starts_with("ASK")
+    })
 }
 
 /// The line in a reply. Many models put it into a code block or behind a `$`, whatever one asks for.
