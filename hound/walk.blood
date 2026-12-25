@@ -109,8 +109,8 @@ priv struct Plan {
     priv ready: std.sync.Semaphore,
 }
 
-/// Adds up what's in the folders of `disks`.
-pub fn look(disks: Vec<Disk>) -> Found needs { std.os.Libc, Sys, std.tasks.Tasks } {
+/// Adds up what's in the folders of `disks`. If that takes long, it tells what it found so far.
+pub fn look(disks: Vec<Disk>, so_far: str = "", home: std.bytes.Bytes = std.bytes.Bytes.new()) -> Found needs { std.os.Libc, Sys, std.tasks.Tasks, std.sys.Stdio } {
     let skipped: Set<FileId> = Set.new()
     let waiting: Vec<Next> = []
     for d in disks {
@@ -126,15 +126,30 @@ pub fn look(disks: Vec<Disk>) -> Found needs { std.os.Libc, Sys, std.tasks.Tasks
     let _ = everything.add(0, b"", true, 0)
     let work = std.sync.Mutex.new(Work { found: everything, shared: Map.new(), waiting: move waiting, busy: 0 })
     let all_here = std.sync.Latch.new(workers)
-    let _ = std.tasks.run_workers<bool>(workers) { _i =>
+    let over = std.sync.Latch.new(workers)
+    let _ = std.tasks.run_workers<bool>(workers + 1) { i =>
+        if i == 0 {
+            // Some agents stop a command after ten seconds. By then they need something in their hands.
+            if !over.wait_timeout(std.time.seconds(8)) {
+                let (found, shared) = work.with { mut w => (w.found.clone(), w.shared.clone()) }
+                tell(sum(move found, shared), so_far, home)
+            }
+            return true
+        }
         // Blood starts more threads than there are processors only while others wait. So they all wait
         // for each other, but not for long, because some containers allow only a few.
         all_here.count_down()
         if !all_here.wait_timeout(std.time.millis(50)) { all_here.count_down_by(workers) }
         help(work, plan)
+        over.count_down()
         true
     }
     let Work { found, shared, .. } = std.sync.Mutex.into_inner(move work)
+    sum(move found, shared)
+}
+
+/// Gives the files with several names their place, and each folder what's in it.
+priv fn sum(move found: Found, shared: Map<FileId, Shared>) -> Found {
     // For each place, the one inside it that has no name.
     let nameless: Map<u32, u32> = Map.new()
     for s in shared.values_view() {
