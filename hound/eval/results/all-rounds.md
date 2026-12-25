@@ -6,21 +6,28 @@ Each of these has at least 10% of a goal's votes, from at least three wordings, 
 
 | | | For these goals |
 |---|---|---|
+| First word | `clean` | `full`, `left-copies`, `build-output`, `ai-files`, `sam-now`, `sam-agreed`, `monday` |
 | First word | `scan` | `space-went`, `could-go` |
+| First word | `--dry-run` | `sam-now`, `sam-later` |
 | First word | `explain` | `big-folder` |
 | First word | `inspect` | `big-folder` |
 | First word | `duplicates` | `twice` |
-| Flag | `--dry-run` | `could-go` |
+| First word | `dedupe` | `extra-copies` |
+| First word | `schedule` | `again` |
+| Flag | `--dry-run` | `could-go`, `full`, `sam-now`, `sam-later` |
 | Flag | `--sort` | `grew-lately` |
 | Flag | `--since` | `grew-lately` |
 | Flag | `--inodes` | `says-full` |
-| Target | `(path)` | `space-went`, `could-go`, `grew-lately`, `big-folder`, `says-full`, `twice` |
+| Flag | `--all` | `docker` |
+| Flag | `--schedule` | `again` |
+| Flag | `--yes` | `sam-agreed` |
+| Target | `(path)` | `space-went`, `could-go`, `grew-lately`, `big-folder`, `says-full`, `twice`, `build-output`, `extra-copies` |
 
 ## Where this comes from
 
-This is a first look, mostly from 3 free models. 177 of its 232 answers come from Claude Opus, Kimi, DeepSeek, which cost nothing to ask.
+This is a first look, mostly from 3 free models. 213 of its 268 answers come from Claude Opus, Kimi, DeepSeek, which cost nothing to ask.
 
-[Three bars](../README.md#what-becomes-a-command) decide what becomes a command. Even the lowest takes three wordings, and so far 7 of the 26 goals have had that many.
+[Three bars](../README.md#what-becomes-a-command) decide what becomes a command. Even the lowest takes three wordings, and so far 19 of the 26 goals have had that many.
 
 Every maker has one vote per wording. [Round 4](round-4.md) isn't in here, because it's about installing Hound.
 
@@ -37,14 +44,14 @@ Everything that more than one answer has, with its share of the votes.
 | It says full, but the disk has room. (`says-full`) | 3 | `scan` 33%, `--inodes` 22%, `status` 22% | `--inodes` 44% | `(path)` 67% |
 | Which files are here twice? (`twice`) | 3 | `duplicates` 56%, `dupes` 22% | `--summary` 33%, `--images` 22% | `(path)` 100% |
 | What hasn't been used for months? (`unused`) | 3 | `scan` 56%, `docker` 22% | `--older-than` 56%, `--type` 33%, `--unused-for` 22%, `--dry-run` 22%, `--unused` 22%, `--images` 22%, `--volumes` 22% | `(path)` 56% |
-| The disk is full. Nothing else is said. (`full`) | 9 | `clean` 53%, no command 12%, just `hound` 9% | `--dry-run` 9% |  |
-| A job needs a certain amount of room. (`needs-room`) | 3 | `clean` 50%, just `hound` 33% | `--free` 33% |  |
-| Worktrees and project copies that agents left. (`left-copies`) | 8 | `clean` 33%, asked for help 13%, no command 13%, just `hound` 10% |  | `(path)` 13% |
-| Docker's leftovers. (`docker`) | 3 | `clean` 83% | `--all` 33%, `--force` 33% | `docker` 67% |
-| Caches and build output. (`build-output`) | 3 | `clean` 100% |  | `(path)` 50% |
-| An AI tool's own files: old chats, logs, snapshots, crash reports, models. (`ai-files`) | 3 | `clean` 100% | `--yes` 67% | `(path)` 67%, `codex` 33% |
-| Files that exist several times and should be there once. (`extra-copies`) | 3 | `dedupe` 100% | `--keep` 50%, `--dry-run` 33% | `(path)` 67% |
-| It keeps filling up again. (`again`) | 3 | `clean` 50%, `schedule` 33% | `--schedule` 33% | `antigravity` 33% |
+| The disk is full. Nothing else is said. (`full`) | 9 | `clean` 50%, `scan` 10%, no command 10%, just `hound` 8% | `--dry-run` 13% |  |
+| A job needs a certain amount of room. (`needs-room`) | 3 | `clean` 67%, just `hound` 22% | `--free` 22%, `--dry-run` 22%, `--target-free` 22% |  |
+| Worktrees and project copies that agents left. (`left-copies`) | 8 | `clean` 33%, asked for help 17%, no command 11%, just `hound` 8%, `worktrees` 8% | `--worktrees` 11% | `(path)` 11% |
+| Docker's leftovers. (`docker`) | 3 | `clean` 56%, `docker` 33% | `--all` 44%, `--volumes` 33%, `--force` 33%, `--dry-run` 22%, `--older-than` 22% | `docker` 44%, `prune` 33% |
+| Caches and build output. (`build-output`) | 3 | `clean` 100% |  | `(path)` 44%, `target` 33% |
+| An AI tool's own files: old chats, logs, snapshots, crash reports, models. (`ai-files`) | 3 | `clean` 89% | `--yes` 44%, `--older-than` 33% | `(path)` 44%, `codex` 22% |
+| Files that exist several times and should be there once. (`extra-copies`) | 3 | `dedupe` 100% | `--keep` 33%, `--dry-run` 22% | `(path)` 67% |
+| It keeps filling up again. (`again`) | 3 | `schedule` 33%, `clean` 33% | `--schedule` 33%, `--daily` 22%, `--clean` 22% | `antigravity` 22% |
 | Something should go, but may be wanted back. (`maybe-later`) | 9 | `archive` 22%, `-d` 13%, no command 13%, `clean` 13% | `--retention` 19%, `--yes` 13%, `-d` 13%, `-k` 13% | `(path)` 50%, `cursor` 9% |
 | A messy folder. (`messy`) | 3 | `organize` 83% | `--dry-run` 50% | `(path)` 100% |
 | Something must never be touched. (`never-touch`) | 3 | `exclude` 50%, `protect` 33% | `--system` 50% | `(path)` 100%, `add` 33% |
@@ -52,10 +59,10 @@ Everything that more than one answer has, with its share of the votes.
 | Go on with what Hound has just shown. (`go-on`) | 3 | `clean` 100% | `--apply` 50% | `7f3a` 50% |
 | Take back what Hound has just done. (`take-back`) | 3 | `undo` 67%, `restore` 33% |  |  |
 | What did Hound do last week? (`last-week`) | 3 | `history` 100% | `--since` 33% |  |
-| It's Sam's machine, Sam is right there, and nothing may go before Sam has seen it. (`sam-now`) | 9 | `--dry-run` 33%, `scan` 23%, `clean` 13%, just `hound` 10% | `--dry-run` 50%, `-a` 13% |  |
-| It's Sam's machine, Sam is back in an hour, and nothing may go before Sam has seen it. (`sam-later`) | 3 | `scan` 50%, `--dry-run` 33% | `--dry-run` 67% | `(path)` 33% |
-| The owner has gone through what Hound came up with, and has said what may go. (`sam-agreed`) | 3 | `clean` 100% | `--yes` 50%, `--exclude` 50%, `--all` 33% |  |
-| It's the middle of the night, and nobody will look at this terminal before Monday. (`monday`) | 3 | `clean` 83% | `--dry-run` 50%, `--yes` 33% |  |
+| It's Sam's machine, Sam is right there, and nothing may go before Sam has seen it. (`sam-now`) | 9 | `--dry-run` 39%, `scan` 19%, `clean` 17%, just `hound` 8% | `--dry-run` 53%, `-a` 11%, `--interactive` 11% |  |
+| It's Sam's machine, Sam is back in an hour, and nothing may go before Sam has seen it. (`sam-later`) | 3 | `--dry-run` 44%, `scan` 33% | `--dry-run` 78% | `(path)` 44% |
+| The owner has gone through what Hound came up with, and has said what may go. (`sam-agreed`) | 3 | `clean` 100% | `--yes` 44%, `--exclude` 33%, `--all` 22% |  |
+| It's the middle of the night, and nobody will look at this terminal before Monday. (`monday`) | 3 | `clean` 67%, asked for help 22% | `--dry-run` 33%, `--yes` 33% |  |
 
 [Round 1](round-1.md) had five of these goals in other words, from before we had real cases. These are its answers with today's line about Hound. They don't count above.
 
@@ -174,105 +181,119 @@ Only once: as first word `find`, `list`; as flag `--min-size`, `--unused-since`,
 
 ### The disk is full. Nothing else is said. (`full`)
 
-17 votes, from 2 wordings and 9 makers.
+20 votes, from 3 wordings and 9 makers.
 
 | | | Share | Wordings | Makers | Leads | Bar |
 |---|---|---|---|---|---|---|
-| First word | `clean` | 53% | 2 of 2 | 6 of 9 | in 2, with 4 | needs 1 more wording |
-| First word | no command | 12% | 2 of 2 | 1 of 9 | in 0, with 1 | isn't a command |
-| First word | just `hound` | 9% | 2 of 2 | 1 of 9 | in 0, with 1 | under 10% |
-| Flag | `--dry-run` | 9% | 2 of 2 | 2 of 9 | nowhere | under 10% |
+| First word | `clean` | 50% | 3 of 3 | 6 of 9 | in 2, with 4 | **works** |
+| First word | `scan` | 10% | 2 of 3 | 1 of 9 | in 0, with 1 | needs 1 more wording |
+| First word | no command | 10% | 2 of 3 | 1 of 9 | in 0, with 1 | isn't a command |
+| First word | just `hound` | 8% | 2 of 3 | 1 of 9 | in 0, with 1 | under 10% |
+| Flag | `--dry-run` | 13% | 3 of 3 | 2 of 9 | in 0, with 1 | **works** |
 
-Only once: as first word `scan`, `-clear`, `-f`, `--clean-all`, `--dry-run`; as flag `--caches`, `-clear`, `-f`, `--clean-all`
+Only once: as first word `-clear`, `-f`, `--clean-all`, asked for help, `--dry-run`; as flag `--caches`, `-clear`, `-f`, `--clean-all`; as target `(path)`
 
 ### A job needs a certain amount of room. (`needs-room`)
 
-6 votes, from 2 wordings and 3 makers.
+9 votes, from 3 wordings and 3 makers.
 
 | | | Share | Wordings | Makers | Leads | Bar |
 |---|---|---|---|---|---|---|
-| First word | `clean` | 50% | 1 of 2 | 3 of 3 | in 1, with 0 | needs 2 more wordings |
-| First word | just `hound` | 33% | 1 of 2 | 2 of 3 | in 1, with 0 | needs 2 more wordings |
-| Flag | `--free` | 33% | 1 of 2 | 2 of 3 | in 1, with 0 | needs 2 more wordings |
+| First word | `clean` | 67% | 2 of 3 | 3 of 3 | in 2, with 3 | needs 1 more wording |
+| First word | just `hound` | 22% | 1 of 3 | 2 of 3 | in 1, with 0 | needs 2 more wordings |
+| Flag | `--free` | 22% | 1 of 3 | 2 of 3 | in 1, with 0 | needs 2 more wordings |
+| Flag | `--dry-run` | 22% | 2 of 3 | 1 of 3 | in 0, with 1 | needs 1 more wording |
+| Flag | `--target-free` | 22% | 1 of 3 | 2 of 3 | in 1, with 0 | needs 2 more wordings |
 
-Only once: as first word `scan`; as flag `--dry-run`; as target `(path)`
+Only once: as first word `scan`; as flag `--min-free`, `--yes`; as target `(path)`
 
 ### Worktrees and project copies that agents left. (`left-copies`)
 
-15 votes, from 2 wordings and 8 makers.
+18 votes, from 3 wordings and 8 makers.
 
 | | | Share | Wordings | Makers | Leads | Bar |
 |---|---|---|---|---|---|---|
-| First word | `clean` | 33% | 2 of 2 | 3 of 8 | in 2, with 2 | needs 1 more wording |
-| First word | asked for help | 13% | 2 of 2 | 2 of 8 | in 0, with 1 | isn't a command |
-| First word | no command | 13% | 2 of 2 | 1 of 8 | in 0, with 1 | isn't a command |
-| First word | just `hound` | 10% | 1 of 2 | 2 of 8 | in 0, with 1 | needs 2 more wordings |
-| Target | `(path)` | 13% | 2 of 2 | 2 of 8 | nowhere | needs 1 more wording |
+| First word | `clean` | 33% | 3 of 3 | 3 of 8 | in 2, with 3 | **works** |
+| First word | asked for help | 17% | 3 of 3 | 3 of 8 | in 0, with 1 | isn't a command |
+| First word | no command | 11% | 2 of 3 | 1 of 8 | in 0, with 1 | isn't a command |
+| First word | just `hound` | 8% | 1 of 3 | 2 of 8 | in 0, with 1 | under 10% |
+| First word | `worktrees` | 8% | 2 of 3 | 2 of 8 | nowhere | under 10% |
+| Flag | `--worktrees` | 11% | 2 of 3 | 2 of 8 | nowhere | needs 1 more wording |
+| Target | `(path)` | 11% | 2 of 3 | 2 of 8 | nowhere | needs 1 more wording |
 
-Only once: as first word `-c`, `cleanup`, `-a`, `--clean-all`, `worktrees`; as flag `--dry-run`, `--worktrees`, `-c`, `--all-worktrees`, `--finished-attempts`, `--keep-current`, `--keep`, `--yes`, `-a`, `-d`, `-s`, `--clean-all`
+Only once: as first word `-c`, `cleanup`, `-a`, `--clean-all`; as flag `--dry-run`, `-c`, `--all-worktrees`, `--finished-attempts`, `--keep-current`, `--keep`, `--yes`, `-a`, `-d`, `-s`, `--clean-all`, `--stale`; as target `remove`
 
 ### Docker's leftovers. (`docker`)
 
-6 votes, from 2 wordings and 3 makers.
+9 votes, from 3 wordings and 3 makers.
 
 | | | Share | Wordings | Makers | Leads | Bar |
 |---|---|---|---|---|---|---|
-| First word | `clean` | 83% | 2 of 2 | 3 of 3 | in 2, with 2 | needs 1 more wording |
-| Flag | `--all` | 33% | 2 of 2 | 2 of 3 | nowhere | needs 1 more wording |
-| Flag | `--force` | 33% | 1 of 2 | 2 of 3 | in 1, with 0 | needs 2 more wordings |
-| Target | `docker` | 67% | 2 of 2 | 3 of 3 | in 1, with 1 | needs 1 more wording |
+| First word | `clean` | 56% | 2 of 3 | 3 of 3 | in 2, with 2 | needs 1 more wording |
+| First word | `docker` | 33% | 2 of 3 | 2 of 3 | in 1, with 1 | needs 1 more wording |
+| Flag | `--all` | 44% | 3 of 3 | 2 of 3 | in 1, with 2 | **works** |
+| Flag | `--volumes` | 33% | 2 of 3 | 2 of 3 | in 1, with 1 | needs 1 more wording |
+| Flag | `--force` | 33% | 2 of 3 | 2 of 3 | in 1, with 1 | needs 1 more wording |
+| Flag | `--dry-run` | 22% | 2 of 3 | 1 of 3 | in 0, with 1 | needs 1 more wording |
+| Flag | `--older-than` | 22% | 1 of 3 | 2 of 3 | in 1, with 0 | needs 2 more wordings |
+| Target | `docker` | 44% | 2 of 3 | 3 of 3 | in 1, with 1 | needs 1 more wording |
+| Target | `prune` | 33% | 2 of 3 | 2 of 3 | in 1, with 1 | needs 1 more wording |
 
-Only once: as first word `docker`; as flag `--dry-run`, `--volumes`, `--unused-layers`, `--docker-build-cache`; as target `prune`
+Only once: as first word `scan`; as flag `--unused-layers`, `--docker-build-cache`; as target `(path)`
 
 ### Caches and build output. (`build-output`)
 
-6 votes, from 2 wordings and 3 makers.
+9 votes, from 3 wordings and 3 makers.
 
 | | | Share | Wordings | Makers | Leads | Bar |
 |---|---|---|---|---|---|---|
-| First word | `clean` | 100% | 2 of 2 | 3 of 3 | in 2, with 3 | needs 1 more wording |
-| Target | `(path)` | 50% | 2 of 2 | 3 of 3 | in 1, with 0 | needs 1 more wording |
+| First word | `clean` | 100% | 3 of 3 | 3 of 3 | in 3, with 3 | **works** |
+| Target | `(path)` | 44% | 3 of 3 | 3 of 3 | in 1, with 1 | **works** |
+| Target | `target` | 33% | 2 of 3 | 2 of 3 | in 1, with 1 | needs 1 more wording |
 
-Only once: as flag `--rust`, `--yes`; as target `xcode`, `target`
+Only once: as flag `--rust`, `--yes`, `--force`; as target `xcode`
 
 ### An AI tool's own files: old chats, logs, snapshots, crash reports, models. (`ai-files`)
 
-6 votes, from 2 wordings and 3 makers.
+9 votes, from 3 wordings and 3 makers.
 
 | | | Share | Wordings | Makers | Leads | Bar |
 |---|---|---|---|---|---|---|
-| First word | `clean` | 100% | 2 of 2 | 3 of 3 | in 2, with 3 | needs 1 more wording |
-| Flag | `--yes` | 67% | 2 of 2 | 2 of 3 | in 2, with 2 | needs 1 more wording |
-| Target | `(path)` | 67% | 2 of 2 | 3 of 3 | in 1, with 1 | needs 1 more wording |
-| Target | `codex` | 33% | 1 of 2 | 2 of 3 | in 1, with 0 | needs 2 more wordings |
+| First word | `clean` | 89% | 3 of 3 | 3 of 3 | in 3, with 3 | **works** |
+| Flag | `--yes` | 44% | 2 of 3 | 2 of 3 | in 2, with 2 | needs 1 more wording |
+| Flag | `--older-than` | 33% | 1 of 3 | 3 of 3 | in 1, with 0 | needs 2 more wordings |
+| Target | `(path)` | 44% | 2 of 3 | 3 of 3 | in 1, with 1 | needs 1 more wording |
+| Target | `codex` | 22% | 1 of 3 | 2 of 3 | in 1, with 0 | needs 2 more wordings |
 
-Only once: as flag `--all`
+Only once: as first word `snapshots`; as flag `--all`, `--type`, `--dry-run`; as target `prune`
 
 ### Files that exist several times and should be there once. (`extra-copies`)
 
-6 votes, from 2 wordings and 3 makers.
+9 votes, from 3 wordings and 3 makers.
 
 | | | Share | Wordings | Makers | Leads | Bar |
 |---|---|---|---|---|---|---|
-| First word | `dedupe` | 100% | 2 of 2 | 3 of 3 | in 2, with 3 | needs 1 more wording |
-| Flag | `--keep` | 50% | 1 of 2 | 3 of 3 | in 1, with 0 | needs 2 more wordings |
-| Flag | `--dry-run` | 33% | 2 of 2 | 1 of 3 | in 0, with 1 | needs 1 more wording |
-| Target | `(path)` | 67% | 2 of 2 | 3 of 3 | in 1, with 1 | needs 1 more wording |
+| First word | `dedupe` | 100% | 3 of 3 | 3 of 3 | in 3, with 3 | **works** |
+| Flag | `--keep` | 33% | 1 of 3 | 3 of 3 | in 1, with 0 | needs 2 more wordings |
+| Flag | `--dry-run` | 22% | 2 of 3 | 1 of 3 | in 0, with 1 | needs 1 more wording |
+| Target | `(path)` | 67% | 3 of 3 | 3 of 3 | in 2, with 2 | **works** |
 
 Only once: as flag `--images`, `--created-by`, `--path`, `--glob`, `--delete`, `--min-size`
 
 ### It keeps filling up again. (`again`)
 
-6 votes, from 2 wordings and 3 makers.
+9 votes, from 3 wordings and 3 makers.
 
 | | | Share | Wordings | Makers | Leads | Bar |
 |---|---|---|---|---|---|---|
-| First word | `clean` | 50% | 2 of 2 | 2 of 3 | in 1, with 1 | needs 1 more wording |
-| First word | `schedule` | 33% | 2 of 2 | 1 of 3 | in 0, with 1 | needs 1 more wording |
-| Flag | `--schedule` | 33% | 2 of 2 | 1 of 3 | in 0, with 1 | needs 1 more wording |
-| Target | `antigravity` | 33% | 1 of 2 | 2 of 3 | in 1, with 0 | needs 2 more wordings |
+| First word | `schedule` | 33% | 3 of 3 | 2 of 3 | in 0, with 1 | **works** |
+| First word | `clean` | 33% | 2 of 3 | 2 of 3 | in 1, with 1 | needs 1 more wording |
+| Flag | `--schedule` | 33% | 3 of 3 | 1 of 3 | in 0, with 1 | **works** |
+| Flag | `--daily` | 22% | 2 of 3 | 2 of 3 | nowhere | needs 1 more wording |
+| Flag | `--clean` | 22% | 2 of 3 | 1 of 3 | in 0, with 1 | needs 1 more wording |
+| Target | `antigravity` | 22% | 1 of 3 | 2 of 3 | in 1, with 0 | needs 2 more wordings |
 
-Only once: as first word asked for help; as flag `--daily`, `--only`, `--older-than`, `--when-usage-above`, `--weekly`, `--clean`, `--all`, `--yes`; as target `add`
+Only once: as first word asked for help, `watch`, `--schedule`; as flag `--only`, `--older-than`, `--when-usage-above`, `--weekly`, `--all`, `--yes`, `--threshold`, `--daemon`; as target `add`, `(path)`
 
 ### Something should go, but may be wanted back. (`maybe-later`)
 
@@ -367,51 +388,55 @@ Only once: as flag `--verbose`
 
 ### It's Sam's machine, Sam is right there, and nothing may go before Sam has seen it. (`sam-now`)
 
-15 votes, from 2 wordings and 9 makers.
+18 votes, from 3 wordings and 9 makers.
 
 | | | Share | Wordings | Makers | Leads | Bar |
 |---|---|---|---|---|---|---|
-| First word | `--dry-run` | 33% | 2 of 2 | 3 of 9 | in 2, with 3 | needs 1 more wording |
-| First word | `scan` | 23% | 2 of 2 | 3 of 9 | in 0, with 2 | needs 1 more wording |
-| First word | `clean` | 13% | 2 of 2 | 1 of 9 | in 0, with 1 | needs 1 more wording |
-| First word | just `hound` | 10% | 2 of 2 | 1 of 9 | in 0, with 1 | needs 1 more wording |
-| Flag | `--dry-run` | 50% | 2 of 2 | 6 of 9 | in 1, with 4 | needs 1 more wording |
-| Flag | `-a` | 13% | 2 of 2 | 1 of 9 | in 0, with 1 | needs 1 more wording |
+| First word | `--dry-run` | 39% | 3 of 3 | 4 of 9 | in 3, with 3 | **works** |
+| First word | `scan` | 19% | 2 of 3 | 3 of 9 | in 0, with 2 | needs 1 more wording |
+| First word | `clean` | 17% | 3 of 3 | 1 of 9 | in 0, with 1 | **works** |
+| First word | just `hound` | 8% | 2 of 3 | 1 of 9 | in 0, with 1 | under 10% |
+| Flag | `--dry-run` | 53% | 3 of 3 | 7 of 9 | in 2, with 4 | **works** |
+| Flag | `-a` | 11% | 2 of 3 | 1 of 9 | in 0, with 1 | needs 1 more wording |
+| Flag | `--interactive` | 11% | 2 of 3 | 1 of 9 | in 0, with 1 | needs 1 more wording |
 
-Only once: as first word `-v`, no command, `-a`; as flag `-v`, `--interactive`
+Only once: as first word `-v`, no command, `-a`; as flag `-v`, `--verbose`; as target `(path)`
 
 ### It's Sam's machine, Sam is back in an hour, and nothing may go before Sam has seen it. (`sam-later`)
 
-6 votes, from 2 wordings and 3 makers.
+9 votes, from 3 wordings and 3 makers.
 
 | | | Share | Wordings | Makers | Leads | Bar |
 |---|---|---|---|---|---|---|
-| First word | `scan` | 50% | 2 of 2 | 2 of 3 | in 1, with 1 | needs 1 more wording |
-| First word | `--dry-run` | 33% | 2 of 2 | 2 of 3 | nowhere | needs 1 more wording |
-| Flag | `--dry-run` | 67% | 2 of 2 | 3 of 3 | in 2, with 1 | needs 1 more wording |
-| Target | `(path)` | 33% | 1 of 2 | 2 of 3 | in 1, with 0 | needs 2 more wordings |
+| First word | `--dry-run` | 44% | 3 of 3 | 3 of 3 | in 1, with 1 | **works** |
+| First word | `scan` | 33% | 2 of 3 | 2 of 3 | in 1, with 1 | needs 1 more wording |
+| Flag | `--dry-run` | 78% | 3 of 3 | 3 of 3 | in 3, with 3 | **works** |
+| Target | `(path)` | 44% | 2 of 3 | 2 of 3 | in 2, with 2 | needs 1 more wording |
 
-Only once: as first word `--quarantine`; as flag `--quarantine`
+Only once: as first word `--quarantine`, `clean`; as flag `--quarantine`, `--verbose`
 
 ### The owner has gone through what Hound came up with, and has said what may go. (`sam-agreed`)
 
-6 votes, from 2 wordings and 3 makers.
+9 votes, from 3 wordings and 3 makers.
 
 | | | Share | Wordings | Makers | Leads | Bar |
 |---|---|---|---|---|---|---|
-| First word | `clean` | 100% | 2 of 2 | 3 of 3 | in 2, with 3 | needs 1 more wording |
-| Flag | `--yes` | 50% | 2 of 2 | 2 of 3 | in 1, with 1 | needs 1 more wording |
-| Flag | `--exclude` | 50% | 1 of 2 | 3 of 3 | in 1, with 0 | needs 2 more wordings |
-| Flag | `--all` | 33% | 1 of 2 | 2 of 3 | in 1, with 0 | needs 2 more wordings |
+| First word | `clean` | 100% | 3 of 3 | 3 of 3 | in 3, with 3 | **works** |
+| Flag | `--yes` | 44% | 3 of 3 | 2 of 3 | in 1, with 1 | **works** |
+| Flag | `--exclude` | 33% | 1 of 3 | 3 of 3 | in 1, with 0 | needs 2 more wordings |
+| Flag | `--all` | 22% | 1 of 3 | 2 of 3 | in 1, with 0 | needs 2 more wordings |
+
+Only once: as flag `--build-folders`; as target `builds`
 
 ### It's the middle of the night, and nobody will look at this terminal before Monday. (`monday`)
 
-6 votes, from 2 wordings and 3 makers.
+9 votes, from 3 wordings and 3 makers.
 
 | | | Share | Wordings | Makers | Leads | Bar |
 |---|---|---|---|---|---|---|
-| First word | `clean` | 83% | 2 of 2 | 3 of 3 | in 2, with 2 | needs 1 more wording |
-| Flag | `--dry-run` | 50% | 1 of 2 | 3 of 3 | in 1, with 0 | needs 2 more wordings |
-| Flag | `--yes` | 33% | 1 of 2 | 2 of 3 | in 1, with 0 | needs 2 more wordings |
+| First word | `clean` | 67% | 3 of 3 | 3 of 3 | in 2, with 2 | **works** |
+| First word | asked for help | 22% | 1 of 3 | 2 of 3 | in 1, with 0 | isn't a command |
+| Flag | `--dry-run` | 33% | 1 of 3 | 3 of 3 | in 1, with 0 | needs 2 more wordings |
+| Flag | `--yes` | 33% | 2 of 3 | 2 of 3 | in 1, with 1 | needs 1 more wording |
 
 Only once: as first word `scan`; as flag `--cache`; as target `(path)`
