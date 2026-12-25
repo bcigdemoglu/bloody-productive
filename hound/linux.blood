@@ -6,17 +6,18 @@ namespace hound
 pub const HOMES: str = "/home/"
 
 /// All disks that programs can write to, without network drives. None if Linux doesn't tell.
-pub fn disks() -> Vec<Disk> needs { std.os.Libc, Sys } {
+/// `here` is the folder that somebody cares about most.
+pub fn disks(here: [u8]) -> Vec<Disk> needs { std.os.Libc, Sys } {
     let list = std.bytes.Bytes.new()
     match (try std.os.read_file("/proc/self/mountinfo", mut list)) {
-        .Ok(_) => disks_in(list.into_str_lossy()),
+        .Ok(_) => disks_in(list.into_str_lossy(), here),
         .Err(_) => [],
     }
 }
 
-priv fn disks_in(list: str) -> Vec<Disk> needs { std.os.Libc, Sys } {
+priv fn disks_in(list: str, here: [u8]) -> Vec<Disk> needs { std.os.Libc, Sys } {
     let mounts: Vec<Mount> = []
-    for line in list.lines() { if mount_in(line) is .Some(m) { mounts.push(m) } }
+    for line in list.lines() { if mount_in(line, here) is .Some(m) { mounts.push(m) } }
     // The biggest part of a disk first, because it often has the others in it.
     mounts.sort_by { a, b => a.root.len().cmp(b.root.len()) }
     let found: Vec<Disk> = []
@@ -25,7 +26,7 @@ priv fn disks_in(list: str) -> Vec<Disk> needs { std.os.Libc, Sys } {
         if !m.can_write || !m.entry.is_folder || done.contains(m.disk) { continue }
         let room = room_at(m.path)
         done.push(m.disk.clone())
-        let d = Disk { path: m.path.clone(), room, is_minor: m.path != b"/" && (m.is_memory || room.usable + room.used < 2 << 30), folders: [], reopened: [] }
+        let d = Disk { path: m.path.clone(), room, is_minor: m.path != b"/" && (m.is_memory || room.usable.saturating_add(room.used) < 2 << 30), folders: [], reopened: [] }
         let parts: Vec<Mount> = []
         for part in mounts {
             if part.disk != m.disk { continue }
@@ -57,17 +58,20 @@ priv struct Mount {
 
 /// Makes sense of a line in `/proc/self/mountinfo`, such as this one:
 /// `36 35 98:0 /root /path rw,noatime shared:1 - ext4 /dev/sda1 rw`
-priv fn mount_in(line: str) -> Option<Mount> needs { std.os.Libc } {
+priv fn mount_in(line: str, here: [u8]) -> Option<Mount> needs { std.os.Libc } {
     let words = line.split(" ")
     let dash = words.find_index({ w => w == "-" })?
     if dash < 6 || words.len() < dash + 4 { return .None }
     let kind = words[dash + 1]
     let source = words[dash + 2]
-    let is_memory = kind == "tmpfs"
-    let is_disk = source.starts_with("/dev/") && (kind == "fuseblk" || !kind.starts_with("fuse"))
-    if !(is_memory || is_disk || kind == "zfs" || words[4] == "/") { return .None }
-    let number = std.num.parse_u64(words[0]) ?? 0
+    let is_memory = kind.ends_with("tmpfs")
+    let is_program = kind.starts_with("fuse") && kind != "fuseblk"
     let path = unescape(words[4])
+    // A sandbox can have the project on something that isn't a disk, but isn't a network drive
+    // either. Those are called something like `server:/home` or `//server/home`.
+    let is_shared = inside(here, path).is_some() && !is_program && !source.contains(":") && !source.starts_with("//")
+    if !(is_memory || (source.starts_with("/dev/") && !is_program) || kind == "zfs" || path == b"/" || is_shared) { return .None }
+    let number = std.num.parse_u64(words[0]) ?? 0
     let entry = try { entry_at(path)? } catch { std.os.Errno { .. } => return .None }
     // By now, something else can be mounted over it.
     if entry.mount != 0 && entry.mount != number { return .None }
@@ -114,7 +118,9 @@ priv struct Statvfs {
     priv files: u64,
     priv files_free: u64,
     priv files_usable: u64,
-    priv rest: [u64; 8],
+    priv id: u64,
+    priv flags: u64,
+    priv rest: [u64; 6],
 }
 
 /// The room on the disk that holds `path`.
@@ -122,13 +128,14 @@ pub fn room_at(path: [u8]) -> Room needs { Sys } {
     let name = std.bytes.Bytes.with_capacity(path.len + 1)
     name.push_bytes(path)
     name.push_byte(0)
-    let s = Statvfs { block: 0, fragment: 0, blocks: 0, free: 0, usable: 0, files: 0, files_free: 0, files_usable: 0, rest: [0; 8] }
-    try { let _ = Sys.statvfs(name.view_of(), mut s)? } catch { std.os.Errno { .. } => return Room { usable: 0, used: 0, files_left: 0, files_max: 0 } }
+    let s = Statvfs { block: 0, fragment: 0, blocks: 0, free: 0, usable: 0, files: 0, files_free: 0, files_usable: 0, id: 0, flags: 0, rest: [0; 6] }
+    try { let _ = Sys.statvfs(name.view_of(), mut s)? } catch { std.os.Errno { .. } => return Room { usable: 0, used: 0, files_left: 0, files_max: 0, is_read_only: false } }
     Room {
         usable: s.usable.saturating_mul(s.fragment),
         used: s.blocks.saturating_sub(s.free).saturating_mul(s.fragment),
         files_left: s.files_usable,
         files_max: s.files,
+        is_read_only: (s.flags & 1) != 0,
     }
 }
 

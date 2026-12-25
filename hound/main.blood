@@ -34,22 +34,25 @@ priv fn answer(words: Vec<std.bytes.Bytes>) -> u8 needs { std.sys.Stdio, std.sys
     let .Some(start) = start else { say(EVERYWHERE)?; return 2 }
     // After `sudo`, whoever copies a line can have another home than Hound.
     let tilde = if std.os.env_bytes("SUDO_USER").is_some() { std.bytes.Bytes.new() } else { home.clone() }
-    let disks = disks_for(start, disks())
+    let is_all = start.0 == b"/"
+    let here = if is_all { try { folder_at(b".")? } catch { std.os.Errno { .. } => start.clone() } } else { start.clone() }
+    let disks = disks_for(start, here, disks(here.0))
     // Not the sum, because a container and the folders it shares are often on the same disk.
     let used: u64 = 0
     for d in disks {
-        say(state(d.room, name(d.path, tilde)))?
-        used = std.num.max(used, d.room.used)
+        let disk = name(d.path, tilde)
+        say(state(d.room, disk))?
+        if d.folders.is_empty() { say("Hound looks in there only when asked: hound $disk\n")? }
+        else { used = std.num.max(used, d.room.used) }
     }
     say("Only what your tools can make again ever goes. Your own files stay.\n")?
 
     let found = look(disks)
-    let is_all = start.0 == b"/"
     let big = found.biggest(home)
     let page = stays(found, big, if is_all { "in all" } else { "in ${name(start.0, tilde)}" }, tilde)
     let missing = used.saturating_sub(found.places[0].bytes)
     if is_all && missing > 1 << 30 && missing > used / 10 {
-        page.push("${size(missing)} more are in use. That can be in folders Hound couldn't open, in other containers, in snapshots, or in deleted files that a program still has open.\n")
+        page.push("${size(missing)} more are in use. That can be in folders Hound couldn't open, outside this container, in snapshots, or in deleted files that a program still has open.\n")
     }
     if typed.wants_clean || typed.unknown.is_some() { page.push("hound clean will delete what this machine can make again, but this version can't do that yet.\n") }
     page.push(match (big.find_index { p => found.is_folder(p) && found.places[p.to_u64()].around != 0 }) {
@@ -61,14 +64,13 @@ priv fn answer(words: Vec<std.bytes.Bytes>) -> u8 needs { std.sys.Stdio, std.sys
 }
 
 /// Which of all disks to look at to see all of the folder `start`, with only their folders in
-/// there. The disk that somebody stands on comes first.
-priv fn disks_for(start: (std.bytes.Bytes, Entry), move all: Vec<Disk>) -> Vec<Disk> needs { std.os.Libc, Sys } {
-    let is_all = start.0 == b"/" && !all.is_empty()
-    let here = if is_all { try { folder_at(b".")?.1.dev } catch { std.os.Errno { .. } => 0 } } else { start.1.dev }
+/// there. The one with the folder `here` comes first, whatever it is.
+priv fn disks_for(start: (std.bytes.Bytes, Entry), here: (std.bytes.Bytes, Entry), move all: Vec<Disk>) -> Vec<Disk> needs { Sys } {
+    let is_all = start.0 == b"/"
     let first: Vec<Disk> = []
     let others: Vec<Disk> = []
     for d in move all {
-        let is_here = d.folders.any { f => f.1.dev == here }
+        let is_here = d.folders.any { f => f.1.dev == here.1.dev }
         if !is_all {
             d.folders.retain { f => inside(f.0, start.0).is_some() && inside(start.0, f.0).is_none() }
             if is_here { d.folders.push(start.clone()) }
@@ -76,8 +78,13 @@ priv fn disks_for(start: (std.bytes.Bytes, Entry), move all: Vec<Disk>) -> Vec<D
         if d.folders.is_empty() || (d.is_minor && !is_here && !d.room.is_nearly_full()) { continue }
         if is_here { first.push(d) } else { others.push(d) }
     }
-    // A network drive, for example. Those only count when somebody asks for them.
-    if first.is_empty() && !is_all { first.push(Disk { path: start.0.clone(), room: room_at(start.0), is_minor: false, folders: [start.clone()], reopened: [] }) }
+    if first.is_empty() {
+        // A network drive can have millions of files behind a slow line. So Hound looks in there only
+        // when asked, or when there's nothing else.
+        let is_far = is_all && !others.is_empty()
+        let path = if is_far { here.0.clone() } else { start.0.clone() }
+        first.push(Disk { room: room_at(path), folders: if is_far { [] } else { [start.clone()] }, path, is_minor: false, reopened: [] })
+    }
     for d in move others { first.push(d) }
     first
 }
@@ -121,6 +128,7 @@ priv fn expand(folder: std.bytes.Bytes, home: [u8]) -> std.bytes.Bytes needs { s
 
 /// What's left on a disk. The numbers are those of `df`, so that nobody has to wonder.
 priv fn state(r: Room, disk: str) -> str {
+    if r.is_read_only { return "$disk is read-only.\n" }
     let .Some(percent) = r.percent() else { return "Nobody knows how much room there is on $disk.\n" }
     let full = if r.is_nearly_full() { " Nearly full." } else { "" }
     let files = if r.is_nearly_out_of_files() { " Nearly out of files: only ${r.files_left} more fit." } else { "" }

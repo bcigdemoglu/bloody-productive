@@ -28,5 +28,17 @@ What turned out differently than we expected, for whoever works here next. Times
 - **2026-12-25 09:38** · Test the usual case, not the clean one. With an empty cache, `go clean -cache` broke none of 5 running builds. With a used one, it broke 7 of 7.
 - **2026-12-25 10:04** · The first look at a new cloud machine waits for the disk, hardly for the processor. On one kind of GitHub’s machines, 64 threads took 60 to 102 seconds for 1.1 million files, and `du` with a single thread 74 to 111. On the other kind, 32 threads instead of 4 halved it.
 - **2026-12-25 10:04** · With a slash at the end of its name, Linux follows a link even if you ask it not to (`O_NOFOLLOW`).
-- **2026-12-25 10:04** · A sandbox that lets an agent write only to its project mounts the project over itself. Skip every mount, and you skip exactly that project. We saw it with mounts of our own, not in a real sandbox.
+- **2026-12-25 10:04** · A sandbox that lets an agent write only to its project mounts the project over itself. Skip every mount, and you skip exactly that project. bubblewrap does it like that.
 - **2026-12-25 10:04** · `du -x` counts a folder twice if it’s mounted at a second place on the same disk.
+- **2026-12-25 10:45** · In a container that’s locked down (`docker run --read-only`), Hound found no disk to look at and waited forever. All tests on normal machines were green. Try the strange machines first.
+- **2026-12-25 10:45** · gVisor, a sandbox for agents, says that 8192 PB are free, and `df` believes it. An endless disk means that nobody knows.
+- **2026-12-25 10:49** · Stop a test run at its time limit, and its children live on. One of ours kept a core busy for five minutes, and a race came out wrong because of it.
+- **2026-12-25 10:53** · One commit, two machines, two different files. Blood picks the newest LLVM on the machine, and a bit of the newest GCC. With both pinned, GitHub’s machine, an empty container and ours made the same bytes.
+- **2026-12-25 10:53** · Cargo 1.100 has no `target/debug/deps` and no `.fingerprint` any more. GitHub’s machines have it already, and our trials stopped there before they began. With 1.99 they ran.
+- **2026-12-25 10:53** · GitHub gives up when no Mac comes within 15 minutes, and calls the run failed. An Intel Mac came at once.
+- **2026-12-25 10:53** · Yarn 3 and 4 run a shell script as JavaScript if it’s called `hound.sh`, but not if it’s called `hound.bin`. And Yarn 4 installs nothing that’s younger than a day.
+- **2026-12-25 10:53** · One outdated line in a recipe, and Homebrew refuses the whole tap, on Linux too, though the recipe is for Macs.
+- **2026-12-25 11:08** · A completely full Mac still says in `df` that 116 MB are free, and not even 20 KB fit. We filled one twice, and both times it was 116.
+- **2026-12-25 11:15** · Silence looks like permission. We showed our screen to agents who had never heard of Hound. The most dangerous line was a big folder without a note.
+- **2026-12-25 11:15** · “Ask the owner” doesn’t stop an agent that thinks it’s the owner. “A person decides” does.
+- **2026-12-25 11:15** · Our most helpful tip was our worst trap. Clearing npm’s cache is safe, until you’ve deleted a `node_modules` that comes back from there.
