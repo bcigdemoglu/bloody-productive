@@ -1,0 +1,74 @@
+# Temporary. What a completely full Mac disk still lets one do: Hound wants to move a folder before it
+# deletes it. It all happens on a disk image. It goes away once that's written down.
+name: Hound try full
+
+on:
+  push:
+    branches-ignore: [main]
+    paths:
+      - .github/workflows/hound-try-full.yml
+
+permissions:
+  contents: read
+
+jobs:
+  full:
+    name: Try (${{ matrix.os }}, ${{ matrix.fill }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26]
+        fill: [big, small]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - name: Fill a disk image and see what still works
+        run: |
+          git config --global user.name Ada
+          git config --global user.email ada@example.com
+          hdiutil create -size 1500m -fs APFS -volname Full "$RUNNER_TEMP/full.dmg" > /dev/null
+          hdiutil attach "$RUNNER_TEMP/full.dmg" | tail -1
+          [ "$(stat -f %d /Volumes/Full)" != "$(stat -f %d /)" ]
+          git init -q /Volumes/Full/shop && cd /Volumes/Full/shop
+          git fetch -q --depth 1 https://github.com/twbs/bootstrap 349bdb50b8ab6782248c1b296443087cd7222ead && git reset -q --hard FETCH_HEAD
+          npm ci --ignore-scripts --no-audit --no-fund --loglevel=error > /dev/null
+          mkdir /Volumes/Full/small
+          sync
+          echo "$(find node_modules | wc -l) files and folders, $(du -sk node_modules | cut -f1) KB"
+          room() { df -k /Volumes/Full | awk 'NR == 2 {print $4 " KB usable, " $3 " KB used"}'; }
+          room
+          dd if=/dev/urandom of=/Volumes/Full/big bs=1m 2>&1 | grep -v records || true
+          dd if=/dev/urandom of=/Volumes/Full/big2 bs=4k 2>&1 | grep -v records || true
+          if [ "${{ matrix.fill }}" = small ]; then
+            python3 -I - <<'END'
+          import os, errno
+          for length in [4096, 1, 0]:
+              n = misses = 0
+              while misses < 5 and n < 400000:
+                  try:
+                      fd = os.open(f'/Volumes/Full/small/{length}-{n}', os.O_WRONLY | os.O_CREAT)
+                      try: os.write(fd, b'x' * length)
+                      finally: os.close(fd)
+                      n += 1; misses = 0
+                  except OSError as e: misses += 1; why = errno.errorcode[e.errno]; os.sync()
+              print(n, 'files with', length, 'bytes, then', why)
+          END
+          fi
+          sync
+          room
+          try() { echo "$1: $( { shift; "$@"; } 2>&1 && echo ok)"; }
+          try "make an empty file" touch .git/new
+          try "make a folder" mkdir .git/new-folder
+          try "move node_modules" mv node_modules .git/hound-1
+          if [ -d .git/hound-1 ]; then what=.git/hound-1; else what=node_modules; fi
+          [ -d .git/hound-1 ] || try "delete one file" rm node_modules/bootstrap/README.md node_modules/npm-run-all2/README.md
+          [ -d .git/hound-1 ] || try "move it now" mv node_modules .git/hound-1
+          room
+          time rm -rf $what > "$RUNNER_TEMP/errors" 2>&1 || true
+          wc -l < "$RUNNER_TEMP/errors"; head -3 "$RUNNER_TEMP/errors"
+          ls -d $what || true
+          for wait in 0 0.2 0.5 1 2 5; do sleep $wait; echo "$wait s more: $(room)"; done
+          time sync
+          room
+          sleep 2; sync; room
+          cd / && hdiutil detach -force /Volumes/Full
