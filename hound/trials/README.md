@@ -4,7 +4,7 @@ Hound deletes things on machines where nobody is watching. So before it may be r
 
 ## Run them
 
-You need Linux and root, with `git`, `npm` and `cargo`. Installing the test projects needs the internet, the rest doesn't.
+You need Linux and root, with `git`, `npm`, `cargo` and `strace`. Installing the test projects needs the internet, the rest doesn't.
 
 ```sh
 cd hound/trials

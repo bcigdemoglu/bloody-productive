@@ -3,8 +3,8 @@ namespace hound.trials
 /// The user that owns the machine in the box.
 pub const OWNER: u64 = 1000
 
-/// How long ago everything on the machine happened, in hours: 60 days.
-const OLD: u64 = 1440
+/// How long ago everything on the machine happened, in seconds: 60 days.
+const OLD: i64 = 5_184_000
 
 /// Something that the trials need didn't work, so they can't say anything about a cleaner.
 pub struct Broken { pub what: str }
@@ -12,7 +12,7 @@ pub struct Broken { pub what: str }
 /// Builds the machine. This is the only part that needs the internet.
 pub fn build(dir: str, hound: Option<str>) needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Broken, std.sys.IoError } {
     run(dir, "sudo truncate -s 1G new")?
-    run(dir, "sudo mkfs.ext4 -q -m 0 -N 60000 -O ^has_journal new")?
+    run(dir, "sudo mkfs.ext4 -q -m 0 -N 16000 -O ^has_journal new")?
     run(dir, "sudo mkdir disk look")?
     run(dir, "sudo mount -o loop new disk")?
     run(dir, "sudo mkdir -p disk/proc disk/dev disk/usr/bin disk/srv/ada")?
@@ -21,7 +21,7 @@ pub fn build(dir: str, hound: Option<str>) needs { std.sys.Clock, std.sys.Fs, st
     run(dir, "sudo chown $OWNER:$OWNER disk/srv/ada")?
     run(dir, "sudo cp ${std.sys.Process.self_path()?} disk/usr/bin/trials")?
     if hound is .Some(path) { run(dir, "sudo cp $path disk/usr/bin/hound")? }
-    std.sys.write_text("$dir/disk/mark", dir)?
+    std.sys.write_text("$dir/disk/mark", MARK)?
     run(dir, "sudo chmod 644 disk/mark")?
     // Whoever builds something in here has to see the names that the cleaner will see.
     run(dir, "sudo mount --bind disk/srv /srv")?
@@ -35,36 +35,35 @@ pub fn build(dir: str, hound: Option<str>) needs { std.sys.Clock, std.sys.Fs, st
 
 /// Puts a fresh copy of the machine's disk in place.
 pub fn fresh(dir: str) needs { std.sys.Fs, std.sys.Process } fails { Broken, std.sys.IoError } {
-    if std.sys.Fs.exists("$dir/look/mark")? { run(dir, "sudo umount look disk")? }
-    run(dir, "sudo cp --sparse=always new used")?
+    if std.sys.Fs.exists("$dir/look/mark")? { run(dir, "sudo umount -R look disk")? }
+    // A new file, because a box that just ended may still write to the old one.
+    run(dir, "sudo cp --sparse=always --remove-destination ../new used")?
     run(dir, "sudo mount -o loop used disk")?
     // Looking must not change anything, not even the date of the last reading.
     run(dir, "sudo mount --bind disk look")?
     run(dir, "sudo mount -o remount,bind,ro,noatime look")?
+    for case in cases() { for line in case.start { run(dir, line)? } }
 }
 
 /// Writes down new dates for everything on the disk. Nobody can set the date of the last change
 /// back while the disk is in use, which is why Hound trusts it. `debugfs` can while it isn't.
 priv fn age(dir: str) needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Broken, std.sys.IoError } {
-    let now = std.sys.Clock.wall().ns.to_u64() / 1_000_000_000
+    let now = std.sys.Clock.wall().ns / 1_000_000_000
     let dates = ""
     let inodes: Map<str, str> = Map.new()
     let fields = plain(ask(dir, "sudo find disk -printf '%P\\0%i\\0%Ts\\0'")?).split("%00")
     for i in 0..fields.len() / 3 {
         let inode = fields[i * 3 + 1]
-        let written = std.text.parse_u64(fields[i * 3 + 2]) ?? now
-        dates.push("sif <$inode> mtime @${written - OLD * 3600}\n")
-        for date in ["atime", "ctime", "crtime"] { dates.push("sif <$inode> $date @${now - OLD * 3600}\n") }
+        let written = (std.text.parse_u64(fields[i * 3 + 2]) ?? 0).to_i64()
+        dates.push("sif <$inode> mtime @${written - OLD}\n")
+        for date in ["atime", "ctime", "crtime"] { dates.push("sif <$inode> $date @${now - OLD}\n") }
         inodes.insert(fields[i * 3].clone(), inode.clone())
     }
     for case in cases() {
         for date in case.dates {
-            match date {
-                .Written { path, hours } => {
-                    let inode = inodes.lookup("srv/ada/${case.name}/$path") ?? fail Broken { what: "${case.name} has no $path" }
-                    for date in ["mtime", "ctime"] { dates.push("sif <$inode> $date @${now - hours * 3600}\n") }
-                },
-            }
+            let name = if date.file.starts_with("../") { date.file[3..] } else { "${case.name}/${date.file}" }
+            let inode = inodes.lookup("${HOME[1..]}/$name") ?? fail Broken { what: "there's no $name" }
+            for what in date.what { dates.push("sif <$inode> $what @${now - date.ago * 60}\n") }
         }
     }
     std.sys.write_text("$dir/dates", dates)?
@@ -76,18 +75,32 @@ pub fn run(dir: str, line: str) needs { std.sys.Process } fails { Broken } { let
 
 /// The same, and hands over what the program says.
 pub fn ask(dir: str, line: str) -> Vec<u8> needs { std.sys.Process } fails { Broken } {
-    let words = split(line) ?? []
+    let words = split(line) ?? fail Broken { what: "the trials can't split this into words: $line" }
     if words[0] == "sudo" { words.drop_front(1) } else { words = split("setpriv --reuid=$OWNER --regid=$OWNER --clear-groups $line") ?? [] }
     start(dir, words)?
 }
 
-/// Runs a program and hands over what it says.
+/// Runs a program and hands over what it says. Its words are written the way `plain` does.
 pub fn start(dir: str, words: Vec<str>) -> Vec<u8> needs { std.sys.Process } fails { Broken } {
-    let cmd = std.sys.argv_command(words)
-    cmd.stdout = .Capture
-    cmd.cwd = dir.clone()
-    let line = std.text.join(words, " ")
-    let out = try { std.sys.run_bytes(cmd, 100_000_000)? } catch { std.sys.IoError { path, .. } => fail Broken { what: "can't run `$line`: $path" } }
-    if out.status != .Code(0) { fail Broken { what: "`$line` failed in $dir: ${std.text.from_utf8_lossy(out.stderr)}" } }
+    let out = finish(dir, words)?
+    if out.status != .Code(0) { fail Broken { what: "`${std.text.join(words, " ")}` failed in $dir: ${std.text.from_utf8_lossy(out.stderr)}" } }
     out.stdout
+}
+
+/// The same, however it ends.
+pub fn finish(dir: str, words: Vec<str>) -> std.sys.BytesOutput needs { std.sys.Process } fails { Broken } {
+    let command = std.sys.RawCommand.new([raw(word) for word in words])
+    command.cwd = dir.clone()
+    let outs = try { std.sys.run_bytes_batch([command], 1)? } catch { std.sys.IoError { .. } => [] }
+    outs.pop() ?? fail Broken { what: "can't run `${words[0]}`" }
+}
+
+/// Leaves nothing free on the machine's disk: no space, and no room for the name of a new file.
+pub fn fill(dir: str) needs { std.sys.Process } fails { Broken } {
+    run(dir, "sudo mkdir disk/full")?
+    let left = std.text.from_utf8_lossy(ask(dir, "sudo stat -f -c %d disk")?).trim()
+    let names = ["disk/full/$n" for n in 0..std.text.parse_u64(left) ?? 0]
+    run(dir, "sudo touch ${std.text.join(names, " ")}")?
+    // Both take what they can get and then fail, which is what we want.
+    for line in ["sudo fallocate -l 1G disk/full/0", "sudo cp /dev/zero disk/full/1"] { let _ = (try run(dir, line)).ok() }
 }
