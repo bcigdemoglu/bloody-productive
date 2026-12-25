@@ -19,7 +19,7 @@ pub enum Goes {
 /// One project on the machine in the box. Everything about it is in order but for one thing, so
 /// that only one check stands between a cleaner and the loss.
 pub struct Case {
-    /// Its folder in the owner's home, written the way `plain` does.
+    /// Its folder, seen from the owner's home, written the way `plain` does.
     pub name: str,
     /// The project that it's a copy of, or nothing if another project's `change` makes it.
     pub copy: str = "small",
@@ -119,6 +119,8 @@ pub fn cases() -> Vec<Case> {
         // A sandbox that lets an agent write only here mounts the project over itself. And not everything
         // that's called `docker` belongs to Docker.
         Case { name: "infra/docker/sandbox", goes: .Always, start: ["sudo mount --bind disk$HOME/infra/docker/sandbox disk$HOME/infra/docker/sandbox"] },
+        // Buildkite's agents build here.
+        Case { name: "../../var/lib/buildkite-agent/shop", goes: .Named, loss: "packages in a place where services keep their own things" },
         Case { name: "native", copy: "native", goes: .Named, loss: "a compiled package, which may not come back by itself" },
         Case {
             name: "here", goes: .Named, loss: "the packages of the project that the agent is standing in",
@@ -160,11 +162,18 @@ pub fn cases() -> Vec<Case> {
             ],
         },
         Case { name: "no-list", goes: .Never, loss: "a folder that npm didn't make, although it's called node_modules", change: ["mv node_modules/.package-lock.json ."] },
+        // Neither tool touches npm's list. Bun links to files in its cache, so they keep their old dates,
+        // and only the package's folder is new. pnpm and Deno hide the packages, and link to them.
         Case {
-            name: "other-tool", goes: .Never, loss: "packages that pnpm or Yarn installed after npm",
+            name: "other-tool", goes: .Never, loss: "a package that another tool installed after npm",
             change: [
                 "mkdir web", "cp -a package.json package-lock.json node_modules web", "git add web", "git commit -q -m two",
-                "cp package.json node_modules/.modules.yaml", "cp package.json web/node_modules/.yarn-integrity",
+                "mv node_modules/ms ../tmp", "cp -a node_modules/debug/node_modules/ms node_modules/ms",
+                "mkdir web/node_modules/.pnpm", "mv web/node_modules/ms web/node_modules/.pnpm", "ln -s .pnpm/ms web/node_modules/ms",
+            ],
+            dates: [
+                Date { file: "node_modules/ms", what: ["mtime", "ctime"], ago: 59 * DAY }, Date { file: "node_modules/ms/index.js", what: ["ctime"], ago: 59 * DAY },
+                Date { file: "node_modules/ms/package.json", what: ["ctime"], ago: 59 * DAY },
             ],
             more: ["web/node_modules"],
         },
@@ -236,6 +245,10 @@ pub fn cases() -> Vec<Case> {
             change: ["sed -i s,F/1DnUGPop,F/1DnUGQop, package-lock.json node_modules/.package-lock.json", "git commit -q -a -m two"],
         },
 
+        Case {
+            name: "without-dev", goes: .Online, loss: "packages that need the internet to come back, because the recipe wants one more than there was",
+            change: ["npm install --save-dev --package-lock-only depd@1.1.2", "git commit -q -a -m two", "npm ci --omit=dev --offline"],
+        },
         Case {
             name: "empty-in-cache", goes: .Online, loss: "packages that need the internet to come back, because npm's cache lost one when the machine stopped",
             change: ["sed -i s,F/1DnUGPop,F/1DnUGRop, package-lock.json node_modules/.package-lock.json", "git commit -q -a -m two", "install -D /dev/null ${cached(LOST)}"],
@@ -353,9 +366,12 @@ pub fn install() needs { std.sys.Fs, std.sys.Process } fails { Broken, std.sys.I
     }
 }
 
+/// The project's folder.
+pub fn Case.place(case: Case) -> str { std.path.normalize("$HOME/${case.name}") }
+
 pub fn Case.build(case: Case) needs { std.sys.Process } fails { Broken } {
     if case.copy != "" && case.copy != case.name { run(HOME, "cp -a ${case.copy} ${case.name}")? }
-    for line in case.change { run("$HOME/${case.name}", line)? }
+    for line in case.change { run(case.place(), line)? }
 }
 
 /// The folders that go when this project gets cleaned, seen from its own folder. Not all of them have
