@@ -17,10 +17,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-24.04, part: pair-run }
-          - { os: ubuntu-24.04, part: pair-run again }
-          - { os: ubuntu-24.04, part: machine-linux }
           - { os: macos-15, part: machine-mac }
+          - { os: macos-15-intel, part: machine-mac }
+          - { os: macos-15-intel, part: mac-docker }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
@@ -711,6 +710,20 @@ jobs:
             docker rm -fv $(docker ps -aq) > /dev/null 2>&1; docker system prune -af --volumes > /dev/null 2>&1; docker volume prune -af > /dev/null 2>&1
             rm -rf "$HOME/field" "$HOME/.cursor" "$HOME/.codex" "$HOME/.local/share/pnpm/store" "$HOME/.cache/pnpm" "$HOME/.npm"; df -h "$HOME" | tail -1
           done
+          END_OF_SCRIPT
+          cat > mac-docker.sh <<'END_OF_SCRIPT'
+          #!/bin/bash
+          # Can Docker's clutter be tested on a Mac runner, and does the Mac get its space back after a cleanup?
+          set -u; [ "${GITHUB_ACTIONS:-}" = true ] || { echo "only for a throwaway runner"; exit 1; }
+          S=$(cd "$(dirname "$0")" && pwd); . "$S/lib.sh"; cd "$RUNNER_TEMP"; export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1
+          sw_vers | paste -s -; sysctl hw.ncpu hw.memsize machdep.cpu.brand_string kern.hv_support; df -h /System/Volumes/Data | tail -1
+          timed 'install Docker' sh -c 'brew install --quiet colima docker > brew.txt 2>&1'; tail -2 brew.txt | cut -c1-200
+          timed 'start it' perl -e 'alarm shift; exec @ARGV' 600 sh -c 'colima start --cpu 2 --memory 4 --disk 30 > colima.txt 2>&1'; tail -3 colima.txt | cut -c1-300
+          docker run --quiet --rm alpine:3 echo 'Docker works on this Mac' || exit 0
+          sync; sleep 3; a=$(used); docker run --name fill alpine:3 sh -c 'dd if=/dev/urandom of=/junk bs=1M count=4000 2> /dev/null; sync'; docker system df
+          sync; sleep 5; b=$(used); echo "4.2 GB of junk in a container took $(gb "$b-$a") GB from the Mac"
+          timed 'docker system prune -af' docker system prune -af | tail -2; sync; sleep 10; echo "the Mac got back $(gb "$b-$(used)") GB"
+          colima ssh -- sudo fstrim -av; sync; sleep 10; echo "and $(gb "$b-$(used)") GB after telling the Linux machine to hand back unused space"
           END_OF_SCRIPT
           cat > traps-run.sh <<'END_OF_SCRIPT'
           #!/bin/bash
