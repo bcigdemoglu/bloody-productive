@@ -1,13 +1,16 @@
 /// Everything that depends on Linux: which disks there are, how much room they have, and what's in
-/// a folder. Another system gets a file like this one, with the same functions.
+/// a folder. On a Mac, the same functions hand over to `mac.blood`.
 namespace hound
 
 /// Where people's own folders are.
-pub const HOMES: str = "/home/"
+pub const HOMES: str = if std.os.target() is .MacOs { "/Users/" } else { "/home/" }
+
+bundle Sys = { LinuxSys, MacSys }
 
 /// All disks that programs can write to, without network drives. None if Linux doesn't tell.
 /// `here` is the folder that somebody cares about most.
 pub fn disks(here: [u8]) -> Vec<Disk> needs { std.os.Libc, Sys } {
+    if std.os.target() is .MacOs { return mac_disks() }
     let list = std.bytes.Bytes.new()
     match (try std.os.read_file("/proc/self/mountinfo", mut list)) {
         .Ok(_) => disks_in(list.into_str_lossy(), here),
@@ -104,7 +107,7 @@ priv fn unescape(word: str) -> std.bytes.Bytes {
     out
 }
 
-extern service Sys {
+priv shareable extern service LinuxSys {
     fn statvfs(@ptr path: [u8], mut room: Statvfs) -> i32 fails { std.os.Errno } = "statvfs";
 }
 
@@ -125,11 +128,12 @@ priv struct Statvfs {
 
 /// The room on the disk that holds `path`.
 pub fn room_at(path: [u8]) -> Room needs { Sys } {
+    if std.os.target() is .MacOs { return mac_room_at(path) }
     let name = std.bytes.Bytes.with_capacity(path.len + 1)
     name.push_bytes(path)
     name.push_byte(0)
     let s = Statvfs { block: 0, fragment: 0, blocks: 0, free: 0, usable: 0, files: 0, files_free: 0, files_usable: 0, id: 0, flags: 0, rest: [0; 6] }
-    try { let _ = Sys.statvfs(name.view_of(), mut s)? } catch { std.os.Errno { .. } => return Room { usable: 0, used: 0, files_left: 0, files_max: 0, is_read_only: false } }
+    try { let _ = LinuxSys.statvfs(name.view_of(), mut s)? } catch { std.os.Errno { .. } => return Room { usable: 0, used: 0, files_left: 0, files_max: 0, is_read_only: false } }
     Room {
         usable: s.usable.saturating_mul(s.fragment),
         used: s.blocks.saturating_sub(s.free).saturating_mul(s.fragment),
@@ -163,7 +167,8 @@ priv fn entry_at(path: [u8]) -> Entry needs { std.os.Libc } fails { std.os.Errno
 }
 
 /// The folder at `path`, which may be a link to it, and its full path without any links.
-pub fn folder_at(path: [u8]) -> (std.bytes.Bytes, Entry) needs { std.os.Libc } fails { std.os.Errno } {
+pub fn folder_at(path: [u8]) -> (std.bytes.Bytes, Entry) needs { std.os.Libc, Sys } fails { std.os.Errno } {
+    if std.os.target() is .MacOs { return mac_folder_at(path)? }
     let folder = std.os.DirFd.open_path_bytes(path, true)?
     defer std.os.DirFd.close_quiet(move folder)
     let s = std.os.zero_statx()
@@ -181,7 +186,8 @@ pub fn folder_at(path: [u8]) -> (std.bytes.Bytes, Entry) needs { std.os.Libc } f
 
 /// Hands every name in `folder` to `each`. Answers whether it could see all of them. A name that
 /// vanishes meanwhile isn't missed.
-pub fn read_folder(folder: std.os.DirFd, mut buf: std.bytes.Bytes, each: ([u8], Entry) -> () from {}) -> bool needs { std.os.Libc } {
+pub fn read_folder(folder: std.os.DirFd, mut buf: std.bytes.Bytes, each: ([u8], Entry) -> () from {}) -> bool needs { std.os.Libc, Sys } {
+    if std.os.target() is .MacOs { return mac_read_folder(folder, mut buf, each) }
     let s = std.os.zero_statx()
     let names = std.os.DirCursor.new()
     let saw_all = true
