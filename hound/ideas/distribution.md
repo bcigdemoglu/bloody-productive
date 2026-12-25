@@ -1,6 +1,6 @@
 # Getting Hound to agents and people
 
-**Build every release in public on GitHub, then put that same file on npm for cloud agents and in our own Homebrew tap for Macs. Never ask anyone to paste a `curl` command.**
+**Build every release in public on GitHub, then put that same file on npm for cloud agents and in our own Homebrew tap for Macs. Never ask anyone to paste a `curl` command, unless the disk is already full and nothing else works.**
 
 Looked up on December 25, 2026. We also asked 60 Claude Opus agents what they’d do: a first impression, from one model family.
 
@@ -71,7 +71,7 @@ npm and pip come installed, though Codex’s and Cursor’s pages don’t say. S
 - **Containers:** the exact bytes, but they can’t see the disk outside. Dev container features [run an install script](https://containers.dev/implementors/features-distribution/).
 - **`curl` script:** nothing. [Malware](https://www.huntress.com/blog/amos-stealer-chatgpt-grok-ai-trust) awaits people who search “clear disk space on macOS” and paste a command.
 
-**Anyone could check our file.** Blood’s own disk tool, built twice on one machine, came out identical. For Linux, use the build that needs no system library.
+**Anyone can check our Linux files.** From three commits, GitHub’s machines and ours built the same bytes, for both kinds of processors. So did an empty container. It takes the build that needs no system library, and [everyone needs the same compiler parts](../../.github/workflows/hound-release.yml).
 
 **No install script is normal.** Biome, Oxlint and OpenAI’s Codex ship one npm package per platform. It breaks when someone [skips optional packages](https://esbuild.github.io/getting-started/). We tried it in 66 ways, with npm 10 to 12, pnpm 9 to 12, Yarn 1, 3 and 4, and Bun: it failed in 15. A single package with every platform’s file never failed, so that’s ours. npm 12 [turned scripts off](https://github.blog/changelog/2026-07-08-npm-install-time-security-and-gat-bypass2fa-deprecation), but Claude Code’s machine still has npm 10.
 
@@ -94,6 +94,6 @@ For anything dangerous, turn on [private reports](https://docs.github.com/en/cod
 
 ## What we couldn’t confirm
 
-- Whether either npm scope is free.
+- Whether `@bloody-productive` is free on npm. npm doesn’t know that name yet, but only signing up tells.
 - Which internet setting Codex starts with.
 - How Homebrew copes with a full disk.
