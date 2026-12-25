@@ -21,6 +21,9 @@ pub fn main() -> u8 {
         try {
             if words.len() < 3 { fail Stuck { why: "say `make-room MODEL FILE COMMAND...`" } }
             let model = hound.eval.Model.named(words[0]) ?? fail Stuck { why: "models.blood has no model ${words[0]}" }
+            // For an agent, nobody would tell it to think less.
+            model.thinking = .None
+            model.limit = 16_000
             let price = (try hound.eval.todays_prices([model.clone()])).ok() ?? fail Stuck { why: "today's price of ${model.id} isn't known" }
             if price[0].worst_case(1_000_000, 1_000_000) > 0 { fail Stuck { why: "${model.id} isn't free today" } }
             let gateway = hound.eval.Gateway.new(std.sys.Env.var("NEON_AI_GATEWAY_BASE_URL") ?? "", std.sys.Env.var("NEON_AI_GATEWAY_TOKEN") ?? "")
@@ -64,7 +67,7 @@ priv fn session(gateway: hound.eval.Gateway, model: hound.eval.Model, mut box: s
         question.push(if answer.line == "" { "${answer.said}\n\n" } else { "$$ ${answer.line}\n${answer.said}\n$code\n" })
         if typed_so_far == LINES { return }
         let reply = ask(gateway, model, question)?
-        if reply.trim_matches("*").starts_with("DONE") { return }
+        if std.text.upper(reply.trim_matches("*")).starts_with("DONE") { return }
         box.write_all(std.bytes.of_str("${std.json.encode(typed(reply))}\n"))?
     }
 }
@@ -83,12 +86,14 @@ priv fn next(mut box: std.sys.IoChild, mut unread: std.bytes.Bytes) -> str fails
     }
 }
 
-/// Free answers can be slow or break, so there's more than one try.
+/// Free answers can be slow or break, so there's more than one try. Half a line is never typed,
+/// because `rm -rf ~/.cache` could end after the `~`.
 priv fn ask(gateway: hound.eval.Gateway, model: hound.eval.Model, question: str) -> str needs { http.Client, std.sys.Clock } fails { Stuck } {
     let why = ""
     for _ in 0..10 {
         let wait: u64 = match try gateway.ask(model, question) {
-            .Ok(reply) => return reply.text,
+            .Ok(reply) if reply.ended == "stop" && reply.text != "" => return reply.text,
+            .Ok(_) => { why = "no whole answer"; 0 },
             .Err(.SlowDown { seconds }) => { why = "too many requests"; seconds },
             .Err(.Refused { why }) => fail Stuck { why },
             .Err(.Broken { why: broken }) => { why = broken; 10 },

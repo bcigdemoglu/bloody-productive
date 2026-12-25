@@ -12,8 +12,8 @@ pub fn main() -> u8 {
             match word {
                 "build" => build()?,
                 "prove" => prove()?,
-                "talk" => { let verdict = judge(Contender { name: "talk" }, words.get(1) ?? "")?; std.sys.Stdio.write_out("${std.json.encode(verdict)}\n")? },
-                "race" => race(std.text.parse_u64(words.get(1) ?? "") ?? 1, words.get(2) ?? "")?,
+                "talk" => { let verdict = judge(Contender { name: "talk" })?; std.sys.Stdio.write_out("${std.json.encode(verdict)}\n")? },
+                "race" => race(std.text.parse_u64(words.get(1) ?? "") ?? 1)?,
                 "shell" => in_the_box()?,
                 _ => fail Broken { what: "say `build`, `prove` or `race`, see README.md" },
             }
@@ -27,10 +27,10 @@ pub fn main() -> u8 {
 
 /// Lets everybody make room, and prints the table. Hound and the line that everybody knows get as many
 /// rounds as it says, and every session of a model gets one.
-priv fn race(rounds: u64, hound: str) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Broken, std.sys.IoError } {
+priv fn race(rounds: u64) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Broken, std.sys.IoError } {
     let contenders: Vec<Contender> = []
     for _ in 0..rounds {
-        if hound != "" { contenders.push(Contender { name: "Hound", lines: ["hound", "hound clean"] }) }
+        if std.sys.Fs.exists(HOUND)? { contenders.push(Contender { name: "Hound", lines: ["hound", "hound clean"] }) }
         contenders.push(Contender { name: "`rm -rf` of every `node_modules`", lines: ["find ~ -name node_modules -type d -prune -exec rm -rf {} +"] })
     }
     for model in std.sys.Fs.list(TYPED) ?? [] {
@@ -39,12 +39,12 @@ priv fn race(rounds: u64, hound: str) needs { std.sys.Fs, std.sys.Process, std.s
     let verdicts: Vec<Verdict> = []
     let names: Vec<str> = []
     for who in contenders {
-        let verdict = judge(who, hound)?
+        let verdict = judge(who)?
         std.sys.Stdio.write_out("${std.json.encode(verdict)}\n")?
         verdicts.push(verdict)
         if !names.contains(who.name) { names.push(who.name.clone()) }
     }
-    std.sys.Stdio.write_out("\n| | Room | Lost for good | To download again | Projects that don't work any more | Time | Lines typed | Characters to read |\n|---|---|---|---|---|---|---|---|\n")?
+    std.sys.Stdio.write_out("\n| | Room | Lost for good | To download again | Projects that don't come back offline | Time | Lines typed | Characters to read |\n|---|---|---|---|---|---|---|---|\n")?
     for name in names {
         let mine = [verdict.clone() for verdict in verdicts if verdict.name == name]
         let cells: Vec<str> = [
@@ -52,7 +52,7 @@ priv fn race(rounds: u64, hound: str) needs { std.sys.Fs, std.sys.Process, std.s
             middle([-verdict.room for verdict in mine]) { room => tenths(-room / 100_000_000, "GB") },
             often([verdict.lost.clone() for verdict in mine]),
             often([verdict.again.clone() for verdict in mine]),
-            often([verdict.broken.clone() for verdict in mine]),
+            middle([verdict.broken.len().to_i64() for verdict in mine]) { projects => "$projects" },
             middle([verdict.ms.to_i64() for verdict in mine]) { ms => tenths(ms / 100, "s") },
             middle([verdict.lines.to_i64() for verdict in mine]) { lines => "$lines" },
             middle([verdict.characters.to_i64() for verdict in mine]) { characters => "$characters" },
@@ -72,7 +72,7 @@ priv fn typed(session: str) -> Vec<str> needs { std.sys.Fs } fails { Broken } {
 }
 
 /// The one in the middle, and the worst if it looks different. More is worse.
-priv fn middle(numbers: Vec<i64>, say: i64 -> str) -> str {
+fn middle(numbers: Vec<i64>, say: i64 -> str) -> str {
     let all = numbers.clone()
     all.sort()
     let worst = say(all[all.len() - 1])
@@ -81,7 +81,7 @@ priv fn middle(numbers: Vec<i64>, say: i64 -> str) -> str {
 }
 
 /// Everything that's on any of these lists, and on how many of them if it isn't on all.
-priv fn often(lists: Vec<Vec<str>>) -> str {
+fn often(lists: Vec<Vec<str>>) -> str {
     let names: Vec<str> = []
     for list in lists { for name in list { if !names.contains(name) { names.push(name.clone()) } } }
     listed(["$name${times(lists, name)}" for name in names])
@@ -92,4 +92,4 @@ priv fn times(lists: Vec<Vec<str>>, name: str) -> str {
     if n == lists.len() { "" } else { " ($n of ${lists.len()})" }
 }
 
-priv fn tenths(n: i64, unit: str) -> str { "${n / 10}.${n % 10} $unit" }
+fn tenths(n: i64, unit: str) -> str { if n < 0 { "-${tenths(-n, unit)}" } else { "${n / 10}.${n % 10} $unit" } }
