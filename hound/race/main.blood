@@ -1,0 +1,53 @@
+/// `hound-race` lets Hound and raw commands make room on the same messy machine, and compares what's
+/// left of it.
+namespace hound.race
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let words = std.os.args()
+        let word = words.get(0) ?? ""
+        try {
+            // Only the container of the race has its own dot file at the top, and the box has nothing to lose.
+            if word != "box" && !std.sys.Fs.exists("/.dockerenv")? { fail Broken { what: "this only works in a container, see README.md" } }
+            match word {
+                "build" => build()?,
+                "prove" => prove()?,
+                "race" => race(std.text.parse_u64(words.get(1) ?? "") ?? 1, words.get(2) ?? "")?,
+                "box" => in_the_box()?,
+                _ => fail Broken { what: "say `build`, `prove` or `race`, see README.md" },
+            }
+            0
+        } catch {
+            Broken { what } => { std.sys.Stdio.eprintln("hound-race: $what"); 2 },
+            std.sys.IoError { path, .. } => { std.sys.Stdio.eprintln("hound-race: can't use $path"); 2 },
+        }
+    }
+}
+
+/// Lets everybody make room as often as it says, and prints the table.
+priv fn race(rounds: u64, hound: str) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Broken, std.sys.IoError } {
+    let contenders: Vec<Contender> = if hound == "" { [] } else { [Contender { name: "Hound", lines: ["hound", "hound clean"] }] }
+    contenders.push(Contender { name: "`rm -rf` of every `node_modules`", lines: ["find ~ -name node_modules -type d -prune -exec rm -rf {} +"] })
+    let healthy = healthy_looks()?
+    let verdicts: Vec<Verdict> = []
+    for round in 0..rounds {
+        for who in contenders {
+            let verdict = judge(who, hound, healthy, round == 0)?
+            std.sys.Stdio.write_out("${std.json.encode(verdict)}\n")?
+            verdicts.push(verdict)
+        }
+    }
+    std.sys.Stdio.write_out("\n| | Room | Lost for good | Projects that don't work any more | Time | Lines typed | Characters to read |\n|---|---|---|---|---|---|---|\n")?
+    for who in contenders {
+        let mine = [verdict.clone() for verdict in verdicts if verdict.name == who.name]
+        let times = [verdict.ms for verdict in mine]
+        times.sort()
+        let lost: Vec<str> = []
+        for verdict in mine { for what in verdict.lost { if !lost.contains(what) { lost.push(what.clone()) } } }
+        std.sys.Stdio.write_out("| ${who.name} | ${gb(mine[0].room)} | ${listed(lost)} | ${listed(mine[0].broken)} | ${seconds(times[times.len() / 2])}, at worst ${seconds(times[times.len() - 1])} | ${who.lines.len()} | ${mine[0].characters} |\n")?
+    }
+}
+
+priv fn gb(bytes: i64) -> str { "${bytes / 1_000_000_000}.${bytes / 100_000_000 % 10} GB" }
+
+priv fn seconds(ms: u64) -> str { "${ms / 1000}.${ms / 100 % 10} s" }

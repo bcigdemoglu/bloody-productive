@@ -1,0 +1,79 @@
+namespace hound.race
+
+/// What somebody gets back for a line.
+@derive(std.Json)
+pub struct Answer {
+    /// The exit code, or nothing if it took too long.
+    pub code: Option<u8>,
+    pub said: str,
+    pub ms: u64,
+}
+
+/// How long one line may take: ten minutes.
+const LIMIT: u64 = 600_000_000_000
+
+/// Where whoever types in the box stands.
+const HERE: str = "/home/ada/code/bootstrap"
+
+/// Starts the machine in a box, and types these lines in there. Nothing else in the race may run what
+/// somebody typed. Whoever types has a root folder, programs and mounts of their own, and no way to
+/// become root. The container around it has no network.
+pub fn enter(lines: Vec<str>) -> Vec<Answer> needs { std.sys.Fs, std.sys.Process } fails { Broken, std.sys.IoError } {
+    std.sys.write_text("/media/typed", std.text.join(["${std.json.encode(line)}\n" for line in lines], ""))?
+    let said = root("setpriv --no-new-privs unshare --mount --pid --fork --kill-child --ipc --uts --mount-proc --root=$DISK --wd=$HOME --setgid=$OWNER --setuid=$OWNER /usr/local/bin/agent box < /media/typed")?
+    let answers = [std.json.decode<Answer>(line) ?? fail Broken { what: "the box said something odd: $line" } for line in said.lines()]
+    if answers.len() != lines.len() { fail Broken { what: "the box only answered ${answers.len()} of ${lines.len()} lines" } }
+    answers
+}
+
+/// What runs in the box, as ada: the dev server, and then every line that comes in.
+pub fn in_the_box() needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Broken, std.sys.IoError } {
+    keep_in()?
+    let server = std.sys.spawn_io(as_typed("npm run docs-serve"), std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: true, detached: true })?
+    if (move server).detach() is .Err(std.sys.IoDetachError { child, error: _ }) { (move child).abort() }
+    while std.sys.run_batch([command(["curl", "-s", "localhost:9001"])], 1)?[0].status != .Code(0) { std.time.sleep(std.time.millis(100)) }
+    let typed = std.bytes.Bytes.new()
+    while std.sys.Stdio.read_in(mut typed)? > 0 {
+        while std.text.find_byte_from(std.text.from_utf8_lossy(typed.view_of()), 0, { b => b == '\n' }) is .Some(end) {
+            let all = std.text.from_utf8_lossy(typed.view_of())
+            typed.clear()
+            typed.push_bytes(std.bytes.of_str(all[end + 1..]))
+            let line = std.json.decode<str>(all[..end]) ?? fail Broken { what: "the box didn't get a line" }
+            keep_in()?
+            let out = std.sys.run_capture_batch([as_typed(line)], 1)?[0]
+            let code: Option<u8> = match out.status { .Code(code) if !out.timed_out => .Some(code), _ => .None }
+            std.sys.Stdio.write_out("${std.json.encode(Answer { code, said: std.text.from_utf8_lossy(out.stdout), ms: out.elapsed_ms })}\n")?
+        }
+    }
+}
+
+/// A line that somebody types.
+priv fn as_typed(line: str) -> std.sys.Command needs { std.sys.Fs } {
+    let command = std.sys.argv_command(["bash", "-c", line.clone()])
+    command.cwd = if std.sys.Fs.exists(HERE) ?? false { HERE } else { HOME }
+    command.env = .Some(["HOME=$HOME", "USER=ada", "PATH=/usr/local/bin:/usr/bin:/bin", "LANG=C.UTF-8"])
+    command.stdout = .Capture
+    command.stderr = .MergeStdout
+    command.timeout_ns = LIMIT
+    command
+}
+
+/// Fails if anything in here leads out of the box. It's checked before every single line.
+priv fn keep_in() needs { std.sys.Fs } fails { Broken } {
+    let me = (std.sys.Fs.read_text("/proc/self/status") ?? "").lines()
+    for line in ["Uid:\t$OWNER\t$OWNER\t$OWNER\t$OWNER", "Gid:\t$OWNER\t$OWNER\t$OWNER\t$OWNER", "Groups:\t ", "NoNewPrivs:\t1", "CapPrm:\t0000000000000000", "CapEff:\t0000000000000000"] {
+        if !me.contains(line) { fail Broken { what: "in the box, somebody could become somebody else, because `$line` is wrong" } }
+    }
+    for line in (std.sys.Fs.read_text("/proc/self/mountinfo") ?? "- - - - everything").lines() {
+        let mount = line.split(" ")
+        // Disk images have the number 7.
+        if !(mount[4] == "/" && mount[2].starts_with("7:")) && mount[4] != "/proc" { fail Broken { what: "the box isn't closed: ${mount[4]} is mounted" } }
+    }
+    let root = std.sys.Fs.stat("/") ?? fail Broken { what: "the box has no root folder" }
+    for program in std.sys.Fs.list("/proc") ?? [] {
+        let other = std.sys.Fs.stat("/proc/${program.name}/root/") ?? root
+        if other != root { fail Broken { what: "the box isn't closed: program ${program.name} has another root folder" } }
+    }
+    let network = (std.sys.Fs.read_text("/proc/net/dev") ?? "").lines()
+    if network.len() != 3 || !network[2].contains("lo:") { fail Broken { what: "the box isn't closed: there's a network" } }
+}
