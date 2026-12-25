@@ -14,6 +14,8 @@ The first row counts every job in this repo by 02:54 UTC; our five runs had 12 a
 | Disk | 155 GB, 90 free | 343 GB, 48 free |
 | Comes with | Android 12 GB, .NET 7, Haskell 4 | Simulators 177 GB, Xcodes 43, Android 16 |
 
+**Macs, for the rest of that day:** in 31 more runs, every job that asked for one with an Intel chip (`macos-15-intel`) got it, 31 of 31, half of them within 10 seconds, the slowest after 23 minutes. With an Apple chip (`macos-15`, `macos-26`, or `xcode-27` for macOS 27), it was 18 of 34, most within 10 seconds. The other 16 waited 12 minutes or more for nothing. Blood doesn’t run on Intel Macs, but it [can build for them on Linux](https://github.com/bcigdemoglu/bloody-productive/blob/0e8a83c/.github/workflows/hound-try-mac.yml).
+
 **Our mess:** nine pretend agents installed [Excalidraw](https://github.com/excalidraw/excalidraw) in their own worktrees, and we killed three halfway. With Docker images, databases and stopped containers, that made 10.4 GB in 5–6 minutes. Eight copies matched in size to 0.2%. A Mac took 23 minutes, without Docker.
 
 **The time to beat:** looking first took 44 commands and 2–5 minutes of computer time, freed 7.9 GB and lost 2 of 10 valuable things. Deleting everything took 9 commands and 4 minutes, freed 8.5 GB and lost 8. Most of that was one whole-disk `du`.
