@@ -8,12 +8,9 @@ pub fn mac_mounts() -> Option<Vec<std.bytes.Bytes>> needs { MacSys } {
     if all.is_empty() { .None } else { .Some(all) }
 }
 
-/// Other machines can use what's on a network drive. And sticks with FAT or ExFAT don't have the dates
-/// and numbers that Hound goes by.
-pub fn mac_can_tell_use(path: [u8]) -> bool needs { MacSys } {
-    let kind = std.text.from_utf8_lossy(text_at(volume_with(path), 72))
-    kind == "apfs" || kind == "hfs"
-}
+/// Other machines can use what's on a network drive. Sticks with FAT or ExFAT don't have the numbers that
+/// Hound goes by. And on HFS+, nothing gets a new date when somebody moves it.
+pub fn mac_can_tell_use(path: [u8]) -> bool needs { MacSys } { text_at(volume_with(path), 72) == b"apfs" }
 
 /// Every file and folder that a program stands in, runs, was started with or has open, and which
 /// program, much as `in_use` says it on Linux. `None` if macOS hides something, as it can in a sandbox,
@@ -50,45 +47,36 @@ pub fn mac_in_use(hound: i32) -> Option<Map<FileId, str>> needs { MacSys } {
         if number == 0 { continue }
         // What it was started with comes first, because that takes the longest to be there.
         let words = started_with(number, mut buf)
-        let used: Vec<FileId> = []
-        let folder = std.bytes.Bytes.new()
-        if says(number, 9, 2352, mut buf) {
-            used.push(FileId { dev: std.bytes.load_u32_le(buf, 0).to_u64(), ino: std.bytes.load_u64_le(buf, 8) })
-            folder.push_bytes(text_at(buf, 152))
-        }
+        let has_folder = says(number, 9, 2352, mut buf)
+        let id = if has_folder { FileId { dev: std.bytes.load_u32_le(buf, 0).to_u64(), ino: std.bytes.load_u64_le(buf, 8) } } else { FileId { dev: 0, ino: 0 } }
+        let folder = if has_folder { text_at(buf, 152).to_vec() } else { [] }
         let is_known = says(number, 13, 64, mut buf)
         let is_mine = me == 0 || std.bytes.load_u32_le(buf, 36) == me
-        let name = std.bytes.Bytes.from_vec(text_at(buf.view_range(0, 32), 16).to_vec())
-        if !is_known || (is_mine && (used.is_empty() || words.is_none())) {
+        let name = std.text.from_utf8_lossy(text_at(buf.view_range(0, 32), 16))
+        if !is_known || (is_mine && (!has_folder || words.is_none())) {
             // If it's gone by now, there was nothing to hide.
             if (try MacSys.getpgid(number)) is .Err(std.os.Errno { code: 3 }) { continue }
             return .None
         }
-        // What Hound itself has open is only what it's looking at.
-        if number != hound { used.append_move(opened_by(number, mut buf)) }
         let reads = pipe_of(number, 0, mut buf).0
         let is_ours = ours.contains(number) || (reads != 0 && outputs.contains(reads))
         if is_ours { outputs.push(pipe_of(number, 1, mut buf).1) }
-        let paths = words ?? std.bytes.Bytes.new()
-        let file: [u8] = buf.slice_mut(0, 4096)
+        let answer: [u8] = buf.slice_mut(0, 4096)
+        let file = if MacSys.proc_pidpath(number, mut answer, 4096) > 0 { text_at(buf, 0).to_vec() } else { [] }
         // This name isn't cut off after 15 letters.
-        if MacSys.proc_pidpath(number, mut file, 4096) > 0 { name = std.bytes.Bytes.from_vec(text_at(buf, 0).to_vec()); paths.push_bytes(name); paths.push_byte(0) }
-        // From its folder upwards, Node looks for packages. A link can lead to those of another project.
-        let packages = "node_modules\0"
-        for _part in std.text.from_utf8_lossy(folder).split("/") { paths.push_str(packages); packages = "../$packages" }
-        let start: u64 = 0
-        for i in 0..paths.len() {
-            // Paths are also in `--config=/a/b` and `-v /a:/b`.
-            if std.bytes.find_byte(b"\0=:,", 0, 4, paths.byte(i)) == 4 { continue }
-            let path = under(folder, paths.view_range(start, i))
-            start = i + 1
-            // Nobody waits for a server that's gone.
-            if far.any({ v => v.is_far && inside(path, std.bytes.of_str(v.path)).is_some() }) { continue }
-            if (try facts_about(path, 0)) is .Ok(f) { used.push(f.1.id) }
-        }
-        for id in used { if !(is_ours && all.contains(id)) { all.insert(id, if is_ours { "" } else { "${quoted(name.view_range(beside(name).len, name.len()))} ($number)" }) } }
+        name = std.path.file_name(std.text.from_utf8_lossy(file)) ?? name
+        let used: Vec<FileId> = [id_at(file, far)]
+        // What a Hound has open is only what it's looking at.
+        if number != hound && name != "hound" { used.append_move(opened_by(number, mut buf)) }
+        note(mut all, name, "$number", is_ours, words ?? std.bytes.Bytes.new(), folder, used) { path => if path.is_empty() { id } else { id_at(under(folder, path), far) } }
     }
     .Some(all)
+}
+
+/// What's at `path` after all links, or zeros. Nobody waits for a server that's gone.
+priv fn id_at(path: [u8], far: Vec<Volume>) -> FileId needs { MacSys } {
+    let is_far = far.any({ v => v.is_far && inside(path, std.bytes.of_str(v.path)).is_some() })
+    if !is_far && (try facts_about(path, 0)) is .Ok(f) { f.1.id } else { FileId { dev: 0, ino: 0 } }
 }
 
 /// Puts what macOS says about a program into `buf`: 13 for its numbers and its name, 9 for the

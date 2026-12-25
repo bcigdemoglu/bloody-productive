@@ -26,6 +26,7 @@ The first row counts every job in this repo by 02:54 UTC; our five runs had 12 a
 - `du` gave four worktrees 2.6 GB. Removing them freed 0.6.
 - A Mac stayed full after a Docker prune until we ran `fstrim` in Docker’s Linux machine.
 - The same prune took 3 seconds on one machine, 74 on another.
+- GitHub’s Macs run a job like a background service, and macOS lets those wait at the disk while anything else reads. The same look took 235 seconds in a job and 30 from Terminal, at the same moment. `du` waits just the same.
 
 ## A machine in a file
 

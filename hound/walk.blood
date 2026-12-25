@@ -24,6 +24,8 @@ pub struct Entry {
     pub written: i64 = 0,
     pub changed: i64 = 0,
     pub read: i64 = 0,
+    /// When it was made, in nanoseconds. Always 0 on a Mac.
+    pub born: i64 = 0,
 }
 
 /// Its disk, and its number there. All names of a file have the same, and so does a folder that's
@@ -42,6 +44,8 @@ pub struct Place {
     pub is_project: bool,
     /// Everything in it. While looking, only what isn't in another place inside it.
     pub bytes: u64,
+    /// Whether something in it is in another list.
+    pub is_rest: bool = false,
 }
 
 /// What a look found. The first place stands for everything, and the folders that Hound was asked
@@ -218,7 +222,10 @@ priv fn visit(work: std.sync.Mutex<Work>, plan: Plan, folder: std.os.DirFd, it: 
     let is_project = false
     let folders: Vec<(std.bytes.Bytes, Entry)> = []
     let files: Vec<(std.bytes.Bytes, Entry)> = []
+    let apart: Vec<(std.bytes.Bytes, Entry)> = []
     let saw_all = read_folder(folder, mut buf) { name, e =>
+        // These parts of a btrfs aren't mounted anywhere, and each can be a snapshot of another one.
+        if e.is_folder && e.id.ino == 256 && e.id.dev != it.entry.id.dev && !plan.skipped.contains(e.id) { apart.push((std.bytes.Bytes.from_vec(name.to_vec()), e.clone())) }
         // In a container, a file can name another disk than the folder it's in. Folders don't.
         if e.is_elsewhere || (e.is_folder && (e.id.dev != it.entry.id.dev || plan.skipped.contains(e.id))) { return }
         if name == b".git" { is_project = true }
@@ -231,12 +238,13 @@ priv fn visit(work: std.sync.Mutex<Work>, plan: Plan, folder: std.os.DirFd, it: 
     let help_wanted = work.with { mut w =>
         // However little is in here, a link in it can lead to another project's packages. And what Hound
         // left behind has to be found.
-        if place != 0 && saw_all && folders.is_empty() && files.is_empty() && bytes < SMALL && it.name != b"node_modules" && !it.name.view_of().starts_with(HOUND) { w.found.places[place.to_u64()].bytes += bytes }
+        if place != 0 && saw_all && folders.is_empty() && files.is_empty() && apart.is_empty() && bytes < SMALL && it.name != b"node_modules" && !it.name.view_of().starts_with(HOUND) { w.found.places[place.to_u64()].bytes += bytes }
         else {
             place = w.found.add(place, it.name, true, bytes)
             w.found.places[place.to_u64()].is_project = is_project
         }
         if !saw_all { w.found.closed.push(place) }
+        for (name, entry) in apart { w.miss(Next { around: place, name: name.clone(), entry }, 0) }
         for (name, e) in files { if e.links > 1 && name != b"node_modules" { w.share(e, place) } else { let _ = w.found.add(place, name, false, e.bytes) } }
         w.busy < plan.workers && w.waiting.is_empty()
     }

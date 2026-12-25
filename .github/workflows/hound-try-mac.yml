@@ -596,7 +596,7 @@ jobs:
     name: Try (macos-15-intel)
     needs: pack
     runs-on: macos-15-intel
-    timeout-minutes: 45
+    timeout-minutes: 75
     defaults:
       run:
         shell: bash {0}
@@ -615,83 +615,185 @@ jobs:
           for n in probe tests extra before hound; do echo "$(echo $n | tr a-z A-Z)=$RUNNER_TEMP/built/$n" >> "$GITHUB_ENV"; done
           ls -l "$RUNNER_TEMP/built"; sw_vers; sysctl hw.ncpu machdep.cpu.brand_string; ulimit -n; df -k / /System/Volumes/Data
       - continue-on-error: true
-        timeout-minutes: 5
-        name: Who started this shell
+        timeout-minutes: 8
+        name: Hound's own tests
+        working-directory: hound
         run: |
-          T="$RUNNER_TEMP/t"; mkdir "$T"; echo "T=$T" >> "$GITHUB_ENV"
-          for x in /Applications/Xcode*.app; do if [ ! -L "$x" ]; then echo "$x"; fi; done > "$T/trees"; cat "$T/trees"
-          { echo "T='$T'"; echo "HOUND='$HOUND'"; echo "TREE='$(head -1 "$T/trees")'"; echo "BIG='$(tail -1 "$T/trees")'"; echo "OTHER='$(sed -n 2p "$T/trees")'"; } > "$T/env"
-          cat > "$T/tier" <<'END_OF_FILE'
-          # What macOS grants a program and whatever started it. Only names, because words can have secrets.
-          p=$1
-          while [ "${p:-0}" -gt 0 ]; do
-            echo "  $(ps -o pid=,pri=,nice=,ucomm= -p "$p")"
-            sudo taskinfo "$p" 2>&1 | grep -i "apptype\|iotier\|io tier\|clamp\|ceiling\|darwin bg:" | sed 's/^[[:space:]]*/        /; s/[[:space:]][[:space:]]*/ /g'
-            if [ "$2" ]; then break; fi
-            p=$(ps -o ppid= -p "$p" | tr -d ' ')
-          done
-          END_OF_FILE
-          cat > "$T/timed" <<'END_OF_FILE'
-          # timed SECONDS PROGRAM WORDS: how long it takes, or that it took longer.
-          use Time::HiRes 'time'; my $most = shift; my $start = time; my $p = fork;
-          if (!$p) { open STDOUT, '>', '/dev/null'; open STDERR, '>', '/dev/null'; exec @ARGV; exit 1 }
-          $SIG{ALRM} = sub { kill 'KILL', $p }; alarm $most; waitpid $p, 0;
-          my $how = $? & 127 ? ' and NOT DONE' : ''; $ARGV[0] =~ s,.*/,,; printf "  %6.1f s%s  %s\n", time - $start, $how, join ' ', @ARGV;
-          END_OF_FILE
-          cat > "$T/lib" <<'END_OF_FILE'
-          . "$T/env"
-          # job NAME FILE KIND: lets launchd start it, as it starts everybody's services.
-          job() {
-            local more=""; if [ "$3" = interactive ]; then more="<key>ProcessType</key><string>Interactive</string>"; fi
-            echo "<?xml version=\"1.0\" encoding=\"UTF-8\"?><!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\"><plist version=\"1.0\"><dict><key>Label</key><string>$1</string>$more<key>ProgramArguments</key><array><string>/bin/bash</string><string>$2</string></array><key>RunAtLoad</key><true/></dict></plist>" > "$T/$1.plist"
-            launchctl bootstrap "gui/$(id -u)" "$T/$1.plist" || launchctl bootstrap "user/$(id -u)" "$T/$1.plist"
-          }
-          # by WHOM WORDS: runs them in a shell that somebody else started, and shows what came out.
-          by() {
-            local whom=$1 n="by$RANDOM"; shift
-            if [ $whom = terminal ] && [ -e "$T/no-terminal" ]; then echo "  Terminal didn't come before"; return; fi
-            printf '#!/bin/bash\n. "%s/env"\n{ %s; } > "%s/%s.out" 2>&1\ntouch "%s/%s.done"\n' "$T" "$*" "$T" "$n" "$T" "$n" > "$T/$n.command"; chmod +x "$T/$n.command"
-            case $whom in runner) bash "$T/$n.command";; terminal) open -a Terminal "$T/$n.command";; *) job "$n" "$T/$n.command" "$whom";; esac
-            for _ in $(seq 1 420); do if [ -e "$T/$n.done" ]; then break; fi; sleep 0.5; done
-            cat "$T/$n.out" || { echo "  nothing came"; if [ $whom = terminal ]; then touch "$T/no-terminal"; screencapture -x "$T/screen.png" && ls -l "$T/screen.png"; fi; }
-          }
-          # Who reads and writes how much right now. The letters say how: T1 to T3 have to wait for the others.
-          disk() {
-            sudo fs_usage -w -f diskio -t "$1" > "$T/disk" 2>/dev/null; sed -n '1p;2p' "$T/disk" | cut -c1-190
-            awk '{who=$NF; sub(/\.[0-9]+$/, "", who); k=$2 " " who; n[k]++; for (i=NF-1; i>2; i--) if ($i ~ /^[0-9]+\.[0-9]+$/) {t[k]+=$i; break}} END {for (k in n) printf "  %7d times, %8.2f ms each  %s\n", n[k], 1000*t[k]/n[k], k}' "$T/disk" | sort -rn | head -14
-          }
-          # How much of its time a program waits because macOS wants it to.
-          waits() {
-            sudo spindump "$1" 2 20 -onlyTarget -noBinary -stdout > "$T/stacks" 2>/dev/null
-            awk '/^  Thread /{all+=$3} /throttle_lowpri_io/{x=$1; gsub(/[^0-9]/, "", x); n+=x} END {printf "  %d of %d samples in throttle_lowpri_io\n", n, all}' "$T/stacks"
-            grep "^  Thread " "$T/stacks" | sed 's/.*samples ([0-9-]*) *//; s/ *cpu time.*//' | sort | uniq -c | sort -rn | head -3
-          }
-          END_OF_FILE
-          echo; sudo taskinfo $$ 2>&1 | head -75 | cut -c1-130; echo; bash "$T/tier" $$
-          top=$$; while [ "$(ps -o ppid= -p "$top" | tr -d ' ')" -gt 1 ]; do top=$(ps -o ppid= -p "$top" | tr -d ' '); done
-          echo; echo "launchd says about $(ps -o ucomm= -p "$top"):"; sudo launchctl procinfo "$top" 2>&1 | grep -i "spawn type\|spawn role\|nice\|low priority\|qos" | head
-          sysctl debug 2>/dev/null | grep -i "lowpri_throttle"; atos -o /System/Library/Kernels/kernel -offset 2397751 1157909 1149488 3316787 2>&1 | head -4
+          "$TESTS" 2> "$RUNNER_TEMP/names"; wc -l < "$RUNNER_TEMP/names"
+          failed=0
+          while IFS= read -r name; do
+            start=$(perl -MTime::HiRes=time -e 'print int(time * 1000)')
+            perl -e 'alarm shift; exec @ARGV' 60 "$TESTS" "$name" > "$RUNNER_TEMP/out" 2>&1 < /dev/null; code=$?
+            ms=$(($(perl -MTime::HiRes=time -e 'print int(time * 1000)') - start))
+            if [ $code = 0 ]; then echo "ok, $ms ms: $name"; else echo "FAILED with $code after $ms ms: $name"; tail -12 "$RUNNER_TEMP/out"; failed=$((failed + 1)); fi
+          done < "$RUNNER_TEMP/names"
+          echo "$failed failed"
       - continue-on-error: true
-        timeout-minutes: 15
-        name: Finding out what's running
+        timeout-minutes: 5
+        name: What this Mac is
         run: |
-          . "$T/lib"; echo "EXTRA='$EXTRA'" >> "$T/env"; ls -l "$EXTRA"
-          printf '#!/bin/bash\n. "%s/env"\nwhile true; do find "$BIG" -type f -print0 | xargs -0 cat > /dev/null 2>&1; done\n' "$T" > "$T/busy.command"
-          ask='for i in 1 2 3 4 5; do if [ $i != 5 ]; then sudo purge; fi; "$EXTRA" programs; done'
-          for whom in runner interactive terminal; do echo; echo "== started by $whom, quiet: four times with an empty memory, then once more"; by $whom "$ask"; done
-          job busy "$T/busy.command" interactive; sleep 2
-          for whom in runner launchd interactive terminal; do echo; echo "== started by $whom, and somebody reads a lot"; by $whom "$ask"; done
-          echo; echo "== started by runner, but nobody has to wait"; sudo sysctl debug.lowpri_throttle_enabled=0; by runner "$ask"; sudo sysctl debug.lowpri_throttle_enabled=1
-          launchctl bootout "gui/$(id -u)/busy" || launchctl bootout "user/$(id -u)/busy"; ps -A | wc -l
+          sw_vers; uname -v; sysctl hw.ncpu machdep.cpu.brand_string hw.memsize; csrutil status; mount | cut -c1-150; diskutil apfs list 2>/dev/null | grep -i "volume disk\|capacity in use\|container disk\|not allocated" | head -40
+          "$EXTRA" disks | cut -c1-200; for _ in 1 2 3; do "$EXTRA" programs; "$EXTRA" files | tail -1; done; sudo "$EXTRA" programs; "$EXTRA" often; "$EXTRA" hidden | head -12
+      - continue-on-error: true
+        timeout-minutes: 12
+        name: Projects that nobody has used for nine days
+        run: |
+          T="$RUNNER_TEMP/c"; mkdir "$T"; echo "T=$T" >> "$GITHUB_ENV"; cd "$T"; mkdir now old many box slow set; node --version; npm --version
+          export GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@b GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@b
+          make() { mkdir "now/$1"; (cd "now/$1" || exit; shift; npm init --yes > /dev/null; npm install --silent --no-fund --no-audit "$@" 2>&1 | tail -3; echo node_modules > .gitignore); }
+          make tests jest express lodash eslint; make vite vite react react-dom typescript @vitejs/plugin-react; make next next react react-dom tailwindcss; make small express; make native better-sqlite3@12
+          ls now/native/node_modules/better-sqlite3/build/Release | tail -2
+          cat > lib <<'END_OF_FILE'
+          TIMEFORMAT="  took %R s"
+          # Everything in a project but its packages: what it is, its number, its size, its dates and what's in it.
+          facts() { (cd "$1" && find . -name node_modules -prune -o -name 'hound-*' -prune -o -type f ! -name index -exec stat -f '%Sp %i %z %m %N' {} + -exec shasum {} + | sort); }
+          whole() { (cd "$1" && find . | sort | shasum | cut -c1-12); }
+          room() { df -k / | tail -1 | awk '{ print "  " $4 " KB available" }'; }
+          END_OF_FILE
+          . ./lib
+          # Nobody can set these dates later, so for a moment it's nine days ago.
+          sudo systemsetup -setusingnetworktime off 2>&1 | tail -1; sudo date "$(date -v-9d +%m%d%H%M%Y.%S)"
+          cp -R now/* old; for p in old/*; do (cd "$p" || exit; git init -q; git add .; git commit -qm one); done
+          cd old; for p in busy patched locked stand; do cp -cR tests $p; done
+          echo "// mine" >> patched/node_modules/express/index.js; touch -m -t "$(date -v+1d +%Y%m%d%H%M.%S)" patched/node_modules/express/index.js; chflags uchg locked/node_modules/express/index.js
+          (cd tests && git worktree add -q ../tree 2> /dev/null && cp -cR node_modules ../tree)
+          cd ..; for i in $(seq 80); do cp -cR old/small many/$i; done; for i in 1 2 3 4; do cp -cR old/tests slow/$i; done
+          for n in codex claude; do cp -R old/small box/$n; cp -cR old/small box/$n-clone; done; cp -R old/small box/claude-vscode; mkdir box/claude-vscode/node_modules/express/.vscode; echo "{}" > box/claude-vscode/node_modules/express/.vscode/settings.json; cp -cR old/small box/upper; cp -R old/next box/next; ln box/upper/node_modules/express/index.js box/extra-name
+          cp -R old/tests set/0; for i in 1 2 3 4 5; do cp -cR set/0 set/$i; done
+          for i in 1 2 3; do for w in hound rm; do mkdir -p speed/$w$i; cp -R old/tests old/vite old/next speed/$w$i; done; done
+          # Reading leaves a date as well, so this is part of it.
+          for p in old/*; do n=${p#old/}; facts $p > "$T/before-$n"; whole $p/node_modules > "$T/whole-$n"; done
+          sudo date "$(date -v+9d +%m%d%H%M%Y.%S)"; stat -f '%Sc %N' old/tests/node_modules/express/index.js many/80/node_modules speed/rm3/next/node_modules; find speed/rm3 | wc -l; du -sk speed/rm3
+      - continue-on-error: true
+        timeout-minutes: 12
+        name: hound clean on real projects
+        run: |
+          . "$T/lib"; cd "$T/old"
+          (cd busy/node_modules/express && exec sleep 900) & sleeper=$!
+          time "$HOUND" "$T/old"; echo; echo "== hound clean, by somebody who stands in stand"; room; cd stand; time "$HOUND" clean "$T/old"; echo "ends with $?"; cd ..; room
+          echo; echo "Still there:"; find . -name node_modules -prune | sort; find . -name 'hound-*'
+          for p in *; do facts $p | diff -q "$T/before-$p" - > /dev/null || { echo "CHANGED: $p"; facts $p | diff "$T/before-$p" - | head -5; }; done
+          for p in busy patched locked stand native; do [ "$(whole $p/node_modules)" = "$(cat "$T/whole-$p")" ] || echo "NOT WHOLE: $p"; done
+          echo; echo "== and back, without the internet"; for p in tests vite next small tree; do from=$p; [ $p = tree ] && from=tests; (cd $p && npm ci --offline --silent --no-fund --no-audit 2>&1 | tail -3); diff -r $p/node_modules "$T/now/$from/node_modules" > "$T/diff" 2>&1; echo "  $p: $(wc -l < "$T/diff") differences"; grep "^Only\|^diff\|^Binary" "$T/diff" | sed "s,$T,,g" | cut -c1-200 | head -5; done
+          echo; echo "== the folder one stands in, by name"; cd stand; "$HOUND" clean .; echo "ends with $?"; ls -a .git | grep hound; ls -d node_modules
+          cd ..; for p in patched locked native; do echo "== $p, by name"; "$HOUND" clean $p | tail -6; done; kill $sleeper
+      - continue-on-error: true
+        timeout-minutes: 8
+        name: Killed at any moment
+        run: |
+          . "$T/lib"; cd "$T"; whole=$(cat whole-small); time "$HOUND" clean "$T/many/80" | tail -4; long=$({ TIMEFORMAT=%R; time "$HOUND" clean "$T/many/79" > /dev/null; } 2>&1); echo "it takes $long s"
+          for i in $(seq 78); do
+            p="$T/many/$i"; "$HOUND" clean "$p" > /dev/null 2>&1 & h=$!; perl -e 'select undef, undef, undef, rand(1.1 * shift)' "$long"; kill -9 $h 2>/dev/null; wait $h 2>/dev/null
+            if [ -d "$p/node_modules" ]; then if [ "$(whole "$p/node_modules")" = "$whole" ]; then state="whole"; else state="NOT WHOLE"; fi; else state="gone"; fi
+            left=$(ls "$p/.git" | grep -c hound-); "$HOUND" clean "$p" > "$T/again" 2>&1; code=$?
+            echo "$state, $left left behind; then it ends with $code, $(find "$p" -name node_modules -o -name 'hound-*' | grep -c .) left, git says $(git -C "$p" status --short | wc -l | tr -d ' ')"
+          done 2>/dev/null | sort | uniq -c
+      - continue-on-error: true
+        timeout-minutes: 8
+        name: Against rm
+        run: |
+          . "$T/lib"; cd "$T"
+          for i in 1 2 3; do sudo purge; echo "hound clean, $i"; time "$HOUND" clean "$T/speed/hound$i" > said; grep -c "node_modules" said; grep " more" said; sudo purge; echo "rm -rf, $i"; time rm -rf speed/rm$i/*/node_modules; done
+          echo "== five copies that share all with a sixth"; room; "$HOUND" clean "$T/set"; for s in 0 1 2 3 5 10; do sleep $s; echo "after $s s more:"; room; done
+      - continue-on-error: true
+        timeout-minutes: 12
+        name: In the sandboxes of agents, in other letters, and with a snapshot
+        run: |
+          . "$T/lib"; cd "$T"; whole=$(cat whole-small); npm install --silent --global @openai/codex @anthropic-ai/sandbox-runtime 2>&1 | tail -2; codex --version
+          still() { [ "$(whole box/$1/node_modules)" = "$whole" ] && echo "  still whole"; }
+          echo "== Codex"; codex sandbox -- "$HOUND" clean "$T/box/codex" 2>&1 | tail -12; still codex
+          echo "== Codex, when it may write"; for n in codex codex-clone; do (cd box/$n && codex sandbox -c 'sandbox_mode="workspace-write"' -- "$HOUND" clean "$T/box/$n" 2>&1 | tail -12); still $n; done
+          echo "== Claude Code"; echo '{"network": {"allowedDomains": [], "deniedDomains": []}, "filesystem": {"denyRead": [], "allowWrite": ["."], "denyWrite": []}}' > ~/.srt-settings.json
+          for n in claude claude-clone claude-vscode; do (cd box/$n && srt "$HOUND" clean "$T/box/$n" 2>&1 | tail -12); find box/$n -name 'hound-*' -o -name .vscode; still $n; done
+          echo "== and then without a sandbox"; "$HOUND" clean "$T/box/claude-vscode" | tail -9
+          echo "== in capital letters"; "$HOUND" clean "$(echo "$T/box/upper" | tr a-z A-Z)" | tail -8; ls box/upper; ls -l box/extra-name
+          echo "== with a snapshot"; sudo tmutil localsnapshot 2>&1 | head -3; tmutil listlocalsnapshots / | tail -2; tmutil listlocalsnapshots /System/Volumes/Data | tail -2; room; "$HOUND" clean "$T/box/next"; echo "ends with $?"; room; sudo tmutil deletelocalsnapshots / | tail -1; sudo tmutil deletelocalsnapshots /System/Volumes/Data | tail -1; sleep 5; room
+          echo "== the whole Mac"; time "$HOUND" clean 2>/dev/null; echo "ends with $?"
+      - continue-on-error: true
+        timeout-minutes: 12
+        name: Agents in a project
+        run: |
+          P="$RUNNER_TEMP/projects"; mkdir "$P"; mkdir "$P/one"; cd "$P/one"; npm init --yes > /dev/null; npm install --silent --no-fund --no-audit vite react 2>&1 | tail -3
+          echo node_modules > .gitignore; echo '<script type=module>import "react"</script>' > index.html; npm pkg set scripts.dev=vite; git init -q; git add .; git -c user.name=a -c user.email=a@b commit -qm one
+          for n in claude codex cursor dev; do cp -R "$P/one" "$P/$n"; echo "$P/$n" >> "$P.list"; done
+          "$EXTRA" verdict 200 "$P.list"
+          npm install --silent --global @openai/codex 2>&1 | tail -2; codex --version
+          curl -fsSL https://claude.ai/install.sh | bash > "$RUNNER_TEMP/log" 2>&1; tail -3 "$RUNNER_TEMP/log"
+          curl -fsSL https://cursor.com/install | bash > "$RUNNER_TEMP/log" 2>&1; tail -3 "$RUNNER_TEMP/log"
+          export PATH="$HOME/.local/bin:$PATH"; ls -l "$HOME/.local/bin"; claude --version; cursor-agent --version; tail -5 "$HOME/.local/bin/cursor-agent"
+          start() { cd "$P/$1"; shift; (sleep 90 | script -q "$RUNNER_TEMP/screen" "$@" > /dev/null 2>&1) & }
+          start claude claude; start codex codex; start cursor cursor-agent; start dev npm run dev; sleep 25
+          echo; "$EXTRA" verdict 200 "$P.list"
+          for n in claude codex cursor dev; do echo "== $n"; "$EXTRA" names $(lsof -a -d cwd -Fpn 2>/dev/null | awk -v p="$(cd "$P/$n" && pwd -P)" '/^p/{n=substr($0,2)} $0 == "n" p {print n}'); done
+          cd "$P/dev" && "$HOUND" .
+      - continue-on-error: true
+        timeout-minutes: 6
+        name: A Mac with lots of windows
+        run: |
+          ps -A | wc -l; ps -Aww -o args= | wc -c; "$EXTRA" programs
+          mine=(); for i in 1 2 3 4 5 6 7 8 9 10; do "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" "--user-data-dir=$RUNNER_TEMP/chrome$i" --no-first-run --no-default-browser-check "data:text/html,<h1>$i</h1>" "data:text/html,<h1>and $i</h1>" > /dev/null 2>&1 & mine+=($!); done; sleep 20
+          ps -A | wc -l; ps -Aww -o args= | wc -c; for _ in 1 2 3 4 5; do "$EXTRA" programs; done; "$EXTRA" often; sudo purge; "$EXTRA" programs; "$EXTRA" programs
+          kill "${mine[@]}"; sleep 3; ps -A | wc -l
+      - continue-on-error: true
+        timeout-minutes: 5
+        name: Programs and what they have open
+        run: |
+          for _ in 1 2 3; do "$EXTRA" programs; "$EXTRA" files; sudo "$EXTRA" programs; sudo "$EXTRA" files; done; "$EXTRA" often
+          for rule in "process-info-pidfdinfo" "process-info*"; do echo "without $rule:"; sandbox-exec -p "(version 1)(allow default)(deny $rule)" "$EXTRA" programs; sandbox-exec -p "(version 1)(allow default)(deny $rule)" "$EXTRA" files | tail -1; done
+          echo "like Chrome:"; P='(version 1)(deny default)(allow process-exec)(allow process-fork)(allow signal (target same-sandbox))(allow process-info* (target same-sandbox))(allow file-read*)(allow file-write*)(allow sysctl-read)'
+          sandbox-exec -p "$P" "$EXTRA" programs; sandbox-exec -p "$P" "$EXTRA" files | tail -1
+          npm install --silent --global @openai/codex @anthropic-ai/sandbox-runtime 2>&1 | tail -2; mkdir "$RUNNER_TEMP/agent" && cd "$RUNNER_TEMP/agent" && git init --quiet
+          codex --version; codex sandbox -- "$EXTRA" programs 2>&1 | tail -3; codex sandbox -- "$EXTRA" files 2>&1 | tail -1
+          srt --version; srt "$EXTRA programs" 2>&1 | tail -3; srt "$EXTRA files" 2>&1 | tail -1
+      - continue-on-error: true
+        timeout-minutes: 5
+        name: A project that somebody looks at
+        run: |
+          cat > "$RUNNER_TEMP/projects.sh" <<'END_OF_FILE'
+          make() {
+            mkdir "$D/$1" || return; cd "$D/$1"; echo "$D/$1" >> "$D.list"; shift; npm init --yes > /dev/null; npm install --silent --no-fund --no-audit "$@" > "$D.log" 2>&1 || { echo "  npm failed for $*"; tail -3 "$D.log"; }
+            echo node_modules > .gitignore; git init -q; git add .; git -c user.name=a -c user.email=a@b commit -qm one; cd "$D"
+          }
+          D=$1; mkdir "$D" && cd "$D" || exit 1
+          make vite vite react react-dom typescript @vitejs/plugin-react
+          make tests jest express lodash eslint
+          END_OF_FILE
+          P="$RUNNER_TEMP/projects"; bash "$RUNNER_TEMP/projects.sh" "$P"; "$EXTRA" verdict 200 "$P.list"
+          echo "With a window of Finder on one:"; open "$P/vite"; sleep 8; "$EXTRA" verdict 200 "$P.list"; lsof -c Finder 2>/dev/null | grep "projects" | head -5
+      - continue-on-error: true
+        timeout-minutes: 16
+        name: A container that uses a project
+        run: |
+          P="$RUNNER_TEMP/projects/tests"; echo "$P" > "$RUNNER_TEMP/list"
+          mkdir "$RUNNER_TEMP/box"; cd "$RUNNER_TEMP/box"; mkdir bin
+          v=$(curl -fsSLI -o /dev/null -w '%{url_effective}' https://github.com/lima-vm/lima/releases/latest); v=${v##*/v}
+          curl -fsSL "https://github.com/lima-vm/lima/releases/download/v$v/lima-$v-Darwin-x86_64.tar.gz" | tar xz
+          curl -fsSL -o bin/colima https://github.com/abiosoft/colima/releases/latest/download/colima-Darwin-x86_64; chmod +x bin/colima
+          curl -fsSL https://download.docker.com/mac/static/stable/x86_64/docker-29.10.2.tgz | tar xz --strip-components 1 -C bin docker/docker
+          export PATH="$PWD/bin:$PATH"; limactl --version; colima version | head -1; docker --version
+          # Whatever hangs here, the rest should still run.
+          colima start --cpu 2 --memory 2 > start 2>&1 & starting=$!; (sleep 600; kill $starting) & sleeper=$!
+          time wait $starting; tail -2 start; kill $sleeper
+          docker info 2>&1 | grep "Server Version\|Operating\|rror" || exit 1
+          run() { docker run -d --name "$1" -v "$P:/app" -w /app node:22-slim sh -c "$2" 2>&1 | tail -1; }
+          see() { echo; echo "== $1"; "$EXTRA" verdict 200 "$RUNNER_TEMP/list"; "$EXTRA" programs; "$EXTRA" files | tail -1; for p in $(pgrep -f "Virtualization.VirtualMachine"); do echo "  $(lsof -p $p 2>/dev/null | grep -c "projects/tests") things in the project"; done; }
+          forget() { colima ssh -- sudo sh -c 'sync; echo 3 > /proc/sys/vm/drop_caches'; sleep 3; }
+          see "a Linux machine for containers runs, but no container"
+          run quiet "sleep 3000"; sleep 5; see "a container stands in the project"; forget; see "and its machine forgot what it doesn't need"
+          "$HOUND" "$P"
+          run dev "node -e 'require(\"express\"); setInterval(() => {}, 1000)'"; sleep 8; docker logs dev 2>&1 | tail -3; see "and one has loaded a package"; forget; see "and its machine forgot what it doesn't need"
+          docker rm -f quiet dev; sleep 5; see "all containers are gone"; forget; see "and their machine forgot what it doesn't need"
+          docker run -d --name above -v "$RUNNER_TEMP/projects:/all" -w /all/tests node:22-slim sleep 3000 2>&1 | tail -1; sleep 5; forget; see "a container has all projects, and stands in this one"
+          docker rm -f above
 
   apple:
     name: Try (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-26]
+        os: [macos-26, xcode-27]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    timeout-minutes: 80
     defaults:
       run:
         shell: bash {0}
@@ -706,28 +808,669 @@ jobs:
         name: Install Blood
         run: sh .github/install-blood.sh
       - continue-on-error: true
-        timeout-minutes: 5
         name: Build
         run: |
-          (cd hound && blood build --opt z -o "$RUNNER_TEMP/hound") && echo "HOUND=$RUNNER_TEMP/hound" >> "$GITHUB_ENV"
-          mkdir "$RUNNER_TEMP/extra"; cp hound/*.blood "$RUNNER_TEMP/extra"; rm "$RUNNER_TEMP"/extra/*_tests.blood
+          (cd hound && blood build --opt z -o ../hound-Darwin-arm64)
+          mkdir "$RUNNER_TEMP/extra"
+          cp hound/*.blood "$RUNNER_TEMP/extra"
+          rm "$RUNNER_TEMP"/extra/*_tests.blood
           sed '/^pub fn main() -> u8 {/,/^}/d' hound/main.blood > "$RUNNER_TEMP/extra/main.blood"
           cat > "$RUNNER_TEMP/extra/extra.blood" <<'END_OF_FILE'
-          /// Says how long it takes to find out what's running. Only for trying that out.
+          /// Calls parts of Hound that nobody can reach from outside. Only for trying them out.
           namespace hound
+
+          priv fn report(text: str) needs { std.sys.Stdio } { let _ = std.sys.Stdio.write_out(std.bytes.of_str("$text\n")) catch { std.sys.IoError { .. } => () } }
+
+          /// How long it took, in milliseconds.
+          priv fn since(start: u64) -> u64 needs { std.sys.Clock } { (std.sys.Clock.now() - start) / 1000000 }
 
           pub fn main() -> u8 {
               provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
-                  let start = std.sys.Clock.now()
-                  let all = mac_in_use(std.os.current_pid().to_i32())
-                  let took = (std.sys.Clock.now() - start) / 1000000
-                  let _ = std.sys.Stdio.write_out(std.bytes.of_str("  ${match all { .Some(a) => "${a.len()} files and folders in use", .None => "something is hidden" }}, $took ms\n")) catch { std.sys.IoError { .. } => () }
+                  let words = std.os.args_bytes()
+                  let what = words[0].clone().into_str_lossy()
+                  if what == "programs" {
+                      let start = std.sys.Clock.now()
+                      match mac_in_use(std.os.current_pid().to_i32()) {
+                          .Some(all) => {
+                              let strangers: u64 = 0
+                              for who in all.values_view() { if !who.is_empty() { strangers += 1 } }
+                              report("  ${all.len()} files and folders in use, $strangers of them by others, ${since(start)} ms")
+                          },
+                          .None => report("  something is hidden, ${since(start)} ms"),
+                      }
+                  }
+                  if what == "files" {
+                      // How many files the programs of this user have open, and how many of them macOS doesn't describe.
+                      let list = [0i32; 16384]
+                      let count = std.num.max(MacSys.proc_listallpids(mut list, 65536), 0).to_u64()
+                      let buf = std.bytes.Bytes.zeroed(1 << 20)
+                      let (programs, all, told, watched, start) = (0u64, 0u64, 0u64, 0u64, std.sys.Clock.now())
+                      for number in list[0..count].to_vec() {
+                          let known = says(number, 13, 64, mut buf)
+                          if !known || std.bytes.load_u32_le(buf, 36) != (std.os.current_euid() ?? 0) { continue }
+                          let name = std.text.from_utf8_lossy(text_at(buf.view_range(0, 32), 16))
+                          let places: [u8] = buf.slice_mut(0, 1 << 20)
+                          let len = std.num.max(MacSys.proc_pidinfo(number, 1, 0, mut places), 0).to_u64()
+                          let files = [std.bytes.load_u32_le(buf, i * 8).to_i32() for i in 0..len / 8 if std.bytes.load_u32_le(buf, i * 8 + 4) == 1]
+                          let its: u64 = 0
+                          for file in files {
+                              let answer: [u8] = buf.slice_mut(0, 176)
+                              if MacSys.proc_pidfdinfo(number, file, 1, mut answer) != 176 { continue }
+                              its += 1
+                              if (std.bytes.load_u32_le(buf, 0) & 0x8000) != 0 { watched += 1 }
+                          }
+                          programs += 1
+                          all += files.len()
+                          told += its
+                          if its < files.len() || files.len() > 500 { report("  $name ($number) has ${files.len()} files open, ${files.len() - its} of them unknown") }
+                      }
+                      report("  $programs programs have $all files open, ${all - told} of them unknown, $watched only watched, ${since(start)} ms")
+                  }
+                  if what == "names" {
+                      // What a program is called: by macOS, by its file, and by whoever started it.
+                      for word in words[1..].to_vec() {
+                          let number = (std.num.parse_u64(word.clone().into_str_lossy()) ?? 0).to_i32()
+                          let buf = std.bytes.Bytes.zeroed(1 << 20)
+                          let called = match started_with(number, mut buf) { .Some(w) => std.text.from_utf8_lossy(text_at(w, 0)), .None => "-" }
+                          let known = says(number, 13, 64, mut buf)
+                          let short = std.text.from_utf8_lossy(text_at(buf.view_range(0, 32), 16))
+                          let file: [u8] = buf.slice_mut(0, 4096)
+                          let len = MacSys.proc_pidpath(number, mut file, 4096)
+                          report("  $number $known: $short | ${if len > 0 { std.text.from_utf8_lossy(text_at(buf, 0)) } else { "-" }} | $called")
+                      }
+                  }
+                  if what == "hidden" {
+                      // Which programs of this user don't say everything, and what's missing.
+                      let list = [0i32; 16384]
+                      let count = std.num.max(MacSys.proc_listallpids(mut list, 65536), 0).to_u64()
+                      let buf = std.bytes.Bytes.zeroed(1 << 20)
+                      for number in list[0..count].to_vec() {
+                          let folder = says(number, 9, 2352, mut buf)
+                          let place = if folder { std.text.from_utf8_lossy(text_at(buf, 152)) } else { "no folder" }
+                          let words = started_with(number, mut buf).is_some()
+                          let known = says(number, 13, 64, mut buf)
+                          if !known || std.bytes.load_u32_le(buf, 36) != (std.os.current_euid() ?? 0) { continue }
+                          let name = std.text.from_utf8_lossy(text_at(buf.view_range(0, 32), 16))
+                          if !folder || !words || name == "sleep" { report("  $name ($number): $place, words $words") }
+                      }
+                  }
+                  if what == "stands" {
+                      // Where a program stands. This waits for a server that's gone.
+                      let number = (std.num.parse_u64(words[1].clone().into_str_lossy()) ?? 0).to_i32()
+                      let buf = std.bytes.Bytes.zeroed(1 << 20)
+                      if says(number, 9, 2352, mut buf) && words.len() > 2 { report("  $number: ${std.text.from_utf8_lossy(text_at(buf, 152))}") }
+                  }
+                  if what == "often" {
+                      let start = std.sys.Clock.now()
+                      let hidden: u64 = 0
+                      for _i in 0..300 { if mac_in_use(std.os.current_pid().to_i32()).is_none() { hidden += 1 } }
+                      report("  300 looks, $hidden times something hidden, ${since(start)} ms")
+                  }
+                  if what == "who" {
+                      // Who uses what's in this folder, as seen by the program with that number.
+                      let all = mac_in_use((std.num.parse_u64(words[1].clone().into_str_lossy()) ?? 0).to_i32()) ?? Map.new()
+                      for name in ["above", "next", "last", "here", "file", "app", "pipe"] {
+                          try {
+                              let e = facts_about(under(words[2], std.bytes.of_str(name)), 0)?.1
+                              report("  $name: ${match all.get_view(e.id) { .Some(who) => quoted(std.bytes.of_str(who)), .None => "nobody" }}")
+                          } catch { std.os.Errno { code } => report("  error $code $name") }
+                      }
+                  }
+                  if what == "mounts" { for m in mac_mounts() ?? [] { report("  ${m.clone().into_str_lossy()}") } }
+                  if what == "paths" {
+                      // Whether an open folder says the name that leads there.
+                      for i in 1..words.len() {
+                          match (try std.os.DirFd.open_path_bytes(words[i], false)) {
+                              .Ok(f) => {
+                                  let real = path_of(f) ?? std.bytes.Bytes.new()
+                                  report("  ${if real == words[i].view_of() { "same" } else { "OTHER ${quoted(real)}" }} ${quoted(words[i])}")
+                                  std.os.DirFd.close_quiet(move f)
+                              },
+                              .Err(e) => report("  error ${e.code} ${quoted(words[i])}"),
+                          }
+                      }
+                  }
+                  if what == "total" {
+                      for i in 1..words.len() {
+                          try {
+                              let f = folder_at(words[i])?
+                              let d = Disk { path: f.0.clone(), room: room_at(f.0), is_minor: false, folders: [f.clone()] }
+                              let start = std.sys.Clock.now()
+                              let found = look([d])
+                              report("  ${found.places[0].bytes / 1024} KB, ${found.closed.len()} closed, ${since(start)} ms, ${f.0.clone().into_str_lossy()}")
+                          } catch { std.os.Errno { code } => report("  error $code ${words[i].clone().into_str_lossy()}") }
+                      }
+                  }
+                  if what == "verdict" {
+                      // What Hound decides about the projects in a list, as if nobody touched anything for so many hours.
+                      let hours = (std.num.parse_u64(words[1].clone().into_str_lossy()) ?? 0).to_i64()
+                      let using = in_use("self") ?? Map.new()
+                      let list = (read_plain(words[2]) ?? std.bytes.Bytes.new()).into_str_lossy()
+                      for line in list.lines() {
+                          try {
+                              let project = folder_at(std.bytes.of_str(line))?.0
+                              let npm_cache = under(std.os.env_bytes("HOME") ?? std.bytes.Bytes.new(), b".npm")
+                              let m = Machine { using: using.clone(), mounts: mounts() ?? [], guarded: [], npm_cache, now: std.sys.Clock.wall().ns / 1000000000 + hours * 3600, full: Set.new(), named: std.bytes.Bytes.new(), links: [] }
+                              let start = std.sys.Clock.now()
+                              let says = match m.decide([under(project, b"node_modules")])[0] { .Goes(why) => "goes$why", .ByName(why) => "by name: $why", .InUse(why) => "in use: $why", .Stays(why) => "stays: $why" }
+                              report("  $says    ${since(start)} ms, ${project.clone().into_str_lossy()}")
+                          } catch { std.os.Errno { code } => report("  error $code $line") }
+                      }
+                  }
+                  if what == "facts" {
+                      // What Hound learns about everything in a folder, from the list and then by name.
+                      try {
+                          let folder = std.os.DirFd.open_path_bytes(words[1], true)?
+                          let _ = read_folder(folder, mut std.bytes.Bytes.new()) { name, e =>
+                              let by_name = match (try facts_about(name, 1, folder.raw_fd())) { .Ok(f) => f.1, .Err(_) => e.clone() }
+                              for (from, x) in [("list", e.clone()), ("name", by_name)] {
+                                  report("    $from ${std.text.from_utf8_lossy(name)}: ino ${x.id.ino} written ${x.written} changed ${x.changed} read ${x.read} owner ${x.owner} bytes ${x.bytes} links ${x.links}")
+                              }
+                          }
+                          std.os.DirFd.close_quiet(move folder)
+                      } catch { std.os.Errno { code } => report("  error $code") }
+                  }
+                  if what == "disks" {
+                      for d in disks() {
+                          report("  ${d.path.clone().into_str_lossy()} usable ${d.room.usable / 1024} KB, used ${d.room.used / 1024} KB, read-only ${d.room.is_read_only}")
+                          for (path, e) in d.folders { report("    looks at ${path.clone().into_str_lossy()} ${e.id.dev} ${e.id.ino}") }
+                          for (path, id) in d.left_out { report("    leaves out ${path.clone().into_str_lossy()} ${id.ino}") }
+                      }
+                      for (path, id) in guarded_in("/Users") { report("    guarded ${path.clone().into_str_lossy()} ${id.ino}") }
+                  }
+                  if what == "page" {
+                      // What Hound shows where macOS does guard these folders.
+                      let all = disks()
+                      all[0].left_out = guarded_in("/Users")
+                      let start = std.sys.Clock.now()
+                      let found = look(all)
+                      report("  ${found.places[0].bytes / 1024} KB, ${found.closed.len()} closed, ${since(start)} ms, ${all[0].left_out.len()} left out")
+                  }
+                  0
               }
-              0
           }
           END_OF_FILE
-          (cd "$RUNNER_TEMP/extra" && blood build --opt z -o "$RUNNER_TEMP/tiny") && echo "EXTRA=$RUNNER_TEMP/tiny" >> "$GITHUB_ENV"
-          ls -l "$RUNNER_TEMP/hound"; sw_vers; sysctl hw.ncpu machdep.cpu.brand_string hw.memsize; csrutil status
+          cp -R "$RUNNER_TEMP/extra" "$RUNNER_TEMP/before" && sed -E 's/let is_empty = /let is_empty = false \&\& /; s/folder: 0xE,/folder: 0xC,/' hound/mac.blood > "$RUNNER_TEMP/before/mac.blood" && { diff hound/mac.blood "$RUNNER_TEMP/before/mac.blood" || true; }
+          mkdir "$RUNNER_TEMP/probe"
+          cat > "$RUNNER_TEMP/probe/package.blood" <<'END_OF_FILE'
+          Package {
+              name: "probe"
+              version: "0.1.0"
+              toolchain: "0.0.22"
+              entry: "probe.main"
+              ffi: Ffi { symbols: ["getattrlist", "getattrlistbulk", "getfsstat", "setiopolicy_np", "proc_listallpids", "proc_pidinfo", "proc_pidpath", "sysctl", "getuid", "getpid", "getppid", "__error", "dlopen", "dlsym", "@indirect"] }
+          }
+          END_OF_FILE
+          cat > "$RUNNER_TEMP/probe/main.blood" <<'END_OF_FILE'
+          /// Asks a Mac what it does. Not a part of Hound.
+          namespace probe
+
+          @derive(Copy)
+          @repr(C)
+          struct Wanted { count: u16, zero: u16, common: u32, volume: u32, folder: u32, file: u32, more: u32 }
+
+          extern service Mac {
+              @target(os: "macos") fn getattrlist(@ptr path: [u8], mut wanted: Wanted, mut buf: [u8], options: u64) -> i32 fails { std.os.Errno } = "getattrlist";
+              @target(os: "macos") fn getattrlistbulk(folder: i32, mut wanted: Wanted, mut buf: [u8], options: u64) -> i32 fails { std.os.Errno } = "getattrlistbulk";
+              @target(os: "macos") fn getfsstat(@ptr mut buf: [u8], bytes: i32, flags: i32) -> i32 fails { std.os.Errno } = "getfsstat";
+              @target(os: "macos") fn setiopolicy_np(kind: i32, scope: i32, policy: i32) -> i32 fails { std.os.Errno } = "setiopolicy_np";
+              @target(os: "macos") @indirect fn sandbox_check(fp: u64, pid: i32, operation: u64, kind: i32) -> i32;
+              // C finds what comes after `...` on the stack, so the empty ones in between fill the registers.
+              @target(os: "macos") @indirect fn sandbox_check_path(fp: u64, pid: i32, @ptr operation: [u8], kind: i32, a: u64, b: u64, c: u64, d: u64, e: u64, path: std.ffi.CStr) -> i32;
+              @target(os: "macos") fn proc_listallpids(@ptr mut pids: [i32], bytes: i32) -> i32 = "proc_listallpids";
+              @target(os: "macos") fn proc_pidinfo(pid: i32, what: i32, arg: u64, mut buf: [u8]) -> i32 = "proc_pidinfo";
+              @target(os: "macos") fn proc_pidpath(pid: i32, @ptr mut buf: [u8], bytes: u32) -> i32 = "proc_pidpath";
+              @target(os: "macos") fn sysctl(mut name: [i32], @ptr mut out: [u8], mut len: u64, new: u64, new_len: u64) -> i32 fails { std.os.Errno } = "sysctl";
+              @target(os: "macos") fn getuid() -> u32 = "getuid";
+              @target(os: "macos") fn getpid() -> i32 = "getpid";
+              @target(os: "macos") fn getppid() -> i32 = "getppid";
+              @target(os: "macos") fn error() -> Option<std.ffi.Ptr<i32>> = "__error";
+              @target(os: "macos") fn dlopen(@ptr path: [u8], flags: i32) -> u64 = "dlopen";
+              @target(os: "macos") fn dlsym(handle: u64, @ptr name: [u8]) -> u64 = "dlsym";
+              @target(os: "macos") @indirect fn cf_string(fp: u64, allocator: u64, @ptr text: [u8], encoding: u32) -> u64;
+              @target(os: "macos") @indirect fn preflight(fp: u64, service: u64, options: u64) -> i32;
+          }
+
+          fn errno() -> i32 needs { Mac, std.Unsafe } { match Mac.error() { .Some(p) => std.ffi.Ptr.read(p), .None => 0 } }
+
+          /// Where the system has this function that no header names.
+          fn sandbox_check() -> u64 needs { Mac } { Mac.dlsym(0xFFFFFFFFFFFFFFFE, c("sandbox_check")) }
+
+          /// Text the way C wants it.
+          fn c(text: str) -> std.bytes.Bytes { let b = std.bytes.Bytes.from_vec(std.bytes.of_str(text)); b.push_byte(0); b }
+
+          fn hex(n: u64) -> str {
+              let digits = b"0123456789abcdef"
+              let out = std.bytes.Bytes.new()
+              let shift: u64 = 64
+              while shift > 0 { shift -= 4; let d = (n >> shift) & 15; if d != 0 || out.len() > 0 || shift == 0 { out.push_byte(digits[d]) } }
+              out.into_str_lossy()
+          }
+
+          fn u32_at(b: [u8], at: u64) -> u32 { std.bytes.load_u32_le(b, at) }
+          fn u64_at(b: [u8], at: u64) -> u64 { std.bytes.load_u64_le(b, at) }
+          fn text_at(b: [u8], at: u64) -> str { let end = std.bytes.find_byte(b, at, b.len, 0); std.text.from_utf8_lossy(b[at..end]) }
+
+          const COMMON: u32 = 0x86069C1F | 0x20000000
+          const EVERYTHING: Wanted = Wanted { count: 5, zero: 0, common: COMMON, volume: 0, folder: 0x2F, file: 0x3205, more: 0x13FC }
+
+          /// One record as text. Fields come in the order of their bits.
+          fn describe(b: [u8], at: u64, more: bool) -> str {
+              let common = u32_at(b, at + 4)
+              let folder = u32_at(b, at + 12)
+              let file = u32_at(b, at + 16)
+              let fork = u32_at(b, at + 20)
+              let q = at + 24
+              let out = ""
+              if (common & 0x20000000) != 0 { out.push("error=${u32_at(b, q)} "); q += 4 }
+              for (bit, name, size) in [
+                  (0x1u32, "name", 0u64), (0x2, "dev", 4), (0x4, "fsid", 8), (0x8, "type", 4), (0x10, "tag", 4), (0x400, "changed", 16), (0x800, "ctime", 16), (0x1000, "atime", 16), (0x8000, "owner", 4),
+                  (0x20000, "mode", 4), (0x40000, "flags", 4), (0x2000000, "ino", 8), (0x4000000, "parent", 8),
+              ] {
+                  if (common & bit) == 0 { continue }
+                  if size == 0 { out.push("\"${text_at(b, q + u32_at(b, q).to_u64())}\""); q += 8; continue }
+                  if name == "flags" || name == "dev" { out.push(" $name=0x${hex(u32_at(b, q).to_u64())}") }
+                  else if size == 4 { out.push(" $name=${u32_at(b, q)}") }
+                  else if name == "fsid" { out.push(" fsid=0x${hex(u32_at(b, q).to_u64())}") }
+                  else { out.push(" $name=${u64_at(b, q)}") }
+                  q += size
+              }
+              for (bit, name, size) in [(0x1u32, "links", 4u64), (0x2, "entries", 4), (0x4, "mounted", 4), (0x8, "alloc", 8), (0x20, "length", 8)] {
+                  if (folder & bit) == 0 { continue }
+                  out.push(" d.$name=${if size == 4 { u32_at(b, q).to_u64() } else { u64_at(b, q) }}")
+                  q += size
+              }
+              for (bit, name, size) in [(0x1u32, "links", 4u64), (0x4, "alloc", 8), (0x200, "length", 8), (0x1000, "rsrc", 8), (0x2000, "rsrcalloc", 8)] {
+                  if (file & bit) == 0 { continue }
+                  out.push(" f.$name=${if size == 4 { u32_at(b, q).to_u64() } else { u64_at(b, q) }}")
+                  q += size
+              }
+              if more {
+                  for (bit, name, size) in [
+                      (0x4u32, "relpath", 0u64), (0x8, "private", 8), (0x10, "linkid", 8), (0x20, "nofirmlink", 0), (0x40, "realdev", 4), (0x80, "realfsid", 8), (0x100, "cloneid", 8),
+                      (0x200, "ext", 8), (0x400, "gen", 8), (0x800, "tag", 8), (0x1000, "clones", 4),
+                  ] {
+                      if (fork & bit) == 0 { continue }
+                      if size == 0 { out.push(" $name=\"${text_at(b, q + u32_at(b, q).to_u64())}\""); q += 8; continue }
+                      if name == "realdev" || name == "ext" { out.push(" $name=0x${hex(if size == 4 { u32_at(b, q).to_u64() } else { u64_at(b, q) })}") }
+                      else { out.push(" $name=${if size == 4 { u32_at(b, q).to_u64() } else { u64_at(b, q) }}") }
+                      q += size
+                  }
+              }
+              out
+          }
+
+          fn one(path: str, options: u64) needs { Mac, std.sys.Stdio } {
+              let buf = std.bytes.Bytes.zeroed(8192)
+              let w = Wanted { common: EVERYTHING.common & 0xDFFFFFFF, ..EVERYTHING }
+              let slice: [u8] = buf.slice_mut(0, 8192)
+              let line = try { let _ = Mac.getattrlist(c(path), mut w, mut slice, options)?; describe(buf.view_of(), 0, (options & 0x20) != 0) } catch { std.os.Errno { code } => "errno $code" }
+              std.sys.Stdio.eprintln("  0x${hex(options)} $line")
+          }
+
+          fn bulk(path: str, options: u64, most: u64) needs { Mac, std.os.Libc, std.sys.Stdio } {
+              try {
+                  let folder = std.os.DirFd.open_dir(path)?
+                  defer std.os.DirFd.close_quiet(move folder)
+                  let buf = std.bytes.Bytes.zeroed(262144)
+                  let shown: u64 = 0
+                  while true {
+                      let w = EVERYTHING
+                      let slice: [u8] = buf.slice_mut(0, 262144)
+                      let n = Mac.getattrlistbulk(folder.raw_fd(), mut w, mut slice, options)?
+                      if n == 0 { break }
+                      let at: u64 = 0
+                      for _i in 0..n {
+                          if shown < most { std.sys.Stdio.eprintln("  ${describe(buf.view_of(), at, (options & 0x20) != 0)}") }
+                          shown += 1
+                          at += u32_at(buf.view_of(), at).to_u64()
+                      }
+                  }
+                  std.sys.Stdio.eprintln("  $shown names in $path")
+              } catch { std.os.Errno { code } => std.sys.Stdio.eprintln("  $path errno $code") }
+          }
+
+          @derive(Copy)
+          struct Sum { files: u64, folders: u64, alloc: u64, private: u64, failed: u64 }
+
+          /// Reads everything below a folder with one thread, without looking at most of it.
+          fn walk(folder: std.os.DirFd, wanted: Wanted, options: u64, size: u64, mut buf: std.bytes.Bytes, mut sum: Sum) needs { Mac, std.os.Libc } {
+              let inner: Vec<std.bytes.Bytes> = []
+              try {
+                  while true {
+                      let w = wanted
+                      let slice: [u8] = buf.slice_mut(0, size)
+                      let n = Mac.getattrlistbulk(folder.raw_fd(), mut w, mut slice, options)?
+                      if n == 0 { break }
+                      let at: u64 = 0
+                      let b = buf.view_of()
+                      for _i in 0..n {
+                          let len = u32_at(b, at).to_u64()
+                          let common = u32_at(b, at + 4)
+                          let q = at + 24 + (if (common & 0x20000000) != 0 { 4u64 } else { 0 })
+                          let name = q + u32_at(b, q).to_u64()
+                          let kind = u32_at(b, q + 12)
+                          if kind == 2 {
+                              sum.folders += 1
+                              if u32_at(b, q + 8) == 0 || true { inner.push(std.bytes.Bytes.from_vec(b[name..std.bytes.find_byte(b, name, b.len, 0)].to_vec())) }
+                          } else {
+                              sum.files += 1
+                              // With private sizes, those are the last field.
+                              if (options & 0x20) != 0 && u32_at(b, at + 20) == 8 { sum.private += u64_at(b, name - 8 - (name - 8) % 4) }
+                          }
+                          at += len
+                      }
+                  }
+              } catch { std.os.Errno { .. } => sum.failed += 1 }
+              for name in inner {
+                  try {
+                      let f = folder.open_dir_at_nofollow_bytes(name)?
+                      defer std.os.DirFd.close_quiet(move f)
+                      walk(f, wanted, options, size, mut buf, mut sum)
+                  } catch { std.os.Errno { .. } => sum.failed += 1 }
+              }
+          }
+
+          fn timed(path: str, name: str, wanted: Wanted, options: u64, size: u64) needs { Mac, std.os.Libc, std.sys.Stdio, std.sys.Clock } {
+              let start = std.sys.Clock.now()
+              let sum = Sum { files: 0, folders: 0, alloc: 0, private: 0, failed: 0 }
+              let buf = std.bytes.Bytes.zeroed(size)
+              try {
+                  let folder = std.os.DirFd.open_dir(path)?
+                  defer std.os.DirFd.close_quiet(move folder)
+                  walk(folder, wanted, options, size, mut buf, mut sum)
+              } catch { std.os.Errno { .. } => sum.failed += 1 }
+              std.sys.Stdio.eprintln("  $name: ${(std.sys.Clock.now() - start) / 1000000} ms, ${sum.files} files, ${sum.folders} folders, ${sum.failed} failed")
+          }
+
+          fn mounts() needs { Mac, std.sys.Stdio } {
+              let buf = std.bytes.Bytes.zeroed(2168 * 100)
+              let slice: [u8] = buf.slice_mut(0, 2168 * 100)
+              try {
+                  let n = Mac.getfsstat(mut slice, 2168 * 100, 2)?
+                  let b = buf.view_of()
+                  for i in 0..n.to_u64() {
+                      let at = i * 2168
+                      std.sys.Stdio.eprintln("  ${text_at(b, at + 72)} ${text_at(b, at + 1112)} on ${text_at(b, at + 88)} flags=0x${hex(u32_at(b, at + 64).to_u64())} ext=0x${hex(u32_at(b, at + 2136).to_u64())} fsid=0x${hex(u32_at(b, at + 48).to_u64())} block=${u32_at(b, at)} blocks=${u64_at(b, at + 8)} free=${u64_at(b, at + 16)} usable=${u64_at(b, at + 24)} files=${u64_at(b, at + 32)} files_free=${u64_at(b, at + 40)}")
+                  }
+              } catch { std.os.Errno { code } => std.sys.Stdio.eprintln("  getfsstat errno $code") }
+          }
+
+          /// What this program can see of all others.
+          fn programs() needs { Mac, std.Unsafe, std.sys.Stdio } {
+              let pids: Vec<i32> = []
+              for _i in 0..8192 { pids.push(0) }
+              let n = Mac.proc_listallpids(mut pids, 32768)
+              let me = Mac.getpid()
+              let parent = Mac.getppid()
+              std.sys.Stdio.eprintln("  proc_listallpids: $n, errno ${if n <= 0 { errno() } else { 0 }}, me $me, parent $parent, uid ${Mac.getuid()}, has 1: ${pids.contains(1)}, has parent: ${pids.contains(parent)}, sandbox_check: ${Mac.sandbox_check(sandbox_check(), me, 0, 0)}")
+              let tally: Vec<(str, u64)> = []
+              let buf = std.bytes.Bytes.zeroed(300000)
+              for i in 0..(if n > 0 { n.to_u64() } else { 0 }) {
+                  let pid = pids[i]
+                  let slice: [u8] = buf.slice_mut(0, 64)
+                  let got = Mac.proc_pidinfo(pid, 13, 1, mut slice)
+                  let uid = if got == 64 { "${u32_at(buf.view_of(), 36)}" } else { "?${errno()}" }
+                  let whose = if uid == "${Mac.getuid()}" { "mine" } else if uid.starts_with("?") { "short$uid" } else { "other" }
+                  let folder: [u8] = buf.slice_mut(0, 2352)
+                  let got = Mac.proc_pidinfo(pid, 9, 0, mut folder)
+                  let cwd = if got == 2352 { if u32_at(buf.view_of(), 0) == 0 && u64_at(buf.view_of(), 8) == 0 { "empty" } else { "ok" } } else { "errno${errno()}" }
+                  if pid == me || pid == parent || pid == 1 { std.sys.Stdio.eprintln("  $pid: $whose cwd $cwd dev=0x${hex(u32_at(buf.view_of(), 0).to_u64())} ino=${u64_at(buf.view_of(), 8)} ${text_at(buf.view_of(), 152)}") }
+                  let path: [u8] = buf.slice_mut(0, 4096)
+                  let got = Mac.proc_pidpath(pid, mut path, 4096)
+                  let file = if got > 0 { "ok" } else { "errno${errno()}" }
+                  if pid == me || pid == parent || pid == 1 { std.sys.Stdio.eprintln("  $pid: file $file ${if got > 0 { text_at(buf.view_of(), 0) } else { "" }}") }
+                  let len: u64 = 300000
+                  let name: [i32; 3] = [1, 49, pid]
+                  let words: [u8] = buf.slice_mut(0, 300000)
+                  let args = try { let _ = Mac.sysctl(mut name, mut words, mut len, 0, 0)?; "ok" } catch { std.os.Errno { code } => "errno$code" }
+                  if pid == me || pid == parent || pid == 1 { std.sys.Stdio.eprintln("  $pid: words $args $len") }
+                  let key = "$whose cwd=$cwd file=$file words=$args"
+                  match (tally.find_index { t => t.0 == key }) { .Some(i) => tally[i] = (key, tally[i].1 + 1), .None => tally.push((key, 1)) }
+              }
+              for (k, v) in tally { std.sys.Stdio.eprintln("  $v× $k") }
+          }
+
+          /// Asks the private part of macOS that knows, without a question on the screen.
+          fn preflight() needs { Mac, std.sys.Stdio } {
+              let cf = Mac.dlopen(c("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation"), 1)
+              let tcc = Mac.dlopen(c("/System/Library/PrivateFrameworks/TCC.framework/TCC"), 1)
+              let make = Mac.dlsym(cf, c("CFStringCreateWithCString"))
+              let ask = Mac.dlsym(tcc, c("TCCAccessPreflight"))
+              std.sys.Stdio.eprintln("  cf ${cf != 0} tcc ${tcc != 0} make ${make != 0} ask ${ask != 0}")
+              if make == 0 || ask == 0 { return }
+              for s in ["AllFiles", "DesktopFolder", "DocumentsFolder", "DownloadsFolder", "AppData", "RemovableVolumes", "NetworkVolumes", "SysAdminFiles"] {
+                  std.sys.Stdio.eprintln("  preflight $s: ${Mac.preflight(ask, Mac.cf_string(make, 0, c("kTCCServiceSystemPolicy$s"), 0x08000100), 0)}")
+              }
+              for s in ["Photos", "MediaLibrary", "AddressBook", "Calendar", "Reminders", "FileProviderDomain", "Ubiquity"] {
+                  std.sys.Stdio.eprintln("  preflight $s: ${Mac.preflight(ask, Mac.cf_string(make, 0, c("kTCCService$s"), 0x08000100), 0)}")
+              }
+          }
+
+          /// How one folder answers. A question on the screen shows as an answer that never comes.
+          fn touch(how: str, path: str) needs { Mac, std.os.Libc, std.sys.Stdio, std.sys.Clock } {
+              let start = std.sys.Clock.now()
+              let answer = try {
+                  if how == "stat" { "${std.sys.stat_ino(std.os.lstat_bytes(std.bytes.of_str(path))?)}" }
+                  else if how == "attr" {
+                      let buf = std.bytes.Bytes.zeroed(8192)
+                      let w = Wanted { common: EVERYTHING.common & 0xDFFFFFFF, ..EVERYTHING }
+                      let slice: [u8] = buf.slice_mut(0, 8192)
+                      let _ = Mac.getattrlist(c(path), mut w, mut slice, 1)?
+                      "ok"
+                  }
+                  else {
+                      let folder = std.os.DirFd.open_dir(path)?
+                      defer std.os.DirFd.close_quiet(move folder)
+                      if how == "open" { "opened" } else {
+                          let buf = std.bytes.Bytes.zeroed(65536)
+                          let w = EVERYTHING
+                          let slice: [u8] = buf.slice_mut(0, 65536)
+                          "${Mac.getattrlistbulk(folder.raw_fd(), mut w, mut slice, 1)?} names"
+                      }
+                  }
+              } catch { std.os.Errno { code } => "errno $code" }
+              std.sys.Stdio.eprintln("$how $path: $answer, ${(std.sys.Clock.now() - start) / 1000000} ms")
+          }
+
+          pub fn main() -> u8 {
+              provide { std.sys.Host, std.os.Libc, std.Unsafe } { provide { Mac } {
+                  let words = std.os.args()
+                  let what = if words.is_empty() { "" } else { words[0].clone() }
+                  let path = if words.len() > 1 { words[1].clone() } else { "/" }
+                  let number = if words.len() > 2 { std.num.parse_u64(words[2]) ?? 0 } else { 0 }
+                  if what == "one" { std.sys.Stdio.eprintln(path); for o in [1u64, 0x201, 0x21, 0x221] { one(path, o) } }
+                  else if what == "bulk" { bulk(path, number, if words.len() > 3 { std.num.parse_u64(words[3]) ?? 40 } else { 40 }) }
+                  else if what == "mounts" { mounts() }
+                  else if what == "programs" { programs() }
+                  else if what == "preflight" { preflight() }
+                  else if what == "stat" || what == "attr" || what == "open" || what == "list" { touch(what, path) }
+                  else if what == "policy" {
+                      for (kind, value) in [(3i32, 1i32), (2, 1)] { std.sys.Stdio.eprintln("  setiopolicy_np($kind, 0, $value): ${try { "${Mac.setiopolicy_np(kind, 0, value)?}" } catch { std.os.Errno { code } => "errno $code" }}") }
+                      touch("list", path)
+                  }
+                  else if what == "check" {
+                      for op in ["file-read-data", "file-read-metadata", "process-info-listpids", "process-info-pidinfo"] {
+                          let answer = try { provide { std.mem.Arena } { "${Mac.sandbox_check_path(sandbox_check(), Mac.getpid(), c(op), 0x40000001, 0, 0, 0, 0, 0, std.ffi.CStr.from_str(path)?)}" } } catch { _ => "bad path" }
+                          std.sys.Stdio.eprintln("  sandbox_check $op $path: $answer")
+                      }
+                  }
+                  else if what == "walk" {
+                      let few = Wanted { count: 5, zero: 0, common: 0xA204000B, volume: 0, folder: 0xC, file: 0x5, more: 0 }
+                      for _i in 0..5 {
+                          timed(path, "what the walk needs, 64 KB", few, 1, 65536)
+                          timed(path, "what the walk needs, 256 KB", few, 1, 262144)
+                          timed(path, "with owner and dates", Wanted { common: few.common | 0x9800, ..few }, 1, 65536)
+                          timed(path, "with real device", few, 0x201, 65536)
+                          timed(path, "with private size", Wanted { more: 8, ..few }, 0x21, 65536)
+                          timed(path, "with private size and clone id", Wanted { more: 0x108, ..few }, 0x21, 65536)
+                          timed(path, "with clone id", Wanted { more: 0x100, ..few }, 0x21, 65536)
+                          timed(path, "with clone id and how many", Wanted { more: 0x1100, ..few }, 0x21, 65536)
+                          timed(path, "with flags about sharing", Wanted { more: 0x200, ..few }, 0x21, 65536)
+                      }
+                  }
+                  else { std.sys.Stdio.eprintln("one|bulk|mounts|programs|preflight|stat|attr|open|list|policy|check|walk PATH"); return 2 }
+                  0
+              } }
+          }
+          END_OF_FILE
+          mkdir "$RUNNER_TEMP/built" && cp hound-Darwin-arm64 "$RUNNER_TEMP/built/hound"
+          for n in probe extra before; do (cd "$RUNNER_TEMP/$n" && blood build --opt z -o "$RUNNER_TEMP/built/$n"); done
+          for n in probe extra before hound; do echo "$(echo $n | tr a-z A-Z)=$RUNNER_TEMP/built/$n" >> "$GITHUB_ENV"; done
+          ls -l "$RUNNER_TEMP/built"; file hound-Darwin-arm64; otool -L hound-Darwin-arm64; codesign -dv hound-Darwin-arm64
+          sw_vers; sysctl hw.ncpu machdep.cpu.brand_string hw.memsize; csrutil status
+      - continue-on-error: true
+        timeout-minutes: 5
+        name: What this Mac is
+        run: |
+          sw_vers; uname -v; sysctl hw.ncpu machdep.cpu.brand_string hw.memsize; csrutil status; mount | cut -c1-150; diskutil apfs list 2>/dev/null | grep -i "volume disk\|capacity in use\|container disk\|not allocated" | head -40
+          "$EXTRA" disks | cut -c1-200; for _ in 1 2 3; do "$EXTRA" programs; "$EXTRA" files | tail -1; done; sudo "$EXTRA" programs; "$EXTRA" often; "$EXTRA" hidden | head -12
+      - continue-on-error: true
+        timeout-minutes: 6
+        name: The first look
+        run: |
+          df -k / /System/Volumes/Data /System/Volumes/Preboot; time "$HOUND"; df -k /
+      - continue-on-error: true
+        timeout-minutes: 8
+        name: Hound's own tests
+        run: |
+          cd hound && blood lint | tail -1; blood test --slowest 5
+          for i in 1 2; do BLOOD_NO_VERDICT_CACHE=1 blood test 2>&1 | grep -v "^skipped" | tail -8; done
+      - continue-on-error: true
+        timeout-minutes: 12
+        name: Projects that nobody has used for nine days
+        run: |
+          T="$RUNNER_TEMP/c"; mkdir "$T"; echo "T=$T" >> "$GITHUB_ENV"; cd "$T"; mkdir now old many box slow set; node --version; npm --version
+          export GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@b GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@b
+          make() { mkdir "now/$1"; (cd "now/$1" || exit; shift; npm init --yes > /dev/null; npm install --silent --no-fund --no-audit "$@" 2>&1 | tail -3; echo node_modules > .gitignore); }
+          make tests jest express lodash eslint; make vite vite react react-dom typescript @vitejs/plugin-react; make next next react react-dom tailwindcss; make small express; make native better-sqlite3@12
+          ls now/native/node_modules/better-sqlite3/build/Release | tail -2
+          cat > lib <<'END_OF_FILE'
+          TIMEFORMAT="  took %R s"
+          # Everything in a project but its packages: what it is, its number, its size, its dates and what's in it.
+          facts() { (cd "$1" && find . -name node_modules -prune -o -name 'hound-*' -prune -o -type f ! -name index -exec stat -f '%Sp %i %z %m %N' {} + -exec shasum {} + | sort); }
+          whole() { (cd "$1" && find . | sort | shasum | cut -c1-12); }
+          room() { df -k / | tail -1 | awk '{ print "  " $4 " KB available" }'; }
+          END_OF_FILE
+          . ./lib
+          # Nobody can set these dates later, so for a moment it's nine days ago.
+          sudo systemsetup -setusingnetworktime off 2>&1 | tail -1; sudo date "$(date -v-9d +%m%d%H%M%Y.%S)"
+          cp -R now/* old; for p in old/*; do (cd "$p" || exit; git init -q; git add .; git commit -qm one); done
+          cd old; for p in busy patched locked stand; do cp -cR tests $p; done
+          echo "// mine" >> patched/node_modules/express/index.js; touch -m -t "$(date -v+1d +%Y%m%d%H%M.%S)" patched/node_modules/express/index.js; chflags uchg locked/node_modules/express/index.js
+          (cd tests && git worktree add -q ../tree 2> /dev/null && cp -cR node_modules ../tree)
+          cd ..; for i in $(seq 80); do cp -cR old/small many/$i; done; for i in 1 2 3 4; do cp -cR old/tests slow/$i; done
+          for n in codex claude; do cp -R old/small box/$n; cp -cR old/small box/$n-clone; done; cp -R old/small box/claude-vscode; mkdir box/claude-vscode/node_modules/express/.vscode; echo "{}" > box/claude-vscode/node_modules/express/.vscode/settings.json; cp -cR old/small box/upper; cp -R old/next box/next; ln box/upper/node_modules/express/index.js box/extra-name
+          cp -R old/tests set/0; for i in 1 2 3 4 5; do cp -cR set/0 set/$i; done
+          for i in 1 2 3; do for w in hound rm; do mkdir -p speed/$w$i; cp -R old/tests old/vite old/next speed/$w$i; done; done
+          # Reading leaves a date as well, so this is part of it.
+          for p in old/*; do n=${p#old/}; facts $p > "$T/before-$n"; whole $p/node_modules > "$T/whole-$n"; done
+          sudo date "$(date -v+9d +%m%d%H%M%Y.%S)"; stat -f '%Sc %N' old/tests/node_modules/express/index.js many/80/node_modules speed/rm3/next/node_modules; find speed/rm3 | wc -l; du -sk speed/rm3
+      - continue-on-error: true
+        timeout-minutes: 12
+        name: hound clean on real projects
+        run: |
+          . "$T/lib"; cd "$T/old"
+          (cd busy/node_modules/express && exec sleep 900) & sleeper=$!
+          time "$HOUND" "$T/old"; echo; echo "== hound clean, by somebody who stands in stand"; room; cd stand; time "$HOUND" clean "$T/old"; echo "ends with $?"; cd ..; room
+          echo; echo "Still there:"; find . -name node_modules -prune | sort; find . -name 'hound-*'
+          for p in *; do facts $p | diff -q "$T/before-$p" - > /dev/null || { echo "CHANGED: $p"; facts $p | diff "$T/before-$p" - | head -5; }; done
+          for p in busy patched locked stand native; do [ "$(whole $p/node_modules)" = "$(cat "$T/whole-$p")" ] || echo "NOT WHOLE: $p"; done
+          echo; echo "== and back, without the internet"; for p in tests vite next small tree; do from=$p; [ $p = tree ] && from=tests; (cd $p && npm ci --offline --silent --no-fund --no-audit 2>&1 | tail -3); diff -r $p/node_modules "$T/now/$from/node_modules" > "$T/diff" 2>&1; echo "  $p: $(wc -l < "$T/diff") differences"; grep "^Only\|^diff\|^Binary" "$T/diff" | sed "s,$T,,g" | cut -c1-200 | head -5; done
+          echo; echo "== the folder one stands in, by name"; cd stand; "$HOUND" clean .; echo "ends with $?"; ls -a .git | grep hound; ls -d node_modules
+          cd ..; for p in patched locked native; do echo "== $p, by name"; "$HOUND" clean $p | tail -6; done; kill $sleeper
+      - continue-on-error: true
+        timeout-minutes: 8
+        name: Killed at any moment
+        run: |
+          . "$T/lib"; cd "$T"; whole=$(cat whole-small); time "$HOUND" clean "$T/many/80" | tail -4; long=$({ TIMEFORMAT=%R; time "$HOUND" clean "$T/many/79" > /dev/null; } 2>&1); echo "it takes $long s"
+          for i in $(seq 78); do
+            p="$T/many/$i"; "$HOUND" clean "$p" > /dev/null 2>&1 & h=$!; perl -e 'select undef, undef, undef, rand(1.1 * shift)' "$long"; kill -9 $h 2>/dev/null; wait $h 2>/dev/null
+            if [ -d "$p/node_modules" ]; then if [ "$(whole "$p/node_modules")" = "$whole" ]; then state="whole"; else state="NOT WHOLE"; fi; else state="gone"; fi
+            left=$(ls "$p/.git" | grep -c hound-); "$HOUND" clean "$p" > "$T/again" 2>&1; code=$?
+            echo "$state, $left left behind; then it ends with $code, $(find "$p" -name node_modules -o -name 'hound-*' | grep -c .) left, git says $(git -C "$p" status --short | wc -l | tr -d ' ')"
+          done 2>/dev/null | sort | uniq -c
+      - continue-on-error: true
+        timeout-minutes: 8
+        name: Against rm
+        run: |
+          . "$T/lib"; cd "$T"
+          for i in 1 2 3; do sudo purge; echo "hound clean, $i"; time "$HOUND" clean "$T/speed/hound$i" > said; grep -c "node_modules" said; grep " more" said; sudo purge; echo "rm -rf, $i"; time rm -rf speed/rm$i/*/node_modules; done
+          echo "== five copies that share all with a sixth"; room; "$HOUND" clean "$T/set"; for s in 0 1 2 3 5 10; do sleep $s; echo "after $s s more:"; room; done
+      - continue-on-error: true
+        timeout-minutes: 12
+        name: In the sandboxes of agents, in other letters, and with a snapshot
+        run: |
+          . "$T/lib"; cd "$T"; whole=$(cat whole-small); npm install --silent --global @openai/codex @anthropic-ai/sandbox-runtime 2>&1 | tail -2; codex --version
+          still() { [ "$(whole box/$1/node_modules)" = "$whole" ] && echo "  still whole"; }
+          echo "== Codex"; codex sandbox -- "$HOUND" clean "$T/box/codex" 2>&1 | tail -12; still codex
+          echo "== Codex, when it may write"; for n in codex codex-clone; do (cd box/$n && codex sandbox -c 'sandbox_mode="workspace-write"' -- "$HOUND" clean "$T/box/$n" 2>&1 | tail -12); still $n; done
+          echo "== Claude Code"; echo '{"network": {"allowedDomains": [], "deniedDomains": []}, "filesystem": {"denyRead": [], "allowWrite": ["."], "denyWrite": []}}' > ~/.srt-settings.json
+          for n in claude claude-clone claude-vscode; do (cd box/$n && srt "$HOUND" clean "$T/box/$n" 2>&1 | tail -12); find box/$n -name 'hound-*' -o -name .vscode; still $n; done
+          echo "== and then without a sandbox"; "$HOUND" clean "$T/box/claude-vscode" | tail -9
+          echo "== in capital letters"; "$HOUND" clean "$(echo "$T/box/upper" | tr a-z A-Z)" | tail -8; ls box/upper; ls -l box/extra-name
+          echo "== with a snapshot"; sudo tmutil localsnapshot 2>&1 | head -3; tmutil listlocalsnapshots / | tail -2; tmutil listlocalsnapshots /System/Volumes/Data | tail -2; room; "$HOUND" clean "$T/box/next"; echo "ends with $?"; room; sudo tmutil deletelocalsnapshots / | tail -1; sudo tmutil deletelocalsnapshots /System/Volumes/Data | tail -1; sleep 5; room
+          echo "== the whole Mac"; time "$HOUND" clean 2>/dev/null; echo "ends with $?"
+      - continue-on-error: true
+        timeout-minutes: 12
+        name: Agents in a project
+        run: |
+          P="$RUNNER_TEMP/projects"; mkdir "$P"; mkdir "$P/one"; cd "$P/one"; npm init --yes > /dev/null; npm install --silent --no-fund --no-audit vite react 2>&1 | tail -3
+          echo node_modules > .gitignore; echo '<script type=module>import "react"</script>' > index.html; npm pkg set scripts.dev=vite; git init -q; git add .; git -c user.name=a -c user.email=a@b commit -qm one
+          for n in claude codex cursor dev; do cp -R "$P/one" "$P/$n"; echo "$P/$n" >> "$P.list"; done
+          "$EXTRA" verdict 200 "$P.list"
+          npm install --silent --global @openai/codex 2>&1 | tail -2; codex --version
+          curl -fsSL https://claude.ai/install.sh | bash > "$RUNNER_TEMP/log" 2>&1; tail -3 "$RUNNER_TEMP/log"
+          curl -fsSL https://cursor.com/install | bash > "$RUNNER_TEMP/log" 2>&1; tail -3 "$RUNNER_TEMP/log"
+          export PATH="$HOME/.local/bin:$PATH"; ls -l "$HOME/.local/bin"; claude --version; cursor-agent --version; tail -5 "$HOME/.local/bin/cursor-agent"
+          start() { cd "$P/$1"; shift; (sleep 90 | script -q "$RUNNER_TEMP/screen" "$@" > /dev/null 2>&1) & }
+          start claude claude; start codex codex; start cursor cursor-agent; start dev npm run dev; sleep 25
+          echo; "$EXTRA" verdict 200 "$P.list"
+          for n in claude codex cursor dev; do echo "== $n"; "$EXTRA" names $(lsof -a -d cwd -Fpn 2>/dev/null | awk -v p="$(cd "$P/$n" && pwd -P)" '/^p/{n=substr($0,2)} $0 == "n" p {print n}'); done
+          cd "$P/dev" && "$HOUND" .
+      - continue-on-error: true
+        timeout-minutes: 6
+        name: A Mac with lots of windows
+        run: |
+          ps -A | wc -l; ps -Aww -o args= | wc -c; "$EXTRA" programs
+          mine=(); for i in 1 2 3 4 5 6 7 8 9 10; do "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" "--user-data-dir=$RUNNER_TEMP/chrome$i" --no-first-run --no-default-browser-check "data:text/html,<h1>$i</h1>" "data:text/html,<h1>and $i</h1>" > /dev/null 2>&1 & mine+=($!); done; sleep 20
+          ps -A | wc -l; ps -Aww -o args= | wc -c; for _ in 1 2 3 4 5; do "$EXTRA" programs; done; "$EXTRA" often; sudo purge; "$EXTRA" programs; "$EXTRA" programs
+          kill "${mine[@]}"; sleep 3; ps -A | wc -l
+      - continue-on-error: true
+        timeout-minutes: 10
+        name: What Hound decides about real projects
+        run: |
+          cat > "$RUNNER_TEMP/projects.sh" <<'END_OF_FILE'
+          # Real projects with npm and git, and what Hound decides about them, as if nobody touched them for 200 hours.
+          make() {
+            mkdir "$D/$1" || return; cd "$D/$1"; echo "$D/$1" >> "$D.list"; shift; npm init --yes > /dev/null; npm install --silent --no-fund --no-audit "$@" > "$D.log" 2>&1 || { echo "  npm failed for $*"; tail -3 "$D.log"; }
+            echo node_modules > .gitignore; git init -q; git add .; git -c user.name=a -c user.email=a@b commit -qm one; cd "$D"
+          }
+          D=$1; mkdir "$D" && cd "$D" || exit 1
+          make vite vite react react-dom typescript @vitejs/plugin-react
+          make next next react react-dom tailwindcss
+          make tests jest express lodash eslint
+          make native better-sqlite3 sharp esbuild cpu-features
+          make phone expo
+          make old react-scripts
+          echo "As if nobody touched them for 200 hours:"; "$EXTRA" verdict 200 "$D.list"
+          echo "Right now:"; "$EXTRA" verdict 0 "$D.list"
+          END_OF_FILE
+
+          P="$RUNNER_TEMP/projects"; node --version; npm --version; bash "$RUNNER_TEMP/projects.sh" "$P" 2>&1 | cut -c1-200
+          cd "$HOME"; time "$HOUND" "$P"
+          (cd "$P/next/node_modules" && exec sleep 600) & a=$!
+          (cd / && exec node -e 'setInterval(() => {}, 1000)' "$P/tests/node_modules/express/index.js") & b=$!
+          sleep 1; echo "With somebody standing in next, and node with a file of tests:"; "$EXTRA" verdict 200 "$P.list"; kill $a $b
+      - continue-on-error: true
+        timeout-minutes: 8
+        name: Hound against du on a big project
+        run: |
+          mkdir "$RUNNER_TEMP/shop" && cd "$RUNNER_TEMP/shop" && npm init --yes > /dev/null
+          npm install --silent --ignore-scripts --no-audit --no-fund next gatsby @angular/cli react-scripts expo 2>&1 | tail -3
+          find . | wc -l
+          for _ in 1 2 3 4 5; do "$EXTRA" total .; /usr/bin/time -p "$HOUND" . 2>&1 > "$RUNNER_TEMP/page" | grep real; /usr/bin/time -p du -sk . 2>&1 | tr '\n' ' '; echo; done
+          cat "$RUNNER_TEMP/page"
       - continue-on-error: true
         timeout-minutes: 5
         name: Who started this shell
@@ -797,3 +1540,12 @@ jobs:
           for whom in runner launchd interactive terminal; do echo; echo "== started by $whom, and somebody reads a lot"; by $whom "$ask"; done
           echo; echo "== started by runner, but nobody has to wait"; sudo sysctl debug.lowpri_throttle_enabled=0; by runner "$ask"; sudo sysctl debug.lowpri_throttle_enabled=1
           launchctl bootout "gui/$(id -u)/busy" || launchctl bootout "user/$(id -u)/busy"; ps -A | wc -l
+      - continue-on-error: true
+        timeout-minutes: 22
+        name: Hound against du on the whole disk
+        run: |
+          for i in 1 2 3 4 5; do
+            sync; sudo purge; for how in emptied "right after"; do /usr/bin/time -p "$HOUND" 2>&1 > "$RUNNER_TEMP/page" | grep real; echo "  Hound, $how"; done
+            if [ $i -le 3 ]; then sudo purge; /usr/bin/time -p du -skx / 2>&1 | grep "real\|	/$"; fi
+          done
+          cat "$RUNNER_TEMP/page"; df -k / /System/Volumes/Data
