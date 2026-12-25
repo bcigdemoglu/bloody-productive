@@ -11,99 +11,147 @@ pub fn page(request: RunRequest, set: Questions, record: Record) -> str fails { 
         if !versions.contains(q.version) { versions.push(q.version.clone()) }
     }
 
-    // Each cell of the overview also goes into the summary of its version.
-    let summary = ""
-    let overview = ["| ${g.about} |" for g in goals]
+    let out = "# Round ${request.round}\n\n${request.why}\n\n"
+    out.push("${Count.of(questions, models, record).asked} questions in all, to ${std.text.join([m.name.clone() for m in models], ", ")}. ")
+    out.push("Cost: ${in_cents(record.answers.fold(0u64) { n, a => n + a.microdollars })} cents. [What we ask, and what we do with the answers](../README.md)\n\n")
+    out.push("| What the question says about Hound | Answers with the most common first word of their goal | … of their question | Cut off or failed |\n|---|---|---|---|\n")
     for version in versions {
-        let cells = [Cell.of(questions, g.id, version, models, record) for g in goals]
-        for i in 0..goals.len() { overview[i].push(" ${cells[i].text()}<br>${cells[i].agree} of ${models.len()} models |") }
-        let answers = goals.len() * models.len() * questions.len() / (goals.len() * versions.len())
-        summary.push("| **$version:** ${set.line(version)} | ${cells.fold(0u64) { n, c => n + top(c.words) }} of $answers ")
-        summary.push("| ${[c.agree for c in cells if c.agree == models.len()].len()} of ${goals.len()} |\n")
+        let ours = [q.clone() for q in questions if q.version == version]
+        let all = Count.of(ours, models, record)
+        let by_goal = goals.fold(0u64) { n, g => n + top(Count.of([q.clone() for q in ours if q.goal.id == g.id], models, record).words) }
+        let by_question = ours.fold(0u64) { n, q => n + top(Count.of([q.clone()], models, record).words) }
+        out.push("| **$version:** ${set.line(version)} | $by_goal of ${all.votes} | $by_question of ${all.votes} | ${all.asked - all.votes} |\n")
     }
 
-    let out = "# Round ${request.round}\n\n${request.why}\n\n"
-    out.push("${questions.len()} questions to each model: ${std.text.join([m.name.clone() for m in models], ", ")}. ")
-    out.push("Cost: ${in_cents(record.answers.fold(0u64) { n, a => n + a.microdollars })} cents. [What we ask, and what we do with the answers](../README.md)\n\n")
-    out.push("| What the question says about Hound | Answers with their goal's most common word | Goals where all models agree |\n|---|---|---|\n$summary")
-    out.push("\n## First words\n\nHow often each word came right after `hound`. Under that, how many models agree, which means that they typed the same word more than any other.\n\n")
-    out.push("| | ${std.text.join(versions, " | ")} |\n|---|${"---|".repeat(versions.len())}\n${std.text.join(overview, "\n")}\n")
-    out.push("\n## Every answer\n")
+    out.push("\n## First words\n\nHow many of the ${models.len()} models typed each word right after `hound`.")
     for goal in goals {
+        if goal.base(goals) is .Some(base) { out.push(" `${goal.id}` has the situations of `$base` and a sentence more. What's only typed there is bold.") }
+    }
+    let columns = "${std.text.join(versions, " | ")} |\n|---|${"---|".repeat(versions.len())}"
+    out.push("\n\n| Goal | Wording | $columns---|\n")
+    let flags = "\n## Flags\n\nHow many answers have each flag.\n\n| Goal | $columns\n"
+    let answers = "\n## Every answer\n"
+    for goal in goals {
+        // What came back for the goal that this one adds to, for each version.
+        let base = goal.base(goals)
+        let without: Vec<Option<Count>> = []
+        for version in versions {
+            without.push(match base { .Some(id) => .Some(Count.of([q.clone() for q in questions if q.goal.id == id && q.version == version], models, record)), .None => .None })
+        }
         let wordings = [q.wording.clone() for q in questions if q.goal.id == goal.id && q.version == versions[0]]
-        out.push("\n### ${goal.about}\n\n")
-        for w in wordings { out.push("${w.n}. On ${w.machine.name()}: ${w.text}\n") }
-        out.push("\n| | | ${std.text.join(["${w.n}" for w in wordings], " | ")} |\n|---|---|${"---|".repeat(wordings.len())}\n")
+        for w in wordings {
+            out.push("| ${goal.about} | ${w.n} |")
+            for v in 0..versions.len() {
+                let count = Count.of([q.clone() for q in questions if q.goal.id == goal.id && q.wording.n == w.n && q.version == versions[v]], models, record)
+                let words = listed(count.words, match without[v] { .Some(c) => .Some(c.words.clone()), .None => .None })
+                for (other, times) in count.rest { words.push("$other $times") }
+                out.push(" ${std.text.join(words, ", ")} |")
+            }
+            out.push("\n")
+        }
+        flags.push("| ${goal.about} |")
+        for v in 0..versions.len() {
+            let count = Count.of([q.clone() for q in questions if q.goal.id == goal.id && q.version == versions[v]], models, record)
+            let found = listed(count.flags, match without[v] { .Some(c) => .Some(c.flags.clone()), .None => .None })
+            flags.push(" ${if found.is_empty() { "none" } else { std.text.join(found, ", ") }} |")
+        }
+        flags.push("\n")
+
+        answers.push("\n### ${goal.about} (`${goal.id}`)\n\n")
+        let head = "|"
+        let cells: Vec<(str, u64)> = []
+        for w in wordings {
+            answers.push("${w.n}. On ${w.machine.name()}: ${w.text}\n")
+            if base is .Some(id) {
+                cells.push((id.clone(), w.n))
+                head.push(" ${w.n}, `$id` |")
+            }
+            cells.push((goal.id.clone(), w.n))
+            head.push(" ${w.n}${if base is .Some(_) { ", `${goal.id}`" } else { "" }} |")
+        }
+        answers.push("\n| $head\n|---|${"---|".repeat(cells.len())}\n")
         for version in versions {
             for model in models {
-                out.push("| $version | ${model.name} |")
-                for q in questions { if q.goal.id == goal.id && q.version == version { out.push(" ${typed(record.latest(q.text, model))} |") } }
-                out.push("\n")
+                answers.push("| ${if versions.len() > 1 { "$version: " } else { "" }}${model.name} |")
+                for (id, n) in cells {
+                    for q in questions { if q.goal.id == id && q.wording.n == n && q.version == version { answers.push(" ${typed(record.latest(q.text, model))} |") } }
+                }
+                answers.push("\n")
             }
         }
     }
-    out
+    "$out$flags$answers"
 }
 
-/// What came back for one goal with one version of the line about Hound.
-priv struct Cell {
-    /// How often each first word came up, and what else came back, the most common ones first.
+/// The goal that this one adds a sentence to, if it's among `goals`.
+priv fn Goal.base(g: Goal, goals: Vec<Goal>) -> Option<str> {
+    let id = g.adds_to.clone() ?? return .None
+    if goals.find_index(|other| other.id == id) is .None { return .None }
+    .Some(id)
+}
+
+/// What came back for some questions. The most common comes first.
+priv struct Count {
+    /// How often each first word was typed.
     words: Vec<(str, u64)>,
+    /// How often something else came back, such as a request for help.
     rest: Vec<(str, u64)>,
-    /// The largest group of models that typed the same word more than any other.
-    agree: u64,
+    /// How many answers have each flag.
+    flags: Vec<(str, u64)>,
+    /// How many calls we made, and how many of them count. One that failed or got cut off doesn't.
+    asked: u64,
+    votes: u64,
 }
 
-priv fn Cell.of(questions: Vec<Question>, goal: str, version: str, models: Vec<Model>, record: Record) -> Cell {
+priv fn Count.of(questions: Vec<Question>, models: Vec<Model>, record: Record) -> Count {
     let words: Map<str, u64> = Map.new()
     let rest: Map<str, u64> = Map.new()
-    let favourites: Map<str, u64> = Map.new()
-    for model in models {
-        let own: Map<str, u64> = Map.new()
-        for q in questions {
-            if q.goal.id != goal || q.version != version { continue }
-            match first_word(record.latest(q.text, model)) {
-                .Ok(word) => { add(mut words, word); add(mut own, word) },
-                .Err(other) => add(mut rest, other),
+    let flags: Map<str, u64> = Map.new()
+    let asked: u64 = 0
+    let votes: u64 = 0
+    for q in questions {
+        for model in models {
+            let answer = record.latest(q.text, model) ?? { add(mut rest, "not asked"); continue }
+            asked += 1
+            match answer.status {
+                .Answered => {
+                    votes += 1
+                    let line = Line.find(answer.reply) ?? { add(mut rest, "no command"); continue }
+                    if line.asks_for_help() { add(mut rest, "asked for help") } else { add(mut words, line.word) }
+                    let seen: Vec<str> = []
+                    for flag in line.flags { if !seen.contains(flag) { add(mut flags, flag); seen.push(flag.clone()) } }
+                },
+                .CutOff => add(mut rest, "cut off"),
+                .Failed | .Lost => add(mut rest, "no answer"),
             }
         }
-        let own = sorted(own)
-        if own.len() == 1 || (own.len() > 1 && own[0].1 > own[1].1) { add(mut favourites, own[0].0) }
     }
-    Cell { words: sorted(words), rest: sorted(rest), agree: top(sorted(favourites)) }
+    Count { words: sorted(words), rest: sorted(rest), flags: sorted(flags), asked, votes }
 }
 
-priv fn Cell.text(c: Cell) -> str {
-    let parts = ["${code(word)} $times" for (word, times) in c.words]
-    for (other, times) in c.rest { parts.push("$other $times") }
-    std.text.join(parts, ", ")
-}
-
-/// The first word of an answer's command, or what came instead of a command.
-priv fn first_word(answer: Option<Answer>) -> Result<str, str> {
-    let a = answer ?? return .Err("not asked")
-    match a.status {
-        .Answered => {
-            let line = Line.find(a.reply) ?? return .Err("no command")
-            if line.asks_for_help() { .Err("asked for help") } else { .Ok(line.word) }
-        },
-        .CutOff => .Err("cut off"),
-        .Failed | .Lost => .Err("no answer"),
+/// Counts for a table cell. What isn't in `known` is bold.
+priv fn listed(counts: Vec<(str, u64)>, known: Option<Vec<(str, u64)>>) -> Vec<str> {
+    let cells: Vec<str> = []
+    for (what, times) in counts {
+        let is_new = match known { .Some(others) => others.find_index(|o| o.0 == what) is .None, .None => false }
+        let cell = if what == "(nothing)" { "just `hound` $times" } else { "${code(what)} $times" }
+        cells.push(if is_new { "**$cell**" } else { cell })
     }
+    cells
 }
 
 /// A whole answer for a table cell. A model's text stays inside code, so it can't act as Markdown.
 priv fn typed(answer: Option<Answer>) -> str {
     let a = answer ?? return "not asked"
     match a.status {
-        .Answered => match Line.find(a.reply) { .Some(line) => code(line.text), .None => "no command: ${code(a.reply)}" },
+        .Answered => match Line.find(a.reply) { .Some(line) => code(line.text), .None => "no command: ${code(one_line(a.reply, 200))}" },
         .CutOff => "cut off",
         .Failed | .Lost => "no answer",
     }
 }
 
 priv fn code(text: str) -> str {
-    let safe = one_line(text).trim().replace("|", "\\|")
+    let safe = one_line(text, 2_000).trim().replace("|", "\\|")
     if safe == "" { return "nothing" }
     let fence = "`"
     while safe.contains(fence) { fence.push("`") }

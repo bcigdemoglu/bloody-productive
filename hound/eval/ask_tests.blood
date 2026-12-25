@@ -63,31 +63,40 @@ test "the log shows each situation and what came back" {
     }
 }
 
-test "a question isn't asked if its answers could pass the cap" {
-    // An answer of Astra's could cost 9 cents. It costs 0.12, so with a cap of 10 there's room for all four.
-    for (cap, spent, asked) in [(10u64, 0u64, 4u64), (8, 0, 0), (0, 0, 0), (10, 4_900_000, 4), (10, 4_950_000, 0), (10, 5_000_000, 0)] {
+test "a question isn't asked if its answer could pass the cap" {
+    // An answer of Astra's could cost 2.3 cents. It costs 0.12, so a cap of 3 has room for all four.
+    for (cap, spent, asked) in [(10u64, 0u64, 4u64), (3, 0, 4), (2, 0, 0), (0, 0, 0), (10, 4_970_000, 4), (10, 4_980_000, 0), (10, 5_000_000, 0)] {
         provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Clock.Fixed, std.tasks.Tasks.Deterministic, http.Client.Stub(.empty()) } {
             http.ClientStubCtrl.on_post(CHAT, 200, says_clean(10))
             let (ok, log, _) = run("{\"round\":1,\"why\":\"\",\"set\":\"small\",\"models\":[\"gpt-6-3-astra\"],\"cap_cents\":$cap}", spent)?
             std.test.assert_eq("cap $cap after $spent", sent(), asked)
-            assert ok == (asked == 4) && log.contains("could pass the cap") == !ok
+            assert ok == (asked == 4) && log.contains("\nTrouble: the cap left no room for 4 questions to gpt-6-3-astra.\n") == !ok
         }
+    }
+}
+
+test "if the cap is tight, only the most expensive model misses the last wording" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Clock.Fixed, std.tasks.Tasks.Deterministic, http.Client.Stub(.empty()) } {
+        // Astra's answers cost 1.68 cents each, and Qwen's a twentieth of a cent.
+        http.ClientStubCtrl.on_post(CHAT, 200, says_clean(400))
+        let (ok, log, record) = run(r#"{"round":1,"why":"","set":"small","models":["gpt-6-3-astra","qwen3-next-80b-a3b-instruct","claude-opus-5-6"],"cap_cents":5}"#, 0)?
+        assert !ok && sent() == 10 && log.ends_with("\nTrouble: the cap left no room for 2 questions to gpt-6-3-astra.\n")
+        assert ["${a.goal} ${a.wording}" for a in record.answers if a.asked == "gpt-6-3-astra"] == ["full 1", "full-sam 1"]
     }
 }
 
 test "a round's cap covers all of its runs" {
     provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Clock.Fixed, std.tasks.Tasks.Deterministic, http.Client.Stub(.empty()) } {
-        http.ClientStubCtrl.on_post(CHAT, 200, says_clean(10))
-        let (_, _, first) = run(r#"{"round":1,"why":"","set":"small","models":["gpt-6-3-astra"],"goals":["full"],"cap_cents":10}"#, 0)?
-        assert first.spent() == 2_400
-        // That leaves 8.76 cents of 9, and the next answer could cost 8.94.
-        let (ok, _, second) = run(r#"{"round":1,"why":"","set":"small","models":["gpt-6-3-astra"],"cap_cents":9}"#, 0)?
-        assert !ok && sent() == 0 && second.spent() == 2_400
+        http.ClientStubCtrl.on_post(CHAT, 200, says_clean(400))
+        let (ok, _, first) = run(r#"{"round":1,"why":"","set":"small","models":["gpt-6-3-astra"],"goals":["full"],"cap_cents":5}"#, 0)?
+        assert ok && first.spent() == 2 * 16_800
+        let (again_ok, _, second) = run(r#"{"round":1,"why":"","set":"small","models":["gpt-6-3-astra"],"cap_cents":5}"#, 0)?
+        assert !again_ok && sent() == 0 && second.spent() == first.spent()
     }
 }
 
 test "no run passes its cap, however long the answers get" {
-    for cap in [0u64, 1, 9, 10] { for tokens in [0u64, 300, 2_000] { for spent in [0u64, 4_850_000, 4_999_999, 5_100_000] {
+    for cap in [0u64, 1, 5, 10] { for tokens in [0u64, 300, 500] { for spent in [0u64, 4_850_000, 4_999_999, 5_100_000] {
         provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Clock.Fixed, std.tasks.Tasks.Deterministic, http.Client.Stub(.empty()) } {
             http.ClientStubCtrl.on_post(CHAT, 200, says_clean(tokens))
             let (_, _, record) = run("{\"round\":1,\"why\":\"\",\"set\":\"small\",\"models\":[\"gpt-6-3-astra\",\"qwen3-next-80b-a3b-instruct\"],\"cap_cents\":$cap}", spent)?
@@ -96,28 +105,46 @@ test "no run passes its cap, however long the answers get" {
     } } }
 }
 
-test "a model that keeps breaking is left out, and we don't pay for the same question twice" {
+test "a model that costs more than it may stops the run" {
     provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Clock.Fixed, std.tasks.Tasks.Deterministic, http.Client.Stub(.empty()) } {
-        http.ClientStubCtrl.on_error(.Post, .Any, .Timeout { phase: .Header })
-        let request = r#"{"round":1,"why":"","set":"small","models":["claude-opus-5-6","qwen3-next-80b-a3b-instruct"],"cap_cents":3}"#
-        let (ok, log, record) = run(request, 0)?
-        assert !ok && sent() == 6 && record.answers.len() == 6
-        assert log.contains("  Qwen              0 tokens  0.2574 cents   failed: no reply in time\n")
-        assert log.contains("Trouble: qwen3-next-80b-a3b-instruct broke 3 times in a row, so the rest went without it.\nTrouble: 6 calls broke on the way.\n")
-        // Opus is free, so it can be asked again. Qwen only gets the one question that it hasn't had.
-        http.ClientStubCtrl.clear_routes()
-        http.ClientStubCtrl.on_post(CHAT, 200, says_clean(10))
-        let (again_ok, _, _) = run(request, 0)?
-        assert again_ok && sent() == 5
+        // Astra may write 500 tokens.
+        http.ClientStubCtrl.on_post(CHAT, 200, says_clean(2_000))
+        let (ok, log, _) = run(r#"{"round":1,"why":"","set":"small","models":["claude-opus-5-6","gpt-6-3-astra"],"cap_cents":10}"#, 0)?
+        assert !ok && sent() == 4 && log.ends_with("\nTrouble: an answer from gpt-6-3-astra cost more than we had set aside, so the run stopped.\n")
     }
 }
 
-test "a refusal ends the run and costs nothing" {
+test "an expensive model can get the first wording only" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Clock.Fixed, std.tasks.Tasks.Deterministic, http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_post(CHAT, 200, says_clean(10))
+        let (ok, _, record) = run(r#"{"round":1,"why":"","set":"small","models":["claude-opus-5-6","gpt-6-3-astra"],"first_only":["gpt-6-3-astra"],"goals":["full"],"cap_cents":10}"#, 0)?
+        assert ok && ["${a.wording} ${a.asked}" for a in record.answers] == ["1 claude-opus-5-6", "1 gpt-6-3-astra", "2 claude-opus-5-6"]
+    }
+}
+
+test "a model that keeps breaking is left out, and we don't pay for the same question twice" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Clock.Fixed, std.tasks.Tasks.Deterministic, http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_error(.Post, .Any, .Timeout { phase: .Header })
+        // Eight questions, three at a time.
+        let request = r#"{"round":1,"why":"","set":"small","models":["claude-opus-5-6","qwen3-next-80b-a3b-instruct"],"versions":["bare","label"],"cap_cents":3}"#
+        let (ok, log, record) = run(request, 0)?
+        assert !ok && sent() == 6 && record.answers.len() == 6
+        assert log.contains("  Qwen              0 tokens  0.2439 cents   failed: no reply in time\n")
+        assert log.contains("Trouble: qwen3-next-80b-a3b-instruct broke 3 times in a row, so the rest went without it.\nTrouble: 6 calls broke on the way.\n")
+        // Opus is free, so it can be asked again. Qwen only gets the questions that it hasn't had.
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.on_post(CHAT, 200, says_clean(10))
+        let (again_ok, _, _) = run(request, 0)?
+        assert again_ok && sent() == 8 + 5
+    }
+}
+
+test "a model that's refused is left out and costs nothing" {
     provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Clock.Fixed, std.tasks.Tasks.Deterministic, http.Client.Stub(.empty()) } {
         http.ClientStubCtrl.on_post(CHAT, 403, "not enabled on this account")
-        let (ok, log, record) = run(r#"{"round":1,"why":"","set":"small","models":["qwen3-next-80b-a3b-instruct"],"cap_cents":10}"#, 0)?
+        let (ok, log, record) = run(r#"{"round":1,"why":"","set":"small","models":["qwen3-next-80b-a3b-instruct"],"versions":["bare","label"],"cap_cents":10}"#, 0)?
         assert !ok && sent() == 3 && record.spent() == 0
-        assert log.ends_with("of 500 cents.\nTrouble: qwen3-next-80b-a3b-instruct: HTTP 403, about: not enabled on this account.\n")
+        assert log.ends_with("of 500 cents.\nTrouble: qwen3-next-80b-a3b-instruct: HTTP 403, about: not enabled on this account, so the rest went without it.\n")
     }
 }
 
@@ -128,17 +155,17 @@ test "we wait as long as the gateway asks us to, but not forever" {
             headers.append("retry-after", wait)?
             http.ClientStubCtrl.add_route(http.StubRoute.ok(.Post, .Any, 429, headers, []))
             let (ok, log, record) = run(r#"{"round":1,"why":"","set":"small","models":["gpt-6-3-astra"],"goals":["full"],"wordings":[1],"cap_cents":10}"#, 0)?
-            assert !ok && sent() == times && record.spent() == 0 && log.contains("Trouble: gpt-6-3-astra: too many requests.\n")
+            assert !ok && sent() == times && record.spent() == 0 && log.contains("Trouble: gpt-6-3-astra: too many requests, so the rest went without it.\n")
         }
     }
 }
 
 test "an answer that's cut off is a result, not a fault" {
     provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Clock.Fixed, std.tasks.Tasks.Deterministic, http.Client.Stub(.empty()) } {
-        http.ClientStubCtrl.on_post(CHAT, 200, r#"{"choices":[{"message":{"content":""},"finish_reason":"length"}],"usage":{"prompt_tokens":100,"completion_tokens":2000}}"#)
+        http.ClientStubCtrl.on_post(CHAT, 200, r#"{"choices":[{"message":{"content":""},"finish_reason":"length"}],"usage":{"prompt_tokens":100,"completion_tokens":500}}"#)
         let (ok, log, record) = run(r#"{"round":1,"why":"","set":"small","models":["gpt-6-3-astra"],"goals":["full"],"wordings":[1],"cap_cents":10}"#, 0)?
-        assert ok && record.answers[0].status is .CutOff && record.spent() == 80_800
-        assert log.contains("8.0800 cents   cut off after its last token\n")
+        assert ok && record.answers[0].status is .CutOff && record.spent() == 20_800
+        assert log.contains("2.0800 cents   cut off after its last token\n")
     }
 }
 
@@ -146,6 +173,7 @@ test "a request that makes no sense is turned down before anything is asked" {
     provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Clock.Fixed, std.tasks.Tasks.Deterministic, http.Client.Stub(.empty()) } {
         for (part, cap, why) in [
             (r#""models":["gpt-7"]"#, 1u64, "models.blood has no model gpt-7"),
+            (r#""models":["claude-opus-5-6"],"first_only":["gpt-6-3-astra"]"#, 1, "gpt-6-3-astra is in first_only but not in models"),
             (r#""models":["claude-opus-5-6"]"#, 11, "a round may cost 10 cents at most, not 11"),
             (r#""models":["claude-opus-5-6"],"goals":["full","fuller"]"#, 1, "small.json has no goal fuller"),
             (r#""models":["claude-opus-5-6"],"wordings":[1,3]"#, 1, "none of these goals has a wording 3"),

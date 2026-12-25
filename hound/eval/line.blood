@@ -73,8 +73,8 @@ priv fn finish(typed: Typed, mut found: Vec<Typed>) {
 /// A `hound` command, taken apart.
 pub struct Line {
     pub text: str,
-    /// The first word after `hound` that isn't a flag. `(path)` if it's a path, as in `hound /`, and
-    /// `(nothing)` if there's no such word.
+    /// The first word after `hound`, even if it's a flag. `(path)` if it's a path, as in `hound /`,
+    /// `(sentence)` if it's a whole sentence in quotes, and `(nothing)` if it's just `hound`.
     pub word: str,
     /// The other words, such as `docker` or `~/Downloads`.
     pub targets: Vec<str>,
@@ -100,7 +100,7 @@ pub fn Line.find(reply: str) -> Option<Line> {
 
 /// Whether it only asks how Hound works. `-h` alone does, but in `hound du -h` it's about sizes.
 pub fn Line.asks_for_help(l: Line) -> bool {
-    l.word == "help" || l.flags.contains("--help") || (l.word == "(nothing)" && l.flags.contains("-h"))
+    l.word == "help" || l.flags.contains("--help") || (l.word.starts_with("-") && l.flags.contains("-h"))
 }
 
 /// Where the program's name is, after a `sudo` or settings such as `LANG=C`.
@@ -120,10 +120,12 @@ priv fn take_apart(typed: Typed, from: u64) -> Line {
     let i = from
     while i < typed.words.len() {
         let word = typed.words[i].clone()
+        let is_first = i == from
         i += 1
         if !word.starts_with("-") || word == "-" {
-            if line.word != "(nothing)" { line.targets.push(word); continue }
-            line.word = if is_path(word) { line.targets.push(word.clone()); "(path)" } else { word }
+            if !is_first { line.targets.push(word); continue }
+            line.word = if is_path(word) { "(path)" } else if word.contains(" ") { "(sentence)" } else { word.clone() }
+            if line.word != word { line.targets.push(word) }
         } else if (try word.split_once("=")) is .Ok(parts) {
             line.values.push("${parts.before} ${parts.after}")
             line.flags.push(parts.before.clone())
@@ -134,12 +136,13 @@ priv fn take_apart(typed: Typed, from: u64) -> Line {
             }
             line.flags.push(word)
         }
+        if is_first && line.word == "(nothing)" { line.word = line.flags[0].clone() }
     }
     line
 }
 
 priv fn is_path(word: str) -> bool {
-    word.starts_with("/") || word.starts_with("~") || word.starts_with(".") || word.starts_with("$") || word.contains("/")
+    word.starts_with("/") || word.starts_with("~") || word.starts_with(".") || word.starts_with("$") || (word.contains("/") && !word.contains(" "))
 }
 
 /// Whether the word after a flag belongs to it. With flags we don't know, only a word with a digit
