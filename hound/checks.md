@@ -57,7 +57,7 @@ This part comes after npm’s and isn’t built yet. We tried it on 12 known pro
 3. It looks once more whether anybody changed something in there meanwhile. If so, it moves it back. Otherwise it deletes it, following no link and entering no other disk.
 4. If it’s stopped halfway, the next `hound clean` finishes the rest. It leaves everything alone whose number doesn’t fit its name, and links.
 
-If the move fails, the folder stays, and Hound says why. That happens when `.git` is on another disk or can’t be written, or when the folder came with a container’s image. Deleting it there would free nothing. Only if there’s no room even for the move, which happens on btrfs, Hound first deletes packages in their place, one at a time, until it works.
+If the move fails, the folder stays, and Hound says why. That happens when `.git` is on another disk or can’t be written, or when the folder came with a container’s image. Deleting it there would free nothing. Only if there’s no room even for the move, which happens on btrfs, Hound first deletes packages in their place, one at a time, until it works. If it’s stopped right then, `npm ci` brings back what’s missing.
 
 ## What it can’t see
 
