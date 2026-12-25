@@ -15,9 +15,13 @@ permissions:
 jobs:
   # Many cloud agents work in gVisor, which has its own idea of files.
   gvisor:
-    name: Stop (gVisor)
+    name: Stop (gVisor, ${{ matrix.seed }})
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        seed: [21, 22]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -45,7 +49,7 @@ jobs:
           cat > "$RUNNER_TEMP/in/gv.py" <<'END_OF_GV'
           """In gVisor, the sandbox of many cloud agents: do Hound's assumptions hold there, and what's left after it was stopped? Runs as root in a throwaway container."""
           import collections, fcntl, hashlib, json, os, random, shutil, signal, stat, subprocess, sys, time
-          HOUND, SECONDS = sys.argv[1], float(sys.argv[2]); r = random.Random(5); FACT = {'version': '2.1.3', 'resolved': 'https://server/x.tgz', 'integrity': 'sha1-MrePUkTdcFkcKxDlJz9+YEq02Bc='}
+          HOUND, SECONDS = sys.argv[1], float(sys.argv[2]); r = random.Random(int(os.environ.get('SEED', '5'))); FACT = {'version': '2.1.3', 'resolved': 'https://server/x.tgz', 'integrity': 'sha1-MrePUkTdcFkcKxDlJz9+YEq02Bc='}
           os.makedirs('/root/.npm/_cacache/content-v2/sha1/32/b7', exist_ok=True); open('/root/.npm/_cacache/content-v2/sha1/32/b7/8f5244dd70591c2b10e5273f7e604ab4d817', 'w').write('x'); BAD = 0
           def sh(*w, **k): return subprocess.run(w, check=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **k).stdout.decode(errors='replace')
           def write(p, t='{}\n'):
@@ -129,12 +133,11 @@ jobs:
           if BAD: sys.exit(1)
           END_OF_GV
           mkdir "$RUNNER_TEMP/work"
-          docker run --rm --runtime=runsc --tmpfs /tmp:exec -v "$RUNNER_TEMP/in:/in:ro" -v "$RUNNER_TEMP/work:/work" throwaway sh -c 'dmesg | head -3; python3 -I /in/gv.py /in/short 60'
+          docker run -e SEED=${{ matrix.seed }} --rm --runtime=runsc --tmpfs /tmp:exec -v "$RUNNER_TEMP/in:/in:ro" -v "$RUNNER_TEMP/work:/work" throwaway sh -c 'dmesg | head -3; python3 -I /in/gv.py /in/short 60'
 
   # There's no Blood for Intel Macs, but those come at once. So Linux builds for them.
   pack:
     name: Build for Intel
-    if: false
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -175,16 +178,23 @@ jobs:
           path: ${{ runner.temp }}/out
 
   stop:
-    name: Stop (macos-15-intel)
+    name: Stop (macos-15-intel, ${{ matrix.seed }})
     needs: pack
     runs-on: macos-15-intel
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        seed: [11, 12]
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: stopwatch
           path: ${{ runner.temp }}/built
       - name: Stop it
+        env:
+          PARTS: locked real stops together power full_disk moves_in
+          SEED: ${{ matrix.seed }}
         run: |
           chmod +x "$RUNNER_TEMP"/built/*
           sw_vers -productVersion; sysctl -n hw.ncpu; python3 --version
@@ -192,7 +202,7 @@ jobs:
           import collections, ctypes, errno, fcntl, hashlib, json, os, pty, random, re, signal, stat, subprocess, sys, time
           HOUND, TEMP, SECONDS, UID, GID, HOME = sys.argv[1], sys.argv[2], float(sys.argv[3]), int(sys.argv[4]), int(sys.argv[5]), sys.argv[6]
           HONEST = HOUND
-          DISK = '/Volumes/Stop'; NOW = DISK + '/now'; r = random.Random(7)
+          DISK = '/Volumes/Stop'; NOW = DISK + '/now'; r = random.Random(int(os.environ.get('SEED', '7')))
           FACT = {'version': '2.1.3', 'resolved': 'https://server/x.tgz', 'integrity': 'sha1-MrePUkTdcFkcKxDlJz9+YEq02Bc='}
           libc = ctypes.CDLL(None, use_errno=True)
           # A home of its own, where npm's cache has the pretend packages.
@@ -250,7 +260,7 @@ jobs:
               for at, folders, files in os.walk(NOW):
                   for f in folders + files:
                       p = f'{at}/{f}'; s = os.lstat(p); kind = stat.S_IFMT(s.st_mode)
-                      what = open(p, 'rb').read() if kind == stat.S_IFREG else os.readlink(p) if kind == stat.S_IFLNK else ''
+                      what = (str(s.st_size) if '/node_modules/' in p or '/hound-' in p else open(p, 'rb').read()) if kind == stat.S_IFREG else os.readlink(p) if kind == stat.S_IFLNK else ''
                       all[p[len(NOW) + 1:]] = (kind, s.st_ino, s.st_uid, s.st_mode, 0 if kind == stat.S_IFDIR else s.st_mtime_ns, hashlib.sha1(what if isinstance(what, bytes) else what.encode()).hexdigest())
               return all
           def names(): return [f'{at}/{f}' for at, folders, files in os.walk(NOW) for f in folders + files]
@@ -315,7 +325,7 @@ jobs:
               try: do()
               finally: set_clock(begin + time.monotonic() - steady)
           def fresh():
-              subprocess.run(['rm', '-rf', DISK + '/now'], check=True); days_ago(lambda: subprocess.run(['cp', '-Rp', DISK + '/template', NOW], check=True))
+              subprocess.run(['rm', '-rf', DISK + '/now'], check=True); days_ago(lambda: clone(DISK + '/template', NOW))
           def after(t, before, note, is_full=False):
               """Compares, lets the next one finish, and compares again."""
               wrong, fate = judge(before, listing(), is_full)
@@ -386,7 +396,7 @@ jobs:
               t.end()
 
           def power():
-              t = Tally('power cuts'); until = time.time() + SECONDS; cut = TEMP + '/cut.dmg'
+              shown = 0; t = Tally('power cuts'); until = time.time() + SECONDS; cut = TEMP + '/cut.dmg'
               attach(image); fresh(); fd = os.open(DISK + '/template/mine/notes', os.O_RDONLY); fcntl.fcntl(fd, fcntl.F_FULLFSYNC); os.close(fd); detach()
               while time.time() < until:
                   for f in (work, cut):
@@ -394,7 +404,11 @@ jobs:
                   clone(image, work); attach(work); before = listing(); p = start(); wait_for_change(p, time.time() + 20); at = r.random() * middle; time.sleep(at)
                   # Everything so far reaches the disk, and a moment later the power goes. The copy of the image is made in one step.
                   fd = os.open(NOW + '/mine/notes', os.O_RDONLY); fcntl.fcntl(fd, fcntl.F_FULLFSYNC); time.sleep(r.choice([0, 0, r.random() * middle])); clone(work, cut); os.close(fd)
-                  p.wait(60); detach(); attach(cut); after(t, before, f'cut after {at * 1000:.0f} ms'); detach()
+                  p.wait(60); detach(); attach(cut)
+                  for g in set(GOES.values()):
+                      for x in (os.listdir(f'{NOW}/{g}') if os.path.isdir(f'{NOW}/{g}') else []):
+                          if x.startswith('hound-look-') and shown < 6: shown += 1; q = os.lstat(f'{NOW}/{g}/{x}'); h = os.lstat(f'{NOW}/{g}'); print(f'   after a cut: {x} changed {(time.time() - q.st_ctime) / 3600:.2f} h ago, written {(time.time() - q.st_mtime) / 3600:.2f} h ago; the folder around it changed {(time.time() - h.st_ctime) / 3600:.2f} h ago, written {(time.time() - h.st_mtime) / 3600:.2f} h ago')
+                  after(t, before, f'cut after {at * 1000:.0f} ms'); detach()
               t.end()
 
           def full_disk():
@@ -429,6 +443,18 @@ jobs:
                   p.wait(60); after(t, before, f'full, killed after {at * 1000:.0f} ms', True); detach()
               t.end()
 
+          def pace():
+              """How long does one Hound take, and two or three at once?"""
+              def timed(jobs, note):
+                  fresh(); all = [(start(who, subprocess.PIPE, where), time.time()) for who, where in jobs]; ends = {}
+                  while len(ends) < len(all) and time.time() < all[0][1] + 90:
+                      for i, (p, t) in enumerate(all):
+                          if i not in ends and p.poll() is not None: ends[i] = time.time() - t
+                      time.sleep(0.005)
+                  [p.kill() for p, _ in all if p.poll() is None]; said = [p.communicate()[0].decode(errors='replace') for p, _ in all]
+                  print(f'   {note}: ' + ', '.join(f'{who} {ends.get(i, 90):.2f} s, code {all[i][0].returncode}' for i, (who, _) in enumerate(jobs)), flush=True); return said
+              t = time.monotonic(); fresh(); a = time.monotonic(); listing(); b = time.monotonic(); git_says(); c = time.monotonic(); print(f'-- pace: a fresh copy {a - t:.2f} s, a list {b - a:.2f} s, git {c - b:.2f} s')
+              for _ in range(2): timed([('me', NOW)], 'alone'); timed([('root', NOW)], 'alone'); timed([('me', NOW), ('me', NOW)], 'two'); timed([('me', NOW), ('root', NOW)], 'two'); timed([('me', NOW), ('me', NOW), ('me', NOW + '/shop')], 'three')
           def moves_in():
               t = Tally('a folder moves in'); old = TEMP + '/old.dmg'
               sh('hdiutil', 'create', '-size', '200m', '-fs', 'APFS', '-volname', 'Stop', old); attach(old)
@@ -492,10 +518,10 @@ jobs:
                   code2, said2 = finish(); goes = not os.path.lexists(f); print(f'-- and once it is free: code {code2}, it is {"gone" if goes else "STILL THERE"}' + ('' if goes else '\n' + said2), flush=True)
                   if not stays or not goes or code or code2: BAD += 1; print('WRONG with the lock')
 
-          for part in (locked, real, stops, together, power, full_disk, moves_in):
+          for part in [globals()[x] for x in os.environ.get('PARTS', 'locked pace real stops together power full_disk moves_in').split()]:
               try:
-                  if part in (locked, stops, together) and not os.path.ismount(DISK): attach(image)
-                  if part not in (locked, stops, together) and os.path.ismount(DISK): detach()
+                  if part in (locked, pace, stops, together) and not os.path.ismount(DISK): attach(image)
+                  if part not in (locked, pace, stops, together) and os.path.ismount(DISK): detach()
                   part()
               except Exception:
                   import traceback; print(f'== {part.__name__} ended early'); traceback.print_exc(file=sys.stdout); sys.stdout.flush()
@@ -503,4 +529,4 @@ jobs:
           if BAD: sys.exit(f'{BAD} cases are odd')
 
           END
-          sudo "$(command -v python3)" -I "$RUNNER_TEMP/stop.py" "$RUNNER_TEMP/built/honest" "$RUNNER_TEMP" 170 "$(id -u)" "$(id -g)" "$HOME"
+          sudo PARTS="$PARTS" SEED="$SEED" "$(command -v python3)" -I "$RUNNER_TEMP/stop.py" "$RUNNER_TEMP/built/honest" "$RUNNER_TEMP" 170 "$(id -u)" "$(id -g)" "$HOME"

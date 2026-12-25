@@ -43,8 +43,8 @@ priv struct Use {
     priv is_ours: bool = false,
     /// Whether git has locked it, as agents do with copies they work in.
     priv is_locked: bool = false,
-    /// Everything in there, but of the packages only the folders.
-    priv all: Set<FileId> = Set.new(),
+    /// Everything in there. Of the packages it's only the folders, with the date of their last change.
+    priv all: Map<FileId, i64> = Map.new(),
     priv saw_all: bool = true,
 }
 
@@ -82,9 +82,9 @@ pub fn Machine.decide(mut m: Machine, folders: Vec<std.bytes.Bytes>) -> Vec<Verd
     verdicts
 }
 
-/// Decides about some `folders` in `project`. Also answers the numbers of everything in there: a
-/// program that uses one of those may need the packages.
-pub fn Machine.check(m: Machine, project: [u8], folders: Vec<std.bytes.Bytes>) -> (Vec<Verdict>, Set<FileId>) needs { std.os.Libc, Sys } {
+/// Decides about some `folders` in `project`. Also answers the numbers of everything in there, because a
+/// program that uses one of those may need the packages. The packages' own folders come with their dates.
+pub fn Machine.check(m: Machine, project: [u8], folders: Vec<std.bytes.Bytes>) -> (Vec<Verdict>, Map<FileId, i64>) needs { std.os.Libc, Sys } {
     let git = git_folder(project) ?? std.bytes.Bytes.new()
     let names: Option<std.bytes.Bytes> = if git.is_empty() || m.is_guarded(git) { .None } else { git_names(read_plain(under(git, b"index")) ?? std.bytes.Bytes.new()) }
     let u = Use { last: 0 }
@@ -168,7 +168,7 @@ priv fn Use.look(mut u: Use, m: Machine, folder: [u8]) needs { std.os.Libc, Sys 
 
 /// Notes what a file or folder says about it. Reading only counts for packages.
 priv fn Use.note(mut u: Use, m: Machine, e: Entry, is_package: bool) {
-    if e.is_folder || !is_package { let _ = u.all.insert(e.id) }
+    if e.is_folder || !is_package { u.all.insert(e.id, if is_package { e.changed } else { 0 }) }
     if !e.is_folder {
         // A date that's missing or still to come can stand for right now.
         let last = if e.changed == 0 { m.now } else if is_package { std.num.max(e.changed, e.read) } else { e.changed }
@@ -268,6 +268,8 @@ priv fn Case.look(mut c: Case, m: Machine, project: [u8], folder: [u8], mut u: U
             if e.owner != owner { c.no("${quoted(short)} belongs to somebody else") }
             // Only a part of the packages could go then.
             if e.is_protected { c.no("${quoted(short)} is protected against changes") }
+            // The last look doesn't go deeper.
+            if e.is_folder && std.bytes.count_byte(short, '/') >= DEEP { c.no(UNSEEN) }
             if e.is_folder && (e.is_elsewhere || e.id.dev != start.id.dev) { c.no("${quoted(short)} isn't on this disk") }
             if e.is_folder { oldest = std.num.min(oldest, e.born); if inside(here, folder).is_some() { written = std.num.min(written, e.written) } }
             // One without files has these two instead.
@@ -292,7 +294,7 @@ priv fn Case.look(mut c: Case, m: Machine, project: [u8], folder: [u8], mut u: U
             }
             if e.is_folder { waiting.push((path, next)) }
         }
-        if !saw_all { c.no("Hound can't see everything in it") }
+        if !saw_all { c.no(UNSEEN) }
     }
     if oldest < born { c.no("came with this container's image, and deleting that frees nothing") }
     // Without the project's parts, because a copy or a `chmod -R` may have left them out.
