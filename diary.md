@@ -107,3 +107,5 @@ What turned out differently than we expected, for whoever works here next. Times
 - **2026-12-25 16:34** · A container with its own volume on `node_modules` still breaks when the folder below goes. When the place of a mount is deleted, Linux quietly takes the mount away.
 - **2026-12-25 16:34** · Without a project’s packages, `npx marked` doesn’t fail. It fetches the newest version from the internet and runs it, 18 instead of 12.
 - **2026-12-25 16:34** · Backups that change nothing make a project look busy. Every night, `rsync` and `restic` read where the links in `node_modules/.bin` lead, and that renews a date.
+- **2026-12-25 17:05** · Ask Blood where a path really leads, with `std.sys.Fs.resolve`, and it answers even if nothing is there. One of our traps seemed fine only because a careless cleaner spared a project for the sake of a folder that didn’t exist.
+- **2026-12-25 17:05** · If a program’s root folder gets unmounted with `umount -l`, the program lives on, but its list of mounts is empty. So the container in our box didn’t look like one.
