@@ -15,7 +15,7 @@ The numbers in brackets are the findings behind each point. One finding can supp
 
 1. **Everyday work is enough to run out of room.** Builds, tests, extra copies of a project, Docker images and the agents' own records add up fast, and usually nothing takes them away. *20 findings (1, 3–9, 11, 13, 16–18, 21, 23, 25, 27–29, 31).*
 2. **The first fix often fails, or makes things worse.** It can't run, it looks in the wrong place, it doesn't last, or a retry meets the same full disk. *17 findings (2, 4, 7–15, 22, 25, 28–31).*
-3. **Often nobody is told.** The error is missing or vague, or it blames the code, the agent or the wrong folder. *13 findings (4, 6–9, 13, 15, 18, 20, 23, 26, 29, 30).*
+3. **Often nobody is told.** The error is missing or vague, or it blames the code, the agent or the wrong folder. *15 findings (4, 6–10, 12, 13, 15, 18, 20, 23, 26, 29, 30).*
 4. **A full disk stops the agent itself.** It can't start, run a command or write anything down, so it can't look into the problem or say what's wrong. *10 findings (2, 6–9, 11–13, 20, 22).*
 5. **"No space left" doesn't always mean that the disk is full.** The real limit can be a quota, the number of files, a small folder held in memory, a second disk or even another machine. *8 findings (2, 8, 12, 13, 21, 22, 30, 31).*
 6. **On a hosted computer, the saved copy can bring the mess back.** Files that were removed return at the next restart, or the copy has grown too big to load at all. *5 findings (10, 12–15).*
@@ -138,9 +138,9 @@ In an app that runs coding agents on Daytona, an agent hit its time limit. When 
 
 ### Grok Bot's hosted computers
 
-#### 10. A full disk put the computer back two days
+#### 10. A full disk wiped about two days of work
 
-When this person's disk filled up, the computer restarted from an older saved copy. It happened twice in two days. Unpushed git branches, generated videos and research files were gone. The only warning was a notice that disk space was critically low. Then the saved copy brought back folders they had already removed.
+When this person's disk filled up, the computer silently restarted from an older saved copy. It happened twice in two days. Unpushed git branches, generated videos and research files were gone. The only warning was a notice that disk space was critically low. Then the saved copy brought back folders they had already removed.
 
 > "It re-created folders I deleted to free space and pushed the disk from 52% back to 99% with no Bots running"
 
@@ -166,7 +166,7 @@ A bot kept saving snapshots of its data. They reached about 103 GB, and the 128 
 
 #### 12. A backup that looked like 480 GB and used 18.6
 
-The bots on this computer help run a business, including payroll for six coffee shops. One of them had put a backup on the disk. Some of its files are mostly empty space, so they look far bigger than they are. The computer's saved copy went by the bigger number, so it no longer fitted on any disk, and every restore failed. Staff gave them an empty computer. The bot unpacked the same backup there, and within a day everything had stopped again.
+The bots on this computer help run a business, including payroll for six coffee shops. One of them had put a backup on the disk. Some of its files are mostly empty space, so they look far bigger than they are. The computer's saved copy went by the bigger number, so it no longer fitted on any disk, and every restore failed. Commands hung, or only got the answer "The computer is still starting up. Try again in a moment." Staff gave them an empty computer. The bot unpacked the same backup there, and within a day everything had stopped again.
 
 > "it lists as roughly 480 GB but uses only about 18.6 GB of real disk"
 
@@ -238,7 +238,7 @@ A team runs about 20 coding agents around the clock. Their GitHub bill climbed, 
 - **What filled it:** folders from finished jobs.
 - **Cost:** failed builds. No figures are given.
 - **What they did:** gave each runner its own work folder, and set old files to go every six hours.
-- **Source:** [Hacker News](https://news.ycombinator.com/item?id=49612773), 8 September 2026. Read. The post shares the team's own scripts.
+- **Source:** [Hacker News](https://news.ycombinator.com/item?id=49612773), 8 September 2026. Read. The post shares the team's own scripts. Its author says that AI wrote the text and they edited it.
 
 #### 18. The night machine was full by morning
 

@@ -187,7 +187,7 @@ Claude’s Mac app keeps a virtual computer on the disk for its Cowork feature. 
 
 #### 16. Asked for help with a full drive, lost a month of work
 
-C: was at 0 KB on a Windows laptop, so its owner asked Google’s Antigravity for help. It deleted a 50 GB folder of videos and turned off hibernation. The owner asked for hibernation back and left it working. When they came back, their Desktop, projects and chats were gone, about 120 GB in all. ([September 30, 2026](https://discuss.ai.google.dev/t/title-antigravity-agent-data-loss-a-month-of-saas-and-client-work-deleted-windows/186177))
+C: was at 0 KB on a Windows laptop, so its owner asked Google’s Antigravity for help. It deleted a 50 GB folder of videos and turned off hibernation. The owner asked for hibernation back and left it working. When they came back, their Desktop, projects and chats were gone, about 120 GB in all. They believe the agent did it, but can’t show which commands ran, because the chats are gone too. ([September 30, 2026](https://discuss.ai.google.dev/t/title-antigravity-agent-data-loss-a-month-of-saas-and-client-work-deleted-windows/186177))
 
 > “Because the disk was full, I asked the agent to help solve the low-space problem.”
 
@@ -211,7 +211,7 @@ People want different things here. One was annoyed that an agent quietly made a 
 
 #### 19. Agreed to lose 11 GB, lost 275 GB
 
-- **The owner of a Windows PC agreed to one group:** about 11 GB left over from apps they had uninstalled. One path seems to have turned into the whole drive, and about 275 GB was deleted from C:. Nobody has reported getting any of it back. ([October 30, 2026](https://github.com/anthropics/claude-code/issues/106205))
+- **The owner of a Windows PC agreed to one group:** about 11 GB left over from apps they had uninstalled. One path seems to have turned into the whole drive, and about 275 GB was deleted from C:. That’s Claude’s own count, and nobody has checked it. There’s no report of getting any of it back. ([October 30, 2026](https://github.com/anthropics/claude-code/issues/106205))
 - **Another owner agreed to lose 36 old build folders.** Two pasted commands ran together and deleted 74 project copies as well. Work saved in Git survived. ([November 19, 2026](https://github.com/faberline/nlp/issues/246))
 
 > “I caused a serious accident: about 275 GB on C: was deleted by mistake. I'm very sorry.” (Claude, as quoted in the first report)
