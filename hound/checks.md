@@ -9,20 +9,22 @@ This is the plan for [Hound](../Hound.md). We tried it by hand first, with throw
 | Check | Without it |
 |---|---|
 | It’s in a git project, and git has the `package.json` and `package-lock.json` beside it. | A cloud machine’s own tools live in a `node_modules` too. 36 commands would have vanished. |
-| Git has nothing inside it. | Some projects keep their packages in git. npm itself does. |
+| Git has nothing inside it, and nothing inside it is a git project. | Some projects keep their packages in git. npm itself does. And a clone in the place of a package can have commits that are nowhere else. |
 | npm’s own list, `.package-lock.json`, is inside, and no other tool’s. | After somebody switched from npm to Bun, npm’s list was still there, and what Bun had added was lost. |
-| That list names every package folder, at any depth. | A package folder made by hand was lost for good, and `npm ci` reported success. |
-| Every package in the list has a checksum that’s also in `package-lock.json`, and none comes from a local file. | A package added with `npm install --no-save` was lost. One from a local file that was gone came back only from npm’s cache. |
+| That list names every package folder, at any depth, and no other files lie beside them. Only names that start with a dot may, because tools put their own things there. | A package folder made by hand was lost for good, and `npm ci` reported success. |
+| Every package in the list has the same checksum in `package-lock.json`, for the same place, and none comes from a local file. Links to the project’s own parts need none. | A package added with `npm install --no-save` was lost. One from a local file that was gone came back only from npm’s cache. |
 | In each package, `package.json` and the newest other file are at most 10 minutes apart. Names that start with a dot don’t count. | Changes made by hand would be lost. After normal installs, the two were never more than 139 seconds apart, even on a slow line. |
 
 It goes by itself only if this holds too. Otherwise it goes when you name the project:
 
 | Check | Without it |
 |---|---|
-| Every package is still in npm’s cache. | With no cache and no internet, nothing came back. |
+| Every package is still in npm’s cache, and its file there isn’t empty. | With no cache and no internet, nothing came back. |
 | No package was compiled during the install (it has no `build/Release`). | After an update to npm 12, `npm ci` ended without an error, but the compiled package didn’t start. |
 
 ## Cargo’s part of `target`
+
+This part comes after npm’s, and it’s still open: since version 1.100, Cargo has no `deps` and no `.fingerprint` any more, and keeps those things in `build`.
 
 | Check | Without it |
 |---|---|
@@ -36,24 +38,25 @@ It goes by itself only if this holds too. Otherwise it goes when you name the pr
 | Check | Without it |
 |---|---|
 | Everything in the folder belongs to the project’s owner, and nothing is mounted in it. | A library that was mounted there from the same disk lost its own files. |
-| Nobody wrote a file in the project for a week, by the date that nobody can set back, and nobody read the packages. If you name the project, or the disk is nearly full, an hour is enough. | A tool that was started from its git clone now and then didn’t start any more. |
+| It isn’t in `/var/lib` or in anything else where container tools keep their data, such as Docker’s `overlay2`. | A project in an image looks like any other. Without its packages the image would be broken, and nobody would know. |
+| Nobody wrote a file in the project for a week, by the date that nobody can set back, and nobody read the packages. If you name the project, or the disk is nearly full, an hour is enough. A date in the future counts as right now. | A tool that was started from its git clone now and then didn’t start any more. |
 | No program that Hound can see works in the project. It looks at working folders, program files and command lines, and follows links. | A program in a container sees the same folder under another name. |
 | A main copy also waits until all of its worktrees are quiet. | A worktree can use the main copy’s packages, by looking upwards or through a link. |
 | Git hasn’t locked the copy, unless you name it. | Claude Code locks the copies that its agents work in. When an agent dies, the lock [can stay behind](https://github.com/anthropics/claude-code/issues/57765), so it can’t protect a copy forever. |
-| You aren’t standing in it, unless you name it. | An agent would lose the packages it’s working with. |
+| You aren’t standing in it or in one of its worktrees, and the program that started Hound isn’t either, unless you name it. | An agent would lose the packages it’s working with, even after `cd /`. |
 
 ## How a folder goes
 
 1. Hound moves it to a new name directly in the project’s `.git`, such as `.git/hound-1`. Making a folder there first would fail on a completely full disk.
 2. If the move fails, the folder stays. That happens when `.git` is on another disk, or when the folder came with a container’s image. Deleting it there would free nothing.
 3. It makes sure that what it moved is what it checked. Then it deletes it, following no link and entering no other disk.
-4. If it’s stopped halfway, the next `hound clean` finishes the rest.
+4. If it’s stopped halfway, the next `hound clean` finishes the rest. Only Hound uses names like `.git/hound-1`, and it leaves a link with such a name alone.
 
 ## What it can’t see
 
 - A change made within ten minutes after an install, or one that kept the file’s old date.
 - Reading, on disks that don’t record it, and a second reading on the same day on most Linux disks.
-- Other people’s programs, unless it runs as root.
+- Other people’s programs, unless it runs as root, and programs outside of its own container or sandbox.
 - What a package’s own install script wants from the internet. 13 of 18 well-known projects had such a package when we looked, mostly `esbuild`.
 - Whether the recipe still fits. If `npm ci` refuses because `package.json` was changed since, `npm install` helps.
 
