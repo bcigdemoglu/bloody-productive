@@ -123,7 +123,7 @@ priv fn mac_folder_at(path: [u8]) -> (std.bytes.Bytes, Entry) needs { std.os.Lib
 priv fn facts_about(path: [u8], options: u64, around: i32 = -2) -> (std.bytes.Bytes, Entry) needs { MacSys } fails { std.os.Errno } {
     let buf = std.bytes.Bytes.zeroed(4096)
     let answer: [u8] = buf.slice_mut(0, 4096)
-    let _ = MacSys.getattrlistat(around, ending_in_zero(path), Wanted { common: 0x8A04000A, ..OF_EVERY_NAME }, mut answer, options | 0x20)?
+    let _ = MacSys.getattrlistat(around, ending_in_zero(path), Wanted { common: 0x8A049C0A, ..OF_EVERY_NAME }, mut answer, options | 0x20)?
     let (full, entry, _) = entry_in(buf, 0)
     (std.bytes.Bytes.from_vec(full.to_vec()), entry)
 }
@@ -163,10 +163,10 @@ priv fn mac_read_folder(folder: std.os.DirFd, mut buf: std.bytes.Bytes, each: ([
 @repr(C)
 priv struct Wanted { priv count: u16, priv zero: u16, priv common: u32, priv volume: u32, priv folder: u32, priv file: u32, priv fork: u32 }
 
-/// The name, the disk, what it is, its flags and its number there. For a folder, how many names are
-/// in it and whether something is mounted on it, for a file, how many names it has, and for both,
-/// what they take and what they were copied from.
-priv const OF_EVERY_NAME: Wanted = Wanted { count: 5, zero: 0, common: 0xA204000B, volume: 0, folder: 0xE, file: 0x5, fork: 0x300 }
+/// The name, the disk, what it is, its three dates, its owner, its flags and its number there. For a
+/// folder, how many names are in it and whether something is mounted on it, for a file, how many
+/// names it has, and for both, what they take and what they were copied from.
+priv const OF_EVERY_NAME: Wanted = Wanted { count: 5, zero: 0, common: 0xA2049C0B, volume: 0, folder: 0xE, file: 0x5, fork: 0x300 }
 
 /// What one answer says, and an error if it doesn't. It starts with what's in it, because not
 /// every disk knows everything.
@@ -181,6 +181,10 @@ priv fn entry_in(raw: [u8], at: u64) -> ([u8], Entry, i32) from { raw } {
     let name = here + next(raw, mut here, common & 1, 8) % (1 << 32)
     let dev = next(raw, mut here, common & 2, 4)
     let is_folder = next(raw, mut here, common & 8, 4) == 2
+    let written = date(raw, mut here, common & 0x400)
+    let changed = date(raw, mut here, common & 0x800)
+    let read = date(raw, mut here, common & 0x1000)
+    let owner = next(raw, mut here, common & 0x8000, 4).to_u32()
     let flags = next(raw, mut here, common & 0x40000, 4)
     let ino = next(raw, mut here, common & 0x2000000, 8)
     if (common & 0x8000000) != 0 { name = here + next(raw, mut here, 1, 8) % (1 << 32) }
@@ -200,7 +204,7 @@ priv fn entry_in(raw: [u8], at: u64) -> ([u8], Entry, i32) from { raw } {
     let is_elsewhere = mounted != 0 || (is_folder && ((flags & 0x40000000) != 0 || original == 2))
     if code == 0 && !is_folder && (file & 4) == 0 { code = std.os.ENOTSUP }
     // No file takes more than 512 TB, but a broken disk can say anything.
-    (text_at(raw, name), Entry { is_folder, is_elsewhere, bytes: std.num.min(bytes, 1 << 49), links, id: FileId { dev, ino }, room }, code)
+    (text_at(raw, name), Entry { is_folder, is_elsewhere, bytes: std.num.min(bytes, 1 << 49), links, id: FileId { dev, ino }, room, owner, written, changed, read }, code)
 }
 
 /// The next number in an answer, or 0 if it isn't there.
@@ -208,6 +212,13 @@ priv fn next(raw: [u8], mut at: u64, is_there: u32, size: u64) -> u64 {
     if is_there == 0 { return 0 }
     at += size
     if size == 4 { std.bytes.load_u32_le(raw, at - 4).to_u64() } else { std.bytes.load_u64_le(raw, at - 8) }
+}
+
+/// The next date in an answer. After the seconds come the parts of one.
+priv fn date(raw: [u8], mut at: u64, is_there: u32) -> i64 {
+    let seconds = next(raw, mut at, is_there, 8)
+    let _ = next(raw, mut at, is_there, 8)
+    std.num.min(seconds, 1 << 40).to_i64()
 }
 
 /// What's there up to the next zero.
