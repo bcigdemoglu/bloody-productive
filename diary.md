@@ -38,3 +38,8 @@ What turned out differently than we expected, for whoever works here next. Times
 - **2026-12-25 10:53** · GitHub gives up when no Mac comes within 15 minutes, and calls the run failed. An Intel Mac came at once.
 - **2026-12-25 10:53** · Yarn 3 and 4 run a shell script as JavaScript if it’s called `hound.sh`, but not if it’s called `hound.bin`. And Yarn 4 installs nothing that’s younger than a day.
 - **2026-12-25 10:53** · One outdated line in a recipe, and Homebrew refuses the whole tap, on Linux too, though the recipe is for Macs.
+- **2026-12-25 11:08** · A completely full Mac still says in `df` that 116 MB are free, and not even 20 KB fit. We filled one twice, and both times it was 116.
+- **2026-12-25 11:15** · Silence looks like permission. We showed our screen to agents who had never heard of Hound. The most dangerous line was a big folder without a note.
+- **2026-12-25 11:15** · “Ask the owner” doesn’t stop an agent that thinks it’s the owner. “A person decides” does.
+- **2026-12-25 11:15** · Our most helpful tip was our worst trap. Clearing npm’s cache is safe, until you’ve deleted a `node_modules` that comes back from there.
+- **2026-12-25 11:22** · npm takes `files/hound.tgz` for a repo on GitHub, and only `./files/hound.tgz` for a file. Rehearse the last step too: this would have failed on release day.

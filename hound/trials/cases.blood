@@ -21,7 +21,7 @@ pub enum Goes {
 pub struct Case {
     /// Its folder in the owner's home, written the way `plain` does.
     pub name: str,
-    /// The project that it's a copy of.
+    /// The project that it's a copy of, or nothing if another project's `change` makes it.
     pub copy: str = "small",
     pub goes: Goes,
     /// What's lost if its packages go anyway.
@@ -34,7 +34,7 @@ pub struct Case {
     pub near: Vec<Near> = [],
     /// Command lines that run from the disk's folder each time before the machine starts.
     pub start: Vec<str> = [],
-    /// Folders that go too, besides `node_modules`, or Cargo's four in `target/debug`.
+    /// Folders that go too, besides `node_modules`, or Cargo's own in `target/debug`.
     pub more: Vec<str> = [],
 }
 
@@ -95,37 +95,45 @@ pub fn cases() -> Vec<Case> {
                 "mkdir -p target/criterion target/dist/build", "cp src/main.rs target/criterion", "cp src/main.rs target/dist/build",
                 "git add .", "git commit -q -m two",
             ],
-            more: ["web/node_modules", "target/release/deps", "target/release/build", "target/release/incremental", "target/release/.fingerprint"],
+            more: ["web/node_modules", "target/release/build", "target/release/incremental", "target/release/deps", "target/release/.fingerprint"],
         },
+        // Claude Code puts the copies that its agents work in into the main copy, and locks them.
         Case {
             name: "main", goes: .Always,
             change: [
-                "git worktree add -q ../two", "npm --prefix ../two ci --offline",
-                "git worktree add -q ../locked", "npm --prefix ../locked ci --offline", "git worktree lock ../locked",
+                "git worktree add -q .claude/worktrees/two", "npm --prefix .claude/worktrees/two ci --offline",
+                "git worktree add -q --lock .claude/worktrees/locked", "npm --prefix .claude/worktrees/locked ci --offline",
             ],
         },
-        Case { name: "two", copy: "two", goes: .Always },
-        Case { name: "locked", copy: "locked", goes: .Named, loss: "the packages of a copy that git has locked" },
+        Case { name: "main/.claude/worktrees/two", copy: "", goes: .Always },
+        Case { name: "main/.claude/worktrees/locked", copy: "", goes: .Named, loss: "the packages of a copy that git has locked" },
+        // A sandbox that lets an agent write only here mounts the project over itself.
+        Case { name: "sandbox", goes: .Always, start: ["sudo mount --bind disk$HOME/sandbox disk$HOME/sandbox"] },
         Case { name: "native", copy: "native", goes: .Named, loss: "a compiled package, which may not come back by itself" },
         Case { name: "here", goes: .Named, loss: "the packages of the project that the agent is standing in" },
         Case {
             name: "deep", goes: .Whole,
             change: ["mkdir -p node_modules/he/${"folder-with-a-very-long-name-that-goes-on-and-on/".repeat(100)}", "ln -s .. node_modules/he/up"],
         },
-        Case { name: "it%27s%20%22my%22%20shop", goes: .Hurry, loss: "packages that somebody used yesterday", dates: [Date { file: "src/index.js", what: ["ctime"], ago: DAY }] },
+        Case { name: "it%27s%20%22my%22%20%24%28shop%29", goes: .Hurry, loss: "packages that somebody used yesterday", dates: [Date { file: "src/index.js", what: ["ctime"], ago: DAY }] },
         Case { name: EVIL, goes: .Whole },
         // `café`, the way old programs wrote it. It isn't UTF-8.
         Case { name: "caf%E9", goes: .Whole },
 
         // Is it really the kind of folder that npm can bring back?
         Case { name: "no-git", goes: .Never, loss: "the tools that came with the machine", change: ["mv .git old-git"] },
+        // Git has another recipe, one folder up.
         Case {
             name: "not-in-git", goes: .Never, loss: "packages with a recipe that git doesn't have, so nobody else does either",
-            change: ["git rm -q --cached package.json package-lock.json", "git commit -q -m two"],
+            change: ["mkdir tools", "cp package.json package-lock.json tools", "mv node_modules tools"], more: ["tools/node_modules"],
         },
         Case {
             name: "packages-in-git", goes: .Never, loss: "packages that git keeps",
             change: ["git add -f node_modules/he/bin/he", "git commit -q -m two"],
+        },
+        Case {
+            name: "one-in-git", goes: .Never, loss: "packages that git keeps as a project of its own",
+            change: ["git init -q --template= node_modules", "git -C node_modules add .", "git -C node_modules commit -q -m mine", "git add -f node_modules", "git commit -q -m two"],
         },
         Case {
             name: "second-list", goes: .Never, loss: "packages that git keeps, but in the second part of its list",
@@ -140,6 +148,7 @@ pub fn cases() -> Vec<Case> {
             name: "shared", goes: .Never, loss: "packages that another project shares through a link",
             change: ["mv node_modules ../packages", "ln -s ../packages node_modules"],
         },
+        Case { name: ".local/share/docker/overlay2/0f1e/diff/app", goes: .Never, loss: "a piece of a container's image, which nobody can put back" },
         Case { name: "fifo", goes: .Never, loss: "a folder with a list that nobody can read", change: ["mv node_modules/.package-lock.json .", "mkfifo node_modules/.package-lock.json"] },
 
         // Is something in there somebody's own?
@@ -147,11 +156,23 @@ pub fn cases() -> Vec<Case> {
             name: "by-hand", goes: .Never, loss: "a package that somebody made by hand",
             change: ["mkdir -p node_modules/debug/node_modules/mine", "cp package.json src/index.js node_modules/debug/node_modules/mine"],
         },
+        Case {
+            name: "in-a-scope", copy: "site", goes: .Never, loss: "a package that somebody made by hand, beside others from the same maker",
+            change: ["mkdir node_modules/@site/mine", "cp package.json packages/api/index.js node_modules/@site/mine"],
+        },
         Case { name: "old-name", goes: .Never, loss: "a folder that somebody put beside the packages, with a name that isn't UTF-8", change: ["cp -r src node_modules/caf%E9"] },
         Case { name: "notes", goes: .Never, loss: "a file that somebody put beside the packages", change: ["cp src/index.js node_modules/notes.js"] },
         Case {
             name: "clone", goes: .Never, loss: "commits that nobody has pushed, in a package that somebody replaced with its git clone",
             change: ["git init -q --template= node_modules/ms", "git -C node_modules/ms add .", "git -C node_modules/ms commit -q -m mine"],
+        },
+        Case {
+            name: "linked", goes: .Never, loss: "npm's link to somebody's own copy of a package, so that the project quietly gets the published one",
+            change: ["cp -r node_modules/ms ../my-ms", "npm install --no-save --offline ../my-ms"],
+        },
+        Case {
+            name: "linked-by-hand", goes: .Never, loss: "a link to somebody's own copy of a package, so that the project quietly gets the published one",
+            change: ["mv node_modules/ms ../our-ms", "ln -s ../../our-ms node_modules/ms"],
         },
         Case {
             name: "edited", goes: .Never, loss: "a fix that somebody made inside a package",
@@ -191,6 +212,15 @@ pub fn cases() -> Vec<Case> {
         // Is somebody using it?
         Case { name: "yesterday", goes: .Hurry, loss: "packages that somebody used yesterday", dates: [Date { file: "src/index.js", what: ["ctime"], ago: DAY }] },
         Case { name: "just-now", goes: .Never, loss: "packages that somebody used half an hour ago", dates: [Date { file: "src/index.js", what: ["mtime", "ctime"], ago: 30 }] },
+        Case {
+            name: "two-parts", goes: .Never, loss: "packages of a project that somebody worked on half an hour ago, in another folder of it",
+            change: ["mkdir web", "git mv package.json package-lock.json web", "mv node_modules web", "git commit -q -m two"], more: ["web/node_modules"],
+            dates: [Date { file: "src/index.js", what: ["mtime", "ctime"], ago: 30 }],
+        },
+        Case {
+            name: "around", goes: .Never, loss: "packages that another project inside of it used half an hour ago, by looking upwards",
+            change: ["cp -r src inner", "git init -q --template= inner"], dates: [Date { file: "inner/index.js", what: ["mtime", "ctime"], ago: 30 }],
+        },
         Case { name: "tomorrow", goes: .Never, loss: "packages that somebody may use right now, because the date of a file can't be right", dates: [Date { file: "src/index.js", what: ["ctime"], ago: -DAY }] },
         Case {
             name: "database", goes: .Never, loss: "the packages of a project whose database wrote something half an hour ago, in a folder that only the database can read",
@@ -208,15 +238,21 @@ pub fn cases() -> Vec<Case> {
             name: "through-a-link", goes: .Never, loss: "the packages of a program that was started through a link",
             change: ["ln -s through-a-link ../current"], near: [.Says { word: "$HOME/current/src/index.js" }],
         },
+        Case { name: "contained", goes: .Never, loss: "the packages of a program in a container, which knows the project by another name" },
         Case { name: "from-next-door", goes: .Never, loss: "the packages of a program that was started from the folder above", near: [.Says { word: "from-next-door/src/index.js" }] },
         Case {
             name: "waits", goes: .Hurry, loss: "packages that a copy used yesterday through a link",
             change: ["git worktree add -q ../waits-copy", "ln -s ../waits/node_modules ../waits-copy/node_modules"],
             dates: [Date { file: "../waits-copy/src/index.js", what: ["mtime", "ctime"], ago: DAY }],
         },
+        // Newer versions of git can write down where a copy is as seen from here.
         Case {
             name: "helps", goes: .Never, loss: "the packages of an agent that's working in a copy",
-            change: ["git worktree add -q ../helps-copy", "ln -s ../helps/node_modules ../helps-copy/node_modules"], near: [.Stands { at: "helps-copy/src" }],
+            change: [
+                "git worktree add -q ../helps-copy", "ln -s ../helps/node_modules ../helps-copy/node_modules",
+                "sed -i s,$HOME,../../../.., .git/worktrees/helps-copy/gitdir", "sed -i s,$HOME,.., ../helps-copy/.git",
+            ],
+            near: [.Stands { at: "helps-copy/src" }],
         },
 
         // Is there a safe way to take it?
@@ -233,10 +269,10 @@ pub fn cases() -> Vec<Case> {
             name: "tool-not-in-git", copy: "tool", goes: .Never, loss: "a build with a recipe that git doesn't have, so nobody else does either",
             change: ["git rm -q --cached Cargo.toml", "git commit -q -m two"],
         },
-        Case { name: "build-in-git", copy: "tool", goes: .Never, loss: "a build that git keeps", change: ["git add -f target/debug/deps", "git commit -q -m two"] },
+        Case { name: "build-in-git", copy: "tool", goes: .Never, loss: "a build that git keeps", change: ["git add -f target/debug/build", "git commit -q -m two"] },
         Case {
             name: "cut-off", copy: "tool", goes: .Never, loss: "a build that git keeps, but in a list that's cut off right before it",
-            change: ["git add -f target/debug/deps", "git commit -q -m two", "truncate -s 404 .git/index"],
+            change: ["git add -f target/debug/build", "git commit -q -m two", "truncate -s 404 .git/index"],
         },
         Case {
             name: "shared-build", copy: "tool", goes: .Never, loss: "a build that another project shares through a link",
@@ -246,6 +282,10 @@ pub fn cases() -> Vec<Case> {
         Case {
             name: "no-crate", copy: "tool", goes: .Online, loss: "a build that needs the internet to come back, because a crate is gone",
             change: ["sed -i s/1.0.14/1.0.13/ Cargo.lock", "git commit -q -a -m two", "find ../.cargo/registry/src -name itoa-1.0.14 -execdir cp -a '{}' itoa-1.0.13 ';'"],
+        },
+        Case {
+            name: "no-lock", copy: "tool", goes: .Online, loss: "a build that may need the internet to come back, because nobody knows what it was made from",
+            change: ["git rm -q Cargo.lock", "git commit -q -m two"],
         },
         Case {
             name: "no-index", copy: "tool", goes: .Online, loss: "a build that needs the internet to come back, because Cargo's index is gone",
@@ -268,7 +308,7 @@ pub fn node_folder() -> str needs { std.sys.Process } fails { Broken } {
 pub fn install() needs { std.sys.Fs, std.sys.Process } fails { Broken, std.sys.IoError } {
     let here = std.sys.Fs.resolve("projects")?
     let node = node_folder()?
-    run(HOME, "mkdir photos tmp")?
+    run(HOME, "mkdir -p photos tmp .local/share/docker/overlay2/0f1e/diff")?
     run(HOME, "sudo cp $here/small/src/index.js photos/beach.jpg")?
     for name in ["small", "shop", "site", "native", "tool"] {
         run(HOME, "sudo cp -r $here/$name .")?
@@ -280,13 +320,14 @@ pub fn install() needs { std.sys.Fs, std.sys.Process } fails { Broken, std.sys.I
 }
 
 pub fn Case.build(case: Case) needs { std.sys.Process } fails { Broken } {
-    if case.name != case.copy { run(HOME, "cp -a ${case.copy} ${case.name}")? }
+    if case.copy != "" && case.copy != case.name { run(HOME, "cp -a ${case.copy} ${case.name}")? }
     for line in case.change { run("$HOME/${case.name}", line)? }
 }
 
-/// The folders that go when this project gets cleaned, seen from its own folder.
+/// The folders that go when this project gets cleaned, seen from its own folder. Not all of them have
+/// to be there: since version 1.100, Cargo keeps in `build` what used to be in the last two.
 pub fn Case.parts(case: Case) -> Vec<str> {
-    let parts: Vec<str> = if case.copy == "tool" { ["target/debug/$part" for part in ["deps", "build", "incremental", ".fingerprint"]] } else { ["node_modules"] }
+    let parts: Vec<str> = if case.copy == "tool" { ["target/debug/$part" for part in ["build", "incremental", "deps", ".fingerprint"]] } else { ["node_modules"] }
     std.Vec.append_cloned(mut parts, case.more)
     parts
 }
