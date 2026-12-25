@@ -1,0 +1,1342 @@
+# Temporary. Tries a smaller Hound next to the one on this branch, on both kinds of Linux machines and
+# on a Mac: its tests, its sums, its speed, and what it says in containers. The change itself stays in
+# here until somebody takes it over.
+name: Hound try simple
+
+on:
+  push:
+    branches: [claude/stoic-keller-llmhqb]
+    paths:
+      - .github/workflows/hound-try-simple.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hound-try-simple-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  try:
+    name: Try (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Blood
+        run: sh .github/install-blood.sh
+      - name: Change Hound
+        run: |
+          mkdir "$RUNNER_TEMP/old" "$RUNNER_TEMP/box"
+          cp hound/*.blood "$RUNNER_TEMP/old"
+          cat > "$RUNNER_TEMP/change" <<'END_OF_CHANGE'
+          diff --git a/hound/biggest.blood b/hound/biggest.blood
+          index c189899..73f533f 100644
+          --- a/hound/biggest.blood
+          +++ b/hound/biggest.blood
+          @@ -3,67 +3,54 @@ namespace hound
+           
+           /// Biggest first, at most ten, and no more than it takes to explain nine tenths of everything.
+           /// None of them lies inside another.
+          -///
+          -/// A folder gives way to its parts when four of them make up nine tenths of it: then they say more
+          -/// than it does. When it holds many that are alike, such as copies of a project, it says more.
+           pub fn Found.biggest(f: Found, home: [u8]) -> Vec<u32> {
+               let everything = f.places[0].bytes
+               let big: Vec<u32> = []
+          -    for i in 1..f.places.len() { if f.places[i].bytes > everything / 1000 { big.push(i.to_u32()) } }
+          -    big.sort_by { a, b => f.places[b.to_u64()].bytes.cmp(f.places[a.to_u64()].bytes) }
+          -    let lines: Vec<u32> = []
+          -    let look_at: Vec<u32> = [0]
+          -    while look_at.try_pop() is .Some(p) {
+          -        let path = f.path(p)
+          -        // Nobody reads a longer one, and most programs can't take it.
+          -        if path.len() > 300 { lines.push(p); continue }
+          -        let most = nine_tenths(f.places[p.to_u64()].bytes)
+          -        let is_vague = f.places[p.to_u64()].around == 0 || is_home(path, home)
+          -        let parts: Vec<u32> = []
+          -        let four: u64 = 0
+          -        for i in big {
+          -            let part = f.places[i.to_u64()]
+          -            // A single file says little, unless it's nearly all there is.
+          -            if part.around != p || !(is_vague || (part.bytes > everything / 50 && (f.is_folder(i) || part.bytes >= most))) { continue }
+          -            if parts.len() < 4 { four += part.bytes }
+          -            parts.push(i)
+          -        }
+          -        if !parts.is_empty() && (is_vague || (four >= most && !f.is_one_thing(p))) { look_at.append_copy(parts) } else { lines.push(p) }
+          -    }
+          -    lines.sort_by { a, b =>
+          +    for i in 1..f.places.len() { if f.places[i].bytes > everything / 50 { big.push(i.to_u32()) } }
+          +    big.sort_by { a, b =>
+                   match f.places[b.to_u64()].bytes.cmp(f.places[a.to_u64()].bytes) {
+          -            // Always in the same order, whichever worker came first.
+          +            // Always in the same order, whichever worker came first. And a folder before its parts.
+                       .Equal => std.bytes.cmp(f.path(a), f.path(b)),
+                       other => other,
+                   }
+               }
+          +    let wanted = f.parts(0, big, home)
+               let explained: u64 = 0
+               let few: Vec<u32> = []
+          -    for i in lines {
+          +    for p in big {
+                   if few.len() == 10 || explained >= nine_tenths(everything) { break }
+          -        explained += f.places[i.to_u64()].bytes
+          -        few.push(i)
+          +        if !wanted.contains(p) { continue }
+          +        let parts = f.parts(p, big, home)
+          +        if parts.is_empty() {
+          +            explained += f.places[p.to_u64()].bytes
+          +            few.push(p)
+          +        }
+          +        wanted.append_copy(parts)
+               }
+               few
+           }
+           
+          -priv fn nine_tenths(bytes: u64) -> u64 { bytes - bytes / 10 }
+          -
+          -/// Whether a folder is somebody's home or lies around one. Its name says nothing, just like the one
+          -/// that Hound was asked about.
+          -priv fn is_home(path: [u8], home: [u8]) -> bool {
+          +/// What says more than `place` itself, if anything does. A folder gives way to its parts when three
+          +/// of them make up nine tenths of it. When it holds many that are alike, it says more than they do.
+          +priv fn Found.parts(f: Found, place: u32, big: Vec<u32>, home: [u8]) -> Vec<u32> {
+          +    let it = f.places[place.to_u64()]
+          +    let path = f.path(place)
+          +    // The names of these say nothing: what Hound was asked about, a home, and what's around homes.
+               let homes = std.bytes.of_str(HOMES)
+          -    if inside(home, path).is_some() || inside(homes, path).is_some() { return true }
+          -    if inside(path, homes) is .Some(rest) { rest.find_index({ b => b == '/' }) == .Some(rest.len - 1) } else { false }
+          -}
+          -
+          -pub fn Found.is_folder(f: Found, place: u32) -> bool {
+          -    let name = f.name(place)
+          -    name.len > 0 && name[name.len - 1] == '/'
+          +    let is_vague = it.around == 0 || inside(home, path).is_some() || path == homes || f.path(it.around) == homes
+          +    // Nobody would use or delete only a part of these. And nobody reads an endless path.
+          +    let is_one_thing = it.is_copy || it.name == b".git" || it.name == b"node_modules" || it.name == b"target" || path.len() > 300
+          +    let most = nine_tenths(it.bytes)
+          +    let three: u64 = 0
+          +    let parts: Vec<u32> = []
+          +    for i in big {
+          +        let part = f.places[i.to_u64()]
+          +        // A single file says little, unless it's nearly all there is.
+          +        if part.around != place || !(is_vague || part.is_folder || part.bytes >= most) { continue }
+          +        if parts.len() < 3 { three += part.bytes }
+          +        parts.push(i)
+          +    }
+          +    if is_vague || (three >= most && !is_one_thing) { parts } else { [] }
+           }
+           
+          -/// Whether nobody would use or delete only a part of it.
+          -priv fn Found.is_one_thing(f: Found, place: u32) -> bool {
+          -    let name = f.name(place)
+          -    name == b".git/" || name == b"node_modules/" || name == b"target/"
+          -}
+          +priv fn nine_tenths(bytes: u64) -> u64 { bytes - bytes / 10 }
+          diff --git a/hound/biggest_tests.blood b/hound/biggest_tests.blood
+          index 15f6c9d..9dd6961 100644
+          --- a/hound/biggest_tests.blood
+          +++ b/hound/biggest_tests.blood
+          @@ -7,7 +7,7 @@ priv fn biggest_after(script: str) -> str needs { std.sys.Fs, std.sys.Env, std.s
+               let _ = bash("cd '${t.path()}' && set -e && $script")?
+               let found = look_in(t.path())?
+               let lines = ""
+          -    for p in found.biggest(b"/home/me") { lines.push(found.path(p).into_str_lossy().replace("${t.path()}/", " ")) }
+          +    for p in found.biggest(std.bytes.of_str("${t.path()}/me")) { lines.push(found.path(p).into_str_lossy().replace("${t.path()}/", " ").replace(t.path(), " all of it")) }
+               lines.trim().clone()
+           }
+           
+          @@ -17,12 +17,16 @@ test "the biggest things are named as exactly as it helps" {
+                       // A log that ran away is worth its own line, but not its folder.
+                       ("mkdir -p var/log etc && fallocate -l 90M var/log/syslog && fallocate -l 2M var/log/other && fallocate -l 1M etc/x", "var/log/syslog"),
+                       // Copies that are alike are one thing, and so are the pieces of a model.
+          -            ("mkdir w && for i in {1..20}; do mkdir w/$$i && fallocate -l 5M w/$$i/x; done", "w/"),
+          -            ("mkdir -p hub/a/blobs hub/b/blobs && for i in {1..8}; do fallocate -l 9M hub/a/blobs/$$i; fallocate -l 2M hub/b/blobs/$$i; done", "hub/a/blobs/ hub/b/blobs/"),
+          -            ("mkdir m && for i in 1 2 3; do fallocate -l 30M m/$$i; done", "m/"),
+          +            ("mkdir w && for i in {1..20}; do mkdir w/$$i && fallocate -l 5M w/$$i/x; done", "w"),
+          +            ("mkdir -p hub/a/blobs hub/b/blobs && for i in {1..8}; do fallocate -l 9M hub/a/blobs/$$i; fallocate -l 2M hub/b/blobs/$$i; done", "hub/a/blobs hub/b/blobs"),
+          +            ("mkdir m && for i in 1 2 3; do fallocate -l 30M m/$$i; done", "m"),
+                       // Different things aren't, however deep they are.
+                       ("mkdir -p x/y/z/{a,b,c} && fallocate -l 50M x/y/z/a/1 && fallocate -l 30M x/y/z/b/1 && fallocate -l 9M x/y/z/c/1", "x/y/z/a/1 x/y/z/b/1 x/y/z/c/1"),
+          -            ("mkdir -p p/node_modules/{a,b} && fallocate -l 50M p/node_modules/a/1 && fallocate -l 30M p/node_modules/b/1", "p/node_modules/"),
+          +            ("mkdir -p p/node_modules/{a,b} && fallocate -l 50M p/node_modules/a/1 && fallocate -l 30M p/node_modules/b/1", "p/node_modules"),
+          +            // Neither do pieces of a project's copy. Its `.git` is a file. The folder around them isn't one.
+          +            ("mkdir -p w/{1,2,3}/{a,b} w/4 && for i in 1 2 3 4; do echo x > w/$$i/.git; done && for i in 1 2 3; do fallocate -l 20M w/$$i/a/x; fallocate -l 9M w/$$i/b/x; done", "w/1 w/2 w/3"),
+          +            // A home folder says nothing by itself.
+          +            ("mkdir -p {me,you}/{1..8} && for i in {me,you}/{1..8}/x; do fallocate -l 5M $$i; done", "you me/1/x me/2/x me/3/x me/4/x me/5/x me/6/x me/7/x"),
+                       // The rest that nobody would miss isn't listed.
+                       ("mkdir a b c && fallocate -l 80M a/1 && fallocate -l 15M b/1 && fallocate -l 3M c/1", "a/1 b/1"),
+                       ("for i in {1..15}; do mkdir $$i && fallocate -l 5M $$i/x; done", "1/x 10/x 11/x 12/x 13/x 14/x 15/x 2/x 3/x 4/x"),
+          @@ -31,10 +35,3 @@ test "the biggest things are named as exactly as it helps" {
+                   }
+               }
+           }
+          -
+          -test "a home folder says nothing by itself" {
+          -    for (path, home, is) in [
+          -        ("/", "/root", true), (HOMES, "/root", true), ("${HOMES}me/", "/root", true), ("${HOMES}me/x/", "/root", false),
+          -        ("/root/", "/root", true), ("/root/x/", "/root", false), ("/data/", "/data/me", true), ("/data/you/", "/data/me", false), ("/usr/", "", false),
+          -    ] { assert is_home(std.bytes.of_str(path), std.bytes.of_str(home)) == is }
+          -}
+          diff --git a/hound/disk.blood b/hound/disk.blood
+          index d31d3c9..2ac198b 100644
+          --- a/hound/disk.blood
+          +++ b/hound/disk.blood
+          @@ -9,11 +9,9 @@ pub struct Disk {
+               /// Whether it's only memory, or small like the one for starting up. Those only matter once
+               /// they're nearly full.
+               pub is_minor: bool,
+          -    /// The folders that have everything on it, usually just one. A container sees only some parts.
+          +    /// Where it's mounted, usually once. A container sees only some parts, and a sandbox can have
+          +    /// the project mounted over itself, to let programs write there.
+               pub folders: Vec<(std.bytes.Bytes, Entry)>,
+          -    /// Folders in there that are mounted once more, at their own place. That's how a sandbox lets
+          -    /// programs write to a project. The walk enters these mounts, and no others.
+          -    pub reopened: Vec<u64>,
+               /// Folders in there that Hound only opens when they're named, because a Mac would ask a person.
+               pub left_out: Vec<(std.bytes.Bytes, FileId)> = [],
+           }
+          diff --git a/hound/linux.blood b/hound/linux.blood
+          index 65e7ce8..d4c63fa 100644
+          --- a/hound/linux.blood
+          +++ b/hound/linux.blood
+          @@ -3,91 +3,62 @@
+           namespace hound
+           
+           /// Where people's own folders are.
+          -pub const HOMES: str = if std.os.target() is .MacOs { "/Users/" } else { "/home/" }
+          +pub const HOMES: str = if std.os.target() is .MacOs { "/Users" } else { "/home" }
+           
+           bundle Sys = { LinuxSys, MacSys }
+           
+           /// All disks that programs can write to, without network drives. None if Linux doesn't tell.
+          -/// `here` is the folder that somebody cares about most.
+          -pub fn disks(here: [u8]) -> Vec<Disk> needs { std.os.Libc, Sys } {
+          +pub fn disks() -> Vec<Disk> needs { std.os.Libc, Sys } {
+               if std.os.target() is .MacOs { return mac_disks() }
+               let list = std.bytes.Bytes.new()
+               match (try std.os.read_file("/proc/self/mountinfo", mut list)) {
+          -        .Ok(_) => disks_in(list.into_str_lossy(), here),
+          +        .Ok(_) => disks_in(list.into_str_lossy()),
+                   .Err(_) => [],
+               }
+           }
+           
+          -priv fn disks_in(list: str, here: [u8]) -> Vec<Disk> needs { std.os.Libc, Sys } {
+          +priv fn disks_in(list: str) -> Vec<Disk> needs { std.os.Libc, Sys } {
+               let mounts: Vec<Mount> = []
+          -    for line in list.lines() { if mount_in(line, here) is .Some(m) { mounts.push(m) } }
+          -    // The biggest part of a disk first, because it often has the others in it.
+          -    mounts.sort_by { a, b => a.root.len().cmp(b.root.len()) }
+          +    for line in list.lines() {
+          +        let .Some(m) = mount_in(line) else { continue }
+          +        // Only the last one at a place can be seen, and a folder can be mounted at several places.
+          +        mounts.retain { x => x.path != m.path.view_of() }
+          +        if !mounts.any({ x => x.entry.id == m.entry.id }) { mounts.push(m) }
+          +    }
+               let found: Vec<Disk> = []
+               let done: Vec<str> = []
+               for m in mounts {
+          -        if !m.can_write || !m.entry.is_folder || done.contains(m.disk) { continue }
+          -        let room = room_at(m.path)
+          +        if !m.can_write || done.contains(m.disk) { continue }
+                   done.push(m.disk.clone())
+          -        let d = Disk { path: m.path.clone(), room, is_minor: m.path != b"/" && (m.is_memory || room.usable.saturating_add(room.used) < 2 << 30), folders: [], reopened: [] }
+          -        let parts: Vec<Mount> = []
+          -        for part in mounts {
+          -            if part.disk != m.disk { continue }
+          -            // Parts of one disk can still have different numbers. The walk keeps to one.
+          -            match (parts.find_index { p => p.entry.dev == part.entry.dev && inside(part.root, p.root).is_some() }) {
+          -                .Some(i) => if inside(part.root, parts[i].root) == inside(part.path, parts[i].path) { d.reopened.push(part.number) },
+          -                .None => if part.entry.is_folder {
+          -                    d.folders.push((part.path.clone(), part.entry))
+          -                    parts.push(part.clone())
+          -                },
+          -            }
+          -        }
+          -        found.push(d)
+          +        let folders: Vec<(std.bytes.Bytes, Entry)> = []
+          +        for part in mounts { if part.disk == m.disk { folders.push((part.path.clone(), part.entry)) } }
+          +        let room = room_at(m.path)
+          +        found.push(Disk { path: m.path.clone(), room, is_minor: m.path != b"/" && (m.is_memory || room.usable.saturating_add(room.used) < 2 << 30), folders })
+               }
+               found
+           }
+           
+          -/// A disk, or a part of one, and where programs find it.
+          -priv struct Mount {
+          -    priv number: u64,
+          -    /// Which disk, such as `8:1`, and which folder on it.
+          -    priv disk: str,
+          -    priv root: std.bytes.Bytes,
+          -    priv path: std.bytes.Bytes,
+          -    priv entry: Entry,
+          -    priv is_memory: bool,
+          -    priv can_write: bool,
+          -}
+          +/// A folder where programs find a disk, or a part of one.
+          +priv struct Mount { priv disk: str, priv path: std.bytes.Bytes, priv entry: Entry, priv is_memory: bool, priv can_write: bool }
+           
+           /// Makes sense of a line in `/proc/self/mountinfo`, such as this one:
+           /// `36 35 98:0 /root /path rw,noatime shared:1 - ext4 /dev/sda1 rw`
+          -priv fn mount_in(line: str, here: [u8]) -> Option<Mount> needs { std.os.Libc } {
+          +priv fn mount_in(line: str) -> Option<Mount> needs { std.os.Libc } {
+               let words = line.split(" ")
+               let dash = words.find_index({ w => w == "-" })?
+               if dash < 6 || words.len() < dash + 4 { return .None }
+               let kind = words[dash + 1]
+               let source = words[dash + 2]
+          -    let is_memory = kind.ends_with("tmpfs")
+          -    let is_program = kind.starts_with("fuse") && kind != "fuseblk"
+               let path = unescape(words[4])
+          -    // A sandbox can have the project on something that isn't a disk, but isn't a network drive
+          -    // either. Those are called something like `server:/home` or `//server/home`.
+          -    let is_shared = inside(here, path).is_some() && !is_program && !source.contains(":") && !source.starts_with("//")
+          -    if !(is_memory || (source.starts_with("/dev/") && !is_program) || kind == "zfs" || path == b"/" || is_shared) { return .None }
+          -    let number = std.num.parse_u64(words[0]) ?? 0
+          -    let entry = try { entry_at(path)? } catch { std.os.Errno { .. } => return .None }
+          -    // By now, something else can be mounted over it.
+          -    if entry.mount != 0 && entry.mount != number { return .None }
+          -    .Some(Mount {
+          -        number,
+          -        // All parts of a ZFS pool share the same room.
+          -        disk: if kind == "zfs" { source.split("/")[0].clone() } else { words[2].clone() },
+          -        root: unescape(words[3]),
+          -        path,
+          -        entry,
+          -        is_memory,
+          -        can_write: words[5].starts_with("rw") && words[dash + 3].starts_with("rw"),
+          -    })
+          +    let is_memory = kind.ends_with("tmpfs")
+          +    let is_disk = (source.starts_with("/dev/") && (!kind.starts_with("fuse") || kind == "fuseblk")) || kind == "zfs"
+          +    if !(is_memory || is_disk || path == b"/") { return .None }
+          +    let entry = try { entry_of(std.os.lstat_bytes(path)?) } catch { std.os.Errno { .. } => return .None }
+          +    // A single file isn't a place to look into.
+          +    if !entry.is_folder { return .None }
+          +    // All parts of a ZFS pool share the same room.
+          +    let disk = if kind == "zfs" { source.split("/")[0].clone() } else { words[2].clone() }
+          +    .Some(Mount { disk, path, entry, is_memory, can_write: words[5].starts_with("rw") && words[dash + 3].starts_with("rw") })
+           }
+           
+           /// That file writes a space as `\040`, and some others the same way.
+          @@ -143,36 +114,21 @@ pub fn room_at(path: [u8]) -> Room needs { Sys } {
+               }
+           }
+           
+          -priv fn entry_of(s: std.os.StatxBuf) -> Entry {
+          +priv fn entry_of(s: std.sys.CStat) -> Entry {
+               Entry {
+          -        is_folder: (s.mode & 0xF000) == 0x4000,
+          -        // Linux tells since version 5.8.
+          -        mount: if (s.attributes & 0x2000) != 0 { s.spare[0] } else { 0 },
+          -        bytes: s.blocks * 512,
+          -        links: s.nlink.to_u64(),
+          -        dev: s.dev(),
+          -        ino: s.ino,
+          +        is_folder: (std.sys.stat_mode(s) & 0xF000) == 0x4000,
+          +        is_elsewhere: false,
+          +        bytes: std.sys.stat_blocks(s).to_u64() * 512,
+          +        links: std.sys.stat_nlink(s),
+          +        id: FileId { dev: std.sys.stat_dev(s), ino: std.sys.stat_ino(s) },
+               }
+           }
+           
+          -priv fn entry_at(path: [u8]) -> Entry needs { std.os.Libc } fails { std.os.Errno } {
+          -    let here = std.os.DirFd.open_dir("/")?
+          -    defer std.os.DirFd.close_quiet(move here)
+          -    let name = std.bytes.Bytes.with_capacity(path.len + 1)
+          -    name.push_bytes(path)
+          -    name.push_byte(0)
+          -    let s = std.os.zero_statx()
+          -    here.statx_in(name, 0, path.len, NO_SURPRISES, WANTED, mut s)?
+          -    entry_of(s)
+          -}
+          -
+           /// The folder at `path`, which may be a link to it, and its full path without any links.
+           pub fn folder_at(path: [u8]) -> (std.bytes.Bytes, Entry) needs { std.os.Libc, Sys } fails { std.os.Errno } {
+               if std.os.target() is .MacOs { return mac_folder_at(path)? }
+               let folder = std.os.DirFd.open_path_bytes(path, true)?
+               defer std.os.DirFd.close_quiet(move folder)
+          -    let s = std.os.zero_statx()
+          -    folder.statx_self(WANTED, mut s)?
+               let full = std.bytes.Bytes.new()
+               try {
+                   let open_files = std.os.DirFd.open_dir("/proc/self/fd")?
+          @@ -181,7 +137,7 @@ pub fn folder_at(path: [u8]) -> (std.bytes.Bytes, Entry) needs { std.os.Libc, Sy
+                   let len = std.os.readlinkat(open_files, "${folder.raw_fd()}", mut name)?
+                   full.push_bytes(name[0..len])
+               } catch { std.os.Errno { .. } => full.push_bytes(path) }
+          -    (full, entry_of(s))
+          +    (full, entry_of(folder.fstatat(".", 0)?))
+           }
+           
+           /// Hands every name in `folder` to `each`. Answers whether it could see all of them. A name that
+          @@ -194,8 +150,12 @@ pub fn read_folder(folder: std.os.DirFd, mut buf: std.bytes.Bytes, each: ([u8],
+               try {
+                   while names.next(folder, mut buf, BUFFER)? is .Some(e) {
+                       try {
+          -                folder.statx_in(buf, e.name_off, e.name_len, NO_SURPRISES, WANTED, mut s)?
+          -                each(buf.view_range(e.name_off, e.name_off + e.name_len), entry_of(s))
+          +                // Follow no link, mount nothing by looking at it, and don't wait for a server.
+          +                folder.statx_in(buf, e.name_off, e.name_len, 0x100 | 0x800 | 0x4000, std.os.STATX_LITE, mut s)?
+          +                let is_folder = (s.mode & 0xF000) == 0x4000
+          +                // A container can have a single file from another disk. Linux tells since version 5.8.
+          +                let is_elsewhere = !is_folder && (s.attributes & 0x2000) != 0
+          +                each(buf.view_range(e.name_off, e.name_off + e.name_len), Entry { is_folder, is_elsewhere, bytes: s.blocks * 512, links: s.nlink.to_u64(), id: FileId { dev: s.dev(), ino: s.ino } })
+                       } catch { std.os.Errno { code } => if code != std.os.ENOENT { saw_all = false } }
+                   }
+               } catch { std.os.Errno { code } => if code != std.os.ENOENT { saw_all = false } }
+          @@ -207,7 +167,3 @@ pub fn read_folder(folder: std.os.DirFd, mut buf: std.bytes.Bytes, each: ([u8],
+           pub fn is_closed(code: i32) -> bool { code != std.os.ENOENT && code != std.os.ENOTDIR && code != std.os.ELOOP }
+           
+           priv const BUFFER: u64 = 65536;
+          -/// The usual, and the number of the mount.
+          -priv const WANTED: u32 = std.os.STATX_LITE | 0x1000;
+          -/// Follow no link, mount nothing by looking at it, and don't wait for a server.
+          -priv const NO_SURPRISES: i32 = 0x100 | 0x800 | 0x4000;
+          diff --git a/hound/linux_tests.blood b/hound/linux_tests.blood
+          index 7d20d1d..d56ca9b 100644
+          --- a/hound/linux_tests.blood
+          +++ b/hound/linux_tests.blood
+          @@ -6,7 +6,6 @@ priv fn shown(disks: Vec<Disk>) -> str {
+               for d in disks {
+                   text.push(" ${quoted(d.path)}:")
+                   for (path, _) in d.folders { text.push(" ${quoted(path)}") }
+          -        for number in d.reopened { text.push(" +$number") }
+                   if d.is_minor { text.push(" minor") }
+               }
+               text.trim().clone()
+          @@ -22,11 +21,12 @@ test "every disk is found once, with all its parts" {
+                   for (list, disks) in [
+                       ("20 1 8:1 / T/a rw,noatime shared:1 - ext4 /dev/vda1 rw", "T/a: T/a"),
+                       // A sandbox: read-only, except for the project, which is mounted at its own place.
+          -            ("20 1 8:1 / T/a ro - ext4 /dev/vda1 rw\\n21 20 8:1 /shop T/a/shop rw - ext4 /dev/vda1 rw", "T/a/shop: T/a +21"),
+          -            // The same folder at another place is nothing new.
+          -            ("20 1 8:1 / T/a rw - ext4 /dev/vda1 rw\\n21 20 8:1 /shop T/b rw - ext4 /dev/vda1 rw", "T/a: T/a"),
+          +            ("20 1 8:1 / T/a ro - ext4 /dev/vda1 rw\\n21 20 8:1 /shop T/a/shop rw - ext4 /dev/vda1 rw", "T/a/shop: T/a T/a/shop"),
+          +            // Two on top of each other, and a folder that's mounted twice.
+          +            ("20 1 0:24 / T/a ro - tmpfs tmpfs rw\\n21 1 8:1 / T/a rw - ext4 /dev/vda1 rw", "T/a: T/a"),
+          +            ("20 1 8:1 / T/a rw - ext4 /dev/vda1 rw\\n21 1 8:1 / T/b/../a rw - ext4 /dev/vda1 rw", "T/a: T/a"),
+                       // A container sees only some parts, and some of them are files.
+          -            ("20 1 8:1 /x/hosts T/a/shop/file rw - ext4 /dev/vda1 rw\\n21 1 8:1 /x/data T/a rw - ext4 /dev/vda1 rw\\n22 1 8:1 /y T/b rw - ext4 /dev/vda1 rw", "T/b: T/b T/a"),
+          +            ("20 1 8:1 /x/hosts T/a/shop/file rw - ext4 /dev/vda1 rw\\n21 1 8:1 /x/data T/a rw - ext4 /dev/vda1 rw\\n22 1 8:1 /y T/b rw - ext4 /dev/vda1 rw", "T/a: T/a T/b"),
+                       ("20 1 8:1 /x/hosts T/a/shop/file rw - ext4 /dev/vda1 rw", ""),
+                       ("20 1 8:1 / T/b/my\\040files rw - ext4 /dev/vda1 rw", "'T/b/my files': 'T/b/my files'"),
+                       ("20 1 8:1 / T/a rw - ext4 /dev/vda1 rw\\n21 1 8:2 / T/b rw - xfs /dev/vdb rw", "T/a: T/a T/b: T/b"),
+          @@ -34,24 +34,22 @@ test "every disk is found once, with all its parts" {
+                       ("20 1 8:1 / T/a ro - squashfs /dev/loop3 ro", ""), ("20 1 8:1 / T/a rw - ext4 /dev/vda1 ro", ""), ("20 1 0:50 / T/a rw - nfs4 server:/a rw", ""),
+                       ("20 1 0:50 / T/a rw - fuse.sshfs me@server:/a rw", ""), ("20 1 0:50 / T/a rw - fuse.portal /dev/fuse rw", ""), ("20 1 8:1 / T/gone rw - ext4 /dev/vda1 rw", ""),
+                       ("20 1 0:50 / T/a rw - cifs //server/a rw", ""),
+          -            // Shared by the machine around this one. It only counts for somebody who stands on it.
+          -            ("20 1 0:50 / T/a rw - 9p none rw", "T/a: T/a"), ("20 1 0:50 / T/b rw - virtiofs share rw", ""),
+          +            ("20 1 0:50 / T/a rw - 9p none rw", ""),
+                       ("20 1 0:50 / T/a rw - tmpfs tmpfs rw", "T/a: T/a minor"), ("20 1 0:6 / T/a rw - devtmpfs dev rw", "T/a: T/a minor"), ("20 1 0:50 /home T/a rw - zfs tank/home rw", "T/a: T/a"),
+                       ("", ""), ("20 1 8:1 / \\\\\\x\\9 rw - ext4 /dev/vda1 rw", ""), ("nonsense", ""), ("20 1 8:1 / T/a rw -", ""), ("- - - - - - -", ""),
+                   ] {
+                       let text = list.replace("\\n", "\n").replace("T", t.path())
+          -            assert shown(disks_in(text, std.bytes.of_str("${t.path()}/a/shop"))).replace(t.path(), "T") == disks
+          +            assert shown(disks_in(text)).replace(t.path(), "T") == disks
+                   }
+                   // What a container has for its root counts, even if it comes from a program, as in Podman.
+          -        let number = entry_at(b"/")?.mount
+          -        assert shown(disks_in("$number 1 0:50 / / rw - fuse.fuse-overlayfs fuse-overlayfs rw", b"/")) == "/: /"
+          +        assert shown(disks_in("20 1 0:50 / / rw - fuse.fuse-overlayfs fuse-overlayfs rw")) == "/: /"
+               }
+           }
+           
+           @target(os: "linux")
+           test "the room is what df says" {
+               provide { std.sys.Host, std.os.Libc, Sys } {
+          -        let all = disks(b"/")
+          +        let all = disks()
+                   for d in all {
+                       // While other programs write to the disk, it can take a few tries.
+                       let agrees = false
+          diff --git a/hound/mac.blood b/hound/mac.blood
+          index ed45b0d..29ce189 100644
+          --- a/hound/mac.blood
+          +++ b/hound/mac.blood
+          @@ -33,7 +33,7 @@ priv fn mac_disks() -> Vec<Disk> needs { std.os.Libc, MacSys } {
+               let folders: Vec<(std.bytes.Bytes, Entry)> = []
+               for path in paths { if (try facts_about(std.bytes.of_str(path), 1)) is .Ok(f) { folders.push(f) } }
+               // The volume with the system itself is always read-only.
+          -    [Disk { path: std.bytes.Bytes.from_vec(std.bytes.of_str("/")), room: mac_room_at(std.bytes.of_str(DATA)), is_minor: false, folders, reopened: [], left_out }]
+          +    [Disk { path: std.bytes.Bytes.from_vec(std.bytes.of_str("/")), room: mac_room_at(std.bytes.of_str(DATA)), is_minor: false, folders, left_out }]
+           }
+           
+           /// The guarded folders of everyone whose home is in `homes`.
+          @@ -41,7 +41,7 @@ priv fn guarded_in(homes: str) -> Vec<(std.bytes.Bytes, FileId)> needs { std.os.
+               let found: Vec<(std.bytes.Bytes, FileId)> = []
+               for name in folders_in(homes) {
+                   for folder in GUARDED {
+          -            if (try facts_about(std.bytes.of_str("$homes/$name/$folder"), 1)) is .Ok(f) { found.push((f.0, FileId { dev: f.1.dev, ino: f.1.ino })) }
+          +            if (try facts_about(std.bytes.of_str("$homes/$name/$folder"), 1)) is .Ok(f) { found.push((f.0, f.1.id)) }
+                   }
+               }
+               found
+          @@ -51,7 +51,7 @@ priv fn guarded_in(homes: str) -> Vec<(std.bytes.Bytes, FileId)> needs { std.os.
+           priv fn folders_in(path: str) -> Vec<str> needs { std.os.Libc, MacSys } {
+               let names: Vec<str> = []
+               if (try std.os.DirFd.open_dir(path)) is .Ok(folder) {
+          -        let _ = mac_read_folder(folder, mut std.bytes.Bytes.new()) { name, e => if e.is_folder && e.mount == 0 { names.push(std.text.from_utf8_lossy(name)) } }
+          +        let _ = mac_read_folder(folder, mut std.bytes.Bytes.new()) { name, e => if e.is_folder && !e.is_elsewhere { names.push(std.text.from_utf8_lossy(name)) } }
+                   std.os.DirFd.close_quiet(move folder)
+               }
+               names
+          @@ -170,7 +170,7 @@ priv fn entry_in(raw: [u8], at: u64) -> ([u8], Entry, i32) from { raw } {
+               bytes += next(raw, mut here, file & 4, 8)
+               // A folder that's only in the cloud takes nothing, and a look inside would download it.
+               let is_elsewhere = mounted != 0 || (is_folder && (flags & 0x40000000) != 0)
+          -    (text_at(raw, name), Entry { is_folder, mount: if is_elsewhere { 1 } else { 0 }, bytes, links, dev, ino }, code)
+          +    (text_at(raw, name), Entry { is_folder, is_elsewhere, bytes, links, id: FileId { dev, ino } }, code)
+           }
+           
+           /// The next number in an answer, or 0 if it isn't there.
+          diff --git a/hound/mac_tests.blood b/hound/mac_tests.blood
+          index 67efe17..e57231b 100644
+          --- a/hound/mac_tests.blood
+          +++ b/hound/mac_tests.blood
+          @@ -3,7 +3,7 @@ namespace hound
+           @target(os: "macos")
+           test "the volumes of a Mac are one disk with the room that df says" {
+               provide { std.sys.Host, std.os.Libc, Sys } {
+          -        let all = disks(b"/")
+          +        let all = disks()
+                   assert all.len() == 1 && all[0].path == b"/" && all[0].folders[0].0 == b"/" && !all[0].room.is_read_only
+                   for (path, _) in all[0].folders { assert path != std.bytes.of_str(DATA) && folder_at(path)?.0 == path.view_of() }
+                   let agrees = false
+          @@ -38,7 +38,7 @@ test "guarded folders are left out until somebody names them" {
+                   put("$a/you/Desktop/file", 1000)?
+                   put("$a/you/shop/Desktop/file", 4000)?
+                   let start = folder_at(std.bytes.of_str(a))?
+          -        let disk = Disk { path: start.0.clone(), room: room_at(start.0), is_minor: false, folders: [start.clone()], reopened: [], left_out: guarded_in(a) }
+          +        let disk = Disk { path: start.0.clone(), room: room_at(start.0), is_minor: false, folders: [start.clone()], left_out: guarded_in(a) }
+                   let names: Vec<str> = []
+                   for (path, _) in disk.left_out { names.push(path.clone().into_str_lossy().replace(a, "")) }
+                   names.sort()
+          @@ -58,8 +58,8 @@ test "what's only in the cloud isn't opened" {
+                       for i in 0u32..4 { raw.push_byte((n >> (i * 8) & 0xFF).to_u8()) }
+                   }
+                   let (name, e, code) = entry_in(raw, 0)
+          -        assert name == b"x" && code == 0 && e.is_folder && e.bytes == 4096 && e.dev == 5 && e.ino == 7
+          -        assert (e.mount != 0) == stays_out
+          +        assert name == b"x" && code == 0 && e.is_folder && e.bytes == 4096 && e.id == FileId { dev: 5, ino: 7 }
+          +        assert e.is_elsewhere == stays_out
+               }
+           }
+           
+          @@ -75,7 +75,7 @@ test "every program says where it works and what it was started with" {
+                   // If it isn't there, that's the first one, and it won't fit.
+                   let i = all.find_index({ p => "${p.number}" == number }) ?? 0
+                   let folder = folder_at(std.bytes.of_str(t.path()))?.1
+          -        assert all[i].folder == FileId { dev: folder.dev, ino: folder.ino }
+          +        assert all[i].folder == folder.id
+                   assert all[i].file == b"/bin/sleep"
+                   assert all[i].words.len() == 2 && all[i].words[0] == b"sleep" && all[i].words[1] == b"60"
+                   assert all.any { p => p.number == 1 && p.file == b"/sbin/launchd" }
+          diff --git a/hound/main.blood b/hound/main.blood
+          index 1f3b047..8e84b11 100644
+          --- a/hound/main.blood
+          +++ b/hound/main.blood
+          @@ -22,45 +22,43 @@ pub fn main() -> u8 {
+           
+           /// Does what `words` ask for. Answers with the exit code.
+           priv fn answer(words: Vec<std.bytes.Bytes>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.os.Libc, Sys, std.tasks.Tasks } fails { std.sys.IoError } {
+          -    let typed = understand(words) { word => exists(word) }
+          +    let typed = understand(words) { word => try { std.os.exists_bytes(word)? } catch { std.os.Errno { .. } => false } }
+               if typed.wants_help { say(HELP)?; return 0 }
+          -    let home = home_folder()
+          -    let asked = if typed.folders.is_empty() { std.bytes.Bytes.from_vec(std.bytes.of_str("/")) } else { expand(typed.folders[0], home) }
+          +    let asked = if typed.folders.is_empty() { std.bytes.Bytes.from_vec(std.bytes.of_str("/")) } else { typed.folders[0].clone() }
+               let wrong = if typed.unknown is .Some(word) { "Hound has no \"${quoted(word)}\". " } else { "" }
+               let start: Option<(std.bytes.Bytes, Entry)> = .None
+               if typed.folders.len() > 1 { wrong.push("Hound takes one folder at a time. ") }
+               else { match (try folder_at(asked)) { .Ok(f) => start = .Some(f), .Err(e) => wrong.push("${why_not(asked, e.code)} ") } }
+               if !wrong.is_empty() { say("${wrong}Nothing was deleted.\n\n")? }
+               let .Some(start) = start else { say(EVERYWHERE)?; return 2 }
+          -    // After `sudo`, whoever copies a line can have another home than Hound.
+          -    let tilde = if std.os.env_bytes("SUDO_USER").is_some() { std.bytes.Bytes.new() } else { home.clone() }
+               let is_all = start.0 == b"/"
+               let here = if is_all { try { folder_at(b".")? } catch { std.os.Errno { .. } => start.clone() } } else { start.clone() }
+          -    let disks = disks_for(start, here, disks(here.0))
+          +    let disks = disks_for(start, here, disks())
+               // Not the sum, because a container and the folders it shares are often on the same disk.
+               let used: u64 = 0
+               for d in disks {
+          -        let disk = name(d.path, tilde)
+          +        let disk = quoted(d.path)
+                   say(state(d.room, disk))?
+                   if d.folders.is_empty() { say("Hound looks in there only when asked: hound $disk\n")? }
+                   else { used = std.num.max(used, d.room.used) }
+               }
+          -    say("Only what your tools can make again ever goes. Your own files stay.\n")?
+           
+               let found = look(disks)
+          +    // The home folder, or nothing if there's none.
+          +    let home = try { folder_at(std.os.env_bytes("HOME") ?? std.bytes.Bytes.new())?.0 } catch { std.os.Errno { .. } => std.bytes.Bytes.new() }
+               let big = found.biggest(home)
+          -    let page = stays(found, big, if is_all { "in all" } else { "in ${name(start.0, tilde)}" }, tilde)
+          +    let page = stays(found, big)
+               let left_out: Vec<str> = []
+          -    for d in disks { for (path, _) in d.left_out { left_out.push(name(path, tilde)) } }
+          +    for d in disks { for (path, _) in d.left_out { left_out.push(quoted(path)) } }
+               if !left_out.is_empty() { page.push("Left out unless you name one, because macOS may ask a person first: ${std.text.join(left_out, ", ")}\n") }
+               let missing = used.saturating_sub(found.places[0].bytes)
+               if is_all && missing > 1 << 30 && missing > used / 10 {
+                   let hidden = if std.os.target() is .MacOs { "folders Hound left out or couldn't open" } else { "folders Hound couldn't open, outside this container" }
+                   page.push("${size(missing)} more are in use. That can be in $hidden, in snapshots, or in deleted files that a program still has open.\n")
+               }
+          -    if typed.wants_clean || typed.unknown.is_some() { page.push("hound clean will delete what this machine can make again, but this version can't do that yet.\n") }
+          -    page.push(match (big.find_index { p => found.is_folder(p) && found.places[p.to_u64()].around != 0 }) {
+          -        .Some(i) => "Look closer: hound ${name(found.path(big[i]), tilde)}\n",
+          +    if typed.wants_clean { page.push("Nothing was deleted, because this version of Hound can only look.\n") }
+          +    page.push(match (big.find_index { p => found.places[p.to_u64()].is_folder && found.places[p.to_u64()].around != 0 }) {
+          +        .Some(i) => "Look closer: hound ${quoted(found.path(big[i]))}\n",
+                   .None => EVERYWHERE.clone(),
+               })
+               say(page)?
+          @@ -68,76 +66,65 @@ priv fn answer(words: Vec<std.bytes.Bytes>) -> u8 needs { std.sys.Stdio, std.sys
+           }
+           
+           /// Which of all disks to look at to see all of the folder `start`, with only their folders in
+          -/// there. The one with the folder `here` comes first, whatever it is.
+          +/// there. The one with the folder `here` is always one of them.
+           priv fn disks_for(start: (std.bytes.Bytes, Entry), here: (std.bytes.Bytes, Entry), move all: Vec<Disk>) -> Vec<Disk> needs { Sys } {
+               let is_all = start.0 == b"/"
+          -    let first: Vec<Disk> = []
+          -    let others: Vec<Disk> = []
+          +    let found: Vec<Disk> = []
+          +    let has_here = false
+               for d in move all {
+          -        let is_here = d.folders.any { f => f.1.dev == here.1.dev }
+          +        let is_here = d.folders.any { f => f.1.id.dev == here.1.id.dev }
+                   if !is_all {
+                       d.folders.retain { f => inside(f.0, start.0).is_some() && inside(start.0, f.0).is_none() }
+                       d.left_out.retain { f => inside(f.0, start.0).is_some() && inside(start.0, f.0).is_none() }
+                       if is_here { d.folders.push(start.clone()) }
+                   }
+                   if d.folders.is_empty() || (d.is_minor && !is_here && !d.room.is_nearly_full()) { continue }
+          -        if is_here { first.push(d) } else { others.push(d) }
+          +        if is_here { has_here = true }
+          +        found.push(d)
+               }
+          -    if first.is_empty() {
+          +    if !has_here {
+                   // A network drive can have millions of files behind a slow line. So Hound looks in there only
+                   // when asked, or when there's nothing else.
+          -        let is_far = is_all && !others.is_empty()
+          +        let is_far = is_all && !found.is_empty()
+                   let path = if is_far { here.0.clone() } else { start.0.clone() }
+          -        first.push(Disk { room: room_at(path), folders: if is_far { [] } else { [start.clone()] }, path, is_minor: false, reopened: [] })
+          +        found.push(Disk { room: room_at(path), folders: if is_far { [] } else { [start.clone()] }, path, is_minor: false })
+               }
+          -    for d in move others { first.push(d) }
+          -    first
+          +    found
+           }
+           
+           /// The biggest things, with what they take on disk.
+          -priv fn stays(found: Found, big: Vec<u32>, where: str, tilde: [u8]) -> str {
+          +priv fn stays(found: Found, big: Vec<u32>) -> str {
+               let rest = found.places[0].bytes
+          -    let text = "\nStays, ${size(rest)} $where, biggest first:\n"
+          +    let text = "\nHound leaves all of this alone, ${size(rest)}, biggest first:\n"
+               for p in big {
+          -        let path = found.path(p)
+          -        let bytes = found.places[p.to_u64()].bytes
+          -        let what = if !found.name(p).is_empty() { name(path, tilde) }
+          -            else if path.is_empty() { "files that also have names elsewhere" }
+          -            else { "files that several folders in ${name(path, tilde)} share" }
+          -        text.push(line(bytes, what))
+          -        rest -= bytes
+          +        let it = found.places[p.to_u64()]
+          +        let what = if !it.name.is_empty() { quoted(found.path(p)) }
+          +            else { "files with several names${if it.around == 0 { "" } else { " in ${quoted(found.path(it.around))}" }} (hard links). Deleting only one of them frees nothing." }
+          +        text.push(line(it.bytes, what))
+          +        rest -= it.bytes
+               }
+               if rest > 0 { text.push(line(rest, "everything else")) }
+               text.push("\n")
+          -    if found.closed > 0 { text.push("Hound couldn't open ${name(found.closed_at, tilde)}${if found.closed > 1 { ", and ${found.closed - 1} more" } else { "" }}.\n") }
+          +    let closed: Vec<std.bytes.Bytes> = []
+          +    for p in found.closed { closed.push(found.path(p)) }
+          +    // Always the same one, whichever worker came first.
+          +    closed.sort_by { a, b => match a.len().cmp(b.len()) { .Equal => std.bytes.cmp(a, b), other => other } }
+          +    if !closed.is_empty() { text.push("Hound couldn't open ${quoted(closed[0])}${if closed.len() > 1 { ", and ${closed.len() - 1} more" } else { "" }}.\n") }
+               text
+           }
+           
+           priv fn line(bytes: u64, what: str) -> str {
+               let amount = size(bytes)
+          -    "${" ".repeat(9 - amount.len())}$amount  $what\n"
+          -}
+          -
+          -/// Agents don't always have a shell that puts the home folder in the place of `~`.
+          -priv fn expand(folder: std.bytes.Bytes, home: [u8]) -> std.bytes.Bytes needs { std.os.Libc } {
+          -    let path = std.bytes.Bytes.new()
+          -    if inside(folder, b"~") is .Some(rest) && home.len > 0 && !exists(folder) {
+          -        path.push_bytes(home)
+          -        path.push_byte('/')
+          -        path.push_bytes(rest)
+          -    } else {
+          -        path.push_bytes(folder)
+          -    }
+          -    path
+          +    // A folder without a note looks like one that may go.
+          +    "${" ".repeat(9 - amount.len())}$amount  $what    A person decides.\n"
+           }
+           
+           /// What's left on a disk. The numbers are those of `df`, so that nobody has to wonder.
+           priv fn state(r: Room, disk: str) -> str {
+               if r.is_read_only { return "$disk is read-only.\n" }
+          -    let .Some(percent) = r.percent() else { return "Nobody knows how much room there is on $disk.\n" }
+          -    let full = if r.is_nearly_full() { " Nearly full." } else { "" }
+          -    let files = if r.is_nearly_out_of_files() { " Nearly out of files: only ${r.files_left} more fit." } else { "" }
+          -    "${size(r.usable)} usable on $disk, ${size(r.used)} used ($percent%).$full$files\n"
+          +    let .Some(percent) = r.percent() else { return "$disk doesn't say how much room it has.\n" }
+          +    let files = if r.is_nearly_out_of_files() { " Nearly out of inodes: only ${r.files_left} more files fit." } else { "" }
+          +    "${size(r.usable)} usable on $disk, ${size(r.used)} used ($percent%).$files\n"
+           }
+           
+           priv fn why_not(folder: [u8], code: i32) -> str {
+          @@ -149,12 +136,4 @@ priv fn why_not(folder: [u8], code: i32) -> str {
+               "${quoted(folder)} $problem."
+           }
+           
+          -priv fn exists(path: [u8]) -> bool needs { std.os.Libc } { try { std.os.exists_bytes(path)? } catch { std.os.Errno { .. } => false } }
+          -
+          -/// The home folder, or nothing if there's none.
+          -priv fn home_folder() -> std.bytes.Bytes needs { std.sys.Env, std.os.Libc, Sys } {
+          -    let home = std.os.env_bytes("HOME") ?? std.bytes.Bytes.new()
+          -    try { folder_at(home)?.0 } catch { std.os.Errno { .. } => std.bytes.Bytes.new() }
+          -}
+          -
+           priv fn say(text: str) needs { std.sys.Stdio } fails { std.sys.IoError } { std.sys.Stdio.write_out(std.bytes.of_str(text))? }
+          diff --git a/hound/main_tests.blood b/hound/main_tests.blood
+          index d299a23..8b12c23 100644
+          --- a/hound/main_tests.blood
+          +++ b/hound/main_tests.blood
+          @@ -18,9 +18,9 @@ test "every guess is a look, and only a look" {
+                   provide { std.sys.Env.Test, std.sys.Stdio.Capture } {
+                       let page = hound(a)?
+                       // The first line can change any time.
+          -            let list = "\nOnly what your tools can make again ever goes. Your own files stay.\n\nStays, 95 MB in $a, biggest first:\n    89 MB  $a/shop/node_modules\n   5.9 MB  everything else\n\n"
+          +            let list = "\n\nHound leaves all of this alone, 95 MB, biggest first:\n    89 MB  $a/shop/node_modules    A person decides.\n   5.9 MB  everything else    A person decides.\n\n"
+                       let closer = "Look closer: hound $a/shop/node_modules\n"
+          -            let not_yet = "hound clean will delete what this machine can make again, but this version can't do that yet.\n"
+          +            let not_yet = "Nothing was deleted, because this version of Hound can only look.\n"
+                       assert page.contains(" usable on ") && page.ends_with("%).$list${closer}0")
+                       for look in ["scan", "explain", "inspect", "--dry-run"] {
+                           assert hound("$look $a")?.ends_with("$list${closer}0")
+          @@ -28,7 +28,7 @@ test "every guess is a look, and only a look" {
+                       }
+                       assert hound("clean $a")?.ends_with("$list$not_yet${closer}1")
+                       let odd = hound("prune $a --all")?
+          -            assert odd.starts_with("Hound has no \"prune\". Nothing was deleted.\n\n") && odd.ends_with("$list$not_yet${closer}2")
+          +            assert odd.starts_with("Hound has no \"prune\". Nothing was deleted.\n\n") && odd.ends_with("$list${closer}2")
+           
+                       let ending = "Nothing was deleted.\n\nLook everywhere: hound\n2"
+                       assert hound("")? == "The name of the folder is empty. $ending"
+          @@ -36,13 +36,6 @@ test "every guess is a look, and only a look" {
+                       assert hound("clean $a/file")? == "$a/file isn't a folder. $ending"
+                       assert hound("$a $a")? == "Hound takes one folder at a time. $ending"
+                       assert hound("prune $a/no")? == "Hound has no \"prune\". $a/no doesn't exist. $ending"
+          -
+          -            std.sys.Env.Test.set("HOME", a)
+          -            assert hound("~")?.contains(" in ~, biggest first:\n    89 MB  ~/shop/node_modules\n")
+          -            assert hound("~/shop")?.contains(" in ~/shop, biggest first:\n")
+          -            // Whoever typed `sudo` has another home.
+          -            std.sys.Env.Test.set("SUDO_USER", "me")
+          -            assert !hound("~")?.contains("~/")
+                   }
+               }
+           }
+          @@ -74,34 +67,34 @@ test "a strange name can't change the page" {
+           
+           test "the state of a disk is one line" {
+               for (usable, used, files_left, files_max, line) in [
+          -        (3300000000u64, 249u64 << 30, 5000000u64, 9000000u64, "3.1 GB usable on /, 249 GB used (99%). Nearly full."),
+          +        (3300000000u64, 249u64 << 30, 5000000u64, 9000000u64, "3.1 GB usable on /, 249 GB used (99%)."),
+                   // Little, but not for a disk of this size, and the other way round.
+                   (15 << 30, 100 << 30, 5000000, 9000000, "15 GB usable on /, 100 GB used (87%)."), (90 << 30, 9000 << 30, 5000000, 9000000, "90 GB usable on /, 8.8 TB used (100%)."),
+          -        (10 << 30, 90 << 30, 5000000, 9000000, "10 GB usable on /, 90 GB used (90%)."), (9 << 30, 89 << 30, 5000000, 9000000, "9.0 GB usable on /, 89 GB used (91%). Nearly full."),
+          -        (100 << 30, 100 << 30, 1200, 9000000, "100 GB usable on /, 100 GB used (50%). Nearly out of files: only 1200 more fit."),
+          +        (10 << 30, 90 << 30, 5000000, 9000000, "10 GB usable on /, 90 GB used (90%)."), (9 << 30, 89 << 30, 5000000, 9000000, "9.0 GB usable on /, 89 GB used (91%)."),
+          +        (100 << 30, 100 << 30, 1200, 9000000, "100 GB usable on /, 100 GB used (50%). Nearly out of inodes: only 1200 more files fit."),
+                   (100 << 30, 100 << 30, 500000, 9000000, "100 GB usable on /, 100 GB used (50%)."),
+                   // Not every disk has such a limit.
+                   (100 << 30, 100 << 30, 0, 0, "100 GB usable on /, 100 GB used (50%)."),
+          -        (0, 7 << 30, 5, 5, "0 B usable on /, 7.0 GB used (100%). Nearly full."), (0, 0, 0, 0, "Nobody knows how much room there is on /."),
+          +        (0, 7 << 30, 5, 5, "0 B usable on /, 7.0 GB used (100%)."), (0, 0, 0, 0, "/ doesn't say how much room it has."),
+                   // That's what gVisor says.
+          -        ((1 << 63) - 4096, 0, 0, 0, "Nobody knows how much room there is on /."),
+          +        ((1 << 63) - 4096, 0, 0, 0, "/ doesn't say how much room it has."),
+               ] {
+                   assert state(Room { usable, used, files_left, files_max, is_read_only: false }, "/") == "$line\n"
+                   assert state(Room { usable, used, files_left, files_max, is_read_only: true }, "/") == "/ is read-only.\n"
+               }
+           }
+           
+          -test "the disk that somebody stands on comes first, and small ones only matter when they're full" {
+          +test "the disk that somebody stands on always counts, and small ones only matter when they're full" {
+               provide { Sys } {
+                   let all: Vec<Disk> = []
+                   for (path, dev, usable, is_minor) in [("/", 1u64, 0u64, false), ("/data", 2, 100 << 30, false), ("/dev/shm", 3, 100 << 30, true), ("/run", 4, 0, true), ("/work", 5, 100 << 30, true)] {
+                       let one = folder(path, dev)
+          -            all.push(Disk { path: one.0.clone(), room: Room { usable, used: 100 << 30, files_left: 0, files_max: 0, is_read_only: false }, is_minor, folders: [one], reopened: [] })
+          +            all.push(Disk { path: one.0.clone(), room: Room { usable, used: 100 << 30, files_left: 0, files_max: 0, is_read_only: false }, is_minor, folders: [one] })
+                   }
+                   let root = folder("/", 1)
+          -        assert shown(disks_for(root, folder("/work/x", 5), all.clone())) == "/work: /work minor /: / /data: /data /run: /run minor"
+          +        assert shown(disks_for(root, folder("/work/x", 5), all.clone())) == "/: / /data: /data /run: /run minor /work: /work minor"
+                   // On a network drive.
+          -        assert shown(disks_for(root, folder("/net/x", 9), all.clone())) == "/net/x: /: / /data: /data /run: /run minor"
+          +        assert shown(disks_for(root, folder("/net/x", 9), all.clone())) == "/: / /data: /data /run: /run minor /net/x:"
+                   for (asked, dev, disks) in [("/data/x", 2u64, "/data: /data/x"), ("/dev/shm", 3, "/dev/shm: /dev/shm minor"), ("/dev", 1, "/: /dev"), ("/net/x", 9, "/net/x: /net/x")] {
+                       assert shown(disks_for(folder(asked, dev), folder(asked, dev), all.clone())) == disks
+                   }
+          @@ -112,7 +105,7 @@ test "the disk that somebody stands on comes first, and small ones only matter w
+           }
+           
+           priv fn folder(path: str, dev: u64) -> (std.bytes.Bytes, Entry) {
+          -    (std.bytes.Bytes.from_vec(std.bytes.of_str(path)), Entry { is_folder: true, mount: 0, bytes: 0, links: 2, dev, ino: 1 })
+          +    (std.bytes.Bytes.from_vec(std.bytes.of_str(path)), Entry { is_folder: true, is_elsewhere: false, bytes: 0, links: 2, id: FileId { dev, ino: 1 } })
+           }
+           
+           test "it isn't well if nobody can read it" {
+          diff --git a/hound/show.blood b/hound/show.blood
+          index 9932eaf..a6fbf37 100644
+          --- a/hound/show.blood
+          +++ b/hound/show.blood
+          @@ -22,17 +22,6 @@ pub fn inside(path: [u8], folder: [u8]) -> Option<[u8]> from { path } {
+               if path[end] == '/' { .Some(path[end + 1..path.len]) } else { .None }
+           }
+           
+          -/// `path` the way it can be copied into a command, with `~` for the home folder.
+          -pub fn name(path: [u8], home: [u8]) -> str {
+          -    if path.len > 1 && path[path.len - 1] == '/' { return name(path[0..path.len - 1], home) }
+          -    // An empty one is unknown, and `/` would put a `~` before everything.
+          -    if home.len < 2 { return quoted(path) }
+          -    match inside(path, home) {
+          -        .Some(rest) => if rest.is_empty() { "~" } else { "~/${quoted(rest)}" },
+          -        .None => quoted(path),
+          -    }
+          -}
+          -
+           /// `word` the way a shell takes it for one word and nothing else, and readers see all of it.
+           pub fn quoted(word: [u8]) -> str {
+               // From `+` to `9` there's also the comma, the dot and the slash.
+          diff --git a/hound/show_tests.blood b/hound/show_tests.blood
+          index e18ef64..e05c718 100644
+          --- a/hound/show_tests.blood
+          +++ b/hound/show_tests.blood
+          @@ -42,10 +42,3 @@ test "a copied name is still the same name, and only a name" {
+                   }
+               }
+           }
+          -
+          -test "only names in the home folder get a ~" {
+          -    for (path, home, text) in [
+          -        ("/home/me", "/home/me", "~"), ("/home/me/", "/home/me", "~"), ("/home/me/x/", "/home/me", "~/x"), ("/home/me/my files", "/home/me", "~/'my files'"),
+          -        ("/home/me2/x", "/home/me", "/home/me2/x"), ("/home", "/home/me", "/home"), ("/", "/home/me", "/"), ("/x", "/", "/x"), ("/x", "", "/x"),
+          -    ] { assert name(std.bytes.of_str(path), std.bytes.of_str(home)) == text }
+          -}
+          diff --git a/hound/walk.blood b/hound/walk.blood
+          index 3dc51d8..edc658c 100644
+          --- a/hound/walk.blood
+          +++ b/hound/walk.blood
+          @@ -1,41 +1,44 @@
+          -/// Adds up what everything takes on disk, with all cores, and remembers by name only what's big.
+          +/// Adds up what everything takes on disk, with all cores. Only folders and big files keep their
+          +/// names, so a disk with millions of files needs little memory.
+           namespace hound
+           
+           /// What a look learns about a file or folder.
+           @derive(Copy)
+           pub struct Entry {
+               pub is_folder: bool,
+          -    /// The number of the mount that starts here, even if it's from the same disk. 0 if none does.
+          -    pub mount: u64,
+          +    /// Whether it's from elsewhere, as far as the system tells: another disk, or only in the cloud.
+          +    pub is_elsewhere: bool,
+               /// What it really takes on disk, without what's in it.
+               pub bytes: u64,
+          -    /// How many names it has, and the two numbers that all of them share.
+          +    /// How many names it has.
+               pub links: u64,
+          -    pub dev: u64,
+          -    pub ino: u64,
+          +    pub id: FileId,
+           }
+           
+          -/// A folder or a big file. Small ones have no place of their own, they count for the folder around
+          -/// them. So a disk with millions of files needs little memory.
+          -@derive(Copy)
+          +/// Its disk, and its number there. All names of a file have the same, and so does a folder that's
+          +/// mounted at several places.
+          +@derive(Copy, Eq, Hash)
+          +pub struct FileId { pub dev: u64, pub ino: u64 }
+          +
+          +/// A folder or a big file. Small ones only count for the folder around them.
+           pub struct Place {
+          -    /// The place around this one. It always comes earlier in the list.
+          +    /// The place around it. It always comes earlier in the list.
+               pub around: u32,
+          -    priv name_at: u32,
+          +    /// Empty if it stands for files that have names in several folders around it.
+          +    pub name: std.bytes.Bytes,
+          +    pub is_folder: bool,
+          +    /// Whether it's a copy of a git project. Those have a file called `.git`, the others a folder.
+          +    pub is_copy: bool,
+               /// Everything in it. While looking, only what isn't in another place inside it.
+               pub bytes: u64,
+           }
+           
+           /// What a look found. The first place stands for everything, and the folders that Hound was asked
+          -/// to look into are right inside it.
+          +/// to look into are right inside it. Their names are whole paths.
+           pub struct Found {
+               pub places: Vec<Place>,
+          -    /// All names back to back. The name of a folder ends with a slash. The one without a name
+          -    /// stands for the files that have names in several folders around it.
+          -    priv names: std.bytes.Bytes,
+          -    /// How many folders couldn't be seen, or only in part, and the shortest path of one.
+          -    pub closed: u64,
+          -    pub closed_at: std.bytes.Bytes,
+          +    /// The folders that couldn't be seen, or only in part.
+          +    pub closed: Vec<u32>,
+           }
+           
+           pub fn Found.path(f: Found, place: u32) -> std.bytes.Bytes {
+          @@ -46,20 +49,18 @@ pub fn Found.path(f: Found, place: u32) -> std.bytes.Bytes {
+                   at = f.places[at.to_u64()].around
+               }
+               let path = std.bytes.Bytes.new()
+          -    while chain.try_pop() is .Some(at) { path.push_bytes(f.name(at)) }
+          +    while chain.try_pop() is .Some(at) { go(mut path, f.places[at.to_u64()].name) }
+               path
+           }
+           
+          -pub fn Found.name(f: Found, place: u32) -> [u8] from { f } {
+          -    let i = place.to_u64()
+          -    let end = if i + 1 < f.places.len() { f.places[i + 1].name_at.to_u64() } else { f.names.len() }
+          -    f.names.view_range(f.places[i].name_at.to_u64(), end)
+          +/// From the folder at `path` to `name` in it.
+          +priv fn go(mut path: std.bytes.Bytes, name: [u8]) {
+          +    if !path.is_empty() && path != b"/" { path.push_byte('/') }
+          +    path.push_bytes(name)
+           }
+           
+          -priv fn Found.add(mut f: Found, around: u32, name: [u8], end: str, bytes: u64) -> u32 {
+          -    f.places.push(Place { around, name_at: f.names.len().to_u32(), bytes })
+          -    f.names.push_bytes(name)
+          -    f.names.push_str(end)
+          +priv fn Found.add(mut f: Found, around: u32, name: [u8], is_folder: bool, bytes: u64) -> u32 {
+          +    f.places.push(Place { around, name: std.bytes.Bytes.from_vec(name.to_vec()), is_folder, is_copy: false, bytes })
+               (f.places.len() - 1).to_u32()
+           }
+           
+          @@ -73,93 +74,53 @@ priv fn Found.both(f: Found, a: u32, b: u32) -> u32 {
+               x
+           }
+           
+          -/// Notes that the folder `name` in `around` couldn't be seen, except for the `bytes` it takes itself.
+          -priv fn Found.miss(mut f: Found, around: u32, name: [u8], bytes: u64) {
+          -    f.places[around.to_u64()].bytes += bytes
+          -    let path = f.path(around)
+          -    path.push_bytes(name)
+          -    f.closed += 1
+          -    // Always the same one, whichever worker comes first.
+          -    let is_first = path.len() < f.closed_at.len() || (path.len() == f.closed_at.len() && std.bytes.cmp(path, f.closed_at) == .Less)
+          -    if f.closed == 1 || is_first { f.closed_at = path }
+          -}
+          -
+           /// Smaller things get no place of their own.
+           priv const SMALL: u64 = 1048576;
+           
+          -/// A file or folder that was just seen, and what it takes on disk itself.
+          -priv struct Seen { priv name: std.bytes.Bytes, priv bytes: u64 }
+          -
+          -priv fn Seen.new(name: [u8], bytes: u64) -> Seen { Seen { name: std.bytes.Bytes.from_vec(name.to_vec()), bytes } }
+          -
+          -/// A folder that nobody has read yet, the place around it, and its disk.
+          -priv struct Next { priv folder: Seen, priv around: u32, priv dev: u64 }
+          +/// A folder that nobody has read yet, and the place around it.
+          +priv struct Next { priv around: u32, priv name: std.bytes.Bytes, priv entry: Entry }
+           
+           /// A file with several names. It counts once, for the smallest place that has all of them.
+           @derive(Copy)
+           priv struct Shared { priv bytes: u64, priv missing: u64, priv around: u32, priv is_apart: bool }
+           
+          -/// The two numbers that belong to one file or folder.
+          -@derive(Copy, Eq, Hash)
+          -pub struct FileId { pub dev: u64, pub ino: u64 }
+          -
+           /// What the workers do together.
+           priv struct Work {
+               priv found: Found,
+               priv shared: Map<FileId, Shared>,
+          +    /// What somebody left to the others.
+               priv waiting: Vec<Next>,
+          -    /// How many of the workers are reading right now. More work can still come from them.
+          +    /// How many workers are reading right now. More work can still come from them.
+               priv busy: u64,
+           }
+           
+           /// What each of them has to know.
+           priv struct Plan {
+          +    /// The folders that nobody enters on the way: those where the walk starts, so that everything
+          +    /// counts once, and those that are left out.
+          +    priv skipped: Set<FileId>,
+               priv workers: u64,
+               /// How many folders one may go down before it hands over. It keeps them all open.
+               priv deep: u64,
+          -    /// The mounts to enter, and the folders not to enter.
+          -    priv reopened: Vec<u64>,
+          -    priv left_out: Vec<FileId>,
+          -    /// Counts what's waiting.
+          +    /// Counts what's waiting. When nothing is left, it lets everybody go home.
+               priv ready: std.sync.Semaphore,
+           }
+           
+          -/// What's in one folder.
+          -priv struct Folder {
+          -    /// What it takes itself, together with its small files.
+          -    priv bytes: u64,
+          -    priv folders: Vec<Seen>,
+          -    priv files: Vec<Seen>,
+          -    priv shared: Vec<(FileId, Shared)>,
+          -    priv shared_bytes: u64,
+          -}
+          -
+           /// Adds up what's in the folders of `disks`.
+           pub fn look(disks: Vec<Disk>) -> Found needs { std.os.Libc, Sys, std.tasks.Tasks } {
+          +    let skipped: Set<FileId> = Set.new()
+               let waiting: Vec<Next> = []
+          -    let reopened: Vec<u64> = []
+          -    let left_out: Vec<FileId> = []
+               for d in disks {
+          -        reopened.append_copy(d.reopened)
+          -        for (_, id) in d.left_out { left_out.push(id) }
+          -        for (path, e) in d.folders {
+          -            // The root folder has no name but its slash, and every folder gets that.
+          -            let name = if path.len() == 1 { std.bytes.Bytes.new() } else { path.clone() }
+          -            waiting.push(Next { folder: Seen { name, bytes: e.bytes }, around: 0, dev: e.dev })
+          -        }
+          +        for (path, e) in d.folders { if skipped.insert(e.id) { waiting.push(Next { around: 0, name: path.clone(), entry: e }) } }
+          +        for (_, id) in d.left_out { let _ = skipped.insert(id) }
+               }
+               // Most systems let a program open 1024 files, some only 256.
+               let workers = std.num.min(std.tasks.Tasks.width(), 32)
+               let deep = std.num.min(std.os.nofile_soft_limit().saturating_sub(24 + workers) / workers, 24)
+          -    // Without any folder, all workers can go home at once.
+          -    let ready = std.sync.Semaphore.new(if waiting.is_empty() { workers } else { waiting.len() })
+          -    let plan = Plan { workers, deep, reopened, left_out, ready }
+          -    let work = std.sync.Mutex.new(Work {
+          -        found: Found { places: [Place { around: 0, name_at: 0, bytes: 0 }], names: std.bytes.Bytes.new(), closed: 0, closed_at: std.bytes.Bytes.new() },
+          -        shared: Map.new(),
+          -        waiting: move waiting,
+          -        busy: 0,
+          -    })
+          +    let plan = Plan { skipped, workers, deep, ready: std.sync.Semaphore.new(if waiting.is_empty() { workers } else { waiting.len() }) }
+          +    let everything = Found { places: [], closed: [] }
+          +    let _ = everything.add(0, b"", true, 0)
+          +    let work = std.sync.Mutex.new(Work { found: everything, shared: Map.new(), waiting: move waiting, busy: 0 })
+               let _ = std.tasks.run_workers<bool>(workers) { _i => help(work, plan); true }
+               let Work { found, shared, .. } = std.sync.Mutex.into_inner(move work)
+               // For each place, the one inside it that has no name.
+          @@ -171,7 +132,7 @@ pub fn look(disks: Vec<Disk>) -> Found needs { std.os.Libc, Sys, std.tasks.Tasks
+                   if s.is_apart || s.missing > 0 {
+                       place = match nameless.get_cloned(around) {
+                           .Some(i) => i,
+          -                .None => { let i = found.add(around, b"", "", 0); nameless.insert(around, i); i },
+          +                .None => { let i = found.add(around, b"", false, 0); nameless.insert(around, i); i },
+                       }
+                   }
+                   found.places[place.to_u64()].bytes += s.bytes
+          @@ -187,15 +148,13 @@ pub fn look(disks: Vec<Disk>) -> Found needs { std.os.Libc, Sys, std.tasks.Tasks
+           /// Reads what's waiting until there's nothing left.
+           priv fn help(work: std.sync.Mutex<Work>, plan: Plan) needs { std.os.Libc, Sys } {
+               let buf = std.bytes.Bytes.new()
+          -    let path = std.bytes.Bytes.new()
+               while true {
+                   plan.ready.acquire(1)
+          -        let .Some(next) = work.with { mut w => w.take(mut path) } else { return }
+          -        try {
+          -            let folder = std.os.DirFd.open_path_bytes(path, false)?
+          -            defer std.os.DirFd.close_quiet(move folder)
+          -            let _ = visit(work, plan, folder, next, 0, mut buf)
+          -        } catch { std.os.Errno { code } => if is_closed(code) { work.with { mut w => w.found.miss(next.around, next.folder.name, next.folder.bytes) } } }
+          +        let .Some((next, path)) = work.with { mut w => w.take() } else { return }
+          +        match (try std.os.DirFd.open_path_bytes(path, false)) {
+          +            .Ok(folder) => { let _ = visit(work, plan, folder, next, 0, mut buf); std.os.DirFd.close_quiet(move folder) },
+          +            .Err(e) => work.with { mut w => w.miss(next, e.code) },
+          +        }
+                   work.with { mut w =>
+                       w.busy -= 1
+                       // That was the last one, so nobody has to wait any more.
+          @@ -204,68 +163,64 @@ priv fn help(work: std.sync.Mutex<Work>, plan: Plan) needs { std.os.Libc, Sys }
+               }
+           }
+           
+          -/// The next folder to read. `path` leads there.
+          -priv fn Work.take(mut w: Work, mut path: std.bytes.Bytes) -> Option<Next> {
+          +priv fn Work.take(mut w: Work) -> Option<(Next, std.bytes.Bytes)> {
+               let next = w.waiting.try_pop()?
+          -    path = w.found.path(next.around)
+          -    // Without a slash at the end, because with one, Linux would follow a link.
+          -    path.push_bytes(next.folder.name)
+          -    if path.is_empty() { path.push_byte('/') }
+               w.busy += 1
+          -    .Some(move next)
+          +    let path = w.found.path(next.around)
+          +    go(mut path, next.name)
+          +    .Some((move next, path))
+           }
+           
+          +/// Notes that a folder couldn't be opened.
+          +priv fn Work.miss(mut w: Work, it: Next, code: i32) { if is_closed(code) { w.found.closed.push(w.found.add(it.around, it.name, true, it.entry.bytes)) } }
+          +
+           /// Reads `folder` and everything in it. Answers whether another worker has nothing to do.
+           priv fn visit(work: std.sync.Mutex<Work>, plan: Plan, folder: std.os.DirFd, it: Next, depth: u64, mut buf: std.bytes.Bytes) -> bool needs { std.os.Libc, Sys } {
+          -    let f = Folder { bytes: it.folder.bytes, folders: [], files: [], shared: [], shared_bytes: 0 }
+          +    let bytes = it.entry.bytes
+          +    let is_copy = false
+          +    let folders: Vec<(std.bytes.Bytes, Entry)> = []
+          +    let files: Vec<(std.bytes.Bytes, Entry)> = []
+               let saw_all = read_folder(folder, mut buf) { name, e =>
+                   // In a container, a file can name another disk than the folder it's in. Folders don't.
+          -        if (e.mount != 0 && !plan.reopened.contains(e.mount)) || (e.is_folder && (e.dev != it.dev || plan.left_out.contains(FileId { dev: e.dev, ino: e.ino }))) { return }
+          -        if e.is_folder { f.folders.push(Seen.new(name, e.bytes)) }
+          -        else if e.links > 1 {
+          -            f.shared.push((FileId { dev: e.dev, ino: e.ino }, Shared { bytes: e.bytes, missing: e.links, around: 0, is_apart: false }))
+          -            f.shared_bytes += e.bytes
+          -        }
+          -        else if e.bytes < SMALL { f.bytes += e.bytes }
+          -        else { f.files.push(Seen.new(name, e.bytes)) }
+          +        if e.is_elsewhere || (e.is_folder && (e.id.dev != it.entry.id.dev || plan.skipped.contains(e.id))) { return }
+          +        if name == b".git" { is_copy = !e.is_folder }
+          +        if e.is_folder { folders.push((std.bytes.Bytes.from_vec(name.to_vec()), e)) }
+          +        else if e.links > 1 || e.bytes >= SMALL { files.push((std.bytes.Bytes.from_vec(name.to_vec()), e)) }
+          +        else { bytes += e.bytes }
+               }
+          -    let (place, help_wanted) = work.with { mut w =>
+          -        if !saw_all { w.found.miss(it.around, it.folder.name, 0) }
+          -        (w.hand_in(f, it.around, it.folder.name), w.busy < plan.workers && w.waiting.is_empty())
+          +    let place = it.around
+          +    let help_wanted = work.with { mut w =>
+          +        if place != 0 && saw_all && folders.is_empty() && files.is_empty() && bytes < SMALL { w.found.places[place.to_u64()].bytes += bytes }
+          +        else {
+          +            place = w.found.add(place, it.name, true, bytes)
+          +            w.found.places[place.to_u64()].is_copy = is_copy
+          +        }
+          +        if !saw_all { w.found.closed.push(place) }
+          +        for (name, e) in files { if e.links > 1 { w.share(e, place) } else { let _ = w.found.add(place, name, false, e.bytes) } }
+          +        w.busy < plan.workers && w.waiting.is_empty()
+               }
+          -    while !f.folders.is_empty() {
+          -        let n = f.folders.len()
+          -        if (help_wanted && n > 1) || depth == plan.deep {
+          -            work.with { mut w => while f.folders.try_pop() is .Some(last) { w.waiting.push(Next { folder: last, around: place, dev: it.dev }) } }
+          +    while !folders.is_empty() {
+          +        if (help_wanted && folders.len() > 1) || depth == plan.deep {
+          +            let n = folders.len()
+          +            work.with { mut w => while folders.try_pop() is .Some((name, entry)) { w.waiting.push(Next { around: place, name: move name, entry }) } }
+                       plan.ready.release(n)
+                       return false
+                   }
+          -        if f.folders.try_pop() is .Some(last) {
+          -            let next = Next { folder: last, around: place, dev: it.dev }
+          -            try {
+          -                let inner = folder.open_dir_at_nofollow_bytes(next.folder.name)?
+          -                defer std.os.DirFd.close_quiet(move inner)
+          -                help_wanted = visit(work, plan, inner, next, depth + 1, mut buf)
+          -            } catch { std.os.Errno { code } => if is_closed(code) { work.with { mut w => w.found.miss(place, next.folder.name, next.folder.bytes) } } }
+          +        if folders.try_pop() is .Some((name, entry)) {
+          +            let next = Next { around: place, name: move name, entry }
+          +            match (try folder.open_dir_at_nofollow_bytes(next.name)) {
+          +                .Ok(f) => { help_wanted = visit(work, plan, f, next, depth + 1, mut buf); std.os.DirFd.close_quiet(move f) },
+          +                .Err(e) => work.with { mut w => w.miss(next, e.code) },
+          +            }
+                   }
+               }
+               help_wanted
+           }
+           
+          -/// Adds a folder to what was found, and answers which place it's in now.
+          -priv fn Work.hand_in(mut w: Work, f: Folder, around: u32, name: [u8]) -> u32 {
+          -    let place = around
+          -    if place != 0 && f.bytes + f.shared_bytes < SMALL && f.folders.is_empty() && f.files.is_empty() {
+          -        w.found.places[place.to_u64()].bytes += f.bytes
+          -    } else {
+          -        place = w.found.add(place, name, "/", f.bytes)
+          -    }
+          -    for file in f.files { let _ = w.found.add(place, file.name, "", file.bytes) }
+          -    for (id, s) in f.shared {
+          -        let i = w.shared.ensure(id, Shared { around: place, ..s })
+          -        let old = w.shared.values_view()[i]
+          -        let both = w.found.both(old.around, place)
+          -        w.shared.with_value_mut(i) { mut v => v = Shared { around: both, is_apart: old.is_apart || old.around != place, missing: old.missing.saturating_sub(1), ..old } }
+          -    }
+          -    place
+          +/// Notes one of the names of a file that has several. It's in the place `around`.
+          +priv fn Work.share(mut w: Work, e: Entry, around: u32) {
+          +    let i = w.shared.ensure(e.id, Shared { bytes: e.bytes, missing: e.links, around, is_apart: false })
+          +    let old = w.shared.values_view()[i]
+          +    let both = w.found.both(old.around, around)
+          +    w.shared.with_value_mut(i) { mut v => v = Shared { around: both, is_apart: old.is_apart || old.around != around, missing: old.missing.saturating_sub(1), ..old } }
+           }
+          diff --git a/hound/walk_tests.blood b/hound/walk_tests.blood
+          index 9c75fc0..a1b5daa 100644
+          --- a/hound/walk_tests.blood
+          +++ b/hound/walk_tests.blood
+          @@ -9,7 +9,7 @@ priv fn put(path: str, kb: u64) needs { std.sys.Fs } fails { std.sys.IoError, No
+           /// What Hound finds in `path`.
+           priv fn look_in(path: str) -> Found needs { std.os.Libc, Sys, std.tasks.Tasks } fails { std.os.Errno } {
+               let start = folder_at(std.bytes.of_str(path))?
+          -    look([Disk { path: start.0.clone(), room: room_at(start.0), is_minor: false, folders: [start], reopened: [] }])
+          +    look([Disk { path: start.0.clone(), room: room_at(start.0), is_minor: false, folders: [start] }])
+           }
+           
+           /// What `du` says about it, in bytes.
+          @@ -37,11 +37,11 @@ test "everything counts with what it takes on disk, just like in du" {
+                   let _ = bash("cd '$a' && dd if=/dev/zero of=sparse bs=1 count=1 seek=67108863 && mkdir $odd && head -c 3000000 /dev/zero > $odd/inside")?
+                   let found = look_in(a)?
+                   assert found.places[0].bytes == du(a)?
+          -        assert found.closed == 0
+          +        assert found.closed.is_empty()
+                   assert found.at("$a/big") == du("$a/big")?
+          -        assert found.at("$a/deep/") == du("$a/deep")?
+          +        assert found.at("$a/deep") == du("$a/deep")?
+                   // What's small has no place of its own.
+          -        assert found.at("$a/many/7/") == 0 && found.at("$a/many/") == du("$a/many")?
+          +        assert found.at("$a/many/7") == 0 && found.at("$a/many") == du("$a/many")?
+                   assert look([]).places[0].bytes == 0
+               }
+           }
+          @@ -61,13 +61,13 @@ test "a file with several names counts once, in the folder that has them all" {
+                   let found = look_in(a)?
+                   assert found.places[0].bytes == du(a)?
+                   // The store doesn't get `both`, because the shop has it too.
+          -        assert found.at("$a/store/") == du("$a/store")? - du("$a/store/both")?
+          +        assert found.at("$a/store") == du("$a/store")? - du("$a/store/both")?
+                   // Deleting the shop brings back neither of the two big ones in it.
+          -        assert found.at("$a/shop/") == du("$a/shop")? - du("$a/shop/node_modules/both")? - du("$a/shop/inside")?
+          -        let page = stays(found, found.biggest(b""), "", b"")
+          -        assert page.contains("\n   3.0 MB  $a/store\n")
+          -        assert page.contains("\n   4.0 MB  files that also have names elsewhere\n")
+          -        assert page.contains("\n   2.0 MB  files that several folders in $a share\n")
+          +        assert found.at("$a/shop") == du("$a/shop")? - du("$a/shop/node_modules/both")? - du("$a/shop/inside")?
+          +        let page = stays(found, found.biggest(b""))
+          +        assert page.contains("\n   3.0 MB  $a/store    A person decides.\n")
+          +        assert page.contains("\n   4.0 MB  files with several names (hard links). Deleting only one of them frees nothing.    A person decides.\n")
+          +        assert page.contains("\n   2.0 MB  files with several names in $a (hard links). Deleting only one of them frees nothing.    A person decides.\n")
+               }
+           }
+           
+          @@ -104,8 +104,8 @@ test "a folder that can't be opened is named, and its own size still counts" {
+                   assert found.places[0].bytes == du(a)?
+                   // Root can open everything.
+                   let is_root = bash("id -u")? == "0\n"
+          -        assert found.closed == if is_root { 0 } else { 3 }
+          -        assert found.closed_at.into_str_lossy() == if is_root { "" } else { "$a/secret" }
+          +        assert found.closed.len() == if is_root { 0 } else { 3 }
+          +        assert stays(found, []).contains("Hound couldn't open $a/secret, and 2 more.") != is_root
+                   let _ = bash("cd '$a' && chmod 700 secret 'shop/secret too' 'half open'")?
+               }
+           }
+          @@ -130,7 +130,7 @@ test "folders that vanish meanwhile are no problem" {
+                   let a = t.path().clone()
+                   for i in 0..20 { put("$a/here/$i/some/file", 1)? }
+                   let start = folder_at(std.bytes.of_str(a))?
+          -        let disks: Vec<Disk> = [Disk { path: start.0.clone(), room: room_at(start.0), is_minor: false, folders: [start], reopened: [] }]
+          +        let disks: Vec<Disk> = [Disk { path: start.0.clone(), room: room_at(start.0), is_minor: false, folders: [start] }]
+                   let is_done = std.sync.Mutex.new(false)
+                   let went_well = std.tasks.run_workers<bool>(2) { i =>
+                       try {
+          @@ -139,7 +139,7 @@ test "folders that vanish meanwhile are no problem" {
+                               return true
+                           }
+                           let saw_all = true
+          -                for _n in 0..100 { if look(disks).closed > 0 { saw_all = false } }
+          +                for _n in 0..100 { if !look(disks).closed.is_empty() { saw_all = false } }
+                           is_done.with { mut d => d = true }
+                           saw_all
+                       } catch { std.os.Errno { .. } => false }
+          END_OF_CHANGE
+          git apply "$RUNNER_TEMP/change"
+          git diff --shortstat
+      - name: Test
+        working-directory: hound
+        run: |
+          blood lint | tee "$RUNNER_TEMP/lint"
+          grep -q "^ok: 0 lint findings" "$RUNNER_TEMP/lint"
+          blood test
+      - name: Build both
+        env:
+          BLOOD_CPU: generic
+        run: |
+          if [ "$(uname)" = Linux ]; then
+            sudo apt-get update -qq
+            sudo apt-get install --yes --no-install-recommends musl-dev >/dev/null
+            target="--target $(uname -m)-unknown-linux-musl"
+          else
+            export BLOOD_RELEASE_CC=clang
+          fi
+          (cd "$RUNNER_TEMP/old" && blood build $target --opt z -o "$RUNNER_TEMP/box/before")
+          (cd hound && blood build $target --opt z -o "$RUNNER_TEMP/box/after")
+          ls -l "$RUNNER_TEMP/box"
+      - name: Look at this machine
+        run: |
+          cd "$RUNNER_TEMP/box"
+          for p in before after; do echo "=== $p"; sudo ./$p; done
+          df -k /
+          if [ "$(uname)" = Linux ]; then sudo du -skx / || true; folders="/usr /opt /home /var"; else folders="/Applications /Library /Users /usr/local /opt"; fi
+          for f in $folders; do
+            echo "$f: du $(sudo du -skx "$f" 2>/dev/null | cut -f1) KB, before $(sudo ./before "$f" | grep -o 'Stays, [^,]*'), after $(sudo ./after "$f" | grep -o 'alone, [^,]*')"
+          done
+      - name: Race
+        run: |
+          cd "$RUNNER_TEMP/box"
+          export TIMEFORMAT='%R %U %S'
+          race() {
+            rm -f ./*.times
+            for _ in $(seq "$2"); do for p in before after; do
+              if [ "$3" = cold ]; then sync; sudo sh -c 'echo 3 > /proc/sys/vm/drop_caches'; fi
+              { time ./$p "$1" > /dev/null; } 2>> $p.times
+            done; done
+            for p in before after; do
+              echo "$1 $3 $p: $(awk '{print $1}' $p.times | sort -n | sed -n "$((($2 + 1) / 2))p") s, processor $(awk '{print $2 + $3}' $p.times | sort -n | sed -n "$((($2 + 1) / 2))p") s"
+            done
+          }
+          if [ "$(uname)" = Linux ]; then
+            race /usr 41 warm; race / 21 warm; race /usr 9 cold
+          else
+            race /Applications 21 warm; race /Users 21 warm
+          fi
+      - name: Containers
+        if: runner.os == 'Linux'
+        run: |
+          cd "$RUNNER_TEMP/box"
+          echo "=== nothing but Hound"
+          mkdir empty && cp after empty/ && sudo chroot empty /after
+          printf 'FROM alpine\nCOPY before after /\nRUN mkdir -p /work/shop && dd if=/dev/zero of=/work/shop/inside bs=1M count=60\n' | docker build --quiet --tag hound --file - .
+          mkdir -p share/shop && fallocate -l 300M share/model && fallocate -l 70M share/shop/outside
+          both='for p in /before /after; do echo "--- $p"; $p; echo "code $?"; done; echo "du $(du -smx / 2>/dev/null | cut -f1) MB"'
+          echo "=== a container"; docker run --rm hound sh -c "$both"
+          echo "=== with a folder and a single file from outside"
+          docker run --rm -v "$PWD/share/model:/model" -v "$PWD/share/shop:/work/shop" hound sh -c "$both"
+          echo "=== with memory for /tmp, and nothing else can be written"
+          docker run --rm --read-only --tmpfs /tmp hound sh -c "$both"
+          echo "=== a sandbox in a container: read-only, except for the project, which is mounted over itself"
+          docker run --rm --privileged hound sh -c "mount --bind /work/shop /work/shop && mount -o remount,ro,bind / && $both"
+          echo "=== somebody without rights"
+          docker run --rm --user 1000 hound sh -c "$both"
