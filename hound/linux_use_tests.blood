@@ -17,7 +17,7 @@ test "Hound sees which program uses a file or a folder, under any name" {
         defer { std.r#test.TempDir.close_quiet(move t) }
         let a = t.path().clone()
         put("$a/p/src/index", 1)?
-        let _ = bash("cd '$a'; mkdir near; cp /bin/sleep 'p/to) ol'; ln -s p link; ln -s ../p/src/index near/linked; mkfifo pipe; mkdir p/node_modules 'p/a=\"b\", c' 'p/e=f;g'; mkdir -p near$$(printf '/%s' {1..30}); ln -s ../p/node_modules near; cp /bin/tail 'tmux: server'; cp /bin/sleep hound; cp hound screen; echo 'read -t 20 <> ../../pipe' > wait")?
+        let _ = bash("cd '$a'; mkdir near; cp /bin/sleep 'p/to) ol'; ln -s p link; ln -s ../p/src/index near/linked; mkfifo pipe; mkdir p/node_modules 'p/a=\"b\", c' 'p/e=f;g'; mkdir -p near$$(printf '/%s' {1..30}); ln -s ../p/node_modules near; cp /bin/bash 'tmux: server'; cp /bin/sleep hound; cp hound screen; echo 'read -t 20 <> ../../pipe' > wait")?
         assert user_of("$a/p/src", "self")? == "-"
         for (command, used, who) in [
             ("cd ../p/src; exec sleep 20", "src", "sleep"),
@@ -34,9 +34,11 @@ test "Hound sees which program uses a file or a folder, under any name" {
             // A shell that's only open doesn't use the folder that it's in, and what holds shells uses nothing.
             ("cd ../p/src; exec bash --rcfile none <> ../../pipe", "src", ""), ("cd ../p; exec bash --rcfile src/index <> ../pipe", "src/index", "bash"),
             ("cd ../p/src; exec bash ../../wait", "src", "bash"), ("cd ../p/src; exec bash -c 'read -t 20 <> ../../pipe'", "src", "bash"),
-            ("cd ../p/src; exec '../../tmux: server' -f index", "src", ""), ("cd ../p/src; exec '../../tmux: server' -f index", "src/index", ""), ("cd ../p/src; exec ../../screen 20", "src", ""),
+            ("cd ../p/src; exec '../../tmux: server' -c 'read -t 20 <> ../../pipe' index", "src", ""), ("cd ../p/src; exec '../../tmux: server' -c 'read -t 20 <> ../../pipe' index", "src/index", ""), ("cd ../p/src; exec ../../screen 20", "src", ""),
+            // But whoever has something open uses it.
+            ("exec sleep 20 9< ../p/src", "src", "sleep"), ("cd ../p; exec bash --norc <> ../pipe 9< src/index", "src/index", "bash"), ("exec '../tmux: server' -c 'read -t 20 <> ../pipe' 9< ../p/src", "src", "'tmux: server'"),
             // Another Hound that gets the same project, and the shell that waits for it.
-            ("cd ../p/src; exec ../../hound 20", "src", ""), ("exec bash -c 'read -t 20 <> ../pipe; hound clean $a/p/src'", "src", ""), ("exec bash -c 'read -t 20 <> ../pipe' x hound clean '$a/p/src'", "src", ""),
+            ("cd ../p/src; exec ../../hound 20 9< .", "src", ""), ("exec bash -c 'read -t 20 <> ../pipe; hound clean $a/p/src'", "src", ""), ("exec bash -c 'read -t 20 <> ../pipe' x hound clean '$a/p/src'", "src", ""),
         ] {
             // It takes a moment to start. Until then, its command line is still that of the shell.
             let number = bash("cd '$a/near'; { $command; } > /dev/null 2>&1 < /dev/null & while grep -q \"near'; {\" /proc/$$!/cmdline; do sleep 0.01; done; echo $$!")?.trim().clone()
@@ -55,17 +57,18 @@ test "what started Hound and what reads from it is no stranger, but a server in 
         defer { std.r#test.TempDir.close_quiet(move t) }
         let a = t.path().clone()
         // All of this is one line in a shell. What wrote into `a` plays Hound, and what wrote into `b` is
-        // the server. They stand in `here`, just like the shell that started them. It only mentions `past`.
-        let _ = bash("cd '$a'; mkdir above here next last around past; ls $a/past; gone=$a/past/gone
-(cd above; (cd ../here; (echo $$BASHPID > ../b; exec tail -f /dev/null) & (echo $$BASHPID > ../a; exec tail -f /dev/null) | (cd ../next; exec cat) | (cd ../last; exec cat)); true) 2> /dev/null | (cd around; exec cat > /dev/null 2>&1) &
+        // the server. They stand in `here`, just like the shell that started them. It only mentions `past`,
+        // and what Hound has open is only what it's looking at.
+        let _ = bash("cd '$a'; mkdir above here next last around past open; ls $a/past; gone=$a/past/gone
+(cd above; (cd ../here; (echo $$BASHPID > ../b; exec tail -f /dev/null) & (echo $$BASHPID > ../a; exec tail -f /dev/null 9< ../open) | (cd ../next; exec cat) | (cd ../last; exec cat)); true) 2> /dev/null | (cd around; exec cat > /dev/null 2>&1) &
 until [ -s a ] && [ -s b ]; do sleep 0.01; done")?
         let hound = bash("cat '$a/a'")?.trim().clone()
         let server = bash("cat '$a/b'")?.trim().clone()
-        let wanted = ["", "", "", "", "tail ($server)", "-"]
+        let wanted = ["", "", "", "", "tail ($server)", "-", "-"]
         let seen: Vec<str> = []
         for _n in 0..500 {
             seen.clear()
-            for folder in ["above", "next", "last", "around", "here", "past"] { seen.push(user_of("$a/$folder", hound)?) }
+            for folder in ["above", "next", "last", "around", "here", "past", "open"] { seen.push(user_of("$a/$folder", hound)?) }
             if seen == wanted { break }
         }
         // For anybody else, they're all strangers.
