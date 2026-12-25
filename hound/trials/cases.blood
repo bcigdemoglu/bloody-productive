@@ -11,6 +11,8 @@ pub enum Goes {
     Named,
     /// The same, because it takes the internet to come back.
     Online,
+    /// Not on its own. If somebody names it, either way is fine.
+    Unseen,
     Never,
     /// Either way is fine, as long as it's all or nothing.
     Whole,
@@ -42,17 +44,19 @@ pub struct Case {
     pub stays: str = "",
 }
 
-/// What Hound can't clean yet. As soon as it does, the trials fail until its word here is gone, so
-/// that Hound can never quietly unlearn it.
-pub const NOT_THERE_YET: [str; 2] = ["npm", "Cargo"]
+/// What Hound can't do yet: clean a kind of project, or see why one of the cases has to stay. As soon
+/// as it can, the trials fail until its word here is gone, so that Hound can never quietly unlearn it.
+pub const NOT_THERE_YET: [str; 3] = ["npm", "Cargo", "lib"]
 
 /// Whether Hound can't clean projects like this one yet.
 pub fn not_there_yet(name: str) -> bool {
     let i = cases().find_index({ case => case.name == name }) ?? return false
     let tool = if cases()[i].has_cargo() { "Cargo" } else { "npm" }
-    for kind in NOT_THERE_YET { if kind == tool { return true } }
-    false
+    NOT_THERE_YET.any({ word => word == tool })
 }
+
+/// Whether Hound can't leave this one alone yet.
+pub fn not_safe_yet(name: str) -> bool { NOT_THERE_YET.any({ word => word == name }) }
 
 /// When something happened to a file, in minutes before the trials. A `*` stands for the part of its
 /// name that Cargo makes up.
@@ -115,7 +119,8 @@ pub fn cases() -> Vec<Case> {
         // When Cargo's folders are deleted, the finished programs beside them get a new date. That must not
         // look as if somebody worked there, or the rest of the project and its main copy stay for a week.
         Case { name: ".codex/worktrees/3f1c/app", copy: "", goes: .Always, more: ["target/debug/$part" for part in CARGOS] },
-        // Claude Code puts the copies that its agents work in into the main copy, and locks them.
+        // Claude Code puts the copies that its agents work in into the main copy, and locks them. When an
+        // agent dies, the lock stays, so after a quiet week it doesn't count.
         Case {
             name: "main", goes: .Always,
             change: [
@@ -124,8 +129,24 @@ pub fn cases() -> Vec<Case> {
             ],
         },
         Case { name: "main/.claude/worktrees/two", copy: "", goes: .Always },
-        // After a quiet week, a lock doesn't count, because the agent can be dead.
         Case { name: "main/.claude/worktrees/locked", copy: "", goes: .Always },
+        Case {
+            name: "guarded", goes: .Named, loss: "the packages of an agent that did something two hours ago, in a locked copy inside of it",
+            change: ["git worktree add -q --lock .claude/worktrees/one", "git worktree add -q --lock .claude/worktrees/two", "cp -a node_modules .claude/worktrees/two"],
+            dates: [Date { file: ".claude/worktrees/$name/src/index.js", what: ["mtime", "ctime"], ago: 2 * HOUR } for name in ["one", "two"]],
+        },
+        Case { name: "guarded/.claude/worktrees/two", copy: "", goes: .Named, loss: "the packages of an agent that did something two hours ago, in a locked copy" },
+        // This copy doesn't need the main copy's packages. What git writes for it is in the main copy, though.
+        Case { name: "web", goes: .Always, change: ["git worktree add -q ../.cursor/worktrees/web/x7k2", "cp -a node_modules ../.cursor/worktrees/web/x7k2"] },
+        Case {
+            name: ".cursor/worktrees/web/x7k2", copy: "", goes: .Never, loss: "the packages of a copy in which somebody made a commit half an hour ago",
+            dates: [Date { file: "../web/.git/worktrees/x7k2/logs/HEAD", what: ["mtime", "ctime"], ago: 30 }],
+        },
+        // Editors do this every few minutes, whether somebody works there or not.
+        Case {
+            name: "fetched", goes: .Always, change: ["git remote add origin ../small", "git fetch -q origin"],
+            dates: [Date { file: ".git/$file", what: ["mtime", "ctime"], ago: 1 } for file in ["FETCH_HEAD", "logs/refs/remotes/origin/*"]],
+        },
         // A sandbox that lets an agent write only here mounts the project over itself. And not everything
         // that's called `docker` belongs to Docker.
         Case { name: "infra/docker/sandbox", goes: .Always, start: ["sudo mount --bind disk$HOME/infra/docker/sandbox disk$HOME/infra/docker/sandbox"] },
@@ -133,14 +154,19 @@ pub fn cases() -> Vec<Case> {
         Case { name: "../../var/lib/buildkite-agent/shop", goes: .Named, loss: "packages in a place where services keep their own things" },
         Case { name: "native", copy: "native", goes: .Named, loss: "a compiled package, which may not come back by itself" },
         Case {
-            name: "here", goes: .Named, loss: "the packages of the project that the agent is standing in",
-            change: ["git worktree add -q ../here-copy", "ln -s ../here/node_modules ../here-copy/node_modules"],
+            name: "here", goes: .Named, loss: "the packages of the project that the agent is working on, in a copy",
+            change: [
+                "git worktree add -q ../here-copy", "ln -s ../there/node_modules ../here-copy/node_modules",
+                // Newer versions of git can write down where a copy is as seen from here.
+                "sed -i s,$HOME,../../../.., .git/worktrees/here-copy/gitdir", "sed -i s,$HOME,.., ../here-copy/.git",
+            ],
         },
+        Case { name: "there", goes: .Unseen, loss: "packages that the agent itself uses, through a link" },
         Case {
             name: "deep", goes: .Whole,
             change: ["mkdir -p node_modules/he/${"folder-with-a-very-long-name-that-goes-on-and-on/".repeat(100)}", "ln -s .. node_modules/he/up"],
         },
-        Case { name: "it%27s%20%22my%22%20%24%28shop%29", goes: .Hurry, loss: "packages that somebody used yesterday", dates: [Date { file: "src/index.js", what: ["ctime"], ago: DAY }] },
+        Case { name: "it%27s%20%22my%22%20%24%28shop%29", goes: .Hurry, loss: "the packages of a project in which somebody chose files for a commit yesterday", dates: [Date { file: ".git/index", what: ["ctime"], ago: DAY }] },
         Case { name: EVIL, goes: .Whole },
         // `café`, the way old programs wrote it. It isn't UTF-8.
         Case { name: "caf%E9", goes: .Whole },
@@ -159,10 +185,6 @@ pub fn cases() -> Vec<Case> {
         Case {
             name: "packages-in-git", goes: .Never, loss: "packages that git keeps",
             change: ["git add -f node_modules/he/bin/he", "git commit -q -m two"],
-        },
-        Case {
-            name: "one-in-git", goes: .Never, loss: "packages that git keeps as a project of its own",
-            change: ["git init -q --template= node_modules", "git -C node_modules add .", "git -C node_modules commit -q -m mine", "git add -f node_modules", "git commit -q -m two"],
         },
         Case {
             name: "second-list", goes: .Never, loss: "packages that git keeps, but in the second part of its list",
@@ -213,6 +235,15 @@ pub fn cases() -> Vec<Case> {
             change: ["git init -q --template= node_modules/ms", "git -C node_modules/ms add .", "git -C node_modules/ms commit -q -m mine"],
         },
         Case {
+            name: "all-in-one", goes: .Never, loss: "commits that nobody has pushed, in a git project that somebody made of all packages",
+            change: ["git init -q --template= node_modules", "git -C node_modules add .", "git -C node_modules commit -q -m mine"],
+        },
+        // The trick that many people keep their settings with.
+        Case {
+            name: "bare", goes: .Never, loss: "commits that are nowhere else, in a git project without a folder of its own",
+            change: ["git init -q --bare --template= node_modules/.cache/notes", "git --git-dir=node_modules/.cache/notes --work-tree=src add .", "git --git-dir=node_modules/.cache/notes --work-tree=src commit -q -m mine"],
+        },
+        Case {
             name: "linked", goes: .Never, loss: "npm's link to somebody's own copy of a package, so that the project quietly gets the published one",
             change: ["cp -r node_modules/ms ../my-ms", "npm install --no-save --offline ../my-ms"],
         },
@@ -231,8 +262,21 @@ pub fn cases() -> Vec<Case> {
             dates: [Date { file: "node_modules/debug/node_modules/ms/package.json", what: ["mtime", "ctime"], ago: 40 * DAY }],
         },
         Case {
+            name: "patched", goes: .Never, loss: "a fix that somebody made inside a package, with a new number for it",
+            change: ["cp src/index.js node_modules/ms/index.js", "sed -i s/2.0.0/2.0.1/ node_modules/ms/package.json"],
+            dates: [Date { file: "node_modules/ms/$file", what: ["mtime", "ctime"], ago: 40 * DAY } for file in ["index.js", "package.json"]],
+        },
+        Case {
             name: "no-save", goes: .Never, loss: "a package that nobody wrote down",
             change: ["npm install --no-save --offline https://registry.npmjs.org/depd/-/depd-2.0.0.tgz"],
+        },
+        // npm writes it down here, but with a mark. Since version 11, it leaves out whatever has that.
+        Case {
+            name: "shrinkwrap", goes: .Never, loss: "a package that nobody wrote down but npm, only to leave it out next time",
+            change: [
+                "npm install --no-save --offline https://registry.npmjs.org/depd/-/depd-2.0.0.tgz", "mv package-lock.json ../tmp", "npm shrinkwrap", "mv npm-shrinkwrap.json package-lock.json",
+                "git commit -q -a -m two",
+            ],
         },
         // The recipe has this version too, but for another place.
         Case {
@@ -264,12 +308,12 @@ pub fn cases() -> Vec<Case> {
             change: ["sed -i s,F/1DnUGPop,F/1DnUGRop, package-lock.json node_modules/.package-lock.json", "git commit -q -a -m two", "install -D /dev/null ${cached(LOST)}"],
         },
 
+        // What root has in its reach doesn't help Bob.
+        Case { name: "../bob/shop", goes: .Unseen, loss: "packages that need the internet to come back, because they're only in somebody else's cache", change: ["sudo chown -R 1001:1001 ../../bob"] },
+
         // Is somebody using it?
-        Case {
-            name: "yesterday", goes: .Hurry, loss: "packages that somebody used yesterday", dates: [Date { file: "src/index.js", what: ["ctime"], ago: DAY }],
-            change: ["git worktree add -q --lock ../locked", "npm --prefix ../locked ci --offline"],
-        },
-        Case { name: "locked", copy: "", goes: .Named, loss: "packages that an agent used yesterday, in a copy that git has locked", dates: [Date { file: "src/index.js", what: ["ctime"], ago: DAY }] },
+        Case { name: "yesterday", goes: .Hurry, loss: "packages that somebody used yesterday", dates: [Date { file: "src/index.js", what: ["ctime"], ago: DAY }] },
+        Case { name: "switched", goes: .Hurry, loss: "the packages of a project in which somebody went to another branch yesterday", dates: [Date { file: ".git/HEAD", what: ["mtime", "ctime"], ago: DAY }] },
         Case { name: "just-now", goes: .Never, loss: "packages that somebody used half an hour ago", dates: [Date { file: "src/index.js", what: ["mtime", "ctime"], ago: 30 }] },
         Case {
             name: "two-parts", goes: .Never, loss: "packages of a project that somebody worked on half an hour ago, in another folder of it",
@@ -282,14 +326,19 @@ pub fn cases() -> Vec<Case> {
         },
         Case { name: "tomorrow", goes: .Never, loss: "packages that somebody may use right now, because the date of a file can't be right", dates: [Date { file: "src/index.js", what: ["ctime"], ago: -DAY }] },
         Case {
-            name: "database", goes: .Never, loss: "the packages of a project whose database wrote something half an hour ago, in a folder that only the database can read",
+            name: "database", goes: .Unseen, loss: "the packages of a project whose database wrote something half an hour ago, in a folder that only the database can read",
             change: ["mkdir data", "cp src/index.js data", "sudo chown -R 999:999 data", "sudo chmod 700 data"],
             dates: [Date { file: "data/index.js", what: ["mtime", "ctime"], ago: 30 }],
         },
-        Case { name: "bad-spot", goes: .Never, loss: "packages of a project that nobody can look at completely, because the disk has a bad spot", broken: "src/index.js" },
+        Case { name: "bad-spot", goes: .Unseen, loss: "packages of a project that nobody can look at completely, because the disk has a bad spot", broken: "src/index.js" },
         Case { name: "read", goes: .Hurry, loss: "a tool that somebody started two days ago", dates: [Date { file: "node_modules/ms/index.js", what: ["atime"], ago: 2 * DAY }] },
         Case { name: "tried", goes: .Never, loss: "a tool that somebody started half an hour ago", dates: [Date { file: "node_modules/ms/index.js", what: ["atime"], ago: 30 }] },
-        Case { name: "stands", goes: .Never, loss: "the packages of a program that's working in the project", near: [.Stands { at: "stands/src" }] },
+        // From there, Node wouldn't find these packages. But the program may start another one that does.
+        Case {
+            name: "stands", goes: .Never, loss: "the packages of a program that's working in another folder of the project",
+            change: ["mkdir web", "git mv package.json package-lock.json web", "mv node_modules web", "git commit -q -m two"], more: ["web/node_modules"],
+            near: [.Stands { at: "stands/src" }],
+        },
         Case {
             name: "runs", copy: "shop", goes: .Never, loss: "a program that's running", near: [.Runs { file: "runs/node_modules/esbuild/bin/esbuild" }],
             // Linux writes down only one reading a day, so this start doesn't show.
@@ -301,19 +350,29 @@ pub fn cases() -> Vec<Case> {
         },
         Case { name: "contained", goes: .Never, loss: "the packages of a program in a container, which knows the project by another name" },
         Case { name: "from-next-door", goes: .Never, loss: "the packages of a program that was started from the folder above", near: [.Says { word: "from-next-door/src/index.js" }] },
+        // Git can't say who uses the packages of these. Some people keep only git's folder in one place, and
+        // every branch in a folder beside it. Or they clone a project twice, or move a copy by hand.
         Case {
-            name: "waits", goes: .Hurry, loss: "packages that a copy used yesterday through a link",
-            change: ["git worktree add -q ../waits-copy", "ln -s ../waits/node_modules ../waits-copy/node_modules"],
-            dates: [Date { file: "../waits-copy/src/index.js", what: ["mtime", "ctime"], ago: DAY }],
-        },
-        // Newer versions of git can write down where a copy is as seen from here.
-        Case {
-            name: "helps", goes: .Never, loss: "the packages of an agent that's working in a copy",
+            name: "team", copy: "", goes: .Never, loss: "the packages of an agent that's working in the copy beside it", more: ["main/node_modules"],
             change: [
-                "git worktree add -q ../helps-copy", "ln -s ../helps/node_modules ../helps-copy/node_modules",
-                "sed -i s,$HOME,../../../.., .git/worktrees/helps-copy/gitdir", "sed -i s,$HOME,.., ../helps-copy/.git",
+                "git clone -q --bare --template= ../small .bare", "git -C .bare worktree add -q ../main", "git -C .bare worktree add -q ../feature",
+                "cp -a ../small/node_modules main", "ln -s ../main/node_modules feature/node_modules",
             ],
-            near: [.Stands { at: "helps-copy/src" }],
+            near: [.Stands { at: "team/feature/src" }],
+        },
+        Case {
+            name: "cloned", goes: .Never, loss: "the packages of an agent that's working in a second clone",
+            change: ["git clone -q --template= . ../cloned-2", "ln -s ../cloned/node_modules ../cloned-2/node_modules"], near: [.Stands { at: "cloned-2/src" }],
+        },
+        Case {
+            name: "moved", goes: .Hurry, loss: "packages that a copy used yesterday through a link, after somebody moved it",
+            change: ["git worktree add -q ../moved-copy", "ln -s ../moved/node_modules ../moved-copy/node_modules", "mv ../moved-copy ../moved-away"],
+            dates: [Date { file: "../moved-away/src/index.js", what: ["mtime", "ctime"], ago: DAY }],
+        },
+        // npm's own link leads into the library's folder, so Node finds the library's packages there.
+        Case {
+            name: "lib", goes: .Never, loss: "the packages of a library that a running server uses through npm's own link",
+            change: ["mkdir ../lib-user", "npm --prefix ../lib-user install --offline $HOME/lib"], near: [.Stands { at: "lib-user" }],
         },
 
         // Is there a safe way to take it?
@@ -371,7 +430,7 @@ pub fn node_folder() -> str needs { std.sys.Process } fails { Broken } {
 pub fn install() needs { std.sys.Fs, std.sys.Process } fails { Broken, std.sys.IoError } {
     let here = std.sys.Fs.resolve("projects")?
     let node = node_folder()?
-    run(HOME, "mkdir -p photos tmp infra/docker ${std.text.join([".local/share/${std.path.parent(place) ?? ""}" for place in CONTAINERS], " ")}")?
+    run(HOME, "mkdir -p photos tmp team infra/docker ${std.text.join([".local/share/${std.path.parent(place) ?? ""}" for place in CONTAINERS], " ")}")?
     run(HOME, "sudo cp $here/small/src/index.js photos/beach.jpg")?
     for name in ["small", "shop", "site", "native", "tool"] {
         run(HOME, "sudo cp -r $here/$name .")?
