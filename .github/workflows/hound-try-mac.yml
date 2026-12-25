@@ -376,61 +376,44 @@ jobs:
                   let what = words[0].clone().into_str_lossy()
                   if what == "programs" {
                       let start = std.sys.Clock.now()
-                      let (all, is_hidden) = mac_programs()
-                      let no_folder: u64 = 0
-                      let no_words: u64 = 0
-                      for p in all {
-                          if p.folder.ino == 0 { no_folder += 1 }
-                          if p.words.is_empty() { no_words += 1 }
-                          if p.number == std.os.current_pid() { tell("  itself: parent ${p.parent}, group ${p.group}, folder ${p.folder.dev} ${p.folder.ino}, file ${p.file.clone().into_str_lossy()}, words ${p.words.len()}") }
+                      match mac_in_use(std.os.current_pid().to_i32()) {
+                          .Some(all) => {
+                              let strangers: u64 = 0
+                              for who in all.values_view() { if !who.is_empty() { strangers += 1 } }
+                              tell("  ${all.len()} files and folders in use, $strangers of them by others, ${since(start)} ms")
+                          },
+                          .None => tell("  something is hidden, ${since(start)} ms"),
                       }
-                      tell("  ${all.len()} programs, $no_folder without a folder, $no_words without words, something hidden: $is_hidden, ${since(start)} ms")
                   }
                   if what == "often" {
                       let start = std.sys.Clock.now()
                       let hidden: u64 = 0
-                      for _i in 0..300 { if mac_programs().1 { hidden += 1 } }
+                      for _i in 0..300 { if mac_in_use(std.os.current_pid().to_i32()).is_none() { hidden += 1 } }
                       tell("  300 looks, $hidden times something hidden, ${since(start)} ms")
                   }
-                  if what == "why" {
-                      // What was missing, and how long until it was there or the program was gone.
-                      let me = std.os.current_euid() ?? 0
-                      let buf = std.bytes.Bytes.zeroed(1 << 20)
-                      let tally: Vec<(str, u64)> = []
-                      for _i in 0..300 {
-                          let numbers = [0i32; 16384]
-                          let count = std.num.max(MacSys.proc_listallpids(mut numbers, 65536), 0).to_u64()
-                          for i in 0..count {
-                              let number = numbers[i]
-                              if number == 0 { continue }
-                              let first = ""
-                              let start = std.sys.Clock.now()
-                              let tries: u64 = 0
-                              while true {
-                                  let short: [u8] = buf.slice_mut(0, 64)
-                                  let is_known = MacSys.proc_pidinfo(number, 13, 0, mut short) == 64
-                                  let status = std.bytes.load_u32_le(buf, 12)
-                                  let is_mine = me == 0 || std.bytes.load_u32_le(buf, 36) == me
-                                  let folder: [u8] = buf.slice_mut(0, 2352)
-                                  let has_folder = MacSys.proc_pidinfo(number, 9, 0, mut folder) == 2352
-                                  let name: [i32; 3] = [1, 49, number]
-                                  let len: u64 = 1 << 20
-                                  let all: [u8] = buf.slice_mut(0, len)
-                                  let words = match (try MacSys.sysctl(mut name, mut all, mut len, 0, 0)) { .Ok(_) => 0, .Err(e) => e.code }
-                                  if is_known && (!is_mine || (has_folder && words == 0)) { if tries > 0 { first.push(" then there") }; break }
-                                  if tries == 0 { first = "known $is_known status $status mine $is_mine folder $has_folder words $words" }
-                                  if (try MacSys.getpgid(number)) is .Err(std.os.Errno { code: 3 }) { first.push(" then gone"); break }
-                                  tries += 1
-                                  if tries == 200000 { first.push(" for good"); break }
-                              }
-                              if tries > 0 {
-                                  let ms = (std.sys.Clock.now() - start) / 100000
-                                  let key = "$first after ${if ms < 1 { "<0.1 ms" } else if ms < 10 { "<1 ms" } else if ms < 100 { "<10 ms" } else { "more" }}"
-                                  match (tally.find_index { t => t.0 == key }) { .Some(k) => tally[k] = (key, tally[k].1 + 1), .None => tally.push((key, 1)) }
-                              }
+                  if what == "who" {
+                      // Who uses these paths, as seen by the program with that number.
+                      let all = mac_in_use((std.num.parse_u64(words[1].clone().into_str_lossy()) ?? 0).to_i32()) ?? Map.new()
+                      for i in 2..words.len() {
+                          try {
+                              let e = facts_about(words[i], 0)?.1
+                              tell("  ${words[i].clone().into_str_lossy()}: ${match all.get_view(FileId { dev: e.dev, ino: e.ino }) { .Some(who) => quoted(std.bytes.of_str(who)), .None => "nobody" }}")
+                          } catch { std.os.Errno { code } => tell("  error $code ${words[i].clone().into_str_lossy()}") }
+                      }
+                  }
+                  if what == "mounts" { for m in mac_mounts() ?? [] { tell("  ${m.clone().into_str_lossy()}") } }
+                  if what == "paths" {
+                      // Whether an open folder says the name that leads there.
+                      for i in 1..words.len() {
+                          match (try std.os.DirFd.open_path_bytes(words[i], false)) {
+                              .Ok(f) => {
+                                  let real = path_of(f) ?? std.bytes.Bytes.new()
+                                  tell("  ${if real == words[i].view_of() { "same" } else { "OTHER ${quoted(real)}" }} ${quoted(words[i])}")
+                                  std.os.DirFd.close_quiet(move f)
+                              },
+                              .Err(e) => tell("  error ${e.code} ${quoted(words[i])}"),
                           }
                       }
-                      for (k, v) in tally { tell("  $v times $k") }
                   }
                   if what == "total" {
                       for i in 1..words.len() {
@@ -463,10 +446,12 @@ jobs:
               }
           }
           END_OF_FILE
-          cp -R "$RUNNER_TEMP/extra" "$RUNNER_TEMP/plain"
-          sed -i 's/fork: 0x1100/fork: 0/' "$RUNNER_TEMP/plain/mac.blood"
+          # The same without what a copy shares, and with how many copies there are.
+          cp -R "$RUNNER_TEMP/extra" "$RUNNER_TEMP/plain" && sed -i 's/fork: 0x300/fork: 0/' "$RUNNER_TEMP/plain/mac.blood"
+          cp -R "$RUNNER_TEMP/extra" "$RUNNER_TEMP/count" && sed -i 's/fork: 0x300/fork: 0x1300/' "$RUNNER_TEMP/count/mac.blood"
+          grep -c 'fork: 0x1300' "$RUNNER_TEMP/count/mac.blood"
           mkdir "$RUNNER_TEMP/out"
-          for package in "$RUNNER_TEMP/probe" "$RUNNER_TEMP/extra" "$RUNNER_TEMP/plain" "$GITHUB_WORKSPACE/hound"; do
+          for package in "$RUNNER_TEMP/probe" "$RUNNER_TEMP/extra" "$RUNNER_TEMP/plain" "$RUNNER_TEMP/count" "$GITHUB_WORKSPACE/hound"; do
             name=$(basename "$package") && work="$RUNNER_TEMP/$name-work" && mkdir "$work" && cd "$package"
             blood build --target macos-x64 --emit ir -o "$work/ll" | tail -1
             llvm-link "$work"/ll/*.ll -o "$work/all.bc" 2>/dev/null
@@ -487,11 +472,11 @@ jobs:
           name: intel
           path: ${{ runner.temp }}/out
 
-  try:
+  intel:
     name: Try (macos-15-intel)
     needs: pack
     runs-on: macos-15-intel
-    timeout-minutes: 30
+    timeout-minutes: 40
     defaults:
       run:
         shell: bash {0}
@@ -505,65 +490,222 @@ jobs:
           chmod +x "$RUNNER_TEMP"/built/*
           for n in probe extra plain hound; do echo "$(echo $n | tr a-z A-Z)=$RUNNER_TEMP/built/$n" >> "$GITHUB_ENV"; done
           ls -l "$RUNNER_TEMP/built"; sw_vers
-      - name: Copies that share their room
+      - name: Who uses what
         run: |
-          mkdir "$RUNNER_TEMP/copies" && cd "$RUNNER_TEMP/copies" && mkdir a b
-          show() { "$PROBE" one "$1" | grep 0x21 | grep -o " ino=[0-9]*\| private=.*\| f.links=[0-9]*\| f.alloc=[0-9]*" | grep -v nofirm | tr '\n' ' ' | sed 's/linkid=[0-9]* nofirmlink="[^"]*" realdev=[^ ]* realfsid=[0-9]*//'; echo "$1"; }
-          all() { sync; echo "- $1"; for f in a/* b/*; do show "$f"; done; du -sk .; "$EXTRA" total .; "$EXTRA" total a; df -k . | tail -1; }
-          df -k . | tail -1
-          head -c 104857600 /dev/urandom > a/one; all "one file"
-          cp -c a/one a/two; cp -c a/one b/three; all "and two copies"
-          dd if=/dev/urandom of=b/three bs=4096 count=1 seek=100 conv=notrunc 2>/dev/null; all "the third changed a little"
-          cp -c b/three b/four; all "and a copy of that"
-          ln a/one a/name; all "and a second name for the first"
-          rm a/one a/name; all "without the first"
-          echo x >> a/two; all "the second is longer now"
-          cp a/two b/plain; all "copied without -c"
-      - name: What it costs to know
-        run: |
-          for p in "$HOME/hostedtoolcache" /usr/local; do
-            "$EXTRA" total "$p"; du -skx "$p"
-            for _ in 1 2 3 4 5; do "$PLAIN" total "$p"; "$EXTRA" total "$p"; done
+          "$EXTRA" programs; sudo "$EXTRA" programs
+          mkdir "$RUNNER_TEMP/use" && cd "$RUNNER_TEMP/use" && mkdir above here next last app; echo x > file; ln -s ../file here/link; mkfifo pipe; a=$PWD
+          (cd above; (cd ../here; (sh -c 'echo $PPID' > ../b; exec bash -c 'read -t 60 <> ../pipe' x link --config="$a/app:/app") & (sh -c 'echo $PPID' > ../a; exec tail -f /dev/null) | (cd ../next; exec cat) | (cd ../last; exec cat)); true) > /dev/null 2>&1 &
+          until [ -s a ] && [ -s b ]; do sleep 0.01; done; sleep 1
+          "$EXTRA" who "$(cat a)" "$a/above" "$a/next" "$a/last" "$a/here" "$a/file" "$a/app" "$a/pipe"
+          echo "for others:"; "$EXTRA" who 1 "$a/above" "$a/next" "$a/last" "$a/here" "$a/file" "$a/app" "$a/pipe"
+          kill "$(cat a)" "$(cat b)"
+          echo "while many come and go:"
+          (for i in $(seq 1 6000); do /usr/bin/true; done) & "$EXTRA" often; wait
+          for rule in "process-info-pidinfo" "process-info-listpids" "process-info*" "process-info* (target others)" "sysctl-read" "process-info-pidfdinfo"; do
+            echo "without $rule:"; sandbox-exec -p "(version 1)(allow default)(deny $rule)" "$EXTRA" programs
           done
-          "$PROBE" walk "$HOME/hostedtoolcache"
-      - name: The same as du
+      - name: Names in other letters
         run: |
-          for p in /Library /System/Library/* /usr /opt /private; do
-            [ -d "$p" ] && [ ! -L "$p" ] || continue
-            a=$(sudo "$PLAIN" total "$p" 2>&1 | sed 's/^ *\([0-9]*\) KB, \([0-9]*\) closed.*/\1 \2/'); d=$(sudo du -skx "$p" 2>/dev/null | cut -f1); e=$(sudo "$EXTRA" total "$p" 2>&1 | sed 's/^ *\([0-9]*\) KB.*/\1/')
-            [ "${a% *}" = "$d" ] && [ "$e" = "$d" ] || echo "$p: du $d, Hound $a closed, copies once $e"
-          done
-      - name: Many folders inside each other
+          mkdir "$RUNNER_TEMP/names" && cd "$RUNNER_TEMP/names" && n=$PWD
+          mkdir -p $'Caf\xc3\xa9/x' $'Cafe\xcc\x81-2/x' Big/x plain/x
+          for d in *; do head -c 3000000 /dev/zero > "$d/x/file"; done
+          # Other programs stand in them under other names.
+          (cd $'cafe\xcc\x81/X' && exec sleep 20) & (cd $'CAF\xc3\xa9-2/x' && exec sleep 20) & (cd bIG/X && exec sleep 20) &
+          sleep 1; du -sk .; "$EXTRA" total .; "$HOUND" .
+          "$EXTRA" paths "$n"/* "$n"/*/x "$n/bIG" / /Users /private/tmp /System/Volumes/Preboot /System/Volumes/Data /System/Volumes/Data/Users
+          sudo "$EXTRA" paths /System/Volumes/Data/.[A-Za-z]* /System/Volumes/Data/[a-z]*
+          sudo "$EXTRA" disks | grep looks
+      - name: Other kinds of disks
         run: |
-          mkdir "$RUNNER_TEMP/deep" && cd "$RUNNER_TEMP/deep"
-          d=$(printf 'd/%.0s' $(seq 1 250))
-          for n in 2 4 8 16; do
-            mkdir "$n"; ( cd "$n"; s=$(date +%s); for _ in $(seq 1 $n); do mkdir -p $d && cd -P $d; done; echo x > end; echo "$((n * 250)) deep: made in $(($(date +%s) - s)) s" )
-            s=$(date +%s); du -skx "$n"; echo "  du $(($(date +%s) - s)) s"
-            "$EXTRA" total "$n"
-            s=$(date +%s); rm -rf "$n"; echo "  gone in $(($(date +%s) - s)) s"
+          cd "$RUNNER_TEMP"; n=0
+          for fs in ExFAT HFS+ APFS; do
+            hdiutil create -quiet -size 200m -fs "$fs" -volname "T$fs" "img$fs"; hdiutil attach -quiet "img$fs.dmg"
+            mkdir -p "/Volumes/T$fs/a/b"; head -c 5000000 /dev/zero > "/Volumes/T$fs/a/b/file"; ln "/Volumes/T$fs/a/b/file" "/Volumes/T$fs/a/name" 2>/dev/null
+            "$EXTRA" total "/Volumes/T$fs"; du -sk "/Volumes/T$fs"
           done
+          mkdir -p "$HOME/shop/In It"; hdiutil create -quiet -size 50m -fs APFS -volname Inner inner; hdiutil attach -quiet -mountpoint "$HOME/shop/in it" inner.dmg
+          "$EXTRA" mounts; "$HOUND" ~/shop; "$HOUND" "$HOME/shop/In It"
       - name: When something was read last
         run: |
-          mkdir "$RUNNER_TEMP/dates" && cd "$RUNNER_TEMP/dates"
-          t() { stat -f "$1: changed %Sm, read %Sa" -t %H:%M:%S file; }
-          echo 1 > file; t new; sleep 2; cat file >/dev/null; t "read once"; sleep 2; cat file >/dev/null; t "read again"; sleep 2; node -e 'require("fs").readFileSync("file")'; t "and by node"
-          sleep 2; echo 2 >> file; t changed; sleep 2; cat file >/dev/null; t "read after that"
-          mkdir -p a/b; echo x > a/b/file; sleep 1
-          f() { stat -f "$1: %N changed %Sm, read %Sa" -t %H:%M:%S a a/b a/b/file; }
-          f before; sleep 2; "$HOUND" a > /dev/null; f "after Hound"; sleep 1; ls -R a > /dev/null; f "after ls"
-      - name: Programs that look hidden
+          man mount 2>/dev/null | col -b | grep -i -A7 "strictatime\|noatime"
+          mdutil -s /System/Volumes/Data
+          mkdir "$RUNNER_TEMP/dates" "$RUNNER_TEMP/dates.noindex"
+          t() { for i in 1 2 3 4 5 6 7 8 9 10; do stat -f "%Fa" "$1"; sleep 0.3; done | uniq | tr '\n' ' '; stat -f "changed %Fm $1" "$1"; }
+          for f in "$RUNNER_TEMP/dates/a.txt" "$RUNNER_TEMP/dates.noindex/a.txt" "$RUNNER_TEMP/dates/a.js" /private/tmp/a.js "$HOME/a.js"; do echo 1 > "$f"; t "$f"; done
+          echo "without Spotlight:"; sudo mdutil -a -i off > /dev/null; sleep 2
+          for f in "$RUNNER_TEMP/dates/b.txt" "$RUNNER_TEMP/dates.noindex/b.txt" "$HOME/b.js"; do echo 1 > "$f"; t "$f"; done
+      - name: What it costs to know about copies
         run: |
-          "$EXTRA" programs
-          (for i in $(seq 1 6000); do /usr/bin/true; done) & "$EXTRA" often; "$EXTRA" why; wait
-      - name: Folders that can't be opened
+          mkdir "$RUNNER_TEMP/times"
+          for p in "$HOME/hostedtoolcache" /usr/local /opt "$HOME/Library/Developer"; do
+            [ -d "$p" ] || continue
+            "$EXTRA" total "$p"; t="$RUNNER_TEMP/times/$(basename "$p")"
+            for _ in 1 2 3 4 5 6 7 8 9; do for n in plain extra count; do "$RUNNER_TEMP/built/$n" total "$p" 2>&1 | sed 's/.* closed, \([0-9]*\) ms.*/\1/' >> "$t.$n"; done; done
+            for n in plain extra count; do echo "$n: $(sort -n "$t.$n" | tr '\n' ' ')middle $(sort -n "$t.$n" | sed -n 5p) ms"; done
+          done
+      - name: The same as du
         run: |
-          "$HOUND" /private/var/db/sudo; echo "ended with $?"; cd /private/var/db && "$HOUND" sudo; echo "ended with $?"
-          mkdir "$RUNNER_TEMP/closed"; cd "$RUNNER_TEMP/closed"; chmod 0 .; "$HOUND" . ; echo "ended with $?"; chmod 755 .
+          for who in "" sudo; do echo "as ${who:-a user}: du $($who du -skx /System/Library 2>/dev/null | cut -f1), Hound $($who "$PLAIN" total /System/Library 2>&1)"; done
+          sudo "$EXTRA" total /System/Library
       - name: Everything
         run: |
-          df -k / /System/Volumes/Data
-          time "$PLAIN" page
-          time "$EXTRA" page
-          sudo "$HOUND"
-          diskutil info /System/Volumes/Data | grep -i "used\|free"
+          df -k / /System/Volumes/Data; "$HOUND"; df -k /
+          sudo "$HOUND"; sudo "$EXTRA" page; sudo "$PLAIN" page
+
+  apple:
+    name: Try (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash {0}
+    env:
+      BLOOD_CPU: generic
+      BLOOD_RELEASE_CC: clang
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Blood
+        run: sh .github/install-blood.sh
+      - name: Build
+        run: |
+          (cd hound && blood build --opt z -o ../hound-Darwin-arm64)
+          mkdir "$RUNNER_TEMP/extra"
+          cp hound/*.blood "$RUNNER_TEMP/extra"
+          rm "$RUNNER_TEMP"/extra/*_tests.blood
+          sed '/^pub fn main() -> u8 {/,/^}/d' hound/main.blood > "$RUNNER_TEMP/extra/main.blood"
+          cat > "$RUNNER_TEMP/extra"/extra.blood <<'END_OF_FILE'
+          /// Calls parts of Hound that nobody can reach from outside. Only for trying them out.
+          namespace hound
+
+          priv fn tell(text: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(text) }
+
+          /// How long it took, in milliseconds.
+          priv fn since(start: u64) -> u64 needs { std.sys.Clock } { (std.sys.Clock.now() - start) / 1000000 }
+
+          pub fn main() -> u8 {
+              provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
+                  let words = std.os.args_bytes()
+                  let what = words[0].clone().into_str_lossy()
+                  if what == "programs" {
+                      let start = std.sys.Clock.now()
+                      match mac_in_use(std.os.current_pid().to_i32()) {
+                          .Some(all) => {
+                              let strangers: u64 = 0
+                              for who in all.values_view() { if !who.is_empty() { strangers += 1 } }
+                              tell("  ${all.len()} files and folders in use, $strangers of them by others, ${since(start)} ms")
+                          },
+                          .None => tell("  something is hidden, ${since(start)} ms"),
+                      }
+                  }
+                  if what == "often" {
+                      let start = std.sys.Clock.now()
+                      let hidden: u64 = 0
+                      for _i in 0..300 { if mac_in_use(std.os.current_pid().to_i32()).is_none() { hidden += 1 } }
+                      tell("  300 looks, $hidden times something hidden, ${since(start)} ms")
+                  }
+                  if what == "who" {
+                      // Who uses these paths, as seen by the program with that number.
+                      let all = mac_in_use((std.num.parse_u64(words[1].clone().into_str_lossy()) ?? 0).to_i32()) ?? Map.new()
+                      for i in 2..words.len() {
+                          try {
+                              let e = facts_about(words[i], 0)?.1
+                              tell("  ${words[i].clone().into_str_lossy()}: ${match all.get_view(FileId { dev: e.dev, ino: e.ino }) { .Some(who) => quoted(std.bytes.of_str(who)), .None => "nobody" }}")
+                          } catch { std.os.Errno { code } => tell("  error $code ${words[i].clone().into_str_lossy()}") }
+                      }
+                  }
+                  if what == "mounts" { for m in mac_mounts() ?? [] { tell("  ${m.clone().into_str_lossy()}") } }
+                  if what == "paths" {
+                      // Whether an open folder says the name that leads there.
+                      for i in 1..words.len() {
+                          match (try std.os.DirFd.open_path_bytes(words[i], false)) {
+                              .Ok(f) => {
+                                  let real = path_of(f) ?? std.bytes.Bytes.new()
+                                  tell("  ${if real == words[i].view_of() { "same" } else { "OTHER ${quoted(real)}" }} ${quoted(words[i])}")
+                                  std.os.DirFd.close_quiet(move f)
+                              },
+                              .Err(e) => tell("  error ${e.code} ${quoted(words[i])}"),
+                          }
+                      }
+                  }
+                  if what == "total" {
+                      for i in 1..words.len() {
+                          try {
+                              let f = folder_at(words[i])?
+                              let d = Disk { path: f.0.clone(), room: room_at(f.0), is_minor: false, folders: [f.clone()], reopened: [] }
+                              let start = std.sys.Clock.now()
+                              let found = look([d])
+                              tell("  ${found.places[0].bytes / 1024} KB, ${found.closed} closed, ${since(start)} ms, ${f.0.clone().into_str_lossy()}")
+                          } catch { std.os.Errno { code } => tell("  error $code ${words[i].clone().into_str_lossy()}") }
+                      }
+                  }
+                  if what == "disks" {
+                      for d in disks(b"/") {
+                          tell("  ${d.path.clone().into_str_lossy()} usable ${d.room.usable / 1024} KB, used ${d.room.used / 1024} KB, read-only ${d.room.is_read_only}")
+                          for (path, e) in d.folders { tell("    looks at ${path.clone().into_str_lossy()} ${e.dev} ${e.ino}") }
+                          for (path, id) in d.left_out { tell("    leaves out ${path.clone().into_str_lossy()} ${id.ino}") }
+                      }
+                      for (path, id) in guarded_in("/Users") { tell("    guarded ${path.clone().into_str_lossy()} ${id.ino}") }
+                  }
+                  if what == "page" {
+                      // What Hound shows where macOS does guard these folders.
+                      let all = disks(b"/")
+                      all[0].left_out = guarded_in("/Users")
+                      let start = std.sys.Clock.now()
+                      let found = look(all)
+                      tell("  ${found.places[0].bytes / 1024} KB, ${found.closed} closed, ${since(start)} ms, ${all[0].left_out.len()} left out")
+                  }
+                  0
+              }
+          }
+          END_OF_FILE
+          cp -R "$RUNNER_TEMP/extra" "$RUNNER_TEMP/plain" && sed -i '' 's/fork: 0x300/fork: 0/' "$RUNNER_TEMP/plain/mac.blood"
+          cp -R "$RUNNER_TEMP/extra" "$RUNNER_TEMP/count" && sed -i '' 's/fork: 0x300/fork: 0x1300/' "$RUNNER_TEMP/count/mac.blood"
+          mkdir "$RUNNER_TEMP/built" && cp hound-Darwin-arm64 "$RUNNER_TEMP/built/hound"
+          for n in extra plain count; do (cd "$RUNNER_TEMP/$n" && blood build --opt z -o "$RUNNER_TEMP/built/$n"); done
+          for n in extra plain hound; do echo "$(echo $n | tr a-z A-Z)=$RUNNER_TEMP/built/$n" >> "$GITHUB_ENV"; done
+          ls -l "$RUNNER_TEMP/built"; file hound-Darwin-arm64; otool -L hound-Darwin-arm64; codesign -dv hound-Darwin-arm64
+          sw_vers; sysctl hw.ncpu machdep.cpu.brand_string hw.memsize; csrutil status
+      - name: The first look
+        run: |
+          df -k / /System/Volumes/Data; df -h /
+          time "$HOUND"; echo "ended with $?"
+          df -k /
+          "$HOUND" ~; "$HOUND" clean | tail -4; "$EXTRA" disks
+      - name: Hound's own tests
+        run: cd hound && blood lint | tail -3 && time blood test
+      - name: What the release does
+        run: |
+          set -x; VERSION=$(sed -n 's/.*version: "\(.*\)".*/\1/p' hound/package.blood); FILE=hound-$(uname -s)-$(uname -m)
+          "./$FILE" --help | grep "^Hound $VERSION "; "./$FILE" hound; ls -l "$FILE"
+          cd hound/npm && cp "../../$FILE" . && npm pkg set version="$VERSION" && npm install --global "$(npm pack)" && hound --help
+      - name: Who uses what
+        run: |
+          "$EXTRA" programs; sudo "$EXTRA" programs
+          (for i in $(seq 1 6000); do /usr/bin/true; done) & "$EXTRA" often; wait
+      - name: Hound against du on a big project
+        run: |
+          mkdir "$RUNNER_TEMP/shop" && cd "$RUNNER_TEMP/shop" && npm init --yes >/dev/null
+          npm install --silent --ignore-scripts --no-audit --no-fund next gatsby @angular/cli react-scripts expo 2>&1 | tail -3
+          find . | wc -l
+          for _ in 1 2 3 4 5; do "$EXTRA" total .; /usr/bin/time -p du -sk . 2>&1 | tr '\n' ' '; echo; done
+          "$HOUND" .
+          mkdir ../two && cp -c -R . ../two/first && cp -c -R . ../two/second; "$EXTRA" total ../two; "$PLAIN" total ../two; du -sk ../two; "$HOUND" ../two
+      - name: What it costs to know about copies
+        run: |
+          mkdir "$RUNNER_TEMP/times"
+          for p in "$HOME/hostedtoolcache" /usr/local /opt "$HOME/Library/Developer"; do
+            [ -d "$p" ] || continue
+            "$EXTRA" total "$p"; t="$RUNNER_TEMP/times/$(basename "$p")"
+            for _ in 1 2 3 4 5 6 7 8 9; do for n in plain extra count; do "$RUNNER_TEMP/built/$n" total "$p" 2>&1 | sed 's/.* closed, \([0-9]*\) ms.*/\1/' >> "$t.$n"; done; done
+            for n in plain extra count; do echo "$n: $(sort -n "$t.$n" | tr '\n' ' ')middle $(sort -n "$t.$n" | sed -n 5p) ms"; done
+          done
+      - name: Hound against du on the whole disk
+        run: |
+          for _ in 1 2 3 4 5; do "$EXTRA" total /; /usr/bin/time -p du -skx / 2> "$RUNNER_TEMP/err"; tail -3 "$RUNNER_TEMP/err" | tr '\n' ' '; echo; done
+          sudo "$PLAIN" total /; sudo "$EXTRA" total /; sudo du -skx /; sudo "$EXTRA" page; df -k / /System/Volumes/Data
