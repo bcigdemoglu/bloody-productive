@@ -45,10 +45,10 @@ When Hound then says `hound clean`, type the long name too, such as `/dev/shm/ho
 
 ## Check a file
 
-GitHub builds every file in public and signs which commit it came from. Its own tool `gh` checks that, once you’re logged in:
+GitHub builds every file in public and signs which commit it came from. Its own tool `gh` checks that, once you’re logged in. If a file isn’t ours, it says “no attestations found”:
 
 ```sh
 gh attestation verify hound-Linux-x86_64 --repo bcigdemoglu/bloody-productive
 ```
 
-Or trust nobody and build it yourself. [The lines are here](https://github.com/bcigdemoglu/bloody-productive/blob/main/.github/workflows/hound-release.yml), and the same commit gives the same bytes.
+Or trust nobody and build it yourself. [The lines are here](https://github.com/bcigdemoglu/bloody-productive/blob/main/.github/workflows/hound-release.yml), and for Linux, the same commit gives the same bytes.

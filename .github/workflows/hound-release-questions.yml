@@ -1,5 +1,5 @@
-# Answers two open questions about the first release: what does Homebrew do on a Mac whose disk is
-# full, and what does its strict check say about our recipe? It goes away once they're answered.
+# Answers the open questions about the first release on a Mac with an Apple chip: the same file
+# twice, npm, Homebrew, a file from a browser. It goes away once they're answered.
 name: Hound release questions
 
 on:
@@ -11,73 +11,115 @@ on:
 permissions:
   contents: read
 
-env:
-  HOMEBREW_NO_AUTO_UPDATE: 1
-
 jobs:
-  # Any Mac will do, and the ones with an Apple chip are scarce. A tiny program stands in for Hound.
-  full:
-    runs-on: macos-15-intel
-    timeout-minutes: 25
+  mac:
+    runs-on: macos-26
+    timeout-minutes: 20
+    env:
+      BLOOD_CPU: generic
+      BLOOD_RELEASE_CC: clang
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: |
+      - name: Install Blood
+        run: |
+          sw_vers
+          sh .github/install-blood.sh
+          echo "FILE=hound-$(uname -s)-$(uname -m)" >> "$GITHUB_ENV"
+          echo "VERSION=$(sed -n 's/.*version: "\(.*\)".*/\1/p' hound/package.blood)" >> "$GITHUB_ENV"
+      - name: Hound can't run on a Mac yet, so a tiny program stands in for it
+        if: runner.os == 'macOS'
+        working-directory: hound
+        run: |
+          rm ./*.blood
+          printf '%s\n' 'Package {' '    name: "hound"' '    version: "0.1.0"' '    toolchain: "0.0.22"' '    entry: "hound.main"' '    ffi: Ffi {}' '}' > package.blood
+          printf '%s\n' '/// Stands in for Hound on a Mac.' 'namespace hound' '' 'pub fn main() -> u8 {' '    provide { std.sys.Host } { try { std.sys.Stdio.write_out("Hound 0.1.0 makes room on a full disk.\n")?; 0 } catch { std.sys.IoError { .. } => 1 } }' '}' > main.blood
+          printf '%s\n' 'namespace hound' '' 'test "a letter is a letter" { assert "a".len() == 1 }' > main_tests.blood
+      - name: Build
+        working-directory: hound
+        run: |
+          blood build --opt z -o "../$FILE"
+          cd ..
+          "./$FILE" --help
+          ls -l "$FILE"
+          shasum -a 256 "$FILE"
+          cd hound/npm
+          cp "../../$FILE" .
+          npm pkg set version="$VERSION"
+          npm install --global "$(npm pack)"
+          hound --help
+      - name: Do two Macs build the same file? The eval's tool is a bigger example
+        if: runner.os == 'macOS'
+        continue-on-error: true
+        working-directory: hound/eval
+        run: |
+          xcodebuild -version
+          clang --version | head -1
+          blood pkg fetch
+          blood build --opt z -o "$RUNNER_TEMP/hound-eval"
+          mkdir -p "$RUNNER_TEMP/another/folder" "$RUNNER_TEMP/out"
+          cp -R . "$RUNNER_TEMP/another/folder/eval"
+          cd "$RUNNER_TEMP/another/folder/eval"
+          BLOOD_OBJ_CACHE=0 blood build --opt z -o "$RUNNER_TEMP/out/hound-eval"
+          cd "$RUNNER_TEMP"
+          shasum -a 256 hound-eval out/hound-eval
+          ls -l hound-eval
+          gzip -9 < hound-eval | wc -c
+          file hound-eval
+          otool -L hound-eval
+          otool -l hound-eval | grep -A 4 LC_BUILD_VERSION
+          codesign --display --verbose=2 hound-eval
+          codesign --verify --strict --verbose=2 hound-eval
+      - name: npm 10, 11 and 12, and the launcher under Rosetta
+        if: runner.os == 'macOS'
+        continue-on-error: true
+        run: |
           set +e
-          printf '#include <stdio.h>\nint main(void) { puts("Hound stand-in"); }\n' > small.c
-          clang small.c -o hound-Darwin-arm64
+          cp hound/npm/*.tgz "$RUNNER_TEMP/hound.tgz"
+          cd "$RUNNER_TEMP"
+          for v in 10 11 12; do
+            npm install --silent --prefix "npm$v" "npm@$v"
+            echo "== npm $("npm$v/node_modules/.bin/npm" --version)"
+            "npm$v/node_modules/.bin/npm" install --silent --global --prefix "$RUNNER_TEMP/global$v" "$RUNNER_TEMP/hound.tgz"
+            "global$v/bin/hound" --help
+            "npm$v/node_modules/.bin/npx" --yes --package="$RUNNER_TEMP/hound.tgz" hound --help
+          done
+          echo "== under Rosetta, this machine says it's $(arch -x86_64 uname -m)"
+          arch -x86_64 /bin/sh global12/bin/hound --help
+      - name: Homebrew, with a local file
+        if: runner.os == 'macOS'
+        continue-on-error: true
+        run: |
+          set +e
+          export HOMEBREW_NO_AUTO_UPDATE=1
+          brew --version
           brew tap-new --no-git bloody-productive/tap > /dev/null
           tap=$(brew --repository bloody-productive/tap)
-          hash=$(shasum -a 256 hound-Darwin-arm64 | cut -d " " -f 1)
           rm -r "$tap/Formula"
-          sed "s/VERSION/0.1.0/; s/SHA256/$hash/; /arch: :arm64/d; s#https://.*/hound-Darwin-arm64#file://$PWD/hound-Darwin-arm64#" hound/hound.rb > "$tap/hound.rb"
-          cat > fill.py <<'P'
-          import fcntl, os, struct
-          # Asks for the space without writing anything (F_PREALLOCATE), so that it only takes seconds.
-          n = 0
-          for size in (8 << 30, 1 << 30, 64 << 20, 1 << 20, 4096):
-              while n < 5000:
-                  n += 1
-                  f = os.open(os.path.expanduser(f"~/junk-{n}"), os.O_RDWR | os.O_CREAT)
-                  try:
-                      fcntl.fcntl(f, 42, struct.pack("Iiqqq", 4, 3, 0, size, 0))
-                      os.ftruncate(f, size)
-                  except OSError:
-                      break
-                  finally:
-                      os.close(f)
-          P
-          said=()
-          said+=("before: $(df -m /System/Volumes/Data | tail -1)")
-          SECONDS=0
-          python3 fill.py
-          for size in 1m 4k 512; do dd if=/dev/zero of="$HOME/junk-$size" bs=$size 2> /dev/null; done
-          said+=("full after $SECONDS s: $(df -m /System/Volumes/Data | tail -1)")
-          said+=("20 KB: $( (head -c 20000 /dev/zero > "$HOME/some") 2>&1; wc -c < "$HOME/some" 2>&1)")
-          said+=("brew: $(brew install bloody-productive/tap/hound 2>&1 | grep -v '^ *$')")
-          said+=("is it there? $("$(brew --prefix)/bin/hound" 2>&1)")
-          said+=("20 KB: $( (head -c 20000 /dev/zero > "$HOME/some") 2>&1; wc -c < "$HOME/some" 2>&1)")
-          said+=("still full: $(df -m /System/Volumes/Data | tail -1)")
-          rm -f "$HOME"/junk-* "$HOME/some"
-          printf '%s\n' "${said[@]}"
-          echo "== and with room again"
-          brew install bloody-productive/tap/hound 2>&1 | tail -12
-          "$(brew --prefix)/bin/hound"
-  audit:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - run: |
+          hash=$(shasum -a 256 "$FILE" | cut -d " " -f 1)
+          sed "s/VERSION/$VERSION/; s/SHA256/$hash/" hound/hound.rb > "$tap/hound.rb"
+          echo "== style"; brew style bloody-productive/tap/hound
+          echo "== audit"; brew audit --strict --formula bloody-productive/tap/hound
+          sed -i '' "s#https://.*/hound-Darwin-arm64#file://$PWD/$FILE#" "$tap/hound.rb"
+          npm uninstall --global @bloody-productive/hound
+          echo "== install"; time brew install bloody-productive/tap/hound
+          command -v hound
+          hound --help
+          cmp "$(brew --prefix)/bin/hound" "$FILE" && echo "Homebrew didn't change the file."
+          echo "== test"; brew test bloody-productive/tap/hound
+          echo "== uninstall"; brew uninstall bloody-productive/tap/hound
+      - name: A file that came from a browser
+        if: runner.os == 'macOS'
+        continue-on-error: true
+        run: |
           set +e
-          eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)"
-          brew tap-new --no-git bloody-productive/tap > /dev/null
-          tap=$(brew --repository bloody-productive/tap)
-          rm -r "$tap/Formula"
-          sed "s/VERSION/0.1.0/; s/SHA256/$(printf %064d 0)/" hound/hound.rb > "$tap/hound.rb"
-          brew trust --formula bloody-productive/tap/hound
-          brew audit --strict --formula bloody-productive/tap/hound
-          echo "audit says $?"
+          cp "$FILE" "$RUNNER_TEMP/from-a-browser"
+          cd "$RUNNER_TEMP"
+          xattr -w com.apple.quarantine "0083;$(printf %x "$(date +%s)");Safari;" from-a-browser
+          spctl --status
+          spctl --assess --type execute --verbose=2 from-a-browser
+          perl -e 'alarm 20; exec @ARGV' ./from-a-browser --help
+          echo "ended with $?"
+          xattr -d com.apple.quarantine from-a-browser
+          ./from-a-browser --help
