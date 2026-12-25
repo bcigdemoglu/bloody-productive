@@ -51,10 +51,12 @@ This part comes after npm’s and isn’t built yet. We tried it on 12 known pro
 
 ## How a folder goes
 
-1. Hound moves it to a new name directly in the project’s `.git`, such as `.git/hound-1`. Making a folder there first would fail on a completely full disk.
-2. If the move fails, the folder stays. That happens when `.git` is on another disk, or when the folder came with a container’s image. Deleting it there would free nothing.
-3. It makes sure that what it moved is what it checked. Then it deletes it, following no link and entering no other disk.
-4. If it’s stopped halfway, the next `hound clean` finishes the rest. Only Hound uses names like `.git/hound-1`, and it leaves a link with such a name alone.
+1. Right before, Hound checks the whole project once more, and which programs are running.
+2. It moves the folder directly into the project’s `.git` and names it after the number that the disk gave it, such as `.git/hound-1835021`. So the name proves that it’s the folder that was checked. Making a folder there first would fail on a completely full disk.
+3. It looks once more whether anybody changed something in there meanwhile. If so, it moves it back. Otherwise it deletes it, following no link and entering no other disk.
+4. If it’s stopped halfway, the next `hound clean` finishes the rest. It leaves everything alone whose number doesn’t fit its name, and links.
+
+If the move fails, the folder stays, and Hound says why. That happens when `.git` is on another disk or can’t be written, or when the folder came with a container’s image. Deleting it there would free nothing. Only if there’s no room even for the move, which happens on btrfs, Hound first deletes packages in their place, one at a time, until it works.
 
 ## What it can’t see
 
