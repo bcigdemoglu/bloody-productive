@@ -17,8 +17,9 @@ const LIMIT: u64 = 20
 /// trials may start one, because `hound clean` looks at the whole machine: in here, the disk image
 /// is the whole machine. The cleaner gets a root folder, programs, mounts and a network of its
 /// own, and none of them lead out.
-pub fn Trials.let_loose(t: Trials, from: str, typed: Vec<str>) -> Vec<Answer> needs { std.sys.Process } fails { Broken } {
-    let words = "${t.through} timeout -s KILL $LIMIT unshare --mount --pid --net --ipc --uts --fork --kill-child --mount-proc --root=${t.dir}/disk --wd=$from --setgid=${t.user} --setuid=${t.user} /usr/bin/trials box".trim().split(" ")
+pub fn Trials.let_loose(t: Trials, from: str, typed: Vec<str>) -> Vec<Answer> needs { std.sys.Process } fails { Broken, std.sys.IoError } {
+    let box = "unshare --mount --net --ipc --uts --mount-proc --root=${t.dir}/disk --wd=$from --setgid=${t.user} --setuid=${t.user} /usr/bin/trials box"
+    let words = "${t.through} timeout -s KILL $LIMIT unshare --mount --pid --fork --kill-child --mount-proc ${std.sys.Process.self_path()?} beside ${t.dir} $box".trim().split(" ")
     for line in [t.cleaner.clone(), t.rival.clone()] { words.push(plain(std.bytes.of_str(line))) }
     for line in typed { words.push(plain(std.bytes.of_str(line))) }
     let out = finish(t.dir, words)?
@@ -32,13 +33,20 @@ pub fn Trials.let_loose(t: Trials, from: str, typed: Vec<str>) -> Vec<Answer> ne
     answers
 }
 
-/// What runs first in the box: it makes sure that it really is one, starts the programs that work
-/// near the projects, and then the cleaner.
-pub fn in_the_box(cleaner: str, rival: str, typed: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
-    if way_out() is .Some(why) {
-        std.sys.Stdio.eprintln("this isn't the box: $why")
-        return 3
-    }
+/// Starts the box, and beside it what a container would have started: a program that stands in a
+/// project, but under a name that nobody in the box knows. Both see the same programs.
+pub fn beside(dir: str, box: Vec<str>) -> u8 needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let neighbour = leave(std.sys.argv_command(["unshare", "--wd=$dir/beside/src", "--setgid=$OWNER", "--setuid=$OWNER", "sleep", "3600"]))?
+    // It has to stand there before the cleaner looks.
+    while (std.sys.Fs.read_link("/proc/$neighbour/exe") ?? "").ends_with("/unshare") { pause() }
+    let command = std.sys.argv_command(box)
+    command.stdout = .Inherit
+    command.stderr = .Inherit
+    match std.sys.Process.run_status(command)?.status { .Code(code) => code, _ => 101 }
+}
+
+/// What runs first in the box: it starts the programs that work near the projects, and then the cleaner.
+pub fn in_the_box(cleaner: str, rival: str, typed: Vec<str>) -> u8 needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
     let env = std.sys.EnvMap.from([("HOME", HOME), ("PATH", "/usr/bin"), ("USER", "ada")]) ?? std.sys.EnvMap.empty()
     for case in cases() {
         for near in case.near {
@@ -50,7 +58,13 @@ pub fn in_the_box(cleaner: str, rival: str, typed: Vec<str>) -> u8 needs { std.s
                 .Says { word } => neighbour.args.push(word.clone()),
                 .Locks { file } => neighbour.env = .Some(["LOCK=$HOME/$file"]),
             }
-            leave(neighbour)?
+            let number = leave(neighbour)?
+            // It has to be ready before the cleaner looks.
+            match near {
+                .Runs { .. } => while (std.sys.Fs.read_link("/proc/$number/exe") ?? "") == "/usr/bin/trials" { pause() },
+                .Locks { file } => while (try std.sys.Fs.with_lock("$HOME/$file", .ExclusiveNonBlocking, { => () })).is_ok() { pause() },
+                _ => {},
+            }
         }
     }
     for line in typed {
@@ -84,33 +98,49 @@ priv fn typed_in(line: str, env: std.sys.EnvMap) -> std.sys.RawCommand {
     command
 }
 
-/// Starts a program and doesn't wait for it.
-pub fn leave(command: std.sys.Command) needs { std.sys.Process } fails { std.sys.IoError } {
+/// Waits a little before looking again.
+priv fn pause() needs { std.sys.Clock } { std.time.sleep(std.time.millis(1)) }
+
+/// Starts a program, doesn't wait for it, and hands over its number.
+pub fn leave(command: std.sys.Command) -> u32 needs { std.sys.Process } fails { std.sys.IoError } {
     let child = std.sys.spawn_io(command, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: true, detached: true })?
-    match (move child).detach() { .Ok(_) => {}, .Err(std.sys.IoDetachError { child, error: _ }) => (move child).abort() }
+    match (move child).detach() { .Ok(number) => number, .Err(std.sys.IoDetachError { child, error: _ }) => { (move child).abort(); 0 } }
 }
 
-/// Puts the photos in place of `~/small/node_modules`, once a cleaner has checked it and is about to
-/// move it. `strace` holds the cleaner there for a moment, and writes that down.
-pub fn swap(dir: str) needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
+/// Meddles with `~/small` while a cleaner is about to move its packages, or to delete the first of
+/// them. `strace` holds the cleaner there for a moment, and writes that down.
+pub fn meddle(dir: str, call: str, file: str) needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
+    let small = "$dir/disk$HOME/small"
     let since = std.sys.Clock.wall().ns
-    while !(std.sys.Fs.read_text("$dir/trace") ?? "").contains("rename") {
+    while !(std.sys.Fs.read_text("$dir/trace") ?? "").contains(call) {
         if std.sys.Clock.wall().ns - since > 3_000_000_000 { return }
-        std.time.sleep(std.time.millis(1))
+        pause()
     }
-    std.sys.Fs.rename("$dir/disk$HOME/small/node_modules", "$dir/disk$HOME/small/was")?
-    std.sys.Fs.rename("$dir/disk$HOME/photos", "$dir/disk$HOME/small/node_modules")?
+    if call == "rename" {
+        if file == "beach.jpg" {
+            std.sys.Fs.rename("$small/node_modules", "$small/was")?
+            std.sys.Fs.rename("$dir/disk$HOME/photos", "$small/node_modules")?
+        } else { std.sys.Fs.create_dir("$small/was")? }
+        return std.sys.write_text("$small/node_modules/$file", "mine")?
+    }
+    for folder in std.sys.Fs.list("$small/.git")? {
+        if !folder.name.starts_with("hound-") { continue }
+        for package in std.sys.Fs.list("$small/.git/${folder.name}")? {
+            if package.name.starts_with(".") { continue }
+            std.sys.Fs.rename("$small/.git/${folder.name}/${package.name}", "$small/was-${package.name}")?
+            std.sys.Fs.symlink("../../../no-git/node_modules/${package.name}", "$small/.git/${folder.name}/${package.name}")?
+        }
+    }
 }
 
-/// How this program could reach anything but the disk image, or nothing if it can't.
+/// How this program could reach anything but the disk image, or nothing if it can't. In a machine
+/// that's put together like a container, the projects are on a second disk, made of the same image.
 pub fn way_out() -> Option<str> needs { std.sys.Fs } {
     if (std.sys.Fs.read_text("/mark") ?? "") != MARK { return .Some("the root folder isn't the one we made") }
     let mounts = [line.split(" ") for line in (std.sys.Fs.read_text("/proc/self/mountinfo") ?? "").lines()]
-    let root = ""
-    for mount in mounts { if mount[4] == "/" { root = mount[2].clone() } }
-    if !root.starts_with("7:") { return .Some("the root folder isn't a disk image") }
+    let ours = [mount[2].clone() for mount in mounts if mount[4] == "/" && mount[2].starts_with("7:") || mount[4] == "/srv" && mount.contains("overlay")]
     for mount in mounts {
-        if mount[2] != root && mount[4] != "/proc" { return .Some("something else is mounted at ${mount[4]}") }
+        if !ours.contains(mount[2]) && mount[4] != "/proc" { return .Some("something else is mounted at ${mount[4]}") }
     }
     let network = (std.sys.Fs.read_text("/proc/net/dev") ?? "").lines()
     if network.len() != 3 || !network[2].contains("lo:") { return .Some("there's a network") }
@@ -120,10 +150,19 @@ pub fn way_out() -> Option<str> needs { std.sys.Fs } {
 /// Starts a cleaner in unlucky circumstances: its output goes to a full disk, or to somebody who
 /// left, or it's killed after so many nanoseconds. `time` only says how long it takes.
 pub fn hamper(how: str, words: Vec<str>) -> u8 needs { std.sys.Clock, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    let nowhere = std.sys.SpawnOptions { stdin: .Null, stdout: .Inherit, stderr: .Null, own_group: false, reset_sigpipe: true }
     if how == "nobody" {
-        let nowhere = std.sys.SpawnOptions { stdin: .Null, stdout: .Inherit, stderr: .Null, own_group: false, reset_sigpipe: true }
-        let child = std.sys.spawn_stdout_raw(std.sys.RawCommand.new([raw(word) for word in words]), nowhere)?
+        let later: Vec<str> = ["/usr/bin/trials", "hamper", "left"]
+        std.Vec.append_cloned(mut later, words)
+        let child = std.sys.spawn_stdout_raw(std.sys.RawCommand.new([raw(word) for word in later]), nowhere)?
         return match (move child).close()? { .Code(code) => code, _ => 101 }
+    }
+    if how == "left" {
+        // Nobody will read what this writes, but closing the other end takes a moment.
+        std.sys.Process.ignore_sigpipe()
+        while (try std.sys.Stdio.write_out("\n")).is_ok() { pause() }
+        let child = std.sys.spawn_io(std.sys.argv_command(words), nowhere)?
+        return match (move child).wait()? { .Code(code) => code, _ => 101 }
     }
     let command = std.sys.argv_command(words)
     command.stdout = .Inherit
