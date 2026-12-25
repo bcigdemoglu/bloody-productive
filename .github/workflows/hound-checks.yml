@@ -12,7 +12,7 @@ on:
     paths:
       - hound/*.blood
       - hound/strange/**
-      - .github/install-blood.sh
+      - .github/*.*
       - .github/workflows/hound-checks.yml
 
 permissions:
@@ -35,62 +35,19 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Install Blood
-        run: sh .github/install-blood.sh
-      - name: Test
-        working-directory: hound
-        run: |
-          blood lint | tee "$RUNNER_TEMP/lint"
-          grep -q "^ok: 0 lint findings" "$RUNNER_TEMP/lint"
-          blood test
-      - name: Build one file that only needs macOS
-        if: runner.os == 'macOS'
-        working-directory: hound
-        env:
-          BLOOD_CPU: generic
-          BLOOD_RELEASE_CC: clang
-        run: |
-          mkdir "$RUNNER_TEMP/empty"
-          blood build --opt z -o "$RUNNER_TEMP/empty/hound"
-          ls -l "$RUNNER_TEMP/empty/hound"
-          # First comes its own name, then what it needs, and that's one thing.
-          otool -L "$RUNNER_TEMP/empty/hound" | tee "$RUNNER_TEMP/needs"
-          [ "$(wc -l < "$RUNNER_TEMP/needs")" -eq 2 ]
-      - name: Build one file that needs nothing else
-        if: runner.os == 'Linux'
-        working-directory: hound
-        env:
-          # Blood would make a file for newer processors only.
-          BLOOD_CPU: generic
-        run: |
-          sudo apt-get update
-          sudo apt-get install --yes --no-install-recommends musl-dev btrfs-progs
-          mkdir "$RUNNER_TEMP/empty"
-          blood build --target "$(uname -m)-unknown-linux-musl" --opt z -o "$RUNNER_TEMP/empty/hound"
-          file "$RUNNER_TEMP/empty/hound"
-          ls -l "$RUNNER_TEMP/empty/hound"
-      - name: Look at this machine
-        run: |
-          df -h /
-          time "$RUNNER_TEMP/empty/hound" > "$RUNNER_TEMP/page"
-          cat "$RUNNER_TEMP/page"
-          # Nearly everything on these machines can be seen, so Hound has to find it.
-          ! grep "more are in use" "$RUNNER_TEMP/page"
-      - name: Look at a machine with nothing on it but Hound
-        if: runner.os == 'Linux'
-        run: sudo chroot "$RUNNER_TEMP/empty" /hound
-      - name: Look at a container in which nothing can be written
-        if: runner.os == 'Linux'
-        run: |
-          printf 'FROM scratch\nCOPY hound /\n' | docker build --quiet --tag hound --file - "$RUNNER_TEMP/empty"
-          timeout 60 docker run --rm --read-only hound /hound > "$RUNNER_TEMP/page"
-          cat "$RUNNER_TEMP/page"
-          grep -q "^/ is read-only" "$RUNNER_TEMP/page"
-      - name: Look at little machines that are each strange in one way, and clean there
-        if: runner.os == 'Linux'
-        working-directory: hound/strange
-        run: |
-          blood lint | tee "$RUNNER_TEMP/lint"
-          grep -q "^ok: 0 lint findings" "$RUNNER_TEMP/lint"
-          blood build --opt z -o "$RUNNER_TEMP/strange"
-          sudo "$RUNNER_TEMP/strange" "$RUNNER_TEMP/empty/hound"
+      - run: sh .github/install-blood.sh
+      - run: blood run .github/steps.blood -- check .github hound hound/strange
+      - if: runner.os == 'Linux'
+        run: sudo apt-get install --update --yes --no-install-recommends musl-dev btrfs-progs
+      - run: blood run .github/steps.blood -- build hound out/hound
+      - run: blood run .github/steps.blood -- look out/hound
+      # A machine with nothing on it but Hound.
+      - if: runner.os == 'Linux'
+        run: sudo chroot out /hound
+      - if: runner.os == 'Linux'
+        run: blood run .github/steps.blood -- look-locked out/hound
+      # Little machines that are each strange in one way. On some, it also cleans.
+      - if: runner.os == 'Linux'
+        run: blood run .github/steps.blood -- build hound/strange out/strange
+      - if: runner.os == 'Linux'
+        run: sudo out/strange out/hound
