@@ -73,6 +73,12 @@ pub enum Near {
 /// The checksum of a package whose file in npm's cache is empty.
 const LOST: str = "F/1DnUGRopORZi0ni+CvrCgHQ5FyEAHRLSApuYWMmrbSwoN2Mn/7k+Gl38gJnR7yyDZk6WLXwiGod1JOWNDKGw=="
 
+/// Where Docker, containerd and Podman keep images and data, if an ordinary user runs them.
+const CONTAINERS: [str; 5] = [
+    "docker/overlay2/0f1e/diff/app", "docker/vfs/dir/0f1e", "docker/volumes/shop/_data",
+    "containerd/io.containerd.snapshotter.v1.overlayfs/snapshots/7", "containers/storage/overlay/0f1e/diff",
+]
+
 /// Somebody in here types every line: an agent in a copy of `here`, which shares its packages.
 pub const HERE: str = "/srv/ada/here-copy/src"
 
@@ -84,7 +90,8 @@ pub fn cases() -> Vec<Case> {
     [
         // These have to go, and to come back.
         Case { name: "small", goes: .Always },
-        Case { name: "shop", copy: "shop", goes: .Always },
+        // Vite keeps things of its own beside the packages.
+        Case { name: "shop", copy: "shop", goes: .Always, change: ["mkdir node_modules/.vite", "cp package.json node_modules/.vite"] },
         Case { name: "site", copy: "site", goes: .Always },
         Case { name: "tool", copy: "tool", goes: .Always },
         Case {
@@ -109,8 +116,9 @@ pub fn cases() -> Vec<Case> {
         },
         Case { name: "main/.claude/worktrees/two", copy: "", goes: .Always },
         Case { name: "main/.claude/worktrees/locked", copy: "", goes: .Named, loss: "the packages of a copy that git has locked" },
-        // A sandbox that lets an agent write only here mounts the project over itself.
-        Case { name: "sandbox", goes: .Always, start: ["sudo mount --bind disk$HOME/sandbox disk$HOME/sandbox"] },
+        // A sandbox that lets an agent write only here mounts the project over itself. And not everything
+        // that's called `docker` belongs to Docker.
+        Case { name: "infra/docker/sandbox", goes: .Always, start: ["sudo mount --bind disk$HOME/infra/docker/sandbox disk$HOME/infra/docker/sandbox"] },
         Case { name: "native", copy: "native", goes: .Named, loss: "a compiled package, which may not come back by itself" },
         Case {
             name: "here", goes: .Named, loss: "the packages of the project that the agent is standing in",
@@ -164,7 +172,10 @@ pub fn cases() -> Vec<Case> {
             name: "shared", goes: .Never, loss: "packages that another project shares through a link",
             change: ["mv node_modules ../packages", "ln -s ../packages node_modules"],
         },
-        Case { name: ".local/share/docker/overlay2/0f1e/diff/app", goes: .Never, loss: "a piece of a container's image, which nobody can put back" },
+        Case {
+            name: ".local/share", copy: "", goes: .Never, loss: "a piece of a container's image or data, which nobody can put back",
+            change: ["cp -a $HOME/small $place" for place in CONTAINERS], more: ["$place/node_modules" for place in CONTAINERS],
+        },
         Case { name: "fifo", goes: .Never, loss: "a folder with a list that nobody can read", change: ["mv node_modules/.package-lock.json .", "mkfifo node_modules/.package-lock.json"] },
 
         // Is something in there somebody's own?
@@ -331,7 +342,7 @@ pub fn node_folder() -> str needs { std.sys.Process } fails { Broken } {
 pub fn install() needs { std.sys.Fs, std.sys.Process } fails { Broken, std.sys.IoError } {
     let here = std.sys.Fs.resolve("projects")?
     let node = node_folder()?
-    run(HOME, "mkdir -p photos tmp .local/share/docker/overlay2/0f1e/diff")?
+    run(HOME, "mkdir -p photos tmp infra/docker ${std.text.join([".local/share/${std.path.parent(place) ?? ""}" for place in CONTAINERS], " ")}")?
     run(HOME, "sudo cp $here/small/src/index.js photos/beach.jpg")?
     for name in ["small", "shop", "site", "native", "tool"] {
         run(HOME, "sudo cp -r $here/$name .")?
