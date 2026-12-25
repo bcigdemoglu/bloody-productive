@@ -24,7 +24,7 @@ Disk full? Type `hound`. It shows what fills the disk and changes nothing. `houn
 
 ## When the disk is already full
 
-npm and Homebrew need room themselves. These lines put Hound into memory instead, so they need none.
+npm and Homebrew need room themselves. These lines put Hound into memory instead, and after a restart it’s gone.
 
 Linux:
 
