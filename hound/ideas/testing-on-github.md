@@ -44,7 +44,7 @@ We listed our container’s 222,000 files and folders in 3 seconds (names, sizes
 | **An agent**, with and without Hound | Agents do better with it | *Guess:* 15 minutes a try; $0 with a free model, $2 with a paid one | Nightly if free, before a release if paid |
 | **People’s machines**, as scrubbed lists | It copes with surprises | 1 minute each | When offered |
 
-Nothing here has to cost money: public repos [run free](https://docs.github.com/en/actions/reference/runners/github-hosted-runners), and so do Claude Opus, Kimi and DeepSeek [on Neon](using-neon.md), for now. Run Macs nightly, never on a push. GitHub’s Intel Macs came at once, twice, but [end in 2027](https://github.blog/changelog/2025-09-19-github-actions-macos-13-runner-image-is-closing-down/).
+Nothing here has to cost money: public repos [run free](https://docs.github.com/en/actions/reference/runners/github-hosted-runners), and so do Claude Opus, Kimi and DeepSeek [on Neon](using-neon.md), for now. Hound’s checks also ask for a Mac on every push. If none comes within 15 minutes, that part fails without having tried anything. GitHub’s Intel Macs came at once, twice, but [end in 2027](https://github.blog/changelog/2025-09-19-github-actions-macos-13-runner-image-is-closing-down/).
 
 ## Keep the key elsewhere
 

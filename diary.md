@@ -68,6 +68,13 @@ What turned out differently than we expected, for whoever works here next. Times
 - **2026-12-25 13:16** · Two to four copies of a project make the worst list: too few to count as one thing, so Hound named pieces of them, nine folders deep. Git already says which is a copy: there, `.git` is a file.
 - **2026-12-25 13:24** · Blood starts more threads than there are processors, but only while others wait. So 16 workers that first wait for each other all run, even on one processor. On GitHub’s Amazon machines, the first look then took 25 seconds instead of 53.
 - **2026-12-25 13:24** · On GitHub’s Azure machines, neither more threads nor another order makes a first look quicker. Each 64 KB that the host has to fetch first costs about 6.6 ms, for `du` as well.
+- **2026-12-25 13:40** · On a Mac, the date of the last reading is really that of the first one since the file changed. We read a file again 24 days after that, and the date stayed.
+- **2026-12-25 13:40** · GitHub’s Macs have their protection switched off, so nothing there ever asks or refuses. The questions that macOS puts on people’s screens are the one thing we could only read about.
+- **2026-12-25 13:40** · `df` never shows how much of a Mac is used. On one, it said 12 GB for `/` and 204 for people’s part, but 224 were gone. All parts share the room, and some of them are hidden.
+- **2026-12-25 13:40** · Three copies of a 100 MB file, made with `cp -c`, take 100 MB on a Mac. `du` says 300, and so did we at first.
+- **2026-12-25 13:40** · The sandboxes of Codex and Claude Code hide no running programs on a Mac. But a program that’s just starting is hidden from everyone, for less than a millisecond.
+- **2026-12-25 14:06** · One of our tests failed on Macs, but not every time. Their `mkfile` sometimes takes 9% more room than you ask for, and Hound had counted right.
+- **2026-12-25 14:08** · macOS shows 6 GB of itself as folders that are really inside one file, and does so twice. `du` counts all three, and so did we: 233 GB found, 224 used.
 - **2026-12-25 14:20** · npm’s list doesn’t name every folder that’s called `node_modules`. The package `resolve` ships two for its own tests, and Bootstrap, Playwright, Axios and Mocha all install it. Our careful cleaner took what’s in there for packages made by hand, and cleaned nothing at all.
 - **2026-12-25 14:20** · A new package can look old. Bun takes files from its cache and keeps their dates, so after `bun add` in npm’s folder they were hours older than npm’s list. Only the package’s folder was newer.
 - **2026-12-25 14:20** · npm’s own list can name a package that was never there. `npm install --package-lock-only` writes it in, too.
