@@ -13,32 +13,65 @@ permissions:
   contents: read
 
 jobs:
-  stop:
-    name: Stop (${{ matrix.os }})
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-15]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 35
+  # There's no Blood for Intel Macs, but those come at once. So Linux builds for them.
+  pack:
+    name: Build for Intel
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Install Blood
-        run: sh .github/install-blood.sh
-      - name: Build Hound, and one whose clock is far ahead, because nobody can give files an old date on a Mac
-        env:
-          BLOOD_CPU: generic
-          BLOOD_RELEASE_CC: clang
+          ref: ${{ github.ref_name }}
+      - name: Install Blood and a linker for Macs
         run: |
-          cd hound
-          blood build --opt z -o "$RUNNER_TEMP/honest"
-          for f in *.blood; do case $f in *_tests.blood) ;; *) sed -i '' 's|std.sys.Clock.wall().ns / 1000000000|(std.sys.Clock.wall().ns / 1000000000 + 8000000)|' "$f" ;; esac; done
-          [ "$(cat *.blood | grep -c '1000000000 + 8000000')" -ge 1 ]
-          blood build --opt z -o "$RUNNER_TEMP/ahead"
+          sh .github/install-blood.sh
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends clang-18 llvm-18 lld-18
+      - name: Build Hound, and one whose clock is far ahead, because nobody can give files an old date on a Mac
+        run: |
+          export PATH="/usr/lib/llvm-18/bin:$PATH"
+          git log --oneline -1
+          cp -R hound "$RUNNER_TEMP/honest"
+          cp -R hound "$RUNNER_TEMP/ahead"
+          for f in "$RUNNER_TEMP"/ahead/*.blood; do case $f in *_tests.blood) ;; *) sed -i 's|std.sys.Clock.wall().ns / 1000000000|(std.sys.Clock.wall().ns / 1000000000 + 8000000)|' "$f" ;; esac; done
+          [ "$(cat "$RUNNER_TEMP"/ahead/*.blood | grep -c '1000000000 + 8000000')" -ge 1 ]
+          mkdir "$RUNNER_TEMP/out"
+          for package in "$RUNNER_TEMP/honest" "$RUNNER_TEMP/ahead"; do
+            name=$(basename "$package") && work="$RUNNER_TEMP/$name-work" && mkdir "$work" && cd "$package"
+            blood build --target macos-x64 --emit ir -o "$work/ll" | tail -1
+            llvm-link "$work"/ll/*.ll -o "$work/all.bc" 2>/dev/null
+            llvm-dis "$work/all.bc" -o "$work/all.ll"
+            # On Intel, the old names still mean the old layouts.
+            sed -i -E 's/@(getfsstat|statfs|fstat|fstatat|lstat|stat)\(/@"\\01_\1$INODE64"(/g' "$work/all.ll"
+            clang --target=x86_64-apple-macos15.0 -Oz -w -c "$work/all.ll" -o "$work/all.o"
+            {
+              printf -- '--- !tapi-tbd\ntbd-version: 4\ntargets: [ x86_64-macos ]\ninstall-name: /usr/lib/libSystem.B.dylib\ncurrent-version: 1351\ncompatibility-version: 1\nexports:\n  - targets: [ x86_64-macos ]\n    symbols: [ dyld_stub_binder'
+              llvm-nm -u "$work/all.o" | awk 'NF {print $NF}' | sort -u | while read -r s; do printf ", '%s'" "$s"; done
+              printf ' ]\n...\n'
+            } > "$work/libSystem.tbd"
+            ld64.lld -arch x86_64 -platform_version macos 15.0 15.0 -o "$RUNNER_TEMP/out/$name" "$work/all.o" "$work/libSystem.tbd" -dead_strip
+          done
+          ls -l "$RUNNER_TEMP/out"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: stopwatch
+          path: ${{ runner.temp }}/out
+
+  stop:
+    name: Stop (macos-15-intel)
+    needs: pack
+    runs-on: macos-15-intel
+    timeout-minutes: 45
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: stopwatch
+          path: ${{ runner.temp }}/built
       - name: Stop it
         run: |
+          chmod +x "$RUNNER_TEMP"/built/*
+          sw_vers -productVersion; sysctl -n hw.ncpu; python3 --version
           cat > "$RUNNER_TEMP/stop.py" <<'END'
           import collections, ctypes, errno, fcntl, hashlib, json, os, pty, random, re, signal, stat, subprocess, sys, time
           HOUND, HONEST, TEMP, SECONDS, UID, GID, HOME = sys.argv[1], sys.argv[2], sys.argv[3], float(sys.argv[4]), int(sys.argv[5]), int(sys.argv[6]), sys.argv[7]
@@ -73,15 +106,21 @@ jobs:
                   for i in range(files): write(f'{at}/node_modules/{n}/lib/{i % 5}/f{i}.js', 'x' * r.choice([0, 10, 5000]))
                   write(f'{at}/node_modules/{n}/package.json'); listed['node_modules/' + n] = FACT
               write(f'{at}/node_modules/.bin/x'); os.symlink('../nowhere', f'{at}/node_modules/.bin/y'); os.symlink(NOW + '/mine', f'{at}/node_modules/{names[0]}/out')
+              write(f'{at}/node_modules/{names[0]}/bin/same', 'x' * 9000); os.makedirs(f'{at}/node_modules/{names[1]}/bin'); os.link(f'{at}/node_modules/{names[0]}/bin/same', f'{at}/node_modules/{names[1]}/bin/same')
               write(at + '/package.json'); write(at + '/package-lock.json', json.dumps({'packages': {'': {}, **listed}})); write(at + '/node_modules/.package-lock.json', json.dumps({'packages': listed}))
           def git(at, *words): sh('git', '-c', 'user.name=a', '-c', 'user.email=a@b', *words, cwd=at)
+          def linked_copy(a, b):
+              """The same files under new names, as `cp -al` does it on Linux."""
+              for here, folders, files in os.walk(a):
+                  to = b + here[len(a):]; os.makedirs(to, exist_ok=True)
+                  for f in files + [x for x in folders if os.path.islink(f'{here}/{x}')]: os.link(f'{here}/{f}', f'{to}/{f}', follow_symlinks=False)
           def make(files):
               """Projects under NOW. The folders in GOES may go."""
               os.makedirs(NOW); write(NOW + '/mine/notes', 'mine\n'); shop = NOW + '/shop'
               install(shop, ['one', 'two', '@types/three', 'four', 'five'], files); install(shop + '/web', ['six', 'seven'], files); write(shop + '/.gitignore', 'node_modules\n')
               git(shop, 'init', '-q'); git(shop, 'add', '.'); git(shop, 'commit', '-qm', 'one'); git(shop, 'worktree', 'add', '-q', '-b', 't', NOW + '/tree'); install(NOW + '/tree', ['eight', 'nine', 'ten'], files)
               install(NOW + '/other', ['a', 'b', 'c'], files); write(NOW + '/other/.gitignore', 'node_modules\n'); git(NOW + '/other', 'init', '-q'); git(NOW + '/other', 'add', '.'); git(NOW + '/other', 'commit', '-qm', 'one')
-              sh('chown', '-R', f'{UID}:{GID}', NOW)
+              sh('chown', '-R', '-h', f'{UID}:{GID}', NOW)
           GOES = {'shop/node_modules': 'shop/.git', 'shop/web/node_modules': 'shop/.git', 'tree/node_modules': 'shop/.git/worktrees/tree', 'other/node_modules': 'other/.git'}
 
           def listing():
@@ -91,7 +130,7 @@ jobs:
                   for f in folders + files:
                       p = f'{at}/{f}'; s = os.lstat(p); kind = stat.S_IFMT(s.st_mode)
                       what = open(p, 'rb').read() if kind == stat.S_IFREG else os.readlink(p) if kind == stat.S_IFLNK else ''
-                      all[p[len(NOW) + 1:]] = (kind, s.st_ino, s.st_uid, s.st_mode, 0 if kind == stat.S_IFDIR else s.st_nlink, 0 if kind == stat.S_IFDIR else s.st_mtime_ns, hashlib.sha1(what if isinstance(what, bytes) else what.encode()).hexdigest())
+                      all[p[len(NOW) + 1:]] = (kind, s.st_ino, s.st_uid, s.st_mode, 0 if kind == stat.S_IFDIR else s.st_mtime_ns, hashlib.sha1(what if isinstance(what, bytes) else what.encode()).hexdigest())
               return all
           def names(): return [f'{at}/{f}' for at, folders, files in os.walk(NOW) for f in folders + files]
           def within(p, folder): return p == folder or p.startswith(folder + '/')
@@ -249,13 +288,8 @@ jobs:
 
           def moves_in():
               t = Tally('a folder moves in'); old = TEMP + '/old.dmg'
-              sh('hdiutil', 'create', '-size', '200m', '-fs', 'APFS', '-volname', 'Stop', old); attach(old); libc.settimeofday.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
-              def set_clock(at):
-                  v = (ctypes.c_int64 * 2)(int(at), 0)
-                  if libc.settimeofday(v, None): raise OSError(ctypes.get_errno(), 'settimeofday')
-              begin, steady = time.time(), time.monotonic(); set_clock(begin - 3 * 86400)
-              try: make(40); write(NOW + '/hand/work', 'weeks of work\n'); os.makedirs(NOW + '/hand/more'); sh('chown', '-R', f'{UID}:{GID}', NOW)
-              finally: set_clock(begin + time.monotonic() - steady)
+              sh('hdiutil', 'create', '-size', '200m', '-fs', 'APFS', '-volname', 'Stop', old); attach(old)
+              days_ago(lambda: (make(40), write(NOW + '/hand/work', 'weeks of work\n'), os.makedirs(NOW + '/hand/more'), sh('chown', '-R', '-h', f'{UID}:{GID}', NOW)))
               print('its date now:', (time.time() - os.lstat(NOW + '/hand/work').st_ctime) / 3600, 'hours ago'); detach(); m = 0; until = time.time() + SECONDS
               while time.time() < until:
                   if os.path.exists(work): os.unlink(work)
@@ -269,7 +303,51 @@ jobs:
                   t.codes['moved in' if did else 'too late'] += 1; t.add([] if places and later else [f'LOST: {places} {later} {out[-600:]!r}'], {}, f'after {at * 1000:.0f} of {first * 1000:.0f} ms'); detach()
               t.end()
 
-          for part in (stops, together, power, full_disk, moves_in):
+          def set_clock(at):
+              v = (ctypes.c_int64 * 2)(int(at), 0); libc.settimeofday.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+              if libc.settimeofday(v, None): raise OSError(ctypes.get_errno(), 'settimeofday')
+          def days_ago(do):
+              """Does something while the clock is three days behind."""
+              begin, steady = time.time(), time.monotonic(); set_clock(begin - 3 * 86400)
+              try: do()
+              finally: set_clock(begin + time.monotonic() - steady)
+          def dates():
+              """Which dates does this disk renew when something is moved, copied, or loses another name?"""
+              at = TEMP + '/dates'; image = TEMP + '/dates.dmg'; sh('hdiutil', 'create', '-size', '30m', '-fs', 'APFS', '-volname', 'Stop', image); attach(image); old = time.time() - 90 * 86400
+              def tell(what, do, look):
+                  subprocess.run(['rm', '-rf', NOW]); [write(f'{NOW}/{f}', 'x') for f in ('p/one/package.json', 'p/one/lib/a.js', 'mine/lib/b.js', 'work.js')]; [os.utime(f'{NOW}/{f}', (old, old)) for f in ('p/one/lib/a.js', 'p/one/lib', 'p/one/package.json', 'p/one', 'p', 'mine/lib/b.js', 'mine/lib', 'mine', 'work.js')]
+                  os.link(f'{NOW}/p/one/package.json', f'{NOW}/again'); time.sleep(1.1); t = time.time(); subprocess.run(['bash', '-ec', do], check=True, cwd=NOW); time.sleep(0.05)
+                  print(f'   {what}:', ', '.join(f"{f} {'NEWLY' if os.lstat(f'{NOW}/{f}').st_mtime > t - 0.5 else 'not'} written, {'NEWLY' if os.lstat(f'{NOW}/{f}').st_ctime > t - 0.5 else 'not'} changed" for f in look))
+              print('-- dates on APFS'); tell('a file moved into a package', 'mv work.js p/one/lib/', ('p/one/lib', 'p/one', 'p/one/lib/work.js')); tell('a whole package moved in', 'mv mine p/mine', ('p/mine', 'p/mine/lib', 'p/mine/lib/b.js', 'p'))
+              tell('another name of a file goes', 'rm again', ('p/one/package.json', 'p/one')); tell('chown -R', f'chown -R {UID} p', ('p/one', 'p/one/lib', 'p/one/lib/a.js')); tell('cp -Rp', 'cp -Rp p q', ('q/one', 'q/one/lib', 'q/one/lib/a.js')); tell('cp -a', 'cp -a p q', ('q/one', 'q/one/lib', 'q/one/lib/a.js'))
+              tell('cp -Rc, which clones', 'cp -Rc p q', ('q/one', 'q/one/lib', 'q/one/lib/a.js')); tell('ditto', 'ditto p q', ('q/one', 'q/one/lib', 'q/one/lib/a.js')); tell('rsync -a', 'rsync -a p/ q', ('q/one', 'q/one/lib', 'q/one/lib/a.js')); detach()
+          def real():
+              """The real Vite 6 with the real esbuild: with room, on a full disk, and as linked copies in worktrees."""
+              image = TEMP + '/real.dmg'; lock = TEMP + '/lock'; os.makedirs(lock, exist_ok=True); sh('chown', f'{UID}:{GID}', lock)
+              def npm(*words, at): print(subprocess.run(['npm', *words, '--no-audit', '--no-fund', '--loglevel=error', '--cache', TEMP + '/npm-cache'], stdout=subprocess.PIPE, **{**as_('me'), 'cwd': at, 'env': {'HOME': HOME, 'PATH': os.environ['PATH']}}).stdout.decode(errors='replace').strip()[-300:])
+              write(lock + '/package.json', '{"name":"shop","private":true}\n'); os.makedirs(TEMP + '/npm-cache', exist_ok=True); sh('chown', '-R', f'{UID}:{GID}', lock, TEMP + '/npm-cache'); npm('install', 'vite@6', at=lock)
+              print('names of the esbuild file:', {p: os.lstat(f'{lock}/node_modules/{p}').st_nlink for p in ('esbuild/bin/esbuild',)}, 'in the order of the disk:', sorted(os.listdir(lock + '/node_modules'))[:4])
+              for kind in ('room', 'full', 'copies'):
+                  if os.path.exists(image): os.unlink(image)
+                  sh('hdiutil', 'create', '-size', '120m' if kind != 'copies' else '300m', '-fs', 'APFS', '-volname', 'Stop', image); attach(image); shop = NOW + '/shop'
+                  def build():
+                      os.makedirs(NOW); os.makedirs(shop); [write(f'{shop}/{f}', open(f'{lock}/{f}').read()) for f in ('package.json', 'package-lock.json')]; write(shop + '/.gitignore', 'node_modules\n'); write(NOW + '/mine/notes', 'mine\n'); sh('chown', '-R', f'{UID}:{GID}', NOW); npm('ci', '--prefer-offline', at=shop)
+                      git(shop, 'init', '-q'); git(shop, 'add', '.'); git(shop, 'commit', '-qm', 'one')
+                      if kind == 'copies':
+                          for k in (1, 2, 3): git(shop, 'worktree', 'add', '-q', '-b', f't{k}', f'{NOW}/t{k}'); linked_copy(shop + '/node_modules', f'{NOW}/t{k}/node_modules')
+                      sh('chown', '-R', '-h', f'{UID}:{GID}', NOW)
+                  days_ago(build); n, size = 0, 1 << 24
+                  while kind == 'full' and size >= 4096:
+                      try:
+                          with open(f'{DISK}/rest{n}', 'wb') as f: f.write(os.urandom(size)); f.flush(); os.fsync(f.fileno())
+                          n += 1
+                      except OSError: size //= 2
+                  def left(): return {os.path.basename(p): (len(os.listdir(p + '/node_modules')) if os.path.isdir(p + '/node_modules') else 0) for p in ([shop] + [f'{NOW}/t{k}' for k in (1, 2, 3)]) if os.path.isdir(p)}
+                  print(f'-- real, {kind}: packages in there {left()}, {os.statvfs(DISK).f_bavail * os.statvfs(DISK).f_frsize >> 10} KB usable')
+                  for again in range(2): code, said = finish(HONEST); print(f'code {code}, packages in there now {left()}\n{said}')
+                  sys.stdout.flush(); detach()
+
+          for part in (dates, real, stops, together, power, full_disk, moves_in):
               try:
                   if part in (stops, together) and not os.path.ismount(DISK): attach(image)
                   if part not in (stops, together) and os.path.ismount(DISK): detach()
@@ -278,5 +356,6 @@ jobs:
                   import traceback; print(f'== {part.__name__} ended early'); traceback.print_exc(file=sys.stdout); sys.stdout.flush()
                   if os.path.ismount(DISK): detach()
           if BAD: sys.exit(f'{BAD} cases are odd')
+
           END
-          sudo "$(command -v python3)" -I "$RUNNER_TEMP/stop.py" "$RUNNER_TEMP/ahead" "$RUNNER_TEMP/honest" "$RUNNER_TEMP" 60 "$(id -u)" "$(id -g)" "$HOME"
+          sudo "$(command -v python3)" -I "$RUNNER_TEMP/stop.py" "$RUNNER_TEMP/built/ahead" "$RUNNER_TEMP/built/honest" "$RUNNER_TEMP" 60 "$(id -u)" "$(id -g)" "$HOME"
