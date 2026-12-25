@@ -41,7 +41,8 @@ This part comes after npm’s and isn’t built yet. We tried it on 12 known pro
 
 | Check | Without it |
 |---|---|
-| Everything in the folder belongs to the project’s owner, nobody protected anything in it against changes, and nothing is mounted in it. | A library that was mounted there from the same disk lost its own files. |
+| Everything in the folder belongs to the project’s owner, nobody protected anything in it against changes, and nothing is mounted in it. Hound itself runs as that owner, or as root. | A library that was mounted there from the same disk lost its own files. And somebody who shares a project could move its packages away, but not delete them. Then they were gone and still took up room. |
+| It didn’t come with a container’s image. Everything that did is older than the container’s own top folder. | Such a folder can’t move, and deleting it frees nothing. `hound` said that it would go, `hound clean` said that it couldn’t, and an agent could have gone back and forth between the two forever. |
 | On a Mac, it’s on a disk with Apple’s current format, APFS, not on a network drive or on a stick with FAT or ExFAT. | On ExFAT, a file has one number in a list and another one by name. So Hound didn’t notice that a program had one of the project’s files open. On HFS+, Apple’s older format, nothing gets a new date when somebody moves it. |
 | It isn’t where container tools keep their data, such as Docker’s `overlay2`. | A project in an image looks like any other. Without its packages the image would be broken, and nobody would know. |
 | It isn’t in `/var/lib`, unless you name it. | Services keep their own things there. But so do build machines: 30 Buildkite agents [filled one disk](https://github.com/buildkite/elastic-ci-stack-for-aws/issues/1255) with their projects. |
@@ -58,7 +59,7 @@ This part comes after npm’s and isn’t built yet. We tried it on 12 known pro
 3. It looks once more whether anybody changed something in there meanwhile. If so, it moves it back. Otherwise it deletes it, following no link and entering no other disk.
 4. If it’s stopped halfway, the next `hound clean` finishes the rest. It leaves everything alone whose number doesn’t fit its name, and links.
 
-If the move fails, the folder stays, and Hound says why. That happens when `.git` is on another disk or can’t be written, or when the folder came with a container’s image. Deleting it there would free nothing. Only if there’s no room even for the move, which can happen on btrfs and on Macs, Hound first deletes packages in their place, one at a time, until it works. If it’s stopped right then, `npm ci` brings back what’s missing.
+If the move fails, the folder stays, and Hound says why. That happens when `.git` is on another disk or can’t be written. Only if there’s no room even for the move, which can happen on btrfs and on Macs, Hound first deletes packages in their place, one at a time, until it works. If it’s stopped right then, `npm ci` brings back what’s missing.
 
 On a Mac, Codex’s sandbox keeps Hound from writing into `.git`, so nothing goes there. Claude Code’s lets it, but guards a few names such as `.vscode`. A package that has one stays behind in `.git` until `hound clean` runs outside of the sandbox.
 
