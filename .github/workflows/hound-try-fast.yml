@@ -1,0 +1,225 @@
+# What does the first look at a new machine wait for? Counts the reads and how long each one takes.
+# This file goes again once we know.
+name: Hound try fast
+
+on:
+  push:
+    branches: [claude/stoic-keller-llmhqb]
+    paths: [.github/workflows/hound-try-fast.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Blood
+        run: sh .github/install-blood.sh
+      - name: Build Hound
+        working-directory: hound
+        env:
+          BLOOD_CPU: generic
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends musl-dev
+          mkdir "$RUNNER_TEMP/out"
+          blood build --target x86_64-unknown-linux-musl --opt z -o "$RUNNER_TEMP/out/hound"
+      - name: Build what counts the reads
+        run: |
+          cd "$RUNNER_TEMP/out"
+          cat > layout.c <<'END_OF_FILE'
+          // Lists every folder and file on one disk with inode numbers and folder block positions. No names.
+          #define _GNU_SOURCE
+          #include <dirent.h>
+          #include <fcntl.h>
+          #include <linux/fiemap.h>
+          #include <linux/fs.h>
+          #include <stdio.h>
+          #include <stdlib.h>
+          #include <string.h>
+          #include <sys/ioctl.h>
+          #include <sys/stat.h>
+          #include <unistd.h>
+          static dev_t dev;
+          static void folder(int fd, unsigned long ino, unsigned long parent, int depth, struct stat *me) {
+            struct { struct fiemap m; struct fiemap_extent e[64]; } f;
+            memset(&f, 0, sizeof f);
+            f.m.fm_length = ~0ULL; f.m.fm_extent_count = 64;
+            int r = ioctl(fd, FS_IOC_FIEMAP, &f);
+            printf("D %lu %lu %d %ld", ino, parent, depth, (long)me->st_blocks);
+            if (r == 0) for (unsigned i = 0; i < f.m.fm_mapped_extents; i++)
+              printf(" %llu+%llu", f.e[i].fe_physical / 4096, f.e[i].fe_length / 4096);
+            printf("\n");
+            DIR *d = fdopendir(dup(fd));
+            if (!d) return;
+            rewinddir(d);
+            struct dirent *e;
+            struct { char *name; struct stat s; } *subs = 0;
+            size_t n = 0, cap = 0;
+            while ((e = readdir(d))) {
+              if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+              struct stat s;
+              if (fstatat(fd, e->d_name, &s, AT_SYMLINK_NOFOLLOW | AT_NO_AUTOMOUNT)) continue;
+              if (s.st_dev != dev) continue;
+              if (S_ISDIR(s.st_mode)) {
+                if (n == cap) { cap = cap ? cap * 2 : 16; subs = realloc(subs, cap * sizeof *subs); }
+                subs[n].name = strdup(e->d_name); subs[n].s = s; n++;
+              } else printf("F %lu %lu %ld %lu\n", (unsigned long)s.st_ino, ino, (long)s.st_blocks, (unsigned long)s.st_nlink);
+            }
+            closedir(d);
+            for (size_t i = 0; i < n; i++) {
+              int c = openat(fd, subs[i].name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+              if (c >= 0) { folder(c, subs[i].s.st_ino, ino, depth + 1, &subs[i].s); close(c); }
+              free(subs[i].name);
+            }
+            free(subs);
+          }
+          int main(int argc, char **argv) {
+            int fd = open(argc > 1 ? argv[1] : "/", O_RDONLY | O_DIRECTORY);
+            struct stat s;
+            if (fd < 0 || fstat(fd, &s)) return 1;
+            dev = s.st_dev;
+            folder(fd, s.st_ino, 0, 0, &s);
+            return 0;
+          }
+          END_OF_FILE
+          cat > iops.c <<'END_OF_FILE'
+          // How many reads a disk answers in a second: iops DEVICE BYTES THREADS SECONDS UPTO_GB
+          #define _GNU_SOURCE
+          #include <fcntl.h>
+          #include <pthread.h>
+          #include <stdio.h>
+          #include <stdlib.h>
+          #include <time.h>
+          #include <unistd.h>
+          static int fd; static long size, upto; static double until; static long done_[512]; static double lat_[512];
+          static double now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec + t.tv_nsec / 1e9; }
+          static void *run(void *a) {
+            long i = (long)a; unsigned long x = 88172645463325252UL ^ (i * 2654435761UL) ^ (unsigned long)(now() * 1e9);
+            void *b; if (posix_memalign(&b, 4096, size)) return 0;
+            while (1) {
+              double t = now(); if (t > until) break;
+              x ^= x << 13; x ^= x >> 7; x ^= x << 17;
+              long at = (long)(x % (unsigned long)(upto / size)) * size;
+              if (pread(fd, b, size, at) != size) { perror("read"); break; }
+              done_[i]++; lat_[i] += now() - t;
+            }
+            return 0;
+          }
+          int main(int c, char **v) {
+            fd = open(v[1], O_RDONLY | O_DIRECT); if (fd < 0) { perror(v[1]); return 1; }
+            size = atol(v[2]); int n = atoi(v[3]); double s = atof(v[4]); upto = atol(v[5]) << 30;
+            until = now() + s; pthread_t t[512];
+            for (long i = 0; i < n; i++) pthread_create(&t[i], 0, run, (void *)i);
+            long d = 0; double l = 0;
+            for (int i = 0; i < n; i++) { pthread_join(t[i], 0); d += done_[i]; l += lat_[i]; }
+            printf("%7ld bytes, %3d at once: %8.0f reads/s, %7.1f MB/s, %6.2f ms each\n", size, n, d / s, d / s * size / 1e6, l / d * 1e3);
+          }
+          END_OF_FILE
+          cat > reads.py <<'END_OF_FILE'
+          # Sums up what a disk was asked for: reads.py TRACE MAJOR:MINOR OUT
+          import re, sys, collections
+          line = re.compile(r'\s(\d+\.\d+): block_rq_(issue|complete): (\d+),(\d+) (\S+) (?:(\d+) )?\(.*?\) (\d+) \+ (\d+)')
+          open_, reads, start, last = {}, [], None, None
+          for l in open(sys.argv[1], errors='replace'):
+              m = line.search(l)
+              if not m: continue
+              t, what, a, b, flags, _, at, n = m.groups()
+              if 'R' not in flags or f'{a}:{b}' != sys.argv[2]: continue
+              t, at, n = float(t), int(at), int(n)
+              if what == 'issue': open_[at] = (t, n, flags)
+              elif at in open_:
+                  t0, n0, f0 = open_.pop(at)
+                  reads.append((t0, at, n0, t - t0, f0))
+          reads.sort()
+          if not reads: sys.exit('no reads')
+          t0, t1 = reads[0][0], reads[-1][0]
+          print(f'{len(reads)} reads, {sum(r[2] for r in reads) / 2048:.0f} MB, in {t1 - t0:.1f} s')
+          for name, pick in [('4 KB', lambda n: n == 8), ('up to 64 KB', lambda n: 8 < n <= 128), ('up to 128 KB', lambda n: 128 < n <= 256), ('more', lambda n: n > 256)]:
+              some = [r for r in reads if pick(r[2])]
+              if some:
+                  waits = sorted(r[3] for r in some)
+                  print(f'  {name}: {len(some)} reads, {sum(r[2] for r in some) / 2048:.0f} MB, wait {waits[len(waits) // 10] * 1e3:.2f} / {waits[len(waits) // 2] * 1e3:.2f} / {waits[len(waits) * 9 // 10] * 1e3:.2f} / {waits[len(waits) * 99 // 100] * 1e3:.2f} ms (10%, half, 90%, 99%)')
+          print('  flags:', collections.Counter(r[4] for r in reads).most_common(8))
+          per = collections.Counter(int(r[0] - t0) for r in reads)
+          print('  reads in each second:', ' '.join(str(per[s]) for s in range(int(t1 - t0) + 1)))
+          # How many were under way at once, on average.
+          print(f'  at once: {sum(r[3] for r in reads) / (t1 - t0):.1f}')
+          with open(sys.argv[3], 'w') as f:
+              for r in reads: f.write(f'{(r[0] - t0) * 1e6:.0f} {r[1]} {r[2]} {r[3] * 1e6:.0f}\n')
+          END_OF_FILE
+          cat > look.sh <<'END_OF_FILE'
+          # Runs one command as the first look at this machine and says what the disk had to do for it.
+          set -u
+          what=$1; shift
+          root=$(findmnt -no SOURCE /); [ "$root" = /dev/root ] && root=/dev/$(lsblk -nro NAME,MOUNTPOINT | awk '$2 == "/" { print $1; exit }')
+          part=$(basename "$root"); disk=$(basename "$(readlink -f "/sys/class/block/$part/..")"); [ -e "/sys/block/$disk" ] || disk=$part
+          echo "$root" > /dev/shm/device
+          echo "MACHINE $(cat /sys/class/dmi/id/sys_vendor) $(cat /sys/class/dmi/id/product_name), $(nproc) cores, $(uname -r), $root on $disk, $(cat "/sys/block/$disk/queue/scheduler" | tr -d '\n') read-ahead $(cat "/sys/block/$disk/queue/read_ahead_kb") KB, queue $(cat "/sys/block/$disk/queue/nr_requests") x $(ls "/sys/block/$disk/mq" | wc -l), inode blocks ahead $(cat "/sys/fs/ext4/$part/inode_readahead_blks")"
+          grep -m1 "model name" /proc/cpuinfo
+          t=/sys/kernel/tracing
+          sudo sh -c "echo 60000 > $t/buffer_size_kb; echo 1 > $t/events/block/block_rq_issue/enable; echo 1 > $t/events/block/block_rq_complete/enable; echo > $t/trace"
+          before=$(cat "/sys/block/$disk/stat")
+          TIMEFORMAT="RESULT $what: %R s, of that %U + %S s of work"
+          time "$@" > /dev/shm/page 2>&1
+          after=$(cat "/sys/block/$disk/stat")
+          sudo sh -c "echo 0 > $t/events/block/enable; cat $t/trace > /dev/shm/trace; echo > $t/trace; echo 1000 > $t/buffer_size_kb"
+          tail -n 12 /dev/shm/page
+          echo "$before" "$after" | awk -v w="$what" '{ print "DISK " w ": " $18 - $1 " reads, " ($20 - $3) / 2048 " MB, merged " $19 - $2 ", waited " ($21 - $4) / 1000 " s in all, busy " ($27 - $10) / 1000 " s" }' 
+          wc -l /dev/shm/trace; grep -m3 block_rq_issue /dev/shm/trace
+          python3 "$(dirname "$0")/reads.py" /dev/shm/trace "$(cat "/sys/block/$disk/dev")" /dev/shm/reads.txt
+          END_OF_FILE
+          gcc -O2 -o layout layout.c
+          gcc -O2 -pthread -o iops iops.c
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tools
+          path: ${{ runner.temp }}/out
+
+  look:
+    name: ${{ matrix.what }} (${{ matrix.try }})
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        what: ["4 threads", "64 threads", "du"]
+        try: [1, 2, 3]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: tools
+      - name: Look
+        env:
+          WHAT: ${{ matrix.what }}
+        run: |
+          chmod +x hound layout iops
+          case "$WHAT" in
+            du) bash look.sh "$WHAT" du -sx / ;;
+            *) BLOOD_THREADS="${WHAT% threads}" bash look.sh "$WHAT" ./hound ;;
+          esac
+          df -i / | tail -1
+      - name: How fast can this disk be?
+        run: |
+          part=$(cat /dev/shm/device)
+          for n in 1 4 16 64 256; do sudo ./iops "$part" 4096 "$n" 4 60; done
+          for n in 1 4 16 64; do sudo ./iops "$part" 131072 "$n" 4 60; done
+          for n in 1 4 16; do sudo ./iops "$part" 1048576 "$n" 4 60; done
+          sudo dumpe2fs -h "$part" 2>/dev/null | grep -E "features|Inode size|Inodes per group|Flex|Blocks per group|Block count"
+      - name: Where is everything?
+        run: |
+          sudo bash -c 'ulimit -s unlimited; ulimit -n 65536; ./layout /' > /dev/shm/layout.txt
+          grep -c ^D /dev/shm/layout.txt; grep -c ^F /dev/shm/layout.txt
+          mkdir keep; xz -T0 -3 < /dev/shm/layout.txt > keep/layout.xz; xz -T0 -3 < /dev/shm/reads.txt > keep/reads.xz; ls -l keep
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.what }} ${{ matrix.try }}
+          path: keep
+          retention-days: 3
