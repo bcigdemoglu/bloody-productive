@@ -139,10 +139,10 @@ priv fn mac_path_of(folder: std.os.DirFd) -> Option<std.bytes.Bytes> needs { Mac
     match (try facts_about(b".", 1, folder.raw_fd())) { .Ok(f) => .Some(f.0), .Err(_) => .None }
 }
 
-/// Hands every name in `folder` to `each`. Answers whether it could see all of them.
-priv fn mac_read_folder(folder: std.os.DirFd, mut buf: std.bytes.Bytes, each: ([u8], Entry) -> () from {}) -> bool needs { MacSys } {
+/// Hands every name in `folder` to `each`. Answers as `read_folder` does.
+priv fn mac_read_folder(folder: std.os.DirFd, mut buf: std.bytes.Bytes, each: ([u8], Entry) -> () from {}) -> i32 needs { MacSys } {
     if buf.len() < BUFFER { buf = std.bytes.Bytes.zeroed(BUFFER) }
-    let saw_all = true
+    let worst: i32 = 0
     try {
         while true {
             let names: [u8] = buf.slice_mut(0, BUFFER)
@@ -156,12 +156,12 @@ priv fn mac_read_folder(folder: std.os.DirFd, mut buf: std.bytes.Bytes, each: ([
                 // for what's mounted, because that can be a server that's gone.
                 let is_in_doubt = code != 0 || (entry.is_folder && entry.links == 0)
                 if is_in_doubt && !entry.is_elsewhere && (try facts_about(name, 1, folder.raw_fd())) is .Ok(f) { entry = f.1; code = 0 }
-                if code == 0 { each(name, entry) } else if code != std.os.ENOENT { saw_all = false }
+                if code == 0 { each(name, entry) } else if !is_closed(worst) { worst = code }
                 at += std.bytes.load_u32_le(buf, at).to_u64()
             }
         }
-    } catch { std.os.Errno { code } => if code != std.os.ENOENT { saw_all = false } }
-    saw_all
+    } catch { std.os.Errno { code } => if !is_closed(worst) { worst = code } }
+    worst
 }
 
 /// Which facts macOS should tell about a file or folder.
