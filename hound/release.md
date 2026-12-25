@@ -8,15 +8,19 @@ The steps that only the owner can do. Agents prepare the rest, and nothing gets 
 
 None of this makes Hound public.
 
-1. **Private reports.** [Advanced Security](https://github.com/bcigdemoglu/bloody-productive/settings/security_analysis) → “Private vulnerability reporting” → **Enable**. [SECURITY.md](../SECURITY.md) sends people there.
-   *Take it back:* **Disable**, in the same place.
-2. **Locked releases.** [Settings](https://github.com/bcigdemoglu/bloody-productive/settings) → down to “Releases” → **Enable release immutability**. From then on nobody can swap a released file, not even with your password.
-   *Take it back:* same place. What’s already released stays locked.
-3. **Words people search for.** [The repo](https://github.com/bcigdemoglu/bloody-productive) → the gear next to “About”. As description: `Tiny tools written in Blood. The first is Hound: disk space cleanup for any AI agent or human, on Mac and Linux.` As topics: `hound disk-space disk-cleanup cli ai-agents mac linux`.
-4. **npm.** [Sign up](https://www.npmjs.com/signup) or sign in. Click your picture → **Account** → **Enable 2FA**. Then your picture → **Add an Organization**: `bloody-productive`, the free plan. If the name is taken, stop and tell us, because it’s part of every install line.
+1. **Our name on GitHub.** Click your picture → **Settings** → **Organizations** → **New organization**: `bloody-productive`, the free plan. Some people forget the `@` in npm’s line, and older versions of npm then look here.
+   *Take it back:* the organization’s **Settings** → **Delete this organization**.
+2. **Our name on npm.** [Sign up](https://www.npmjs.com/signup) or sign in. Click your picture → **Account** → **Enable 2FA**. Then your picture → **Add an Organization**: `bloody-productive`, the free plan.
    *Take it back:* your picture → **Account** → the organization → **Billing** → **Delete**.
-5. **Homebrew.** [Make a repo](https://github.com/new?name=homebrew-tap) called `homebrew-tap`, public, with a README.
-   *Take it back:* its Settings → **Delete this repository**.
+3. **A place for Homebrew.** [Make this repo](https://github.com/new?owner=bloody-productive&name=homebrew-tap&visibility=public), with a README.
+   *Take it back:* its **Settings** → **Delete this repository**.
+4. **Private reports.** [Advanced Security](https://github.com/bcigdemoglu/bloody-productive/settings/security_analysis) → “Private vulnerability reporting” → **Enable**. [SECURITY.md](../SECURITY.md) sends people there.
+   *Take it back:* **Disable**, in the same place.
+5. **Locked releases.** [Settings](https://github.com/bcigdemoglu/bloody-productive/settings) → down to “Releases” → **Enable release immutability**. From then on nobody can swap a released file, not even with your password.
+   *Take it back:* same place.
+6. **Words people search for.** [The repo](https://github.com/bcigdemoglu/bloody-productive) → the gear next to “About”. As description: `Tiny tools written in Blood. First comes Hound: disk space cleanup for any AI agent or human, on Mac and Linux.` As topics: `hound disk-space disk-cleanup cli ai-agents mac linux`.
+
+If somebody else has one of the two names, stop and tell us, because they’re in every install line.
 
 ## Each release
 
@@ -33,9 +37,9 @@ None of this makes Hound public.
    npm publish ./bloody-productive-hound-0.1.0.tgz --access public
    ```
    *Take it back:* `npm unpublish @bloody-productive/hound@0.1.0 --force`, for 72 hours. After that, `npm deprecate @bloody-productive/hound@0.1.0 "Please don't use this one"` warns everyone who installs it.
-5. **Homebrew.** Download `hound.rb` from the release. In `homebrew-tap`: **Add file** → **Upload files** → drop it there → **Commit changes**.
+5. **Homebrew.** Download `hound.rb` from the release. In [`homebrew-tap`](https://github.com/bloody-productive/homebrew-tap): **Add file** → **Upload files** → drop it there → **Commit changes**.
    *Take it back:* delete that file.
-6. **Try it** on your Mac: `brew install bcigdemoglu/tap/hound`, then `hound`.
+6. **Try it** on your Mac: `brew install bloody-productive/tap/hound`, then `hound`.
 7. **Tell us.** We take “released yet” off every page.
 
 ## If something dangerous is out

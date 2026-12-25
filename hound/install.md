@@ -8,7 +8,7 @@
 | --- | --- |
 | npm, on Linux or a Mac | `npm install -g @bloody-productive/hound` |
 | npm, just once | `npx @bloody-productive/hound` |
-| Homebrew, on a Mac | `brew install bcigdemoglu/tap/hound` |
+| Homebrew, on a Mac | `brew install bloody-productive/tap/hound` |
 
 Then type `hound`. It changes nothing, and its last line says what to type next.
 

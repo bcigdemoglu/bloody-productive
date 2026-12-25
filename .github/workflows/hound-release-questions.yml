@@ -1,6 +1,5 @@
-# Answers an open question about the first release: how to get Hound onto a Mac whose disk is full.
-# It goes away once it's answered. Any Mac will do for this, so it takes an Intel one, because the
-# others are scarce. A tiny program stands in for Hound.
+# Answers two open questions about the first release: what does Homebrew do on a Mac whose disk is
+# full, and what does its strict check say about our recipe? It goes away once they're answered.
 name: Hound release questions
 
 on:
@@ -12,7 +11,11 @@ on:
 permissions:
   contents: read
 
+env:
+  HOMEBREW_NO_AUTO_UPDATE: 1
+
 jobs:
+  # Any Mac will do, and the ones with an Apple chip are scarce. A tiny program stands in for Hound.
   full:
     runs-on: macos-15-intel
     timeout-minutes: 25
@@ -20,65 +23,61 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Get a package and a recipe
-        run: |
-          sw_vers
+      - run: |
+          set +e
           printf '#include <stdio.h>\nint main(void) { puts("Hound stand-in"); }\n' > small.c
           clang small.c -o hound-Darwin-arm64
-          cp hound-Darwin-arm64 hound/npm/
-          cd hound/npm
-          npm --version
-          npm pkg set version=0.1.0
-          mv "$(npm pack --silent)" "$RUNNER_TEMP/hound.tgz"
-          npx --yes --package="$RUNNER_TEMP/hound.tgz" hound
-          rm -rf "$HOME/.npm/_npx"
-          cd ../..
-          set +e
-          export HOMEBREW_NO_AUTO_UPDATE=1
-          brew --version
-          brew tap-new --no-git bcigdemoglu/tap > /dev/null
-          tap=$(brew --repository bcigdemoglu/tap)
-          rm -r "$tap/Formula"
+          brew tap-new --no-git bloody-productive/tap > /dev/null
+          tap=$(brew --repository bloody-productive/tap)
           hash=$(shasum -a 256 hound-Darwin-arm64 | cut -d " " -f 1)
-          sed "s/VERSION/0.1.0/; s/SHA256/$hash/" hound/hound.rb > "$tap/hound.rb"
-          echo "== style"; brew style bcigdemoglu/tap/hound
-          echo "== audit"; brew audit --strict --formula bcigdemoglu/tap/hound
-          echo "== install on an Intel Mac"; brew install bcigdemoglu/tap/hound
-          sed -i '' "/arch: :arm64/d; s#https://.*/hound-Darwin-arm64#file://$PWD/hound-Darwin-arm64#" "$tap/hound.rb"
-          echo "== install, without the line that asks for an Apple chip"; time brew install bcigdemoglu/tap/hound
-          "$(brew --prefix)/bin/hound"
-          cmp "$(brew --prefix)/bin/hound" hound-Darwin-arm64 && echo "Homebrew didn't change the file."
-          echo "== uninstall"; brew uninstall bcigdemoglu/tap/hound
-      - name: A completely full disk
-        run: |
-          set +e
-          (exec python3 -m http.server 8123 --bind 127.0.0.1) > /dev/null 2>&1 &
-          sleep 2
-          url=http://127.0.0.1:8123/hound-Darwin-arm64
+          rm -r "$tap/Formula"
+          sed "s/VERSION/0.1.0/; s/SHA256/$hash/; /arch: :arm64/d; s#https://.*/hound-Darwin-arm64#file://$PWD/hound-Darwin-arm64#" hound/hound.rb > "$tap/hound.rb"
+          cat > fill.py <<'P'
+          import fcntl, os, struct
+          # Asks for the space without writing anything (F_PREALLOCATE), so that it only takes seconds.
+          n = 0
+          for size in (8 << 30, 1 << 30, 64 << 20, 1 << 20, 4096):
+              while n < 5000:
+                  n += 1
+                  f = os.open(os.path.expanduser(f"~/junk-{n}"), os.O_RDWR | os.O_CREAT)
+                  try:
+                      fcntl.fcntl(f, 42, struct.pack("Iiqqq", 4, 3, 0, size, 0))
+                      os.ftruncate(f, size)
+                  except OSError:
+                      break
+                  finally:
+                      os.close(f)
+          P
           said=()
-          within() { perl -e 'alarm shift; exec @ARGV' "$@"; }
           said+=("before: $(df -m /System/Volumes/Data | tail -1)")
           SECONDS=0
-          for size in 64m 1m 4k 512; do dd if=/dev/zero of="$HOME/junk-$size" bs=$size 2> /dev/null; done
+          python3 fill.py
+          for size in 1m 4k 512; do dd if=/dev/zero of="$HOME/junk-$size" bs=$size 2> /dev/null; done
           said+=("full after $SECONDS s: $(df -m /System/Volumes/Data | tail -1)")
-          said+=("a word in a file: $( (echo hello > "$HOME/word") 2>&1; wc -c < "$HOME/word" 2>&1)")
-          said+=("curl into the home folder: $(within 60 curl -fsSLo "$HOME/hound" $url 2>&1) -> $(wc -c < "$HOME/hound" 2>&1)")
-          said+=("npx: $(within 60 npx --yes --package="$RUNNER_TEMP/hound.tgz" hound 2>&1 | grep -v '^ *$' | head -4)")
-          said+=("brew: $(HOMEBREW_NO_AUTO_UPDATE=1 within 90 brew install bcigdemoglu/tap/hound 2>&1 | tail -4)")
-          said+=("memory disk: $(within 60 diskutil erasevolume HFS+ Hound $(hdiutil attach -nomount ram://32768) 2>&1 | tail -2)")
-          said+=("curl into memory: $(within 60 curl -fsSLo /Volumes/Hound/hound $url 2>&1 && chmod +x /Volumes/Hound/hound && /Volumes/Hound/hound 2>&1 | head -2)")
-          said+=("npx, cache in memory: $(npm_config_cache=/Volumes/Hound/npm within 60 npx --yes --package="$RUNNER_TEMP/hound.tgz" hound 2>&1 | grep -v '^ *$' | head -4)")
-          said+=("memory used: $(df -k /Volumes/Hound | tail -1)")
+          said+=("20 KB: $( (head -c 20000 /dev/zero > "$HOME/some") 2>&1; wc -c < "$HOME/some" 2>&1)")
+          said+=("brew: $(brew install bloody-productive/tap/hound 2>&1 | grep -v '^ *$')")
+          said+=("is it there? $("$(brew --prefix)/bin/hound" 2>&1)")
+          said+=("20 KB: $( (head -c 20000 /dev/zero > "$HOME/some") 2>&1; wc -c < "$HOME/some" 2>&1)")
           said+=("still full: $(df -m /System/Volumes/Data | tail -1)")
-          said+=("gone again: $(hdiutil detach /Volumes/Hound 2>&1)")
-          rm -f "$HOME"/junk-* "$HOME/word" "$HOME/hound"
+          rm -f "$HOME"/junk-* "$HOME/some"
           printf '%s\n' "${said[@]}"
-      # Exactly what the page says, only with another address.
-      - name: The page's own lines
-        run: |
-          (exec python3 -m http.server 8123 --bind 127.0.0.1) > /dev/null 2>&1 &
-          sleep 2
-          sed -n '/^Mac:/,/^When/p' hound/install.md | sed -n '/^```sh/,/^```$/p' | grep -v '^```' | sed 's#https://.*/hound-Darwin-arm64#http://127.0.0.1:8123/hound-Darwin-arm64#' > lines.sh
-          cat lines.sh
-          bash -e lines.sh
-          zsh -e -c 'hdiutil detach /Volumes/Hound; source lines.sh'
+          echo "== and with room again"
+          brew install bloody-productive/tap/hound 2>&1 | tail -12
+          "$(brew --prefix)/bin/hound"
+  audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: |
+          set +e
+          eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)"
+          brew tap-new --no-git bloody-productive/tap > /dev/null
+          tap=$(brew --repository bloody-productive/tap)
+          rm -r "$tap/Formula"
+          sed "s/VERSION/0.1.0/; s/SHA256/$(printf %064d 0)/" hound/hound.rb > "$tap/hound.rb"
+          brew trust --formula bloody-productive/tap/hound
+          brew audit --strict --formula bloody-productive/tap/hound
+          echo "audit says $?"
