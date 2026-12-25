@@ -12,23 +12,31 @@ permissions:
   contents: read
 
 jobs:
-  # There's no Blood for Intel Macs, but those come at once. So Linux builds for them.
-  pack:
-    name: Build for Intel
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
+  apple:
+    name: Try (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [xcode-27]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 75
+    defaults:
+      run:
+        shell: bash {0}
+    env:
+      BLOOD_CPU: generic
+      BLOOD_RELEASE_CC: clang
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Install Blood and a linker for Macs
+      - continue-on-error: true
+        name: Install Blood
+        run: sh .github/install-blood.sh
+      - continue-on-error: true
+        name: Build
         run: |
-          sh .github/install-blood.sh
-          sudo apt-get update
-          sudo apt-get install --yes --no-install-recommends clang-18 llvm-18 lld-18
-      - name: Build
-        run: |
-          export PATH="/usr/lib/llvm-18/bin:$PATH"
+          (cd hound && blood build --opt z -o ../hound-Darwin-arm64)
           mkdir "$RUNNER_TEMP/extra"
           cp hound/*.blood "$RUNNER_TEMP/extra"
           rm "$RUNNER_TEMP"/extra/*_tests.blood
@@ -208,44 +216,6 @@ jobs:
               }
           }
           END_OF_FILE
-          cat > "$RUNNER_TEMP/pack-tests.sh" <<'END_OF_FILE'
-          # Makes an ordinary program of all tests that a Mac can run: `tests` lists them, `tests NAME` runs one.
-          # There's no Blood for Intel Macs, but Linux can build programs for them.
-          from=$1; to=$2; other=${3:-linux}
-          mkdir "$to"
-          for f in "$from"/*.blood; do
-            case $f in
-              *_tests.blood) ;;
-              */main.blood) awk '/^pub fn main\(/ { out = 1 } !out { print } /^}/ { out = 0 }' "$f" > "$to/hound.blood" ;;
-              *) cp "$f" "$to" ;;
-            esac
-          done
-          # What the tests share stays as it is.
-          awk 'FNR == 1 { file = FILENAME; sub(/.*\//, "", file); sub(/_tests/, "_helpers", file); file = to "/" file }
-            /^@target/ { attribute = $0; next }
-            /^test "/ { out = 1; attribute = "" }
-            !out { if (match($0, /^priv fn [A-Z][A-Za-z]*\./)) sub(/^priv/, "pub"); print > file }
-            /^}/ { out = 0 }' to="$to" "$from"/*_tests.blood
-          {
-            echo 'namespace hound'
-            echo
-            echo 'pub fn main() -> u8 {'
-            echo '    let wanted = provide { std.sys.Host } { std.os.args_bytes().get_cloned(0) ?? std.bytes.Bytes.new() }.into_str_lossy()'
-            awk -v other="$other" '/^@target/ { skip = index($0, other) > 0; next }
-              /^test "/ { if (skip) { out = 0; skip = 0; next }
-                out = 1; name = $0; sub(/^test /, "", name); sub(/ \{$/, "", name)
-                print "    if wanted == \"\" { provide { std.sys.Host } { std.sys.Stdio.eprintln(" name ") } }"
-                print "    if wanted == " name " {"
-                print "        try {"
-                # Not every test can fail in another way than by stopping.
-                print "        let _ = std.num.parse_u64(\"1\")?"; next }
-              /^}/ { if (out) { print "        } catch { e => { provide { std.sys.Host } { std.sys.Stdio.eprintln(\"it failed with an error\") }; return 1 } }"; print "    }" } out = 0; skip = 0 }
-              out { print "    " $0 }' "$from"/*_tests.blood
-            echo '    0'
-            echo '}'
-          } > "$to/main.blood"
-          END_OF_FILE
-          sh "$RUNNER_TEMP/pack-tests.sh" hound "$RUNNER_TEMP/tests"
           cp -R "$RUNNER_TEMP/extra" "$RUNNER_TEMP/before" && sed -E 's/let is_empty = /let is_empty = false \&\& /; s/folder: 0xE,/folder: 0xC,/' hound/mac.blood > "$RUNNER_TEMP/before/mac.blood" && { diff hound/mac.blood "$RUNNER_TEMP/before/mac.blood" || true; }
           mkdir "$RUNNER_TEMP/probe"
           cat > "$RUNNER_TEMP/probe/package.blood" <<'END_OF_FILE'
@@ -570,50 +540,138 @@ jobs:
               } }
           }
           END_OF_FILE
-          mkdir "$RUNNER_TEMP/out"
-          for package in "$RUNNER_TEMP/probe" "$RUNNER_TEMP/tests" "$RUNNER_TEMP/extra" "$RUNNER_TEMP/before" "$GITHUB_WORKSPACE/hound"; do
-            name=$(basename "$package") && work="$RUNNER_TEMP/$name-work" && mkdir "$work" && cd "$package"
-            blood build --target macos-x64 --emit ir -o "$work/ll" | tail -1
-            llvm-link "$work"/ll/*.ll -o "$work/all.bc" 2>/dev/null
-            llvm-dis "$work/all.bc" -o "$work/all.ll"
-            # On Intel, the old names still mean the old layouts.
-            sed -i -E 's/@(getfsstat|statfs|fstat|fstatat|lstat|stat)\(/@"\\01_\1$INODE64"(/g' "$work/all.ll"
-            clang --target=x86_64-apple-macos15.0 -Oz -w -c "$work/all.ll" -o "$work/all.o"
-            {
-              printf -- '--- !tapi-tbd\ntbd-version: 4\ntargets: [ x86_64-macos ]\ninstall-name: /usr/lib/libSystem.B.dylib\ncurrent-version: 1351\ncompatibility-version: 1\nexports:\n  - targets: [ x86_64-macos ]\n    symbols: [ dyld_stub_binder'
-              llvm-nm -u "$work/all.o" | awk 'NF {print $NF}' | sort -u | while read -r s; do printf ", '%s'" "$s"; done
-              printf ' ]\n...\n'
-            } > "$work/libSystem.tbd"
-            ld64.lld -arch x86_64 -platform_version macos 15.0 15.0 -o "$RUNNER_TEMP/out/$name" "$work/all.o" "$work/libSystem.tbd" -dead_strip
-          done
-          ls -l "$RUNNER_TEMP/out"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: intel
-          path: ${{ runner.temp }}/out
-
-  intel:
-    name: Try (macos-15-intel)
-    needs: pack
-    runs-on: macos-15-intel
-    timeout-minutes: 45
-    defaults:
-      run:
-        shell: bash {0}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: intel
-          path: ${{ runner.temp }}/built
+          mkdir "$RUNNER_TEMP/built" && cp hound-Darwin-arm64 "$RUNNER_TEMP/built/hound"
+          for n in probe extra before; do (cd "$RUNNER_TEMP/$n" && blood build --opt z -o "$RUNNER_TEMP/built/$n"); done
+          for n in probe extra before hound; do echo "$(echo $n | tr a-z A-Z)=$RUNNER_TEMP/built/$n" >> "$GITHUB_ENV"; done
+          ls -l "$RUNNER_TEMP/built"; file hound-Darwin-arm64; otool -L hound-Darwin-arm64; codesign -dv hound-Darwin-arm64
+          sw_vers; sysctl hw.ncpu machdep.cpu.brand_string hw.memsize; csrutil status
       - continue-on-error: true
-        name: What came out
+        timeout-minutes: 5
+        name: What this Mac is
         run: |
-          chmod +x "$RUNNER_TEMP"/built/*
-          for n in probe tests extra before hound; do echo "$(echo $n | tr a-z A-Z)=$RUNNER_TEMP/built/$n" >> "$GITHUB_ENV"; done
-          ls -l "$RUNNER_TEMP/built"; sw_vers; sysctl hw.ncpu machdep.cpu.brand_string; ulimit -n; df -k / /System/Volumes/Data
+          sw_vers; uname -v; sysctl hw.ncpu machdep.cpu.brand_string hw.memsize; csrutil status; mount | cut -c1-150; diskutil apfs list 2>/dev/null | grep -i "volume disk\|capacity in use\|container disk\|not allocated" | head -40
+          "$EXTRA" disks | cut -c1-200; for _ in 1 2 3; do "$EXTRA" programs; "$EXTRA" files; done; sudo "$EXTRA" programs; "$EXTRA" often; "$EXTRA" hidden | head -12
+      - continue-on-error: true
+        timeout-minutes: 6
+        name: The first look
+        run: |
+          df -k / /System/Volumes/Data /System/Volumes/Preboot; time "$HOUND"; df -k /
+      - continue-on-error: true
+        timeout-minutes: 8
+        name: Hound's own tests
+        run: |
+          cd hound && blood lint | tail -1; blood test --slowest 5
+          for i in 1 2; do BLOOD_NO_VERDICT_CACHE=1 blood test 2>&1 | grep -v "^skipped" | tail -8; done
+      - continue-on-error: true
+        timeout-minutes: 12
+        name: Projects that nobody has used for nine days
+        run: |
+          T="$RUNNER_TEMP/c"; mkdir "$T"; echo "T=$T" >> "$GITHUB_ENV"; cd "$T"; mkdir now old many box slow set; node --version; npm --version
+          export GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@b GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@b
+          make() { mkdir "now/$1"; (cd "now/$1" || exit; shift; npm init --yes > /dev/null; npm install --silent --no-fund --no-audit "$@" 2>&1 | tail -3; echo node_modules > .gitignore); }
+          make tests jest express lodash eslint; make vite vite react react-dom typescript @vitejs/plugin-react; make next next react react-dom tailwindcss; make small express; make native better-sqlite3@12
+          ls now/native/node_modules/better-sqlite3/build/Release | tail -2
+          cat > lib <<'END_OF_FILE'
+          TIMEFORMAT="  took %R s"
+          # Everything in a project but its packages: what it is, its number, its size, its dates and what's in it.
+          facts() { (cd "$1" && find . -name node_modules -prune -o -name 'hound-*' -prune -o -type f ! -name index -exec stat -f '%Sp %i %z %m %N' {} + -exec shasum {} + | sort); }
+          whole() { (cd "$1" && find . | sort | shasum | cut -c1-12); }
+          room() { df -k / | tail -1 | awk '{ print "  " $4 " KB available" }'; }
+          END_OF_FILE
+          . ./lib
+          # Nobody can set these dates later, so for a moment it's nine days ago.
+          sudo systemsetup -setusingnetworktime off 2>&1 | tail -1; sudo date "$(date -v-9d +%m%d%H%M%Y.%S)"
+          cp -R now/* old; for p in old/*; do (cd "$p" || exit; git init -q; git add .; git commit -qm one); done
+          cd old; for p in busy patched locked stand; do cp -cR tests $p; done
+          echo "// mine" >> patched/node_modules/express/index.js; touch -m -t "$(date -v+1d +%Y%m%d%H%M.%S)" patched/node_modules/express/index.js; chflags uchg locked/node_modules/express/index.js
+          (cd tests && git worktree add -q ../tree 2> /dev/null && cp -cR node_modules ../tree)
+          cd ..; for i in $(seq 80); do cp -cR old/small many/$i; done; for i in 1 2 3 4; do cp -cR old/tests slow/$i; done
+          for n in codex claude; do cp -R old/small box/$n; cp -cR old/small box/$n-clone; done; cp -R old/small box/claude-vscode; mkdir box/claude-vscode/node_modules/express/.vscode; echo "{}" > box/claude-vscode/node_modules/express/.vscode/settings.json; cp -cR old/small box/upper; cp -R old/next box/next; ln box/upper/node_modules/express/index.js box/extra-name
+          cp -R old/tests set/0; for i in 1 2 3 4 5; do cp -cR set/0 set/$i; done
+          for i in 1 2 3; do for w in hound rm; do mkdir -p speed/$w$i; cp -R old/tests old/vite old/next speed/$w$i; done; done
+          # Reading leaves a date as well, so this is part of it.
+          for p in old/*; do n=${p#old/}; facts $p > "$T/before-$n"; whole $p/node_modules > "$T/whole-$n"; done
+          sudo date "$(date -v+9d +%m%d%H%M%Y.%S)"; stat -f '%Sc %N' old/tests/node_modules/express/index.js many/80/node_modules speed/rm3/next/node_modules; find speed/rm3 | wc -l; du -sk speed/rm3
+      - continue-on-error: true
+        timeout-minutes: 12
+        name: hound clean on real projects
+        run: |
+          . "$T/lib"; cd "$T/old"
+          (cd busy/node_modules/express && exec sleep 900) & sleeper=$!
+          time "$HOUND" "$T/old"; echo; echo "== hound clean, by somebody who stands in stand"; room; cd stand; time "$HOUND" clean "$T/old"; echo "ends with $?"; cd ..; room
+          echo; echo "Still there:"; find . -name node_modules -prune | sort; find . -name 'hound-*'
+          for p in *; do facts $p | diff -q "$T/before-$p" - > /dev/null || { echo "CHANGED: $p"; facts $p | diff "$T/before-$p" - | head -5; }; done
+          for p in busy patched locked stand native; do [ "$(whole $p/node_modules)" = "$(cat "$T/whole-$p")" ] || echo "NOT WHOLE: $p"; done
+          echo; echo "== and back, without the internet"; for p in tests vite next small tree; do from=$p; [ $p = tree ] && from=tests; (cd $p && npm ci --offline --silent --no-fund --no-audit 2>&1 | tail -3); diff -r $p/node_modules "$T/now/$from/node_modules" > "$T/diff" 2>&1; echo "  $p: $(wc -l < "$T/diff") differences"; grep "^Only\|^diff\|^Binary" "$T/diff" | sed "s,$T,,g" | cut -c1-200 | head -5; done
+          echo; echo "== the folder one stands in, by name"; cd stand; "$HOUND" clean .; echo "ends with $?"; ls -a .git | grep hound; ls -d node_modules
+          cd ..; for p in patched locked native; do echo "== $p, by name"; "$HOUND" clean $p | tail -6; done; kill $sleeper
+      - continue-on-error: true
+        timeout-minutes: 8
+        name: Killed at any moment
+        run: |
+          . "$T/lib"; cd "$T"; whole=$(cat whole-small); time "$HOUND" clean "$T/many/80" | tail -4; long=$({ TIMEFORMAT=%R; time "$HOUND" clean "$T/many/79" > /dev/null; } 2>&1); echo "it takes $long s"
+          for i in $(seq 78); do
+            p="$T/many/$i"; "$HOUND" clean "$p" > /dev/null 2>&1 & h=$!; perl -e 'select undef, undef, undef, rand(1.1 * shift)' "$long"; kill -9 $h 2>/dev/null; wait $h 2>/dev/null
+            if [ -d "$p/node_modules" ]; then if [ "$(whole "$p/node_modules")" = "$whole" ]; then state="whole"; else state="NOT WHOLE"; fi; else state="gone"; fi
+            left=$(ls "$p/.git" | grep -c hound-); "$HOUND" clean "$p" > "$T/again" 2>&1; code=$?
+            echo "$state, $left left behind; then it ends with $code, $(find "$p" -name node_modules -o -name 'hound-*' | grep -c .) left, git says $(git -C "$p" status --short | wc -l | tr -d ' ')"
+          done 2>/dev/null | sort | uniq -c
+      - continue-on-error: true
+        timeout-minutes: 8
+        name: Against rm
+        run: |
+          . "$T/lib"; cd "$T"
+          for i in 1 2 3; do sudo purge; echo "hound clean, $i"; time "$HOUND" clean "$T/speed/hound$i" > said; grep -c "node_modules" said; grep " more" said; sudo purge; echo "rm -rf, $i"; time rm -rf speed/rm$i/*/node_modules; done
+          echo "== five copies that share all with a sixth"; room; "$HOUND" clean "$T/set"; for s in 0 1 2 3 5 10; do sleep $s; echo "after $s s more:"; room; done
+      - continue-on-error: true
+        timeout-minutes: 12
+        name: In the sandboxes of agents, in other letters, and with a snapshot
+        run: |
+          . "$T/lib"; cd "$T"; whole=$(cat whole-small); npm install --silent --global @openai/codex @anthropic-ai/sandbox-runtime 2>&1 | tail -2; codex --version
+          still() { [ "$(whole box/$1/node_modules)" = "$whole" ] && echo "  still whole"; }
+          echo "== Codex"; codex sandbox -- "$HOUND" clean "$T/box/codex" 2>&1 | tail -12; still codex
+          echo "== Codex, when it may write"; for n in codex codex-clone; do (cd box/$n && codex sandbox -c 'sandbox_mode="workspace-write"' -- "$HOUND" clean "$T/box/$n" 2>&1 | tail -12); still $n; done
+          echo "== Claude Code"; echo '{"network": {"allowedDomains": [], "deniedDomains": []}, "filesystem": {"denyRead": [], "allowWrite": ["."], "denyWrite": []}}' > ~/.srt-settings.json
+          for n in claude claude-clone claude-vscode; do (cd box/$n && srt "$HOUND" clean "$T/box/$n" 2>&1 | tail -12); find box/$n -name 'hound-*' -o -name .vscode; still $n; done
+          echo "== and then without a sandbox"; "$HOUND" clean "$T/box/claude-vscode" | tail -9
+          echo "== in capital letters"; "$HOUND" clean "$(echo "$T/box/upper" | tr a-z A-Z)" | tail -8; ls box/upper; ls -l box/extra-name
+          echo "== with a snapshot"; sudo tmutil localsnapshot 2>&1 | head -3; tmutil listlocalsnapshots / | tail -2; tmutil listlocalsnapshots /System/Volumes/Data | tail -2; room; "$HOUND" clean "$T/box/next"; echo "ends with $?"; room; sudo tmutil deletelocalsnapshots / | tail -1; sudo tmutil deletelocalsnapshots /System/Volumes/Data | tail -1; sleep 5; room
+          echo "== the whole Mac"; time "$HOUND" clean 2>/dev/null; echo "ends with $?"
+      - continue-on-error: true
+        timeout-minutes: 10
+        name: What Hound decides about real projects
+        run: |
+          cat > "$RUNNER_TEMP/projects.sh" <<'END_OF_FILE'
+          # Real projects with npm and git, and what Hound decides about them, as if nobody touched them for 200 hours.
+          make() {
+            mkdir "$D/$1" || return; cd "$D/$1"; echo "$D/$1" >> "$D.list"; shift; npm init --yes > /dev/null; npm install --silent --no-fund --no-audit "$@" > "$D.log" 2>&1 || { echo "  npm failed for $*"; tail -3 "$D.log"; }
+            echo node_modules > .gitignore; git init -q; git add .; git -c user.name=a -c user.email=a@b commit -qm one; cd "$D"
+          }
+          D=$1; mkdir "$D" && cd "$D" || exit 1
+          make vite vite react react-dom typescript @vitejs/plugin-react
+          make next next react react-dom tailwindcss
+          make tests jest express lodash eslint
+          make native better-sqlite3 sharp esbuild cpu-features
+          make phone expo
+          make old react-scripts
+          echo "As if nobody touched them for 200 hours:"; "$EXTRA" verdict 200 "$D.list"
+          echo "Right now:"; "$EXTRA" verdict 0 "$D.list"
+          END_OF_FILE
+
+          P="$RUNNER_TEMP/projects"; node --version; npm --version; bash "$RUNNER_TEMP/projects.sh" "$P" 2>&1 | cut -c1-200
+          cd "$HOME"; time "$HOUND" "$P"
+          (cd "$P/next/node_modules" && exec sleep 600) & a=$!
+          (cd / && exec node -e 'setInterval(() => {}, 1000)' "$P/tests/node_modules/express/index.js") & b=$!
+          sleep 1; echo "With somebody standing in next, and node with a file of tests:"; "$EXTRA" verdict 200 "$P.list"; kill $a $b
+      - continue-on-error: true
+        timeout-minutes: 8
+        name: Hound against du on a big project
+        run: |
+          mkdir "$RUNNER_TEMP/shop" && cd "$RUNNER_TEMP/shop" && npm init --yes > /dev/null
+          npm install --silent --ignore-scripts --no-audit --no-fund next gatsby @angular/cli react-scripts expo 2>&1 | tail -3
+          find . | wc -l
+          for _ in 1 2 3 4 5; do "$EXTRA" total .; /usr/bin/time -p "$HOUND" . 2>&1 > "$RUNNER_TEMP/page" | grep real; /usr/bin/time -p du -sk . 2>&1 | tr '\n' ' '; echo; done
+          cat "$RUNNER_TEMP/page"
       - continue-on-error: true
         timeout-minutes: 5
         name: Who started this shell
@@ -683,117 +741,12 @@ jobs:
           for whom in runner launchd interactive terminal; do echo; echo "== started by $whom, and somebody reads a lot"; by $whom "$ask"; done
           echo; echo "== started by runner, but nobody has to wait"; sudo sysctl debug.lowpri_throttle_enabled=0; by runner "$ask"; sudo sysctl debug.lowpri_throttle_enabled=1
           launchctl bootout "gui/$(id -u)/busy" || launchctl bootout "user/$(id -u)/busy"; ps -A | wc -l
-
-  apple:
-    name: Try (${{ matrix.os }})
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-26]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
-    defaults:
-      run:
-        shell: bash {0}
-    env:
-      BLOOD_CPU: generic
-      BLOOD_RELEASE_CC: clang
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
       - continue-on-error: true
-        name: Install Blood
-        run: sh .github/install-blood.sh
-      - continue-on-error: true
-        timeout-minutes: 5
-        name: Build
+        timeout-minutes: 22
+        name: Hound against du on the whole disk
         run: |
-          (cd hound && blood build --opt z -o "$RUNNER_TEMP/hound") && echo "HOUND=$RUNNER_TEMP/hound" >> "$GITHUB_ENV"
-          mkdir "$RUNNER_TEMP/extra"; cp hound/*.blood "$RUNNER_TEMP/extra"; rm "$RUNNER_TEMP"/extra/*_tests.blood
-          sed '/^pub fn main() -> u8 {/,/^}/d' hound/main.blood > "$RUNNER_TEMP/extra/main.blood"
-          cat > "$RUNNER_TEMP/extra/extra.blood" <<'END_OF_FILE'
-          /// Says how long it takes to find out what's running. Only for trying that out.
-          namespace hound
-
-          pub fn main() -> u8 {
-              provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
-                  let start = std.sys.Clock.now()
-                  let all = mac_in_use(std.os.current_pid().to_i32())
-                  let took = (std.sys.Clock.now() - start) / 1000000
-                  let _ = std.sys.Stdio.write_out(std.bytes.of_str("  ${match all { .Some(a) => "${a.len()} files and folders in use", .None => "something is hidden" }}, $took ms\n")) catch { std.sys.IoError { .. } => () }
-              }
-              0
-          }
-          END_OF_FILE
-          (cd "$RUNNER_TEMP/extra" && blood build --opt z -o "$RUNNER_TEMP/tiny") && echo "EXTRA=$RUNNER_TEMP/tiny" >> "$GITHUB_ENV"
-          ls -l "$RUNNER_TEMP/hound"; sw_vers; sysctl hw.ncpu machdep.cpu.brand_string hw.memsize; csrutil status
-      - continue-on-error: true
-        timeout-minutes: 5
-        name: Who started this shell
-        run: |
-          T="$RUNNER_TEMP/t"; mkdir "$T"; echo "T=$T" >> "$GITHUB_ENV"
-          for x in /Applications/Xcode*.app; do if [ ! -L "$x" ]; then echo "$x"; fi; done > "$T/trees"; cat "$T/trees"
-          { echo "T='$T'"; echo "HOUND='$HOUND'"; echo "TREE='$(head -1 "$T/trees")'"; echo "BIG='$(tail -1 "$T/trees")'"; echo "OTHER='$(sed -n 2p "$T/trees")'"; } > "$T/env"
-          cat > "$T/tier" <<'END_OF_FILE'
-          # What macOS grants a program and whatever started it. Only names, because words can have secrets.
-          p=$1
-          while [ "${p:-0}" -gt 0 ]; do
-            echo "  $(ps -o pid=,pri=,nice=,ucomm= -p "$p")"
-            sudo taskinfo "$p" 2>&1 | grep -i "apptype\|iotier\|io tier\|clamp\|ceiling\|darwin bg:" | sed 's/^[[:space:]]*/        /; s/[[:space:]][[:space:]]*/ /g'
-            if [ "$2" ]; then break; fi
-            p=$(ps -o ppid= -p "$p" | tr -d ' ')
+          for i in 1 2 3 4 5; do
+            sync; sudo purge; for how in emptied "right after"; do /usr/bin/time -p "$HOUND" 2>&1 > "$RUNNER_TEMP/page" | grep real; echo "  Hound, $how"; done
+            if [ $i -le 3 ]; then sudo purge; /usr/bin/time -p du -skx / 2>&1 | grep "real\|	/$"; fi
           done
-          END_OF_FILE
-          cat > "$T/timed" <<'END_OF_FILE'
-          # timed SECONDS PROGRAM WORDS: how long it takes, or that it took longer.
-          use Time::HiRes 'time'; my $most = shift; my $start = time; my $p = fork;
-          if (!$p) { open STDOUT, '>', '/dev/null'; open STDERR, '>', '/dev/null'; exec @ARGV; exit 1 }
-          $SIG{ALRM} = sub { kill 'KILL', $p }; alarm $most; waitpid $p, 0;
-          my $how = $? & 127 ? ' and NOT DONE' : ''; $ARGV[0] =~ s,.*/,,; printf "  %6.1f s%s  %s\n", time - $start, $how, join ' ', @ARGV;
-          END_OF_FILE
-          cat > "$T/lib" <<'END_OF_FILE'
-          . "$T/env"
-          # job NAME FILE KIND: lets launchd start it, as it starts everybody's services.
-          job() {
-            local more=""; if [ "$3" = interactive ]; then more="<key>ProcessType</key><string>Interactive</string>"; fi
-            echo "<?xml version=\"1.0\" encoding=\"UTF-8\"?><!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\"><plist version=\"1.0\"><dict><key>Label</key><string>$1</string>$more<key>ProgramArguments</key><array><string>/bin/bash</string><string>$2</string></array><key>RunAtLoad</key><true/></dict></plist>" > "$T/$1.plist"
-            launchctl bootstrap "gui/$(id -u)" "$T/$1.plist" || launchctl bootstrap "user/$(id -u)" "$T/$1.plist"
-          }
-          # by WHOM WORDS: runs them in a shell that somebody else started, and shows what came out.
-          by() {
-            local whom=$1 n="by$RANDOM"; shift
-            if [ $whom = terminal ] && [ -e "$T/no-terminal" ]; then echo "  Terminal didn't come before"; return; fi
-            printf '#!/bin/bash\n. "%s/env"\n{ %s; } > "%s/%s.out" 2>&1\ntouch "%s/%s.done"\n' "$T" "$*" "$T" "$n" "$T" "$n" > "$T/$n.command"; chmod +x "$T/$n.command"
-            case $whom in runner) bash "$T/$n.command";; terminal) open -a Terminal "$T/$n.command";; *) job "$n" "$T/$n.command" "$whom";; esac
-            for _ in $(seq 1 420); do if [ -e "$T/$n.done" ]; then break; fi; sleep 0.5; done
-            cat "$T/$n.out" || { echo "  nothing came"; if [ $whom = terminal ]; then touch "$T/no-terminal"; screencapture -x "$T/screen.png" && ls -l "$T/screen.png"; fi; }
-          }
-          # Who reads and writes how much right now. The letters say how: T1 to T3 have to wait for the others.
-          disk() {
-            sudo fs_usage -w -f diskio -t "$1" > "$T/disk" 2>/dev/null; sed -n '1p;2p' "$T/disk" | cut -c1-190
-            awk '{who=$NF; sub(/\.[0-9]+$/, "", who); k=$2 " " who; n[k]++; for (i=NF-1; i>2; i--) if ($i ~ /^[0-9]+\.[0-9]+$/) {t[k]+=$i; break}} END {for (k in n) printf "  %7d times, %8.2f ms each  %s\n", n[k], 1000*t[k]/n[k], k}' "$T/disk" | sort -rn | head -14
-          }
-          # How much of its time a program waits because macOS wants it to.
-          waits() {
-            sudo spindump "$1" 2 20 -onlyTarget -noBinary -stdout > "$T/stacks" 2>/dev/null
-            awk '/^  Thread /{all+=$3} /throttle_lowpri_io/{x=$1; gsub(/[^0-9]/, "", x); n+=x} END {printf "  %d of %d samples in throttle_lowpri_io\n", n, all}' "$T/stacks"
-            grep "^  Thread " "$T/stacks" | sed 's/.*samples ([0-9-]*) *//; s/ *cpu time.*//' | sort | uniq -c | sort -rn | head -3
-          }
-          END_OF_FILE
-          echo; sudo taskinfo $$ 2>&1 | head -75 | cut -c1-130; echo; bash "$T/tier" $$
-          top=$$; while [ "$(ps -o ppid= -p "$top" | tr -d ' ')" -gt 1 ]; do top=$(ps -o ppid= -p "$top" | tr -d ' '); done
-          echo; echo "launchd says about $(ps -o ucomm= -p "$top"):"; sudo launchctl procinfo "$top" 2>&1 | grep -i "spawn type\|spawn role\|nice\|low priority\|qos" | head
-          sysctl debug 2>/dev/null | grep -i "lowpri_throttle"; atos -o /System/Library/Kernels/kernel -offset 2397751 1157909 1149488 3316787 2>&1 | head -4
-      - continue-on-error: true
-        timeout-minutes: 15
-        name: Finding out what's running
-        run: |
-          . "$T/lib"; echo "EXTRA='$EXTRA'" >> "$T/env"; ls -l "$EXTRA"
-          printf '#!/bin/bash\n. "%s/env"\nwhile true; do find "$BIG" -type f -print0 | xargs -0 cat > /dev/null 2>&1; done\n' "$T" > "$T/busy.command"
-          ask='for i in 1 2 3 4 5; do if [ $i != 5 ]; then sudo purge; fi; "$EXTRA" programs; done'
-          for whom in runner interactive terminal; do echo; echo "== started by $whom, quiet: four times with an empty memory, then once more"; by $whom "$ask"; done
-          job busy "$T/busy.command" interactive; sleep 2
-          for whom in runner launchd interactive terminal; do echo; echo "== started by $whom, and somebody reads a lot"; by $whom "$ask"; done
-          echo; echo "== started by runner, but nobody has to wait"; sudo sysctl debug.lowpri_throttle_enabled=0; by runner "$ask"; sudo sysctl debug.lowpri_throttle_enabled=1
-          launchctl bootout "gui/$(id -u)/busy" || launchctl bootout "user/$(id -u)/busy"; ps -A | wc -l
+          cat "$RUNNER_TEMP/page"; df -k / /System/Volumes/Data
