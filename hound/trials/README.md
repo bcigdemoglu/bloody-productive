@@ -4,17 +4,17 @@ Hound deletes things on machines where nobody is watching. So before it may be r
 
 ## Run them
 
-You need Linux and root, with `git`, `npm`, `cargo` and `strace`. Installing the test projects needs the internet, the rest doesn’t. It takes about two minutes and half a gigabyte of memory.
+You need Linux and root, with `git`, `npm`, `cargo`, `strace` and `musl-dev`. Installing the test projects needs the internet, the rest doesn’t. It takes about two minutes and half a gigabyte of memory.
 
 ```sh
 cd hound/trials
-blood build --target x86_64-unknown-linux-musl -o /tmp/hound-trials
-sudo env "PATH=$PATH" /tmp/hound-trials /path/to/hound
+blood build --target "$(uname -m)-unknown-linux-musl" -o /tmp/hound-trials
+sudo env "PATH=$PATH" "RUSTUP_HOME=$HOME/.rustup" /tmp/hound-trials /path/to/hound
 ```
 
 If it ends with 0, nothing was lost. Otherwise it says in one line each what was. Hound has to be a static file too, because there’s nothing else on the machine. Without a path, only the traps themselves are tested.
 
-**Your own files are safe.** `hound clean` looks at the whole machine, so the trials never start it on yours. They build a small disk image, and Hound gets it as its root folder, with programs, mounts and a network of its own. Before every single run, a program inside checks that nothing else can be reached. If it can, nothing starts.
+**Your own files are safe.** `hound clean` looks at the whole machine, so the trials never start it on yours. They build a small disk image, and Hound gets it as its root folder, with programs, mounts and a network of its own. Before every single run, a program inside checks that nothing else can be reached. If it can, nothing starts. Your system’s log will show errors on a disk called `loop` with a number: that’s ours, and it has a bad spot on purpose.
 
 ## What Hound has to do
 

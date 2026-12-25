@@ -31,19 +31,22 @@ priv fn answer(words: Vec<std.bytes.Bytes>) -> u8 needs { std.sys.Stdio, std.sys
     if typed.folders.len() > 1 { wrong.push("Hound takes one folder at a time. ") }
     else { match (try folder_at(asked)) { .Ok(f) => start = .Some(f), .Err(e) => wrong.push("${why_not(asked, e.code)} ") } }
     if !wrong.is_empty() { say("${wrong}Nothing was deleted.\n\n")? }
-    let .Some(start) = start else { say(EVERYWHERE)?; return 2 }
+    // Some sandboxes and shared machines hide `/`, but nobody hides the folder that one stands in.
+    let .Some(start) = start else { say(if asked == b"/" { "Look closer: hound .\n" } else { EVERYWHERE })?; return 2 }
     // After `sudo`, whoever copies a line can have another home than Hound.
     let tilde = if std.os.env_bytes("SUDO_USER").is_some() { std.bytes.Bytes.new() } else { home.clone() }
     let is_all = start.0 == b"/"
     let here = if is_all { try { folder_at(b".")? } catch { std.os.Errno { .. } => start.clone() } } else { start.clone() }
     let disks = disks_for(start, here, disks(here.0))
-    // Not the sum, because a container and the folders it shares are often on the same disk.
     let used: u64 = 0
+    // A container and the folders it shares are often on the same disk, which then counts once.
+    let sizes: Vec<u64> = []
     for d in disks {
         let disk = name(d.path, tilde)
         say(state(d.room, disk))?
+        let size = d.room.used.saturating_add(d.room.usable) >> 30
         if d.folders.is_empty() { say("Hound looks in there only when asked: hound $disk\n")? }
-        else { used = std.num.max(used, d.room.used) }
+        else if !sizes.contains(size) { sizes.push(size); used = used.saturating_add(d.room.used) }
     }
     say("Only what your tools can make again ever goes. Your own files stay.\n")?
 
@@ -71,6 +74,8 @@ priv fn answer(words: Vec<std.bytes.Bytes>) -> u8 needs { std.sys.Stdio, std.sys
 /// there. The one with the folder `here` comes first, whatever it is.
 priv fn disks_for(start: (std.bytes.Bytes, Entry), here: (std.bytes.Bytes, Entry), move all: Vec<Disk>) -> Vec<Disk> needs { Sys } {
     let is_all = start.0 == b"/"
+    // Once `/` is full, the big things on disks with lots of room would only hide what fills it.
+    let is_full = is_all && all.any { d => d.room.is_tight() && d.folders.any({ f => f.1.dev == start.1.dev }) }
     let first: Vec<Disk> = []
     let others: Vec<Disk> = []
     for d in move all {
@@ -80,13 +85,14 @@ priv fn disks_for(start: (std.bytes.Bytes, Entry), here: (std.bytes.Bytes, Entry
             d.left_out.retain { f => inside(f.0, start.0).is_some() && inside(start.0, f.0).is_none() }
             if is_here { d.folders.push(start.clone()) }
         }
-        if d.folders.is_empty() || (d.is_minor && !is_here && !d.room.is_nearly_full()) { continue }
+        if d.folders.is_empty() || (d.is_minor && !is_here && !d.room.is_tight()) { continue }
+        if is_full && !d.room.is_tight() { d.folders.clear() }
         if is_here { first.push(d) } else { others.push(d) }
     }
     if first.is_empty() {
         // A network drive can have millions of files behind a slow line. So Hound looks in there only
         // when asked, or when there's nothing else.
-        let is_far = is_all && !others.is_empty()
+        let is_far = is_all && here.1.dev != start.1.dev && !others.is_empty()
         let path = if is_far { here.0.clone() } else { start.0.clone() }
         first.push(Disk { room: room_at(path), folders: if is_far { [] } else { [start.clone()] }, path, is_minor: false, reopened: [] })
     }
@@ -109,7 +115,7 @@ priv fn stays(found: Found, big: Vec<u32>, where: str, tilde: [u8]) -> str {
     }
     if rest > 0 { text.push(line(rest, "everything else")) }
     text.push("\n")
-    if found.closed > 0 { text.push("Hound couldn't open ${name(found.closed_at, tilde)}${if found.closed > 1 { ", and ${found.closed - 1} more" } else { "" }}.\n") }
+    if found.closed > 0 { text.push("Hound couldn't see everything in ${name(found.closed_at, tilde)}${if found.closed > 1 { ", and ${found.closed - 1} more" } else { "" }}.\n") }
     text
 }
 
@@ -145,6 +151,7 @@ priv fn why_not(folder: [u8], code: i32) -> str {
     let problem = if code == std.os.ENOENT { "doesn't exist" }
         else if code == std.os.ENOTDIR { "isn't a folder" }
         else if code == std.os.EACCES { "can't be opened without permission" }
+        else if code == std.os.ENOSYS { "can't be opened, because Hound needs Linux 4.11 or newer" }
         else { "can't be opened (error $code)" }
     "${quoted(folder)} $problem."
 }

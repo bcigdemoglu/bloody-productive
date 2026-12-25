@@ -89,6 +89,19 @@ test "links are never followed" {
     }
 }
 
+@target(os: "linux")
+test "a look leaves no trace" {
+    provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        put("${t.path()}/a/b/file", 1)?
+        // Linux writes down that a folder was read when the last time is more than a day ago.
+        let _ = bash("cd '${t.path()}' && touch -a -d 2026-01-01 . a a/b a/b/file")?
+        let _ = look_in(t.path())?
+        assert bash("cd '${t.path()}' && stat -c %x . a a/b a/b/file | cut -c1-10 | uniq")? == "2026-01-01\n"
+    }
+}
+
 test "a folder that can't be opened is named, and its own size still counts" {
     provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
         let t = std.r#test.TempDir.with_prefix("hound")?
@@ -142,6 +155,41 @@ test "folders that vanish meanwhile are no problem" {
                 for _n in 0..100 { if look(disks).closed > 0 { saw_all = false } }
                 is_done.with { mut d => d = true }
                 saw_all
+            } catch { std.os.Errno { .. } => false }
+        }
+        let _ = std.sync.Mutex.into_inner(move is_done)
+        assert went_well[0] && went_well[1]
+    }
+}
+
+@target(os: "linux")
+test "a folder that turns into a link meanwhile doesn't lead out" {
+    provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        let a = "${t.path()}/a"
+        for i in 0..20 {
+            put("$a/shop/$i/file", 1)?
+            put("${t.path()}/outside/$i/file", 2000)?
+        }
+        let start = folder_at(std.bytes.of_str(a))?
+        let disks: Vec<Disk> = [Disk { path: start.0.clone(), room: room_at(start.0), is_minor: false, folders: [start], reopened: [] }]
+        let is_done = std.sync.Mutex.new(false)
+        let went_well = std.tasks.run_workers<bool>(2) { i =>
+            try {
+                if i == 0 {
+                    while !is_done.with({ d => d }) {
+                        std.os.rename("$a/shop", "$a/was")?
+                        std.os.symlink("${t.path()}/outside", "$a/shop")?
+                        std.os.unlink("$a/shop")?
+                        std.os.rename("$a/was", "$a/shop")?
+                    }
+                    return true
+                }
+                let stayed_in = true
+                for _n in 0..1500 { if look(disks).places[0].bytes > 1000000 { stayed_in = false } }
+                is_done.with { mut d => d = true }
+                stayed_in
             } catch { std.os.Errno { .. } => false }
         }
         let _ = std.sync.Mutex.into_inner(move is_done)

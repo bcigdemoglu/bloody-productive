@@ -148,7 +148,8 @@ priv fn entry_of(s: std.os.StatxBuf) -> Entry {
         is_folder: (s.mode & 0xF000) == 0x4000,
         // Linux tells since version 5.8.
         mount: if (s.attributes & 0x2000) != 0 { s.spare[0] } else { 0 },
-        bytes: s.blocks * 512,
+        // No file takes more than 512 TB, but a broken disk can say anything.
+        bytes: std.num.min(s.blocks, 1 << 40) * 512,
         links: s.nlink.to_u64(),
         dev: s.dev(),
         ino: s.ino,
@@ -173,15 +174,16 @@ pub fn folder_at(path: [u8]) -> (std.bytes.Bytes, Entry) needs { std.os.Libc, Sy
     defer std.os.DirFd.close_quiet(move folder)
     let s = std.os.zero_statx()
     folder.statx_self(WANTED, mut s)?
-    let full = std.bytes.Bytes.new()
+    (path_of(folder) ?? std.bytes.Bytes.from_vec(path.to_vec()), entry_of(s))
+}
+
+/// Where `folder` really is, if Linux tells.
+pub fn path_of(folder: std.os.DirFd) -> Option<std.bytes.Bytes> needs { std.os.Libc } {
+    let name = [0u8; 4096]
     try {
-        let open_files = std.os.DirFd.open_dir("/proc/self/fd")?
-        defer std.os.DirFd.close_quiet(move open_files)
-        let name = [0u8; 4096]
-        let len = std.os.readlinkat(open_files, "${folder.raw_fd()}", mut name)?
-        full.push_bytes(name[0..len])
-    } catch { std.os.Errno { .. } => full.push_bytes(path) }
-    (full, entry_of(s))
+        let len = std.os.readlinkat(folder, "/proc/self/fd/${folder.raw_fd()}", mut name)?
+        .Some(std.bytes.Bytes.from_vec(name[0..len].to_vec()))
+    } catch { std.os.Errno { .. } => .None }
 }
 
 /// Hands every name in `folder` to `each`. Answers whether it could see all of them. A name that
@@ -191,6 +193,8 @@ pub fn read_folder(folder: std.os.DirFd, mut buf: std.bytes.Bytes, each: ([u8], 
     let s = std.os.zero_statx()
     let names = std.os.DirCursor.new()
     let saw_all = true
+    // Otherwise the folder would look as if somebody had used it today. Works for its owner and root.
+    let _ = (try std.os.Libc.fcntl(folder.raw_fd(), std.os.F_SETFL, NO_TRACE)).is_ok()
     try {
         while names.next(folder, mut buf, BUFFER)? is .Some(e) {
             try {
@@ -209,5 +213,7 @@ pub fn is_closed(code: i32) -> bool { code != std.os.ENOENT && code != std.os.EN
 priv const BUFFER: u64 = 65536;
 /// The usual, and the number of the mount.
 priv const WANTED: u32 = std.os.STATX_LITE | 0x1000;
+/// Don't renew the date of the last reading.
+priv const NO_TRACE: i32 = 0x40000;
 /// Follow no link, mount nothing by looking at it, and don't wait for a server.
 priv const NO_SURPRISES: i32 = 0x100 | 0x800 | 0x4000;
