@@ -78,7 +78,8 @@ The last line says how much room there is right then ([measured with real npm pa
 
 If the move fails, the folder stays, and Hound says why. That happens when `.git` is on another disk or can’t be written. Only if there’s no room even for a new name, which can happen on btrfs and on Macs, Hound first deletes packages in their place, one at a time, until it works. If it’s stopped right then, `npm ci` brings back what’s missing.
 
-On such a completely full disk, two things can be lost:
+On such a completely full disk, three things can be lost:
+- Everybody can still get into the packages while they go one by one, which can take a second or two. Hound doesn’t notice who starts to use them right then, and they lose their packages.
 - Hound looks at each package right before it deletes it. What somebody saves in there between the two is gone.
 - If two packages share a file, such as esbuild’s program, deleting one of them gives the file a new date. So after that, Hound only goes by the date of what’s in a file. What somebody overwrites with something older right then, such as with `cp -p`, is gone.
 
