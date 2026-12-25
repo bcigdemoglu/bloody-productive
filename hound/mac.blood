@@ -130,10 +130,7 @@ priv fn facts_about(path: [u8], options: u64, around: i32 = -2) -> (std.bytes.By
 
 /// Where `folder` really is.
 priv fn mac_path_of(folder: std.os.DirFd) -> Option<std.bytes.Bytes> needs { MacSys } {
-    let buf = std.bytes.Bytes.zeroed(4096)
-    let answer: [u8] = buf.slice_mut(0, 4096)
-    if (try MacSys.fgetattrlist(folder.raw_fd(), Wanted { common: 0x88000000, volume: 0, folder: 0, file: 0, fork: 0, ..OF_EVERY_NAME }, mut answer, 0)) is .Err(_) { return .None }
-    .Some(std.bytes.Bytes.from_vec(entry_in(buf, 0).0.to_vec()))
+    match (try facts_about(b".", 1, folder.raw_fd())) { .Ok(f) => .Some(f.0), .Err(_) => .None }
 }
 
 /// Hands every name in `folder` to `each`. Answers whether it could see all of them.
@@ -149,11 +146,11 @@ priv fn mac_read_folder(folder: std.os.DirFd, mut buf: std.bytes.Bytes, each: ([
             for _i in 0..count {
                 let (name, entry, code) = entry_in(buf, at)
                 // In a folder that's empty in this list, macOS can still show the inside of a disk image. The
-                // image is a file, and counts already. Asked for by name, such a folder is a copy of the top
-                // one in the image, and that always has the number 2. What's mounted isn't asked for, because
-                // that can be a server that's gone.
+                // image is a file, and counts already. Asked for by name, such a folder is a copy of number 2,
+                // the top one in the image. What's mounted isn't asked for, because that can be a server
+                // that's gone.
                 let is_empty = entry.is_folder && !entry.is_elsewhere && entry.links == 0
-                if is_empty && (try facts_about(name, 1, folder.raw_fd())) is .Ok(f) { entry.is_elsewhere = f.1.room == 2 && f.1.id.ino != 2 }
+                if is_empty && (try facts_about(name, 1, folder.raw_fd())) is .Ok(f) { entry.is_elsewhere = f.1.room == 2 }
                 if code == 0 { each(name, entry) } else if code != std.os.ENOENT { saw_all = false }
                 at += std.bytes.load_u32_le(buf, at).to_u64()
             }
@@ -229,8 +226,6 @@ priv shareable extern service MacSys {
     fn statfs(@ptr path: [u8], @ptr mut one: [u8]) -> i32 fails { std.os.Errno } = "statfs";
     @target(os: "macos")
     fn getattrlistat(around: i32, @ptr path: [u8], wanted: Wanted, mut answer: [u8], options: u64) -> i32 fails { std.os.Errno } = "getattrlistat";
-    @target(os: "macos")
-    fn fgetattrlist(folder: i32, wanted: Wanted, mut answer: [u8], options: u64) -> i32 fails { std.os.Errno } = "fgetattrlist";
     @target(os: "macos")
     fn getattrlistbulk(folder: i32, wanted: Wanted, mut names: [u8], options: u64) -> i32 fails { std.os.Errno } = "getattrlistbulk";
     @target(os: "macos")
