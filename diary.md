@@ -20,3 +20,13 @@ What turned out differently than we expected, for whoever works here next. Times
 - **2026-12-25 07:31** · Delete the copies and keep the cache, not the other way round. The caches of npm and Yarn brought six projects back without the internet.
 - **2026-12-25 07:43** · Go’s build cache isn’t only a cache. It also held 29 test inputs that a machine had found and that existed nowhere else.
 - **2026-12-25 08:00** · Nobody types `--json`: 0 of 348 commands. 48 had `--dry-run`, from models of 7 makers.
+- **2026-12-25 08:59** · `npm cache clean --force` can’t help on a completely full disk. npm can’t write its own log, stops, and frees nothing. `--logs-max=0` helps.
+- **2026-12-25 09:17** · `hf cache prune` sounds like leftovers. It also deletes whole models that somebody pinned to a commit.
+- **2026-12-25 09:22** · One `yarn add typescript` puts 840 MB into Yarn 1’s cache, for 21 systems. The project uses 35.
+- **2026-12-25 09:27** · With Yarn 4, the cache isn’t a cache. Projects run right out of it by default, so clearing it stops them all.
+- **2026-12-25 09:29** · A Docker build failed, and it looked like Docker’s fault. My own test folders had taken 20 GB, and the disk was full. Ask `df` first.
+- **2026-12-25 09:38** · Test the usual case, not the clean one. With an empty cache, `go clean -cache` broke none of 5 running builds. With a used one, it broke 7 of 7.
+- **2026-12-25 10:04** · The first look at a new cloud machine waits for the disk, hardly for the processor. On one kind of GitHub’s machines, 64 threads took 60 to 102 seconds for 1.1 million files, and `du` with a single thread 74 to 111. On the other kind, 32 threads instead of 4 halved it.
+- **2026-12-25 10:04** · With a slash at the end of its name, Linux follows a link even if you ask it not to (`O_NOFOLLOW`).
+- **2026-12-25 10:04** · A sandbox that lets an agent write only to its project mounts the project over itself. Skip every mount, and you skip exactly that project. We saw it with mounts of our own, not in a real sandbox.
+- **2026-12-25 10:04** · `du -x` counts a folder twice if it’s mounted at a second place on the same disk.

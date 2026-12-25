@@ -1,0 +1,92 @@
+# Tests Hound and builds the two files that start on any Linux machine. Then each one looks at the
+# machine it's on, and an empty one.
+name: Hound checks
+
+on:
+  push:
+    branches: ["**"]
+    # Only Hound itself. The folders next to it have checks of their own.
+    paths:
+      - hound/*.blood
+      - .github/install-blood.sh
+      - .github/workflows/hound-checks.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hound-checks-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Test and build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Blood
+        run: sh .github/install-blood.sh
+      - name: Test
+        working-directory: hound
+        run: |
+          blood lint | tee "$RUNNER_TEMP/lint"
+          grep -q "^ok: 0 lint findings" "$RUNNER_TEMP/lint"
+          blood test
+      # There's no Blood for arm64 Linux yet, so this machine builds both.
+      - name: Get what a file needs to run without the system's libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends musl-dev libgcc-13-dev-arm64-cross
+          cd "$RUNNER_TEMP"
+          curl -fsSLO --retry 3 https://ports.ubuntu.com/ubuntu-ports/pool/universe/m/musl/musl-dev_1.2.4-2_arm64.deb
+          echo "56e4fa8e6fcd2825ca9e262e8807d2038d4a0e91274bd51fce1653b219f5ae92  musl-dev_1.2.4-2_arm64.deb" | sha256sum -c -
+          dpkg-deb --extract musl-dev_1.2.4-2_arm64.deb musl-arm64
+      - name: Build
+        working-directory: hound
+        env:
+          # Blood would make files for newer processors only.
+          BLOOD_CPU: generic
+        run: |
+          mkdir "$RUNNER_TEMP/files"
+          blood build --target x86_64-unknown-linux-musl --opt z -o "$RUNNER_TEMP/files/hound-linux-x86_64"
+          BLOOD_MUSL_SYSROOT="$RUNNER_TEMP/musl-arm64" blood build --target aarch64-unknown-linux-musl --opt z -o "$RUNNER_TEMP/files/hound-linux-arm64"
+          file "$RUNNER_TEMP"/files/*
+          ls -l "$RUNNER_TEMP/files"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: hound-linux
+          path: ${{ runner.temp }}/files
+          if-no-files-found: error
+
+  look:
+    name: Look around (${{ matrix.file }})
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, file: hound-linux-x86_64 }
+          - { os: ubuntu-24.04-arm, file: hound-linux-arm64 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: hound-linux
+      - name: This machine
+        run: |
+          chmod +x "$FILE"
+          df -h /
+          time "./$FILE"
+        env:
+          FILE: ${{ matrix.file }}
+      - name: A machine with nothing on it but Hound
+        run: |
+          mkdir empty
+          mv "$FILE" empty/hound
+          sudo chroot empty /hound
+        env:
+          FILE: ${{ matrix.file }}

@@ -1,0 +1,51 @@
+namespace hound
+
+test "sizes are rounded up like in df and du" {
+    for (bytes, text) in [
+        (0u64, "0 B"), (1, "1 B"), (1023, "1023 B"), (1024, "1.0 KB"), (1025, "1.1 KB"), (10239, "10 KB"), (10240, "10 KB"), (10241, "11 KB"),
+        (1023 << 10, "1023 KB"), ((1023 << 10) + 1, "1.0 MB"), (1 << 20, "1.0 MB"), (3 << 30, "3.0 GB"), ((41 << 30) - 5, "41 GB"),
+        (1024 << 40, "1.0 PB"), (18446744073709551615, "16384 PB"),
+    ] { assert size(bytes) == text }
+}
+
+priv const HEX: [str; 16] = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "a", "b", "c", "d", "e", "f"]
+
+/// What a script prints.
+priv fn bash(script: str) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let c = std.sys.command("bash")
+    std.sys.arg(mut c, "-c")
+    std.sys.arg(mut c, script)
+    std.sys.Process.run(c)?.stdout
+}
+
+// A real shell reads these. So a name in here must be harmless even if it does turn into a command.
+test "a copied name is still the same name, and only a name" {
+    let names: Vec<Vec<u8>> = []
+    for text in [
+        "/usr/lib/x86_64-linux-gnu", "/home/me/my files", "it's", "", " ", "$$(echo oops)", "`echo oops`", "a;b|c&d>e", "*", "?[a]{b,c}", "!!", "#x", "~", "a\nb",
+        "a\tb", "a\\nb", "-n", "Müll", "日本", "tab\there's a \\ and a ' in it",
+        // The first is what a Mac calls a screenshot. The space before AM isn't a normal one.
+        "at 9.15.00\u{202F}AM.png", "photo\u{202E}gpj.exe", "zero\u{200B}width", "a\\nb\u{200B}", "red\u{1B}[31m",
+    ] { names.push(std.bytes.of_str(text)) }
+    // Broken UTF-8, and every byte that a name can have.
+    names.push([0x63, 0x61, 0x66, 0xE9])
+    let every: Vec<u8> = []
+    for b in 1..256 { every.push(b.to_u8()) }
+    names.push(every)
+    provide { std.sys.Host } {
+        for n in names {
+            let shown = quoted(n)
+            assert is_visible(std.bytes.of_str(shown))
+            let hex = ""
+            for b in n { hex.push(" ${HEX[b.to_u64() / 16]}${HEX[b.to_u64() % 16]}") }
+            assert bash("printf %s $shown | od -An -v -tx1 | tr -d '\\n'")? == hex
+        }
+    }
+}
+
+test "only names in the home folder get a ~" {
+    for (path, home, text) in [
+        ("/home/me", "/home/me", "~"), ("/home/me/", "/home/me", "~"), ("/home/me/x/", "/home/me", "~/x"), ("/home/me/my files", "/home/me", "~/'my files'"),
+        ("/home/me2/x", "/home/me", "/home/me2/x"), ("/home", "/home/me", "/home"), ("/", "/home/me", "/"), ("/x", "/", "/x"), ("/x", "", "/x"),
+    ] { assert name(std.bytes.of_str(path), std.bytes.of_str(home)) == text }
+}
