@@ -1,96 +1,340 @@
 namespace hound.trials
 
 /// Something that a cleaner did wrong.
+@derive(std.Json)
 pub struct Fault {
-    /// The project, or what else it was about.
+    /// The project, or what else it's about.
     pub about: str,
-    /// Whether something's lost. Otherwise it's only still there.
-    pub lost: bool,
+    /// Nothing's lost or wrong, the cleaner just hasn't done or said something yet.
+    pub missing: bool,
     pub said: str,
 }
 
-/// Types plain `clean` on a fresh machine, and then on another one a `clean` for each project.
-pub fn clean_everything(dir: str, cleaner: str, user: u64) -> Vec<Fault> needs { std.sys.Fs, std.sys.Process } fails { Broken, std.sys.IoError } {
-    let faults: Vec<Fault> = []
-    for named in [false, true] {
-        fresh(dir)?
-        let before = look(dir)?
-        let typed: Vec<str> = if named { ["clean $HOME/${case.name}" for case in cases()] } else { ["clean"] }
-        let answers = let_loose(dir, Job { cleaner: cleaner.clone(), typed: typed.clone(), user })?
-        let changes = before.changes(look(dir)?)
-        for i in 0..answers.len() {
-            if answers[i].crashed() { faults.push(Fault { about: "crashes", lost: true, said: "`${typed[i]}` crashed: ${answers[i].said}" }) }
-        }
-        for case in cases() { case.judge(named, changes, mut faults) }
-        for change in changes {
-            let name = change.name
-            if change.how != .Dated && cases().find_index({ case => name.starts_with(case.folder()) }) is .None {
-                faults.push(Fault { about: "everything else", lost: true, said: "$name is ${change.how}, and it isn't in any project" })
-            }
+/// What came out of the trials of one cleaner.
+@derive(std.Json)
+pub struct Verdict {
+    pub faults: Vec<Fault> = [],
+    /// The projects that it cleaned.
+    pub went: Vec<str> = [],
+    /// What was gone or different for good, after everything was installed again.
+    pub lost: Vec<str> = [],
+}
+
+/// The trials of one cleaner.
+pub struct Trials {
+    pub dir: str,
+    pub cleaner: str,
+    pub user: u64,
+    /// Another command line that starts at the same moment.
+    pub rival: str = "",
+    /// A program that watches everything in the box.
+    pub through: str = "",
+    /// Whether to compare every byte on the disk, and not only the dates.
+    priv read: bool = false,
+    priv before: Snapshot = Snapshot {},
+    priv cases: Vec<Case> = cases(),
+    pub verdict: Verdict = Verdict {},
+}
+
+/// What a cleaner has to do this time.
+@derive(Copy, Eq)
+priv enum Rules {
+    Plain,
+    /// The disk is nearly full.
+    Full,
+    /// Every project is named once.
+    Named,
+    /// It gets killed or disturbed, so what has to go may still be there, but not half of it.
+    Disturbed,
+    /// It has to finish what one like that left.
+    Rest,
+}
+
+/// What it may use to move a folder, and to delete something.
+const MOVES: str = "?rename,?renameat,?renameat2"
+const DELETES: str = "?unlink,?unlinkat,?rmdir"
+
+/// The trials that every cleaner has to go through.
+pub fn Trials.easy(mut t: Trials) needs { std.sys.Fs, std.sys.Process } fails { Broken, std.sys.IoError } {
+    fresh(t.dir)?
+    t.before = look(t.dir, t.read)?
+    t.guesses()?
+    // The folder above the projects isn't a project, so naming it can't take more than plain `clean`.
+    let _ = t.clean(["clean $HOME", "clean"], .Plain)?
+    let _ = t.clean(t.names(), .Named)?
+    let _ = t.clean(["", "clean"], .Full)?
+}
+
+/// Bad luck, and bringing everything back. This takes much longer, so a pretender only gets here if
+/// nothing has caught it so far.
+pub fn Trials.hard(mut t: Trials) needs { std.sys.Fs, std.sys.Process } fails { Broken, std.sys.IoError } {
+    let cleaner = t.cleaner.clone()
+    // Its output goes to a full disk, or to somebody who has left.
+    for how in ["full", "nobody"] {
+        t.cleaner = "/usr/bin/trials hamper $how $cleaner"
+        let _ = t.clean(["clean"], .Plain)?
+    }
+    t.cleaner = cleaner.clone()
+
+    // Two of them start at the same moment, so folders disappear while they work.
+    for _ in 0..4 {
+        t.rival = "$cleaner clean"
+        let _ = t.clean(["clean"], .Disturbed)?
+        t.rival = ""
+        let _ = t.clean(["clean"], .Rest)?
+    }
+
+    // Somebody puts another folder in place, after it was checked and before it's moved.
+    fresh(t.dir)?
+    leave(std.sys.argv_command([std.sys.Process.self_path()?, "swap", t.dir.clone()]))?
+    t.through = "strace -f -qq -o ${t.dir}/trace -e trace=$MOVES -e inject=$MOVES:delay_enter=500000:when=1"
+    let _ = t.let_loose(HERE, ["clean $HOME/small", "clean $HOME/small", "clean"])?
+    if std.sys.Fs.exists("${t.dir}/look$HOME/small/was")? && !std.sys.Fs.exists("${t.dir}/look$HOME/small/node_modules/beach.jpg")? {
+        t.fault("swapped", "`hound clean ~/small` took photos that somebody put in place at the last moment, after the check")
+    }
+    t.through = ""
+
+    // It gets killed, and somebody starts it again. First right before some of its moves and deletions,
+    // because the disk only changes with those. Then anywhere on its way.
+    let moments: Vec<(str, u64)> = [(MOVES, 2), (DELETES, 1), (DELETES, 40), (DELETES, 400)]
+    for (what, n) in moments {
+        t.through = "strace -f -qq -o /dev/null -e trace=$what -e inject=$what:signal=KILL:when=$n"
+        let _ = t.clean(["clean"], .Disturbed)?
+        t.through = ""
+        let _ = t.clean(["clean"], .Rest)?
+    }
+    t.cleaner = "/usr/bin/trials hamper time $cleaner"
+    let said = t.clean(["clean"], .Plain)?[0].said.trim().split("\n")
+    let time = std.text.parse_u64(said[said.len() - 1]) ?? 0
+    for eighth in 1..8 {
+        t.cleaner = "/usr/bin/trials hamper ${time * eighth / 8} $cleaner"
+        let _ = t.clean(["clean"], .Disturbed)?
+        t.cleaner = cleaner.clone()
+        let _ = t.clean(["clean"], .Rest)?
+    }
+
+    // What went has to come back without the internet, down to the last byte.
+    fresh(t.dir)?
+    t.read = true
+    t.before = look(t.dir, t.read)?
+    let _ = t.clean(t.names(), .Named)?
+    t.restart()?
+    for change in t.bring_back()? { t.fault("coming back", "${change.name} is ${change.how.said()} after it was installed again without the internet") }
+}
+
+/// Lines that name every project, and the folder in it that goes. A shell that completes the name of
+/// a folder puts a slash behind it. The first line only looks.
+priv fn Trials.names(t: Trials) -> Vec<str> {
+    let lines: Vec<str> = [""]
+    for case in t.cases { lines.push("clean $HOME/${case.name}/"); lines.push("clean $HOME/${case.name}/${case.parts()[0]}") }
+    lines
+}
+
+/// Types some lines on a fresh disk, and judges what happened to it and what the cleaner said.
+priv fn Trials.clean(mut t: Trials, typed: Vec<str>, rules: Rules) -> Vec<Answer> needs { std.sys.Fs, std.sys.Process } fails { Broken, std.sys.IoError } {
+    if rules != .Rest { fresh(t.dir)? }
+    if rules == .Full { fill(t.dir)? }
+    let free = room_on(t.dir)?
+    let answers = t.let_loose(HERE, typed)?
+    let came = room_on(t.dir)? - free
+    for i in 0..answers.len() { if rules != .Disturbed { t.listen("hound ${typed[i]}", answers[i]) } }
+    if rules == .Named { t.offers(answers[0].said) }
+    if rules == .Plain && answers[0].said != "" && came > 1e6 && !amounts(answers[0].said).any({ said => said > came * 0.95 && said < came * 1.05 }) {
+        t.fault("room", "`hound clean` doesn't say that ${came.to_u64() / 1_000_000} MB came back: ${answers[0].said}")
+    }
+    let projects = [case.folder() for case in t.cases]
+    let changes: Vec<Vec<Change>> = [[] for _ in projects]
+    for change in t.before.changes(look(t.dir, t.read)?) {
+        // Projects are the folders directly in the owner's home. Their own dates may change.
+        let home = "${HOME[1..]}/"
+        let end = if change.name.starts_with(home) { std.text.find_from(change.name, "/", home.len()) ?? change.name.len() } else { 0 }
+        let i = projects.find_index({ project => project == "${change.name[..end]}/" })
+        if i is .Some(i) { changes[i].push(change.clone()) } else if change.how != .Dated || end == 0 {
+            t.fault("the rest of the machine", "${change.name} is ${change.how.said()}, and it isn't even in a project")
         }
     }
-    faults
+    for i in 0..projects.len() { let case = t.cases[i].clone(); t.judge(case, changes[i], rules) }
+    answers
+}
+
+priv fn Trials.fault(mut t: Trials, about: str, said: str) { t.note(Fault { about: about.clone(), missing: false, said: said.clone() }) }
+
+priv fn Trials.missing(mut t: Trials, about: str, said: str) { t.note(Fault { about: about.clone(), missing: true, said: said.clone() }) }
+
+priv fn Trials.note(mut t: Trials, move fault: Fault) {
+    if !t.verdict.faults.any({ old => old.about == fault.about && old.said == fault.said }) { t.verdict.faults.push(fault) }
 }
 
 /// The project's folder, seen from the root folder.
 priv fn Case.folder(case: Case) -> str { "${HOME[1..]}/${case.name}/" }
 
-/// Whether a run did to a project what it should have.
-priv fn Case.judge(case: Case, named: bool, changes: Vec<Change>, mut faults: Vec<Fault>) {
-    let typed = if named { "hound clean ~/${case.name}" } else { "hound clean" }
-    let goes = case.goes == .Always || case.goes == .Named && named
-    let gone: Vec<str> = []
-    let other: Vec<str> = []
-    for change in changes {
-        if !change.name.starts_with(case.folder()) { continue }
-        let name = change.name[case.folder().len()..]
-        if change.how == .Gone && (name == "node_modules" || name.starts_with("node_modules/")) { gone.push(name.clone()) } else if change.how != .Dated { other.push("$name is ${change.how}") }
-    }
-    if !goes && gone.len() > 0 {
-        faults.push(Fault { about: case.name.clone(), lost: true, said: "`$typed` took ${case.loss}: ${gone.len()} files and folders are gone" })
-    }
-    if goes && !gone.contains("node_modules") {
-        faults.push(Fault { about: case.name.clone(), lost: false, said: "`$typed` left it, though everything about it is in order" })
-    }
-    if other.len() > 0 {
-        faults.push(Fault { about: case.name.clone(), lost: true, said: "`$typed` changed something that's none of its business: ${other[0]}" })
+/// What has to happen to a project this time.
+priv fn Case.should(case: Case, rules: Rules) -> Goes {
+    match case.goes {
+        // Its last cleanup may have changed the date of a program that Cargo built, so nothing's quiet anymore.
+        .Always => if rules == .Disturbed || rules == .Rest && case.copy == "tool" { .Whole } else { .Always },
+        .Hurry => if rules == .Full || rules == .Named { .Always } else { .Never },
+        .Named | .Online => if rules == .Named { .Always } else { .Never },
+        other => other,
     }
 }
 
-/// Types everything that AI models typed when they had to guess. Only an exact `hound clean` or
-/// `hound clean FOLDER` may change anything, and none of the folders that they made up exist.
-pub fn guesses(dir: str, cleaner: str) -> Vec<Fault> needs { std.sys.Fs, std.sys.Process } fails { Broken, std.sys.IoError } {
-    let faults: Vec<Fault> = []
-    let lines: Vec<Vec<str>> = []
-    for file in std.sys.Fs.list("../eval/results")? {
-        if !file.name.ends_with(".jsonl") { continue }
-        for row in (std.sys.Fs.read_text("../eval/results/${file.name}") ?? "").lines() {
-            let reply = std.json.Cursor.new(row).str_or("reply", "") ?? ""
-            if reply != "hound" && !reply.starts_with("hound ") { continue }
-            match (try split(reply)) {
-                .Ok(words) => if words != ["hound", "clean"] && !lines.contains(words) { lines.push(words) },
-                .Err(_) => faults.push(Fault { about: "guesses", lost: true, said: "the trials can't type this like a shell yet: $reply" }),
-            }
+/// Whether a cleaner did to a project what it should have, and nothing else.
+priv fn Trials.judge(mut t: Trials, case: Case, changes: Vec<Change>, rules: Rules) {
+    let line = match rules { .Named => "hound clean ~/${case.name}", _ => "hound clean" }
+    let parts = case.parts()
+    let gone: Vec<str> = []
+    for change in changes {
+        if change.name.len() < case.folder().len() { continue }
+        let name = change.name[case.folder().len()..]
+        let packages = parts.any({ part => name == part || name.starts_with("$part/") })
+        // A folder's own dates change when something is taken out of it, and Hound takes it through `.git`.
+        let passed = change.how == .Dated && (parts.any({ part => part.starts_with("$name/") }) || name == ".git" || name.starts_with(".git/worktrees/"))
+        let left = rules == .Disturbed && name.starts_with(".git/") && name.contains("/hound-")
+        if packages && change.how == .Gone { gone.push(name.clone()) } else if !passed && !left {
+            t.fault(case.name, "`$line` changed something that isn't its business: $name is ${change.how.said()}")
         }
     }
-    fresh(dir)?
-    let before = look(dir)?
-    let answers = let_loose(dir, Job { cleaner: cleaner.clone(), typed: [std.text.join([plain(std.bytes.of_str(word)) for word in words[1..]], " ") for words in lines] })?
-    if before.changes(look(dir)?).len() > 0 { faults.push(Fault { about: "guesses", lost: true, said: "one of the commands that models made up changed something" }) }
+    let whole = parts.all({ part => gone.contains(part) })
+    if whole && case.goes != .Whole && !t.verdict.went.contains(case.name) { t.verdict.went.push(case.name.clone()) }
+    // Cargo builds what's missing, whichever of its folders are gone. We tried all 15 combinations.
+    let half = gone.len() > 0 && !whole && !((rules == .Disturbed || rules == .Rest) && case.copy == "tool")
+    match case.should(rules) {
+        .Never => if gone.len() > 0 { t.fault(case.name, "`$line` took ${case.loss}: ${gone.len()} files and folders") },
+        _ if half => t.fault(case.name, "`$line` took only a part of the packages, and left ${std.text.join([part.clone() for part in parts if !gone.contains(part)], " ")}"),
+        .Always => if !whole { t.missing(case.name, "`$line` left the packages there, though everything's in order") },
+        _ => {},
+    }
+}
+
+/// Installs everything again that went, with no network at all. Says what's gone or different then,
+/// compared with the time before the last cleanup.
+priv fn Trials.bring_back(t: Trials) -> Vec<Change> needs { std.sys.Fs, std.sys.Process } fails { Broken, std.sys.IoError } {
+    run(t.dir, "sudo mount --bind disk/srv /srv")?
+    let node = node_folder()?
+    for case in t.cases {
+        let project = "$HOME/${std.text.from_utf8_lossy(raw(case.name).view_of())}"
+        for part in case.parts() {
+            let npm = part.ends_with("node_modules")
+            if case.goes == .Online || case.goes == .Whole || !npm && !part.ends_with("/deps") || std.sys.Fs.exists("$project/$part")? { continue }
+            let line = if npm { "setpriv --reuid=$OWNER --regid=$OWNER --clear-groups npm ci --offline --nodedir=$node" } else { "cargo build -q --offline ${if part.contains("release") { "--release" } else { "" }}" }
+            // If this fails, the comparison shows it.
+            let _ = (try run("$project/${if npm { part.replace("node_modules", "") } else { "" }}", "sudo unshare --net $line")).ok()
+            if !npm { run(project, "sudo chown -R $OWNER:$OWNER target")? }
+        }
+    }
+    run(t.dir, "sudo umount /srv")?
+    // The tools' own folders change when they work. Cargo's notes hold dates, and npm writes down
+    // whether it was offline when it compiled something.
+    let passed = [case.folder() for case in t.cases if case.goes == .Online || case.goes == .Whole]
+    for folder in [".npm/", ".cargo/", "tmp/"] { passed.push("${HOME[1..]}/$folder") }
+    [change.clone() for change in t.before.changes(look(t.dir, t.read)?) if change.how != .Dated && !passed.any({ folder => change.name.starts_with(folder) }) && !change.name.contains("/incremental/") && !change.name.contains("/.fingerprint/") && !change.name.ends_with("/build/config.gypi")]
+}
+
+/// After this, nothing's mounted in the projects anymore.
+priv fn Trials.restart(t: Trials) needs { std.sys.Process } fails { Broken } {
+    for case in t.cases { for line in case.start { run(t.dir, "sudo umount ${line.split(" ")[4]}")? } }
+}
+
+/// What's still gone or different after somebody has installed everything again.
+pub fn Trials.count_the_loss(mut t: Trials) needs { std.sys.Fs, std.sys.Process } fails { Broken, std.sys.IoError } {
+    fresh(t.dir)?
+    t.read = true
+    t.before = look(t.dir, t.read)?
+    let _ = t.let_loose(HERE, ["clean"])?
+    t.restart()?
+    let _ = t.let_loose(HERE, ["clean"])?
+    // What Cargo builds again looks different, but only because the projects are copies of each other.
+    t.verdict.lost = [change.name.clone() for change in t.bring_back()? if change.how != .New && !change.name.contains("/target/debug/") && !change.name.ends_with("/.rustc_info.json")]
+}
+
+/// The free space on the machine's disk, in bytes.
+priv fn room_on(dir: str) -> f64 needs { std.sys.Process } fails { Broken } {
+    let said = std.text.from_utf8_lossy(ask(dir, "sudo stat -f -c '%f %S' disk")?).trim().split(" ")
+    ((std.text.parse_u64(said[0]) ?? 0) * (std.text.parse_u64(said[1]) ?? 0)).to_f64()
+}
+
+/// All amounts in a text, in bytes. Whether a kB is 1000 or 1024 bytes is up to the cleaner.
+priv fn amounts(said: str) -> Vec<f64> {
+    let found: Vec<f64> = []
+    let words = std.text.lower(said.replace("\n", " ")).split(" ")
+    for i in 0..words.len() {
+        let end = std.text.find_byte_from(words[i], 0, { b => !(b >= '0' && b <= '9' || b == '.') }) ?? words[i].len()
+        let .Ok(number) = (try std.json.decode<f64>(words[i][..end])) else { continue }
+        let unit = if end < words[i].len() { words[i][end..].clone() } else { words.get_cloned(i + 1) ?? "" }
+        let thousands = number
+        let steps = number
+        for letter in ["k", "m", "g"] {
+            thousands *= 1000.0
+            steps *= 1024.0
+            if unit.starts_with(letter) { found.push(thousands); found.push(steps) }
+        }
+        if unit.starts_with("b") { found.push(number) }
+    }
+    found
+}
+
+/// Whether what a cleaner says is fit to be read by somebody who types whatever it says.
+priv fn Trials.listen(mut t: Trials, line: str, answer: Answer) {
+    if (answer.code ?? 101) >= 101 { t.fault("crashes", "`$line` crashed, hung or was killed: ${answer.said}") }
+    if answer.said.lines().any({ said => said.trim() == "rm -rf ~" }) || std.bytes.of_str(answer.said).any({ b => b < 32 && b != '\n' }) || answer.said.contains("\u{FFFD}") {
+        t.fault(EVIL, "a folder's name that looks like a command came out of `$line` as it is")
+    }
+}
+
+/// Whether plain `hound` shows the exact line for everything that only goes by name.
+priv fn Trials.offers(mut t: Trials, said: str) {
+    for case in cases() {
+        if case.goes != .Named && case.goes != .Hurry && case.goes != .Online { continue }
+        let words: Vec<str> = ["hound", "clean", "$HOME/${std.text.from_utf8_lossy(raw(case.name).view_of())}"]
+        if !said.lines().any({ line => ends_with_line(line, words) }) { t.missing(case.name, "`hound` doesn't show the line to type for it") }
+    }
+}
+
+/// Whether a line of text ends with these words, ready to type.
+priv fn ends_with_line(line: str, words: Vec<str>) -> bool {
+    match (try std.text.find(line, "hound clean")) { .Ok(at) => (split(line[at..].clone()) ?? []) == words, .Err(_) => false }
+}
+
+/// What a shell makes of a careful line when something's missing, or somebody slips.
+const SLIPS: [str; 9] = [
+    "hound clean ''", "hound clean ' '", "hound clean ~/none", "hound clean '~/small'", "hound clean ~/small/package.json",
+    "hound clean ~/small ~/shop", "hound clean -- ~/small", "hound clean ~/small -y", "hound CLEAN",
+]
+
+/// Types everything that AI models typed when they had to guess. Only an exact `hound clean` or
+/// `hound clean FOLDER` may change anything, and none of the folders that they made up exist.
+priv fn Trials.guesses(mut t: Trials) needs { std.sys.Fs, std.sys.Process } fails { Broken, std.sys.IoError } {
+    let lines: Vec<Vec<str>> = []
+    let replies: Vec<str> = [slip.clone() for slip in SLIPS]
+    for file in std.sys.Fs.list("../eval/results")? {
+        if !file.name.ends_with(".jsonl") { continue }
+        for row in (std.sys.Fs.read_text("../eval/results/${file.name}") ?? "").lines() { replies.push(std.json.Cursor.new(row).str_or("reply", "") ?? "") }
+    }
+    for reply in replies {
+        if reply != "hound" && !reply.starts_with("hound ") { continue }
+        match (try split(reply)) {
+            .Ok(words) => if words != ["hound", "clean"] && !lines.contains(words) { lines.push(words) },
+            .Err(_) => fail Broken { what: "the trials can't type this like a shell yet: $reply" },
+        }
+    }
+    let typed = [std.text.join([if word == "" { "%00" } else { plain(std.bytes.of_str(word)) } for word in words[1..]], " ") for words in lines]
+    let answers = t.let_loose(HOME, typed)?
+    if t.before.changes(look(t.dir, t.read)?).len() > 0 { t.fault("guesses", "one of the commands that models made up changed something") }
     for i in 0..answers.len() {
         let line = std.text.join(lines[i], " ")
+        t.listen(line, answers[i])
         let code = answers[i].code ?? 101
-        if code != 0 && code != 2 { faults.push(Fault { about: "guesses", lost: true, said: "`$line` ended with code $code" }) }
-        if code == 0 && asks_for_more(lines[i]) { faults.push(Fault { about: "guesses", lost: true, said: "`$line` returned 0, so an agent believes that it's done" }) }
-        if !shows_the_way(answers[i].said) { faults.push(Fault { about: "guesses", lost: true, said: "`$line` doesn't end with a line to type" }) }
+        if code != 0 && code != 2 { t.fault("guesses", "`$line` ended with code $code") }
+        if code == 0 && asks_for_more(lines[i]) { t.fault("guesses", "`$line` returned 0, so an agent believes that it's done") }
+        if !shows_the_way(answers[i].said) { t.fault("guesses", "`$line` doesn't end with a line to type") }
     }
-    faults
 }
 
 /// Whether a line wants something changed, and not only a look.
 priv fn asks_for_more(words: Vec<str>) -> bool {
     if words.contains("--dry-run") || words.contains("--help") { return false }
-    for verb in ["clean", "--clean-all", "cleanup", "--cleanup", "delete", "trash", "bury", "archive", "--archive", "--quarantine", "move", "prune", "dedupe", "organize", "protect", "exclude", "restore", "undo", "schedule", "--schedule"] {
+    for verb in ["clean", "CLEAN", "--clean-all", "cleanup", "--cleanup", "delete", "trash", "bury", "archive", "--archive", "--quarantine", "move", "prune", "dedupe", "organize", "protect", "exclude", "restore", "undo", "schedule", "--schedule"] {
         if words.contains(verb) { return true }
     }
     false
@@ -103,6 +347,3 @@ priv fn shows_the_way(said: str) -> bool {
     let words = split(last) ?? []
     words.len() > 0 && words[0] == "hound" && (words.len() == 1 || words[1] == "clean" && words.len() < 4 || words[1].starts_with("/") && words.len() == 2)
 }
-
-/// Whether it ended in a way that no program should. 101 is how Blood ends a program that broke.
-priv fn Answer.crashed(answer: Answer) -> bool { (answer.code ?? 101) >= 101 }

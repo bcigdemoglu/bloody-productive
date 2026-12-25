@@ -5,6 +5,7 @@ set -eu
 version=0.0.22
 case "$(uname -sm)" in
   "Linux x86_64") build=linux-x86_64 hash=f2189452575967f00d754e8a9c67dc6a915f9d8e8110b65514dcf52547e20b7b ;;
+  "Linux aarch64") build=linux-arm64 hash=2a40114ff137097ea3910351f8859762712af567d5d4387ccf92ed15071da468 ;;
   "Darwin arm64") build=macos-arm64 hash=c25990eff1787df0a1be04a66173f5f46c32d0c9c90766ec3b28a70d6f17d5c4 ;;
   *) echo "There is no Blood build for $(uname -sm)." >&2; exit 1 ;;
 esac
