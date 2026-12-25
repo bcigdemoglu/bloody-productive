@@ -48,7 +48,7 @@ This part comes after npm’s and isn’t built yet. We tried it on 12 known pro
 | No program that Hound can see works in the project. It looks at working folders, program files and command lines, on Linux also at the folders that a container was given, and follows links. A shell that’s only open there doesn’t count, and neither does `tmux` itself, only what runs in them. If a network drive whose server is gone holds all that up, nothing goes. | A program in a container sees the same folder under another name. |
 | The same holds for whatever else uses these packages: everything inside the project, and every folder whose `node_modules` is a link to them. And for each running program, Hound looks which packages Node would find from where it stands. If Hound can’t see all of that, they go only by name. | Copies for agents often share one `node_modules`, through a link or by looking upwards. A server in one of them lost its packages. |
 | If git has locked the copy, or another one that uses these packages, it takes a quiet week, even on a nearly full disk. Unless you name it. | Claude Code locks the copies that its agents work in. When an agent dies, the lock [can stay behind](https://github.com/anthropics/claude-code/issues/57765), so it can’t protect a copy forever. |
-| You aren’t standing in it or in one of its worktrees, and the program that started Hound isn’t either, unless you name it. | An agent would lose the packages it’s working with, even after `cd /`. |
+| You aren’t standing in it, and the program that started Hound isn’t either, unless you name it. | An agent would lose the packages it’s working with, even after `cd /`. |
 
 ## How a folder goes
 
