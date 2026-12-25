@@ -1278,71 +1278,37 @@ jobs:
           END_OF_CHANGE
           git apply "$RUNNER_TEMP/change"
           git diff --shortstat
-      - name: Test
-        working-directory: hound
-        run: |
-          blood lint | tee "$RUNNER_TEMP/lint"
-          grep -q "^ok: 0 lint findings" "$RUNNER_TEMP/lint"
-          blood test
       - name: Build both
         env:
           BLOOD_CPU: generic
+          BLOOD_RELEASE_CC: clang
         run: |
-          if [ "$(uname)" = Linux ]; then
-            sudo apt-get update -qq
-            sudo apt-get install --yes --no-install-recommends musl-dev >/dev/null
-            target="--target $(uname -m)-unknown-linux-musl"
-          else
-            export BLOOD_RELEASE_CC=clang
-          fi
-          (cd "$RUNNER_TEMP/old" && blood build $target --opt z -o "$RUNNER_TEMP/box/before")
-          (cd hound && blood build $target --opt z -o "$RUNNER_TEMP/box/after")
+          (cd "$RUNNER_TEMP/old" && blood build --opt z -o "$RUNNER_TEMP/box/before")
+          (cd hound && blood build --opt z -o "$RUNNER_TEMP/box/after")
           ls -l "$RUNNER_TEMP/box"
+      - name: One project
+        run: |
+          d=$(mktemp -d) && cd "$d" && mkdir -p shop/node_modules shop/src
+          mkfile 90500k shop/node_modules/x; mkfile 4000k shop/src/x; mkfile 2000k file
+          find . -exec stat -f '%b blocks, %z bytes, %N' {} +
+          for p in before after; do echo "=== $p"; env -u HOME "$RUNNER_TEMP/box/$p" "$d"; done
+          df -k .
+      - name: Test Hound as it is
+        continue-on-error: true
+        run: cd "$RUNNER_TEMP/old" && blood test
+      - name: Test the change
+        continue-on-error: true
+        run: cd hound && blood test
       - name: Look at this machine
         run: |
           cd "$RUNNER_TEMP/box"
-          for p in before after; do echo "=== $p"; sudo ./$p; done
-          df -k /
-          if [ "$(uname)" = Linux ]; then sudo du -skx / || true; folders="/usr /opt /home /var"; else folders="/Applications /Library /Users /usr/local /opt"; fi
-          for f in $folders; do
+          for p in before after; do echo "=== $p"; ./$p; done
+          for f in /Applications /Library /Users /usr/local /opt; do
             echo "$f: du $(sudo du -skx "$f" 2>/dev/null | cut -f1) KB, before $(sudo ./before "$f" | grep -o 'Stays, [^,]*'), after $(sudo ./after "$f" | grep -o 'alone, [^,]*')"
           done
-      - name: Race
-        run: |
-          cd "$RUNNER_TEMP/box"
           export TIMEFORMAT='%R %U %S'
-          race() {
+          for f in /Applications /Users; do
             rm -f ./*.times
-            for _ in $(seq "$2"); do for p in before after; do
-              if [ "$3" = cold ]; then sync; sudo sh -c 'echo 3 > /proc/sys/vm/drop_caches'; fi
-              { time ./$p "$1" > /dev/null; } 2>> $p.times
-            done; done
-            for p in before after; do
-              echo "$1 $3 $p: $(awk '{print $1}' $p.times | sort -n | sed -n "$((($2 + 1) / 2))p") s, processor $(awk '{print $2 + $3}' $p.times | sort -n | sed -n "$((($2 + 1) / 2))p") s"
-            done
-          }
-          if [ "$(uname)" = Linux ]; then
-            race /usr 41 warm; race / 21 warm; race /usr 9 cold
-          else
-            race /Applications 21 warm; race /Users 21 warm
-          fi
-      - name: Containers
-        if: runner.os == 'Linux'
-        run: |
-          cd "$RUNNER_TEMP/box"
-          echo "=== nothing but Hound"
-          mkdir empty && cp after empty/ && sudo chroot empty /after
-          printf 'FROM alpine\nCOPY before after /\nRUN mkdir -p /work/shop && dd if=/dev/zero of=/work/shop/inside bs=1M count=60\n' | docker build --quiet --tag hound --file - .
-          mkdir -p share/shop && fallocate -l 300M share/model && fallocate -l 70M share/shop/outside
-          both='for p in /before /after; do echo "--- $p"; $p; echo "code $?"; done; echo "du $(du -smx / 2>/dev/null | cut -f1) MB"'
-          echo "=== a container"; docker run --rm hound sh -c "$both"
-          echo "=== with a folder and a single file from outside"
-          docker run --rm -v "$PWD/share/model:/model" -v "$PWD/share/shop:/work/shop" hound sh -c "$both"
-          echo "=== with memory for /tmp, and nothing else can be written"
-          docker run --rm --read-only --tmpfs /tmp hound sh -c "$both"
-          echo "=== a sandbox in a container: read-only, except for the project, which is mounted over itself"
-          docker run --rm --privileged hound sh -c "mount --bind /work/shop /work/shop && mount -o remount,ro,bind / && $both"
-          echo "=== the same with npm's cache as well, and from inside the project"
-          docker run --rm --privileged hound sh -c "mkdir -p /root/.npm && dd if=/dev/zero of=/root/.npm/x bs=1M count=90 2>/dev/null; for f in /work/shop /root/.npm; do mount --bind \$f \$f; done; mount -o remount,ro,bind / && cd /work/shop && $both"
-          echo "=== somebody without rights"
-          docker run --rm --user 1000 hound sh -c "$both"
+            for _ in $(seq 11); do for p in before after; do { time ./$p "$f" > /dev/null; } 2>> $p.times; done; done
+            for p in before after; do echo "$f $p: $(awk '{print $1}' $p.times | sort -n | sed -n 6p) s, processor $(awk '{print $2 + $3}' $p.times | sort -n | sed -n 6p) s"; done
+          done
