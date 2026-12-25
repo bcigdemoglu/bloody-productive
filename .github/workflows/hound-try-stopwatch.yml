@@ -24,12 +24,12 @@ jobs:
           persist-credentials: false
           ref: ${{ github.ref_name }}
       - run: sh .github/install-blood.sh
-      - name: Build a Hound whose clock is far ahead, because nobody can give files an old date there
+      - name: Build a Hound whose hour lasts a second, because nobody can give files an old date there
         run: |
           mkdir "$RUNNER_TEMP/in"
-          sed -i 's/for _n in 0\.\.10 /for _n in 0..0 /' hound/clean.blood
-          for f in hound/*.blood; do case $f in *_tests.blood) ;; *) sed -i 's|std.sys.Clock.wall().ns / 1000000000|(std.sys.Clock.wall().ns / 1000000000 + 8000000)|' "$f" ;; esac; done
-          cd hound && blood build --opt z -o "$RUNNER_TEMP/in/ahead" | tail -1
+          sed -i 's/const HOUR: i64 = 3600$/const HOUR: i64 = 1/' hound/*.blood
+          grep -n 'const HOUR' hound/*.blood
+          cd hound && blood build --opt z -o "$RUNNER_TEMP/in/short" | tail -1
       - name: Install gVisor
         run: |
           mkdir "$RUNNER_TEMP/gvisor" && cd "$RUNNER_TEMP/gvisor"
@@ -96,23 +96,27 @@ jobs:
               p = subprocess.run([HOUND, 'clean', now], stdout=subprocess.PIPE, stderr=subprocess.STDOUT); return p.returncode, p.stdout.decode(errors='replace')
           places = [p for p in ('/work', '/root/x', '/tmp/x') if os.path.isdir(os.path.dirname(p) if p != '/work' else p)]
           for p in places: facts(p + '/facts')
+          # Hound's hour lasts a second here. So several projects are made at once, and after two seconds they're old enough.
+          AT_ONCE = 12
           for p in places:
-              now = p + '/now'; make(now, 20); before = listing(now); begin = time.time(); code, said = finish(now); took = time.time() - begin; wrong, fate = judge(before, listing(now)); print(f'== {p}: code {code}, {took * 1000:.0f} ms, {fate} {wrong[:3]}\n{said}', flush=True)
-              if set(fate.values()) != {'gone'}: continue
+              now = p + '/now'; make(now, 20); time.sleep(2.2); before = listing(now); begin = time.time(); code, said = finish(now); took = time.time() - begin; wrong, fate = judge(before, listing(now)); print(f'== {p}: code {code}, {took * 1000:.0f} ms, {fate} {wrong[:3]}\n{said}', flush=True)
+              if set(fate.values()) != {'gone'}: BAD += 1; continue
               done = bad = 0; ways = collections.Counter(); end = time.time() + SECONDS
               while time.time() < end:
-                  make(now, 20); before = listing(now); at = r.random() * took * 1.1; two = r.random() < 0.3; q = subprocess.Popen([HOUND, 'clean', now], stdout=subprocess.DEVNULL, start_new_session=True); q2 = subprocess.Popen([HOUND, 'clean', now], stdout=subprocess.PIPE) if two else None; time.sleep(at)
-                  try: os.killpg(q.pid, r.choice([signal.SIGKILL, signal.SIGKILL, signal.SIGTERM, signal.SIGINT]))
-                  except ProcessLookupError: pass
-                  q.wait(); said2 = q2.communicate()[0].decode() if two else ''; wrong, fate = judge(before, listing(now)); ways.update(('two: ' if two else '') + x for x in fate.values()); code, said = finish(now); w2, fate2 = judge(before, listing(now)); wrong += w2; done += 1
-                  if code or set(fate2.values()) != {'gone'}: wrong.append(f'not finished: {code} {fate2} {said}')
-                  if two and q2.returncode: wrong.append(f'the other one: {q2.returncode} {said2}')
-                  if wrong: bad += 1; BAD += 1; bad < 4 and print(f'WRONG after {at * 1000:.0f} ms, two {two}: {wrong[:4]}')
+                  every = [f'{now}{i}' for i in range(AT_ONCE)]; [make(x, 20) for x in every]; time.sleep(2.2)
+                  for one in every:
+                      before = listing(one); at = r.random() * took * 1.1; two = r.random() < 0.3; q = subprocess.Popen([HOUND, 'clean', one], stdout=subprocess.DEVNULL, start_new_session=True); q2 = subprocess.Popen([HOUND, 'clean', one], stdout=subprocess.PIPE) if two else None; time.sleep(at)
+                      try: os.killpg(q.pid, r.choice([signal.SIGKILL, signal.SIGKILL, signal.SIGTERM, signal.SIGINT]))
+                      except ProcessLookupError: pass
+                      q.wait(); said2 = q2.communicate()[0].decode() if two else ''; wrong, fate = judge(before, listing(one)); ways.update(('two: ' if two else '') + x for x in fate.values()); code, said = finish(one); w2, fate2 = judge(before, listing(one)); wrong += w2; done += 1
+                      if code or set(fate2.values()) != {'gone'}: wrong.append(f'not finished: {code} {fate2} {said}')
+                      if two and q2.returncode: wrong.append(f'the other one: {q2.returncode} {said2}')
+                      if wrong: bad += 1; BAD += 1; bad < 4 and print(f'WRONG after {at * 1000:.0f} ms, two {two}: {wrong[:4]}')
               print(f'== {p}: {done} stops, {bad} bad, {dict(ways)}', flush=True)
           if BAD: sys.exit(1)
           END_OF_GV
           mkdir "$RUNNER_TEMP/work"
-          docker run --rm --runtime=runsc --tmpfs /tmp:exec -v "$RUNNER_TEMP/in:/in:ro" -v "$RUNNER_TEMP/work:/work" throwaway sh -c 'dmesg | head -3; python3 -I /in/gv.py /in/ahead 60'
+          docker run --rm --runtime=runsc --tmpfs /tmp:exec -v "$RUNNER_TEMP/in:/in:ro" -v "$RUNNER_TEMP/work:/work" throwaway sh -c 'dmesg | head -3; python3 -I /in/gv.py /in/short 60'
 
   # There's no Blood for Intel Macs, but those come at once. So Linux builds for them.
   pack:

@@ -4,7 +4,7 @@ Hound deletes things on machines where nobody is watching. So before it may be r
 
 ## Run them
 
-You need Linux and root, with `git`, `npm`, `cargo`, `strace` and `musl-dev`. Installing the test projects needs the internet, the rest doesn’t. It takes about two minutes and half a gigabyte of memory.
+You need Linux and root, with `git`, `npm`, `cargo`, `strace` and `musl-dev`. Installing the test projects needs the internet, the rest doesn’t. It takes about three minutes and a gigabyte of memory.
 
 ```sh
 cd hound/trials
