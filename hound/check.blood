@@ -192,12 +192,14 @@ priv struct Dates {
     /// When its `package.json` was written, and the newest of its other files.
     priv recipe: i64 = 0,
     priv others: i64 = 0,
-    /// The first change of anything in there.
+    /// The first change of anything in there, and the last one of a folder.
     priv first: i64,
-    /// When the newest folder in there was written and changed, and when npm last had a reason to do that.
-    priv written: i64,
     priv changed: i64,
+    /// When its own folder was written, and when npm last had a reason to do that. It never has one for
+    /// those inside, and `inner` is the newest of them.
+    priv written: i64,
     priv npm: i64,
+    priv inner: i64 = 0,
 }
 
 /// Whether somebody changed it after npm put it there. npm wrote its list last, and `listed` is when.
@@ -206,7 +208,12 @@ priv struct Dates {
 priv fn is_changed(d: Dates, listed: i64, written: i64, changed: i64) -> bool {
     // Some tools unpack files with old dates, so only the newest one says something.
     let first = std.num.min(d.first, if d.others == 0 { d.recipe } else { std.num.min(d.recipe, d.others) })
-    d.recipe == 0 || [(std.num.max(d.recipe, d.others), std.num.min(first, listed)), (d.written, std.num.max(std.num.max(d.recipe, d.npm), written)), (d.changed, std.num.max(listed, changed))].any({ p => p.0.saturating_sub(p.1) > TEN_MINUTES })
+    d.recipe == 0 || [
+        (std.num.max(d.recipe, d.others), std.num.min(first, listed)),
+        (d.inner, std.num.max(d.recipe, written)),
+        (d.written, std.num.max(std.num.max(d.recipe, d.npm), written)),
+        (d.changed, std.num.max(listed, changed)),
+    ].any({ p => p.0.saturating_sub(p.1) > TEN_MINUTES })
 }
 
 /// Goes through what npm put into `folder`, and also notes who used it.
@@ -271,7 +278,7 @@ priv fn Case.look(mut c: Case, m: Machine, project: [u8], folder: [u8], mut u: U
                     next = .In(i, false)
                     // npm puts packages into others, and moves them when the one around them gets another version.
                     if e.is_folder && is_top && name == b"node_modules" { next = .Between(e.written); packages[i].npm = std.num.max(packages[i].npm, e.written) }
-                    else if e.is_folder { packages[i].written = std.num.max(packages[i].written, e.written); packages[i].changed = std.num.max(packages[i].changed, e.changed) }
+                    else if e.is_folder { packages[i].inner = std.num.max(packages[i].inner, e.written); packages[i].changed = std.num.max(packages[i].changed, e.changed) }
                     else {
                         packages[i].first = std.num.min(packages[i].first, e.changed)
                         if is_top && name == b"package.json" { packages[i].recipe = e.written } else { packages[i].others = std.num.max(packages[i].others, e.written) }
