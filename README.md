@@ -1,10 +1,20 @@
 # Bloody Productive
 
+**[Hound](Hound.md) wants to become the standard way for AI agents to make room on a full disk.** That takes a tool that’s:
+
+- **Tiny** enough to ship inside almost every development environment.
+- **Fast** enough to run often without interrupting work.
+- **Simple** enough for a model that has never seen it.
+- **Safe** enough to run with nobody watching.
+- **Universal** enough for personal computers, containers and cloud machines.
+
+We’re building it right now. It isn’t released yet.
+
+## The bigger plan
+
 **56 ideas for tiny, free utilities written in [Blood](https://blood-lang.org/). Built for people and AI agents.**
 
 Remember the utilities on a PC magazine cover disc? You installed one to find out where all your disk space went and kept it for ten years. That’s the kind of software we want to make.
-
-**First up** · [Hound](Hound.md) makes room on a full disk and never takes what can’t be made again. It’s being built right now.
 
 **Status** · Planning. These are working names and proposed features. No tools have shipped.
 
