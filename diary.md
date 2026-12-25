@@ -75,3 +75,9 @@ What turned out differently than we expected, for whoever works here next. Times
 - **2026-12-25 13:40** · The sandboxes of Codex and Claude Code hide no running programs on a Mac. But a program that’s just starting is hidden from everyone, for less than a millisecond.
 - **2026-12-25 14:06** · One of our tests failed on Macs, but not every time. Their `mkfile` sometimes takes 9% more room than you ask for, and Hound had counted right.
 - **2026-12-25 14:08** · macOS shows 6 GB of itself as folders that are really inside one file, and does so twice. `du` counts all three, and so did we: 233 GB found, 224 used.
+- **2026-12-25 14:20** · npm’s list doesn’t name every folder that’s called `node_modules`. The package `resolve` ships two for its own tests, and Bootstrap, Playwright, Axios and Mocha all install it. Our careful cleaner took what’s in there for packages made by hand, and cleaned nothing at all.
+- **2026-12-25 14:20** · A new package can look old. Bun takes files from its cache and keeps their dates, so after `bun add` in npm’s folder they were hours older than npm’s list. Only the package’s folder was newer.
+- **2026-12-25 14:20** · npm’s own list can name a package that was never there. `npm install --package-lock-only` writes it in, too.
+- **2026-12-25 14:20** · A dev server lives on after its packages are gone. Its front page still came up, and only a page that nobody had opened yet failed.
+- **2026-12-25 14:20** · You don’t need to wait or touch a clock to get an old machine. `debugfs` set 400,000 dates on a disk image in 0.6 seconds, even the one that nobody can set (`ctime`).
+- **2026-12-25 14:20** · A model’s guess can hit something. `hound clean docker` was harmless, until one of our traps put a folder called `docker` in the home folder.
