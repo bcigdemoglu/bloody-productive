@@ -1,0 +1,64 @@
+namespace hound.eval
+
+/// What one token costs today, in billionths of a dollar. A dollar per million tokens is a
+/// thousand of these. Everything else in this tool counts money in millionths of a dollar.
+@derive(Copy)
+pub struct Price { pub input: u64, pub output: u64 }
+
+/// Room for instructions that a provider may put in front of our question and bill us for.
+const HIDDEN_TOKENS: u64 = 1_000
+
+/// The most a call can cost. A token is at least one byte, so a request never has more tokens
+/// than bytes.
+pub fn Price.worst_case(p: Price, request_bytes: u64, limit: u64) -> u64 {
+    rounded_up((request_bytes + HIDDEN_TOKENS) * p.input + limit * p.output)
+}
+
+/// What a call cost, thinking included. Cached input has prices of its own, but providers don't
+/// cache questions this short.
+pub fn Price.cost(p: Price, used: Usage) -> u64 {
+    rounded_up(used.prompt_tokens * p.input + used.written() * p.output)
+}
+
+priv fn rounded_up(billionths: u64) -> u64 { (billionths + 999) / 1_000 }
+
+// What we read of the price list. The decoder skips every field that isn't named here.
+@derive(std.Json)
+priv struct PriceList { neon: PricedModels }
+
+@derive(std.Json)
+priv struct PricedModels { models: Map<str, PricedModel> }
+
+@derive(std.Json)
+priv struct PricedModel { cost: Option<ListPrice> }
+
+/// In dollars per million tokens. Models that don't write text have no price for it.
+@derive(std.Json)
+priv struct ListPrice { input: Option<f64>, output: Option<f64> }
+
+/// Today's price of a model isn't known. Without it, no cap could hold.
+pub struct NoPrice { pub id: str }
+
+const PRICE_LIST: str = "https://neon.com/models.json"
+
+/// What these models cost today. We look before every run, because a free model can get a price
+/// any day.
+pub fn todays_prices(models: Vec<Model>) -> Vec<Price> needs { http.Client } fails { NoPrice } {
+    let list = try {
+        http.Client.execute(http.ClientRequest.get(PRICE_LIST))?.filter_status_ok()?.json<PriceList>()?
+    } catch { _ => PriceList { neon: PricedModels { models: Map.new() } } }
+    let prices: Vec<Price> = []
+    for model in models {
+        let listed = list.neon.models.get(model.id) ?? fail NoPrice { id: model.id.clone() }
+        prices.push(listed.price() ?? fail NoPrice { id: model.id.clone() })
+    }
+    prices
+}
+
+priv fn PricedModel.price(m: PricedModel) -> Option<Price> {
+    let cost = m.cost ?? return .None
+    let input = cost.input ?? return .None
+    let output = cost.output ?? return .None
+    if !(input >= 0.0 && output >= 0.0) { return .None }
+    .Some(Price { input: (input * 1_000.0).ceil().to_u64(), output: (output * 1_000.0).ceil().to_u64() })
+}

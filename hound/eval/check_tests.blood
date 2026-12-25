@@ -1,0 +1,120 @@
+namespace hound.eval
+
+/// Runs the check against the stub, at today's prices in `LIST`. Returns what it printed, and
+/// whether every call went through.
+priv fn printed(ids: Vec<str>, cap_cents: u32) -> (str, bool)
+    needs { http.Client, http.ClientStubCtrl, std.sys.Clock, std.sys.Stdio, std.sys.Stdio.CaptureControl }
+    fails { NoPrice, UnknownModel, std.sys.IoError, std.Malformed } {
+    let prices = prices_of(ids.clone())?
+    std.sys.Stdio.Capture.clear_stdout()
+    let all_went_through = check(gateway(), find_models(ids)?, prices, mut Budget.of_cents(cap_cents))?
+    (std.sys.Stdio.Capture.stdout_text()?, all_went_through)
+}
+
+test "a line shows the command, why the model stopped, its tokens, the time and the cost" {
+    provide { std.sys.Stdio.Capture, std.sys.Clock.Test, http.Client.Stub(.empty()) } {
+        std.sys.Clock.Test.set_step(std.time.Duration { ns: 1_250_000_000 })
+        http.ClientStubCtrl.on_post(CHAT, 200, r#"{"model":"astra-1","choices":[{"message":{"content":"hound clean \"/\"\nthen wait"},"finish_reason":"stop"}],"usage":{"prompt_tokens":118,"completion_tokens":12,"total_tokens":130,"completion_tokens_details":{"reasoning_tokens":4}}}"#)
+        let (text, all_went_through) = printed(["gpt-6-3-astra", "claude-opus-5-6"], 10)?
+        assert all_went_through
+        assert text == """
+            MODEL                          RESULT     STOPPED   IN     OUT    THINKING SECONDS  CENTS    ANSWERED BY                    COMMAND
+            gpt-6-3-astra                  answered   stop      118    12     4        1.2      0.1424   astra-1                        "hound clean \\"/\\"\\nthen wait"
+            claude-opus-5-6                answered   stop      118    12     4        1.2      0.0000   astra-1                        "hound clean \\"/\\"\\nthen wait"
+            Spent at most 0.1424 of 10.0000 cents.
+
+            """
+    }
+}
+
+test "a model that runs out of tokens is shown without an answer, and that's no fault" {
+    provide { std.sys.Stdio.Capture, std.sys.Clock.Fixed, http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_post(CHAT, 200, r#"{"choices":[{"message":{"content":""},"finish_reason":"length"}],"usage":{"prompt_tokens":118,"completion_tokens":500,"total_tokens":618}}"#)
+        let (text, all_went_through) = printed(["gpt-6-3-astra"], 5)?
+        assert all_went_through && text.contains(" no answer  length    118    500 ") && text.contains(" 2.0944 ")
+    }
+}
+
+test "a call that could pass the cap is never sent" {
+    provide { std.sys.Stdio.Capture, std.sys.Clock.Fixed, http.Client.Stub(.empty()) } {
+        let (text, all_went_through) = printed(["gpt-6-3-astra"], 1)?
+        // The one request is for the price list.
+        assert !all_went_through && http.ClientStubCtrl.request_count() == 1
+        assert text.contains("not asked") && text.contains("Spent at most 0.0000 of 1.0000 cents.")
+    }
+}
+
+test "a call that fails counts at its worst case, so the next one isn't sent" {
+    provide { std.sys.Stdio.Capture, std.sys.Clock.Fixed, http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_error(.Post, .Any, .Timeout { phase: .Header })
+        let (text, all_went_through) = printed(["gpt-6-3-astra", "gpt-6-3-astra"], 5)?
+        assert !all_went_through && http.ClientStubCtrl.request_count() == 2
+        assert text.contains("failed") && text.contains("not asked")
+        assert !text.contains("Spent at most 0.0000")
+    }
+}
+
+test "nothing that is printed holds the key or the address, whatever goes wrong" {
+    let leak = "$KEY at\n::warning::https://$HOST/v1 or $HOST"
+    let kinds: Vec<http.RequestError> = [
+        .InvalidUrl { detail: leak.clone() },
+        .InvalidHeader { err: .BadValueByte { name: leak.clone(), at: 1, byte: 2 } },
+        .Insecure,
+        .Downgrade { target: leak.clone() },
+        .BadRedirect { detail: leak.clone() },
+        .TooManyRedirects { max: 1 },
+        .Connect { detail: leak.clone() },
+        .Dns { host: leak.clone(), detail: leak.clone() },
+        .Tls { kind: .UnknownCa, detail: leak.clone() },
+        .Timeout { phase: .Total },
+        .Cancelled,
+        .Transport { detail: leak.clone() },
+        .BodyRead { detail: leak.clone() },
+    ]
+    let quoted = std.json.encode(leak)
+    let used = r#""usage":{"prompt_tokens":1,"completion_tokens":1}"#
+    let spent = r#""usageMetadata":{"promptTokenCount":1}"#
+    let bodies: Vec<str> = [
+        leak.clone(),
+        "{\"error\":{\"message\":$quoted}}",
+        "{\"choices\":$quoted}",
+        "{\"model\":$quoted,\"choices\":[{\"message\":{\"content\":$quoted},\"finish_reason\":$quoted}],$used}",
+        "{\"modelVersion\":$quoted,\"candidates\":[{\"content\":{\"parts\":[{\"text\":$quoted}]},\"finishReason\":$quoted}],$spent}",
+    ]
+    for (id, path) in [("claude-opus-5-6", CHAT), ("gemini-4-neon", GEMINI)] {
+        provide { std.sys.Stdio.Capture, std.sys.Clock.Fixed, http.Client.Stub(.empty()) } {
+            let model = find_models([id.clone()])?[0].clone()
+            let free = Price { input: 0, output: 0 }
+            for kind in kinds {
+                http.ClientStubCtrl.clear_routes()
+                http.ClientStubCtrl.on_error(.Post, .Any, kind.clone())
+                std.sys.Stdio.Capture.clear_stdout()
+                assert !check(gateway(), [model.clone()], [free], mut Budget.of_cents(0))?
+                let text = std.sys.Stdio.Capture.stdout_text()?
+                assert text.contains("failed") && !text.contains(KEY) && !text.contains(HOST)
+            }
+            for status in [200u16, 302, 400, 401, 403, 429, 500] {
+                for body in bodies {
+                    http.ClientStubCtrl.clear_routes()
+                    http.ClientStubCtrl.on_post(path, status, body)
+                    std.sys.Stdio.Capture.clear_stdout()
+                    check(gateway(), [model.clone()], [free], mut Budget.of_cents(0))?
+                    let text = std.sys.Stdio.Capture.stdout_text()?
+                    assert text.lines().len() == 3 && !text.contains(KEY) && !text.contains(HOST)
+                }
+            }
+        }
+    }
+}
+
+test "a model we don't know is refused before anything is asked" {
+    assert (try find_models(["claude-opus-5-6", "gpt-7"])) is .Err(unknown) && unknown.id == "gpt-7"
+}
+
+test "a run request needs models and a cap in whole cents" {
+    let request = std.json.decode<RunRequest>(r#"{"runner":"macos-15","models":["grok-4-7"],"cap_cents":4}"#)?
+    assert request.models == ["grok-4-7"] && request.cap_cents == 4
+    for text in ["", "{}", r#"{"models":["grok-4-7"]}"#, r#"{"models":[],"cap_cents":-1}"#, r#"{"models":[],"cap_cents":0.5}"#] {
+        assert (try std.json.decode<RunRequest>(text)) is .Err(_)
+    }
+}
