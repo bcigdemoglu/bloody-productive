@@ -16,15 +16,19 @@ priv fn ways() -> Vec<(str, str)> {
     [("", "a folder beside the packages"), ("/p2", "a folder in a package"), ("/p2/lib", "a folder deeper in a package"), ("/p3", "a new file"), ("/p3", "a file saved over another one"), ("/p3", "a file written in place")]
 }
 
-/// What's wrong once `what` has arrived, which has this size: it's lost, or `page` doesn't say where it is.
-priv fn lost(root: str, moves: Vec<(str, str)>, place: str, size: u64, what: str, page: str) -> Option<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+/// What's wrong once `what` has arrived, which has this size: it's lost, or `page` doesn't say where it is, or that
+/// parts of the packages around it are gone. `before` is what was in `place`.
+priv fn lost(root: str, before: Map<str, Fact>, place: str, size: u64, what: str, page: str) -> Option<str> needs { std.sys.Fs } fails { std.sys.IoError } {
     let now = facts("$root/$place", [])?
     let seen = "${seen_as(root)}/$place"
     let .Some(i) = now.values_view().find_index({ f => f.rest.starts_with("$size ") }) else { return .Some("$what is lost: $page") }
     let at = now.keys_view()[i].clone()
-    for (new, old) in moves {
-        if at.starts_with("$new/") && !page.contains("$seen/$new") { return .Some("$what is in $new, and the page doesn't say so: $page") }
-        if at.starts_with("$old/") && parts_of(page)[0].contains(" $seen/$old ") { return .Some("$what is in $old, and the page says that this is gone: $page") }
+    for (new, old) in moves_in(before) {
+        let (is_new, is_old) = (at.starts_with("$new/"), at.starts_with("$old/"))
+        if is_new && !page.contains("$seen/$new") { return .Some("$what is in $new, and the page doesn't say so: $page") }
+        if is_old && parts_of(page)[0].contains(" $seen/$old ") { return .Some("$what is in $old, and the page says that this is gone: $page") }
+        if !is_new && !is_old || page.contains("Parts of it are gone") { continue }
+        for path in before.keys_view() { if path.starts_with("$old/") && !now.contains("${if is_new { new } else { old }}${path[old.len()..]}") { return .Some("$what is still there, but $path is gone, and the page doesn't say so: $page") } }
     }
     .None
 }
@@ -45,7 +49,7 @@ priv fn late(root: str, name: str, can_ask: bool, mut r: std.rand.Rng) -> u8 nee
     let took = 5000000u64
     for n in 0..PLACES {
         let at = "$root/$n"
-        let moves = moves_in(facts(at, [])?)
+        let before = facts(at, [])?
         let folder = goes()[r.below(4)].0.clone()
         let (way, read) = if n < 20 { (n % 5, n / 5) } else { (r.below(6), r.below(4)) }
         let later = if !can_ask { 1 + r.below(took) } else if n < 20 { 0 } else { 1 + r.below(200000) }
@@ -78,9 +82,9 @@ priv fn late(root: str, name: str, can_ask: bool, mut r: std.rand.Rng) -> u8 nee
         let counts = way < 4 || way == 4 && is_listed
         if counts { all += 1 } else { late += 1 }
         let what = "${ways()[way].1}, which came to $folder ${if !can_ask { "${later / 1000} µs after the move" } else if later == 0 { "right before read ${read + 1}" } else { "${later / 1000} µs after read ${read + 1}" }},"
-        let wrong = lost(root, moves, "$n", MINE, what, page)?
+        let wrong = lost(root, before, "$n", MINE, what, page)?
         // The next one may not take it, either.
-        if wrong is .None { wrong = lost(root, [], "$n", MINE, "$what and stayed until the next one,", clean(root, "$n")?.0.stdout)? }
+        if wrong is .None { wrong = lost(root, Map.new(), "$n", MINE, "$what and stayed until the next one,", clean(root, "$n")?.0.stdout)? }
         let .Some(fault) = wrong else { continue }
         if counts { gone += 1; faults.push("place $n: $fault") } else { late_gone += 1 }
     }
@@ -152,13 +156,13 @@ priv fn crowd(root: str, name: str, mut r: std.rand.Rng) -> u8 needs { std.os.Li
     let faults: Vec<str> = []
     let (all, gone) = (0u64, 0u64)
     for n in 0..PLACES {
-        let moves = moves_in(facts("$root/$n", [])?)
+        let before = facts("$root/$n", [])?
         // Some appear right away, and others when Hound is further.
         let page = clean_in_a_crowd(root, n, if r.below(2) == 0 { 0 } else { r.below(5000000) })?
         for i in 0..MOVERS {
             if std.sys.Fs.exists("$root/crowd/$n-$i")? || std.sys.Fs.exists("$root/crowd/.$n-$i")? { continue }
             all += 1
-            if lost(root, moves, "$n", MINE + i, "what came to ${goal(i)}", page)? is .Some(fault) { gone += 1; faults.push("place $n: $fault") }
+            if lost(root, before, "$n", MINE + i, "what came to ${goal(i)}", page)? is .Some(fault) { gone += 1; faults.push("place $n: $fault") }
         }
     }
     for n in 0..PLACES { std.sys.Fs.remove_tree("$root/$n")? }
@@ -191,4 +195,62 @@ priv fn clean_in_a_crowd(root: str, n: u64, later: u64) -> str needs { std.sys.C
     }
     crowd.drain_with { move one => std.sys.IoChild.abort(move one) }
     page?
+}
+
+/// Holds one of the four folders in `place` open, and lets something arrive there, `later` nanoseconds after the
+/// folder has lost its name.
+pub fn door(root: str, place: str, k: u64, way: u64, later: u64) needs { std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { std.os.Errno, std.sys.IoError } {
+    let folder = "$root/$place/${goes()[k].0}"
+    let door = std.os.DirFd.open_dir("$folder${ways()[way].0}")?
+    defer std.os.DirFd.close_quiet(move door)
+    let mine = std.os.DirFd.open_dir("$root/mine/$place")?
+    defer std.os.DirFd.close_quiet(move mine)
+    put("$root/mine/$place/ready", "")?
+    let end = std.sys.Clock.now() + 10000000000
+    while std.sys.Fs.exists(folder)? { if std.sys.Clock.now() > end { return } }
+    wait(later)
+    arrive(door, mine, way)?
+    std.sys.Stdio.write_out("in\n")?
+}
+
+/// Lets one thing arrive in each place, at a random moment between Hound's first move and its end.
+priv fn late_on_a_mac(root: str, name: str, mut r: std.rand.Rng) -> u8 needs { std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.os.Errno, std.sys.IoError } {
+    for n in 0..PLACES { make(root, "$n", 10)?; put("$root/mine/$n/folder/letter", "x".repeat(MINE))?; put("$root/mine/$n/file", "x".repeat(MINE))? }
+    std.time.sleep(std.time.seconds(HOUR.to_i64() + 1))
+    let me = std.sys.Process.self_path()?
+    let faults: Vec<str> = []
+    // How many have arrived, and how many of those are lost. Then the same for files that take the place of others.
+    let (all, gone, late, late_gone) = (0u64, 0u64, 0u64, 0u64)
+    let took = 40000000u64
+    for n in 0..PLACES {
+        let at = "$root/$n"
+        let before = facts(at, [])?
+        let (k, way) = (r.below(4), n % 6)
+        let folder = goes()[k].0.clone()
+        let later = r.below(took)
+        let c = std.sys.argv_command(["/usr/bin/sudo", "-n", me.clone(), "door", root.clone(), "$n", "$k", "$way", "$later"])
+        let holder = std.sys.spawn_io(c, std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .MergeStdout, own_group: false, reset_sigpipe: true })?
+        let tries = 0u64
+        while (try std.sys.Fs.exists("$root/mine/$n/ready")) != .Ok(true) && tries < 5000 { std.time.sleep(std.time.millis(1)); tries += 1 }
+        let hound = start(root, "$n") catch { std.sys.IoError { path, kind } => { holder.abort(); fail std.sys.IoError { path, kind } } }
+        let moved = 0u64
+        while (try hound.try_wait()) is .Ok(.None) { if moved == 0 && (try std.sys.Fs.exists("$at/$folder")) == .Ok(false) { moved = std.sys.Clock.now() } }
+        let (page, said) = (try hound.close(), try holder.close())
+        let page = page?.stdout
+        if moved > 0 { took = std.num.max(1000000, (took * 7 + (std.sys.Clock.now() - moved)) / 8) }
+        if !said?.stdout.contains("in\n") { continue }
+        let counts = way < 4
+        if counts { all += 1 } else { late += 1 }
+        let what = "${ways()[way].1}, which came to $folder ${later / 1000} µs after the move,"
+        let wrong = lost(root, before, "$n", MINE, what, page)?
+        // The next one may not take it, either.
+        if wrong is .None { wrong = lost(root, Map.new(), "$n", MINE, "$what and stayed until the next one,", clean(root, "$n")?.0.stdout)? }
+        let .Some(fault) = wrong else { continue }
+        if counts { gone += 1; faults.push("place $n: $fault") } else { late_gone += 1 }
+    }
+    for n in 0..PLACES { std.sys.Fs.remove_tree("$root/$n")? }
+    std.sys.Fs.remove_tree("$root/mine")?
+    if all < 5 { faults.push("this never happened: something arrives in time") }
+    faults.truncate(3)
+    verdict("on $name, within ${took / 1000000} ms, $all things arrived after the move, and $gone of them are lost. Of $late files that took the place of others, $late_gone are, too", faults)?
 }
