@@ -43,8 +43,8 @@ while sync; mv now/home/me/rest0 now/home/me/rest && mv now/home/me/rest now/hom
 /// and tests with it, and says what's wrong. `fixed` does that if what somebody has mended doesn't live through the next
 /// build. `change` lets the program print another number. Half of the time, its library is new, too, and sometimes the
 /// script. `choose` takes one of Cargo's folders, one somewhere in there, and another one of the four, and `arrive` puts
-/// a file into such a folder, wherever Hound has moved it: `build` stays, but what's in there moves on its own. `move`
-/// waits until Hound moves something, and `delete` until it deletes that folder.
+/// a file into such a folder, wherever Hound has moved it. Only `build` never moves. `move` waits until Hound moves
+/// something, and `delete` until it deletes that folder, or something in `build`.
 priv const WORK: str = "app=$$PWD/now/home/me/app; pause() { local s=$${EPOCHREALTIME/[.,]}; while [ $$(($${EPOCHREALTIME/[.,]} - s)) -lt $$1 ]; do :; done; }
 work() { local v=$$1 at=$$2; shift 2; case $$at in app) (cd $$app; exec timeout -s KILL 100 cargo +$$v \"$$@\" --offline);; wt) (cd $$app/../wt; CARGO_TARGET_DIR=$$app/target exec timeout -s KILL 100 cargo +$$v \"$$@\" --offline);; *) (cd /; exec timeout -s KILL 100 cargo +$$v \"$$@\" --offline --manifest-path $$app/Cargo.toml);; esac 2>&1; }
 change() { [ $$2 = 1 ] && return; echo \"fn main() { println!(\\\"{} $$2\\\", app::all()) }\" > $$app/../$$1/src/main.rs; [ $$(($$2 % 2)) = 0 ] || echo \"// $$2\" >> $$app/../$$1/part/src/lib.rs; [ $$(($$2 % 5)) != 0 ] || echo \"// $$2\" >> $$app/../$$1/part/build.rs; }
@@ -54,7 +54,7 @@ choose() { local sub; t=$$app/target/$$1 f=$$2 unit=.; sub=$$(cd $$t/$$f; find .
 rest=$${sub#$$unit}; id=$$(stat -c %i $$t/$$f/$$unit); other=$$(stat -c %i $$t/$$3); }
 arrive() { local d; n=$$((n + 1)); for d in $$t/$$f/$$unit $$t/hound-look-$$id $$t/hound-$$id; do { echo mine $$n > $$d$$rest/mine-$$n.txt; } 2> /dev/null && echo $$n in $${d##*/}$$rest && return; done; echo nobody; }
 move() { while [ -e /proc/$$1 ] && [ -d $$app/target/debug/deps ] && [ -d $$app/target/debug/incremental ] && [ -d $$app/target/release/incremental ]; do :; done; }
-delete() { while [ -e /proc/$$1 ] && ! [ -e $$t/hound-$$id ]; do :; done; }"
+delete() { local all last=; while [ -e /proc/$$1 ] && ! [ -e $$t/hound-$$id ]; do if [ $$f = build ]; then all=($$t/build/*); [ $${#all[@]} -lt $${last:=$${#all[@]}} ] && break; fi; done; }"
 
 /// The folders in which a build script ran. They always stay where they are, with all that's in there.
 priv fn where_scripts_ran(all: Map<str, Fact>) -> Vec<str> {
@@ -158,11 +158,13 @@ pub fn builds_on(dir: str, hound: str, seed: u64, kind: str, minutes: u64) -> u8
         let answer = on_a_copy(dir, image, script)?
         let wrong: Vec<str> = []
         if way < 6 {
-            wrong = changed(before, facts_in(answer[1], []), "")
+            let (left, scripts) = (facts_in(answer[1], []), where_scripts_ran(before))
+            wrong = changed(before, left, "")
+            let has_more = ![i for i in 0..left.len() if left.keys_view()[i].contains("/build/") && !left.values_view()[i].id.starts_with("d") && may_go(left.keys_view()[i], scripts)].is_empty()
             wrong.append_move(changed(before, facts_in(answer[2], []), ""))
             let (came, found, page) = (answer[0].trim().split("\n").filter({ l => !l.is_empty() && l != "nobody" }), answer[3].trim().split("\n").filter({ l => !l.is_empty() }), answer[4].clone())
             if what.contains("another Hound") && (answer[2].contains("/hound-") || !page.contains("code 0")) && !page.contains("/hound-") && kind != "full" { wrong.push("something is left, and the page doesn't say so") }
-            if !what.is_empty() { what = ", $what (${if answer[1].contains("/hound-") { "in the middle" } else if answer[1].contains("app/target/debug/deps") { "before the first move" } else { "at the end" }})" }
+            if !what.is_empty() { what = ", $what (${if answer[1].contains("/hound-") || !answer[1].contains("app/target/debug/deps") && has_more { "in the middle" } else if answer[1].contains("app/target/debug/deps") { "before the first move" } else { "at the end" }})" }
             // Each one has a name and a text of its own, so that none can hide another one.
             for one in came {
                 let n = one.split(" ")[0]
