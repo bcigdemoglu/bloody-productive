@@ -10,20 +10,22 @@ priv struct Broken { priv what: str }
 
 pub fn main() -> u8 {
     provide { std.sys.Host } {
-        let words = std.os.args()
-        try {
-            match words.get(0) ?? "" {
-                "check" => for package in words[1..] { check(package)? },
-                "build" if words.len() == 3 => build(words[1], words[2])?,
-                "look" if words.len() == 2 => look(words[1])?,
-                "look-locked" if words.len() == 2 => look_locked(words[1])?,
-                _ => fail Broken { what: "say what to do, see .github/steps.blood" },
-            }
-            0
-        } catch {
+        try { step(std.os.args())?; 0 } catch {
             Broken { what } => { std.sys.Stdio.eprintln("steps: $what"); 1 },
             std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("steps: $path: $kind"); 1 },
+            std.Malformed { .. } => { std.sys.Stdio.eprintln("steps: a page isn't text"); 1 },
         }
+    }
+}
+
+priv fn step(words: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Broken, std.Malformed, std.sys.IoError } {
+    match words.get(0) ?? "" {
+        "check" => for package in words[1..] { check(package)? },
+        "build" if words.len() == 3 => build(words[1], words[2])?,
+        "pack" if words.len() == 2 => pack(words[1])?,
+        "look" if words.len() == 2 => look(words[1])?,
+        "look-locked" if words.len() == 2 => look_locked(words[1])?,
+        _ => fail Broken { what: "say what to do, see .github/steps.blood" },
     }
 }
 
@@ -73,8 +75,36 @@ priv fn build(package: str, file: str) needs { std.sys.Fs, std.sys.Process, std.
         // First comes its own name, then what it needs, and that's one thing.
         fail Broken { what: "$file needs more than macOS" }
     }
-    start(".", ["ls", "-l", file.clone()])?
-    start(".", ["shasum", "-a", "256", file.clone()])?
+    let bytes = std.sys.Fs.read(file)?
+    std.sys.Stdio.eprintln("$file: ${bytes.len()} bytes, SHA-256 ${std.enc.hex_32(std.crypto.sha256(bytes))}")
+}
+
+/// Packs all of Hound's files in a folder for npm, installs that next to it, and tries it. Writes the recipe
+/// for Homebrew too, if the file for Macs is there.
+priv fn pack(folder: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Broken, std.Malformed, std.sys.IoError } {
+    let version = std.sys.Fs.read_text("hound/package.blood")?.split("version: \"")[1].split("\"")[0].clone()
+    // For the job that prepares the draft.
+    if std.sys.Env.var("GITHUB_OUTPUT") is .Some(file) { std.sys.write_text(file, "version=$version\n")? }
+    let package = "$folder/npm"
+    std.sys.Fs.make_dir_all(package)?
+    // npm shows this page, and so does the release.
+    let page = ""
+    for line in std.sys.Fs.read_text("hound/install.md")?.lines() { if !line.contains("released yet") { page.push("$line\n") } }
+    std.sys.write_text("$folder/README.md", page)?
+    start(".", ["install", "-m", "644", "LICENSE", "hound/npm/package.json", "$folder/README.md", package.clone()])?
+    // GitHub forgets on the way from one job to the next that these are programs.
+    let programs: Vec<str> = ["install", "-m", "755", "hound/npm/hound.bin"]
+    for file in std.sys.Fs.list(folder)? { if file.name.starts_with("hound-") { programs.push("$folder/${file.name}") } }
+    programs.push(package.clone())
+    start(".", programs)?
+    start(package, ["npm", "pkg", "set", "version=$version"])?
+    start(package, ["npm", "pack", "--pack-destination", ".."])?
+    start(folder, ["npm", "install", "--global", "--prefix", "try", "./bloody-productive-hound-$version.tgz"])?
+    if !hear(".", ["$folder/try/bin/hound", "--help"])?.starts_with("Hound $version ") { fail Broken { what: "that isn't Hound $version" } }
+    if std.sys.Fs.exists("$folder/hound-Darwin-arm64")? {
+        let hash = std.enc.hex_32(std.crypto.sha256(std.sys.Fs.read("$folder/hound-Darwin-arm64")?))
+        std.sys.write_text("$folder/hound.rb", std.sys.Fs.read_text("hound/hound.rb")?.replace("VERSION", version).replace("SHA256", hash))?
+    }
 }
 
 /// Lets Hound look at this machine. Nearly everything on GitHub's can be seen, so Hound has to find it.
