@@ -84,11 +84,13 @@ pub fn stops(source: str, seed: u64, is_late: bool) -> u8 needs { std.sys.Env, s
 }
 
 /// The same for that many minutes, on all kinds of disks at once, and each time with the next seed. It ends as soon
-/// as something is lost, because GitHub only shows at the end what a job has said. But if `is_late`, it tries what's in
-/// late.blood instead, and only counts.
-pub fn stops_for(source: str, seed: u64, minutes: u64, is_late: bool) -> u8 needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Broken, std.sys.IoError, std.sys.Nonzero } {
+/// as something is lost, because GitHub only shows at the end what a job has said. But if `what` is
+/// "late", it tries what's in late.blood instead, and only counts. With "crowd", that's always the crowd on btrfs, where
+/// a loss is rare.
+pub fn stops_for(source: str, seed: u64, minutes: u64, what: str) -> u8 needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Broken, std.sys.IoError, std.sys.Nonzero } {
     let dir = make_quick(source)?
-    let kinds = ["ext4", "btrfs", "xfs", if get_gvisor(dir)? { "gvisor" } else { "ext4" }]
+    let is_late = what != "stops"
+    let kinds = if what == "crowd" { ["crowd", "crowd", "crowd", "crowd"] } else { ["ext4", "btrfs", "xfs", if get_gvisor(dir)? { "gvisor" } else { "ext4" }] }
     let end = std.sys.Clock.now() + minutes * 60000000000
     let is_over = std.sync.Mutex.new(false)
     let codes = std.tasks.run_workers<u8>(kinds.len()) { i =>
@@ -139,9 +141,9 @@ pub fn rounds(dir: str, seed: u64, kind: str, is_late: bool) -> u8 needs { std.o
     if !is_mac() { run("/", "mount -t tmpfs -o size=2G tmpfs $disks")? }
     let root = "$disks/now"
     std.sys.Fs.make_dir_all(root)?
-    make_disk(dir, "$disks/many.dmg", kind)?
+    make_disk(dir, "$disks/many.dmg", if kind == "crowd" { "btrfs" } else { kind })?
     attach("$disks/many.dmg", root)?
-    bad = if is_late { std.num.max(if std.os.target() is .Linux { late(root, "$kind, seed $seed", true, mut r)? } else { 0 }, crowd(root, "$kind, seed $seed", !is_mac(), mut r)?) } else { in_folders(root, "$kind, seed $seed", 3, mut r)? }
+    bad = if kind == "crowd" { crowd(root, "btrfs, seed $seed", !is_mac(), mut r)? } else if is_late { std.num.max(if std.os.target() is .Linux { late(root, "$kind, seed $seed", true, mut r)? } else { 0 }, crowd(root, "$kind, seed $seed", !is_mac(), mut r)?) } else { in_folders(root, "$kind, seed $seed", 3, mut r)? }
     detach(root)?
     if is_late { return bad }
     bad = std.num.max(bad, on_copies(dir, kind, seed, 20, mut r)?)
