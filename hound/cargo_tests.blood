@@ -158,6 +158,24 @@ put() { for file in \"$$@\"; do mkdir -p \"$$(dirname target/debug/$$file)\"; ec
     }
 }
 
+test "what belongs to a container stays, and in /var/lib, projects only go by name, whatever made their folders" {
+    provide { std.sys.Host, std.os.Libc, Sys } {
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        // Nobody should need to write into /var/lib for this, so the second one only starts there. Macs don't have it.
+        for (a, answer) in [("${t.path()}/overlay2/0f1e", "belongs to a container. A person decides."), ("/var/lib/../..${t.path()}", "by name: in /var/lib, where services keep their things")] {
+            if !std.os.linux() && a.starts_with("/var/lib") { continue }
+            let _ = bash("mkdir -p '$a'")?
+            make_shop(a, "")?
+            make_tool(a)?
+            for (project, folder) in [("shop", "node_modules"), ("tool", "target/debug/build"), ("tool", "target/debug/incremental")] {
+                let says = match quiet_machine(a, 200).check(bytes_of("$a/$project"), [bytes_of("$a/$project/$folder")]).0[0] { .Goes(why) | .InUse(why) => why.clone(), .ByName(why) => "by name: $why", .Stays(why) => "$why. A person decides." }
+                assert "$folder: $says" == "$folder: $answer"
+            }
+        }
+    }
+}
+
 test "only the date of writing counts for a finished program, because Hound changes the other one" {
     provide { std.sys.Host } {
         let m = quiet_machine("", 0)
