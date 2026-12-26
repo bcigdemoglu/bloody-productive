@@ -138,18 +138,21 @@ priv fn Machine.first_doubt(m: Machine, project: [u8], list: Option<std.bytes.By
     if also_in(folder, m.mounts, { name => is_in_container(name) && (name == folder || other_system(name).is_none()) }) is .Some(at) { return .Some(if at.is_empty() { "belongs to a container" } else { "also in $at, which belongs to a container" }) }
     if m.mounts.any({ at => inside(at.2, folder).is_some() }) { return .Some("something is mounted in it") }
     if kind(under(folder, LIST)) != PLAIN { return .Some("npm's own list isn't in it") }
-    // What's in a layer of an overlay can be seen through that, too, by the end of its name. Only there, Hound sees who uses it.
-    let changed = changed_at(under(folder, LIST))
-    for at in m.mounts { if at.0.ends_with(" overlay") && !is_in_container(at.2) { for i in 0..folder.len { if folder[i] == '/' {
-        let top = under(at.2, folder[i + 1..folder.len])
-        if changed_at(under(top, LIST)) == changed && number_at(top) != number_at(folder) { return .Some("the same as ${quoted(top)}") }
-    } } } }
+    if m.seen_at(folder) is .Some(name) { return .Some("the same as $name") }
     let .Some(names) = list else { return .Some("Hound can't read what git has") }
     git_doubt(names, inside(folder, project) ?? folder, ["package.json", "package-lock.json"])
 }
 
-/// When anything about the file at `path` changed last, in nanoseconds. An overlay shows the date from its layer.
-priv fn changed_at(path: [u8]) -> i64 needs { std.os.Libc } { if (try std.os.lstat_bytes(path)) is .Ok(s) { let at = std.sys.stat_ctime(s); in_nanos(at.sec, at.nsec) } else { 0 } }
+/// Where an overlay shows the packages in `folder`, if that's in one of its layers: the end of the name is the same, and so is the date of
+/// npm's list. Only there, Hound sees who uses them, and whether another Hound has locked them.
+pub fn Machine.seen_at(m: Machine, folder: [u8]) -> Option<str> needs { std.os.Libc, Sys } {
+    let .Ok(its) = (try std.os.lstat_bytes(under(folder, LIST))) else { return .None }
+    for at in m.mounts { if at.0.ends_with(" overlay") && !is_in_container(at.2) { for i in 0..folder.len { if folder[i] == '/' {
+        let top = under(at.2, folder[i + 1..folder.len])
+        if (try std.os.lstat_bytes(under(top, LIST))) is .Ok(s) && (std.sys.stat_ctime(s).sec, std.sys.stat_ctime(s).nsec) == (std.sys.stat_ctime(its).sec, std.sys.stat_ctime(its).nsec) && number_at(top) != number_at(folder) { return .Some(quoted(top)) }
+    } } } }
+    .None
+}
 
 /// Why `folder` can't move into `git`, as far as that shows before. Agents often work in a sandbox that
 /// only lets them read git's folder. And a worktree can be on another disk than its main copy.
@@ -282,12 +285,6 @@ priv fn Case.look(mut c: Case, m: Machine, project: [u8], folder: [u8], mut u: U
     if m.user != 0 && m.user != owner { c.no("belongs to somebody else") }
     if start.is_protected { c.no("is protected against changes") }
     note_use(mut u, m, start, false)
-    // In an overlay, such as a container's own disk, what comes from below is older than the top folder, and can't move.
-    let born: i64 = 0
-    for l in (read_plain(b"/proc/self/mountinfo") ?? std.bytes.Bytes.new()).into_str_lossy().lines() {
-        let words = l.split(" ")
-        if l.contains(" - overlay ") && words[3] == "/" && inside(folder, unescape(words[4])).is_some() && (try folder_at(unescape(words[4]))) is .Ok((_, top)) && top.id.dev == start.id.dev { born = top.born }
-    }
     let oldest = start.born
     // In a part of a bigger project, `npm ci` works on that one instead, or refuses if npm has no recipe there.
     for i in 0..around(folder).len {
@@ -322,7 +319,9 @@ priv fn Case.look(mut c: Case, m: Machine, project: [u8], folder: [u8], mut u: U
             // The last look doesn't go deeper.
             if e.is_folder && std.bytes.count_byte(short, '/') >= DEEP { c.no(UNSEEN) }
             if e.is_folder && (e.is_elsewhere || e.id.dev != start.id.dev) { c.no("${quoted(short)} isn't on this disk") }
-            if e.is_folder { oldest = std.num.min(oldest, e.born); if inside(here, folder).is_some() { written = std.num.min(written, e.written); folders = std.num.min(folders, e.nanos) } }
+            // Also of files: a `touch` only brings the folder itself up from below.
+            oldest = std.num.min(oldest, e.born)
+            if e.is_folder && inside(here, folder).is_some() { written = std.num.min(written, e.written); folders = std.num.min(folders, e.nanos) }
             // One without files has these two instead.
             if name == b".git" || (name == b"HEAD" && kind(under(here, b"objects")) == FOLDER) { c.no("${quoted(around(short))} is a git project of its own") }
             let next = at
@@ -347,7 +346,7 @@ priv fn Case.look(mut c: Case, m: Machine, project: [u8], folder: [u8], mut u: U
         }
         if !saw_all { c.no(UNSEEN) }
     }
-    if oldest < born { c.no("came with this container's image, and deleting that frees nothing") }
+    if oldest < layer_date(folder, start.id.dev, m.mounts) { c.no("is at least partly older than this container, and that part frees nothing") }
     // If somebody moves something old in there, everything beside it looks new, too. Hound names the first one that it
     // finds, so what changed last comes first.
     let last: u64 = 0
@@ -371,7 +370,7 @@ priv fn Case.look(mut c: Case, m: Machine, project: [u8], folder: [u8], mut u: U
     // Also that of a system that's somewhere else here, such as in `/sysroot`, `/host` or `/mnt/stateful_partition`.
     if also_in(folder, m.mounts, { name => std.bytes.find(name, 0, name.len, b"/var/lib/") < name.len }) is .Some(at) { c.reasons.push("${if at.is_empty() { "in /var/lib" } else { "also in $at" }}, where services keep their things") }
     // One name in this system is enough: Toolbox shows the same home folder at `/run/host`, too, and WSL all of `/`.
-    if other_system(folder) is .Some(at) && also_in(folder, m.mounts, { name => other_system(name).is_none() }).is_none() { c.reasons.push("in ${quoted(at)}, another system whose programs Hound can't see") }
+    if other_system(folder) is .Some(at) && also_in(folder, m.mounts, { name => other_system(name).is_none() }).is_none() { c.reasons.push("in ${quoted(at)}, another system whose programs Hound might miss") }
 }
 
 /// Whether there's surely nothing at `path`. If it can't be seen, that doesn't count.
