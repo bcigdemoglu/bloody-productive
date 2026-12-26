@@ -13,19 +13,21 @@ priv fn cut(text: [u8], mark: [u8]) -> ([u8], [u8]) from { text } {
     (text[0..at], text[std.num.min(text.len, at + mark.len)..text.len])
 }
 
-priv fn in_quotes(text: [u8]) -> str { std.text.from_utf8_lossy(cut(cut(text, b"\"").1, b"\"").0).clone() }
+/// What comes after the first `mark` and before the next `end`.
+priv fn between(text: [u8], mark: [u8], end: [u8]) -> [u8] from { text } { cut(cut(text, mark).1, end).0 }
+
+priv fn in_quotes(text: [u8]) -> str { std.text.from_utf8_lossy(between(text, b"\"", b"\"")).clone() }
 
 /// Which package is where, going by Yarn's own list. `resolved` is what Yarn calls it, such as `ms@npm:2.1.3`.
 pub fn yarn_list(text: str) -> Option<Map<str, Package>> {
-    // In another mode, a project shares its files with others.
     if !text.contains("\n  version: 1\n  nmMode: classic\n") { return .None }
     let all: Map<str, Package> = Map.new()
     for entry in text.split("\n\n") {
-        let package = in_quotes(std.bytes.of_str(entry))
         // One that takes others from whoever uses it has a number in between: `ms@virtual:0f1e#npm:2.1.3`.
-        let (name, rest) = cut(std.bytes.of_str(package), b"virtual:")
-        let resolved = "${std.text.from_utf8_lossy(name)}${std.text.from_utf8_lossy(cut(rest, b"#").1)}"
-        for line in entry.lines() { if line.starts_with("    - ") { let _ = all.insert(in_quotes(std.bytes.of_str(line)), Package { resolved: resolved.clone() }) } }
+        let (name, rest) = cut(between(std.bytes.of_str(entry), b"\"", b"\""), b"virtual:")
+        let package = std.bytes.Bytes.from_vec(name.to_vec())
+        package.push_bytes(cut(rest, b"#").1)
+        for line in entry.lines() { if line.starts_with("    - ") { let _ = all.insert(in_quotes(std.bytes.of_str(line)), Package { resolved: package.clone().into_str_lossy() }) } }
     }
     .Some(all)
 }
@@ -62,53 +64,66 @@ priv fn archive_name(package: [u8]) -> std.bytes.Bytes {
 
 /// Goes through what Yarn put into `folder`, and also notes who used it. `names` is what git has.
 pub fn Case.look_yarn(mut c: Case, m: Machine, project: [u8], names: [u8], folder: [u8], mut u: Use) needs { std.os.Libc, Sys } {
-    let (here, none) = (around(folder), std.bytes.Bytes.new())
-    let lock = read_plain(under(here, b"yarn.lock")) ?? none.clone()
-    let .Some(installed) = yarn_list((read_plain(under(folder, YARN_LIST)) ?? none.clone()).into_str_lossy()) else { c.no("Hound can't read Yarn's own list"); return }
-    let .Some(recipe) = yarn_lock(lock.clone().into_str_lossy()) else { c.no("Hound can't read its yarn.lock"); return }
+    let (here, places, lock) = (around(folder), text_of(under(folder, YARN_LIST)), text_of(under(around(folder), b"yarn.lock")))
+    if places.contains("\n  nmMode: hardlinks") { c.no("Yarn shares its files with other projects"); return }
+    let .Some(installed) = yarn_list(places) else { c.no("Hound can't read Yarn's own list"); return }
+    let .Some(recipe) = yarn_lock(lock) else { c.no("Hound can't read its yarn.lock"); return }
     let .Some(start) = c.begin(m, project, folder, mut u) else { return }
     // Yarn asks the settings beside the folder first, and then those around it.
     let asks = std.bytes.Bytes.new()
     for path in [under(here, b".yarnrc.yml"), under(project, b".yarnrc.yml"), under(here, b"package.json"), under(project, b"package.json")] {
         asks.push_byte('\n')
-        if has_name(names, small(inside(path, project) ?? path), 0) && read_plain(path) is .Some(text) { asks.push_bytes(text) }
+        if has_name(names, small(inside(path, project) ?? path), 0) { asks.push_str(text_of(path)) }
     }
-    if cut(cut(asks, b"\nnodeLinker: ").1, b"\n").0 != b"node-modules" { c.no("no .yarnrc.yml in git says \"nodeLinker: node-modules\"") }
+    let linker = between(asks, b"\nnodeLinker: ", b"\n")
+    if linker != b"node-modules" && !(linker.len == 14 && linker[1..13] == b"node-modules") { c.no("no .yarnrc.yml in git says \"nodeLinker: node-modules\"") }
     // Yarn itself has to be there: in the project, or where corepack keeps the version that the project asks for.
-    let (own, version) = (cut(cut(asks, b"\nyarnPath: ").1, b"\n").0, cut(cut(cut(asks, b"\"packageManager\": \"yarn@").1, b"\"").0, b"+").0)
+    let (own, version) = (between(asks, b"\nyarnPath: ", b"\n"), cut(between(asks, b"\"packageManager\": \"yarn@", b"\""), b"+").0)
     let has_all = if own.is_empty() { kind(under(under(m.yarns, version), b"yarn.js")) == PLAIN } else { kind(under(here, own)) == PLAIN || kind(under(project, own)) == PLAIN }
-    // And an archive of each package, such as `ms-npm-2.1.3-81ff3cfac1-10c0.zip`: in the home folder, or in the project if
-    // the settings say so. The ten digits are a checksum of where it's from. Without them, several can have the same name.
-    let archives: Vec<(std.bytes.Bytes, std.bytes.Bytes)> = []
-    for (cache, is_used) in [(m.yarn_cache.clone(), true), (under(here, b".yarn/cache"), !cut(asks, b"\nenableGlobalCache: false\n").1.is_empty())] {
+    // And an archive of each package, such as `ms-npm-2.1.3-81ff3cfac1-10c0.zip` in the home folder, or in the project if the
+    // settings say so. The ten digits are a checksum of where it's from. Without them, several can have the same name. In the
+    // home folder, `10c0` says how it's packed, and Yarn only takes those with the same as in `yarn.lock`.
+    let (archives, key): (Vec<(std.bytes.Bytes, std.bytes.Bytes)>, [u8]) = ([], between(std.bytes.of_str(lock), b"\n  cacheKey: ", b"\n"))
+    for (cache, is_home) in [(m.yarn_cache.clone(), true), (under(here, b".yarn/cache"), false)] {
         // With `sudo`, that's the cache of somebody else.
-        if is_used && (try folder_at(cache)) is .Ok((_, its)) && its.owner == start.owner { let _ = read_at(cache, mut std.bytes.Bytes.new()) { name, e =>
+        if (is_home || !cut(asks, b"\nenableGlobalCache: false\n").1.is_empty()) && (try folder_at(cache)) is .Ok((_, its)) && its.owner == start.owner { let _ = read_at(cache, mut std.bytes.Bytes.new()) { name, e =>
             let end = std.bytes.rfind_byte(name, '-') ?? 0
-            if end > 11 && e.bytes > 0 { archives.push((std.bytes.Bytes.from_vec(name[0..end - 11].to_vec()), under(cache, name))) }
+            if end > 11 && e.bytes > 0 && (!is_home || cut(name[end + 1..name.len], b".").0 == key) { archives.push((std.bytes.Bytes.from_vec(name[0..end - 11].to_vec()), under(cache, name))) }
         } }
     }
     for i in 0..recipe.len() {
         let package = recipe.keys_view()[i]
-        let (p, name) = (recipe.values_view()[i].clone(), archive_name(std.bytes.of_str(package)))
+        let p = recipe.values_view()[i]
+        let name = archive_name(std.bytes.of_str(package))
         // An optional one that isn't installed is for another system.
         if !p.link && !(p.optional && !installed.values_view().any({ it => it.resolved == package })) && !archives.any({ a => a.0.view_of() == name.view_of() }) { has_all = false }
     }
-    let listed = if (try std.os.lstat_bytes(under(folder, YARN_LIST))) is .Ok(s) { in_nanos(std.sys.stat_mtime(s).sec, std.sys.stat_mtime(s).nsec) } else { 0 }
+    let list = start.clone()
+    let _ = read_at(folder, mut std.bytes.Bytes.new()) { name, e => if name == YARN_LIST { list = e.clone() } }
+    let sums: Vec<u32> = []
+    for n in 0..256u32 { let sum = n; for _ in 0..8 { sum = (sum >> 1) ^ (sum & 1) * 0xedb88320 }; sums.push(sum) }
+    for i in 0..1792u64 { sums.push((sums[i] >> 8) ^ sums[(sums[i] & 255).to_u64()]) }
     c.look_packages(m, folder, start, recipe, mut u, "Yarn", YARN_LIST) { path, what, e =>
         let package = if installed.get_view(std.text.from_utf8_lossy(path)) is .Some(p) { p.resolved.clone() } else { "" }
         let (its, from) = halves(std.bytes.of_str(package))
-        let is_part = recipe.get_view(package) is .Some(p) && p.link
+        let (is_known, is_part, goal) = if recipe.get_view(package) is .Some(p) { (true, p.link, p.resolved.clone()) } else { (false, false, "") }
         let (first, last) = if package.is_empty() { ("Yarn didn't put ", " there") }
-            else if !recipe.contains(package) { ("yarn.lock doesn't have the same ", "") }
+            else if !is_known { ("yarn.lock doesn't have the same ", "") }
             // Yarn can also patch one from npm. What's from a folder, an address or git may not be there any more.
             else if !is_part && !from.starts_with(b"npm:") && !(from.starts_with(b"patch:") && !cut(from, b"@npm%").1.is_empty()) { ("", " may exist nowhere else") }
-            else if what != (if is_part { LINK } else { FOLDER }) || is_part && !((try folder_at(under(here, path))) is .Ok((_, a)) && (try folder_at(under(here, from[10..from.len]))) is .Ok((_, b)) && a.id == b.id) { ("something other than Yarn put ", " there") }
+            else if what != (if is_part { LINK } else { FOLDER }) || is_part && number_at(under(here, path)) != number_at(under(here, std.bytes.of_str(goal))) { ("something other than Yarn put ", " there") }
             else { ("", "") }
-        let things: Option<u64> = .None
+        let things: u64 = 0
         if !is_part && last.is_empty() && first.is_empty() {
+            // Yarn writes its list when it's done, and the next time into the same file. So a file that's older than that came with
+            // the first install, and nobody changes things while that runs. After a later one, Hound can't be as sure.
+            let (wait, until) = if e.born < list.born { (10i64, std.num.min(list.born, list.nanos)) } else { (1i64, list.nanos) }
             let name = archive_name(std.bytes.of_str(package))
-            for a in archives { if a.0.view_of() == name.view_of() && things_in(a.1, its, under(here, path), e.born, listed) is .Some(n) && (things.is_none() || n != ~0) { things = .Some(n) } }
-            if things.is_none() { has_all = false }
+            for a in archives {
+                let n = if a.0.view_of() == name.view_of() { things_in(a.1, its, under(here, path), e.born, wait, until, sums) } else { 0 }
+                if n != 0 && (things == 0 || n != ~0) { things = n }
+            }
+            if things == 0 { has_all = false }
         }
         (if last.is_empty() && first.is_empty() { .None } else { .Some("$first${quoted(path)}$last") }, false, things)
     }
@@ -116,38 +131,38 @@ pub fn Case.look_yarn(mut c: Case, m: Machine, project: [u8], names: [u8], folde
     if !is_missing(under(here, b"package-lock.json")) { c.reasons.push("npm has a recipe there, too") }
 }
 
-/// How many things a package has if it's still what Yarn unpacked from its archive `zip`. That's a number that no
-/// folder has if one is missing or different. `None` if Hound can't read the archive.
-priv fn things_in(zip: [u8], name: [u8], place: [u8], born: i64, listed: i64) -> Option<u64> needs { std.os.Libc } {
+/// How many things a package has if it's still what Yarn unpacked from its archive `zip`. If one is missing or different,
+/// that's more than any folder has. And it's 0 if Hound can't read the archive.
+priv fn things_in(zip: [u8], name: [u8], place: [u8], born: i64, wait: i64, until: i64, sums: [u32]) -> u64 needs { std.os.Libc } {
     // It ends with where its list is, and how long that is.
     let size = if (try std.os.lstat_bytes(zip)) is .Ok(s) { std.sys.stat_size(s).to_u64() } else { 0 }
-    let end = read_quietly(zip, size.saturating_sub(22), 22)?
+    let .Some(end) = read_quietly(zip, size.saturating_sub(22), 22) else { return 0 }
     let (len, first) = (std.bytes.load_u32_le(end, 12).to_u64(), std.bytes.load_u32_le(end, 16).to_u64())
-    if std.bytes.load_u32_le(end, 0) != 0x06054b50 || first + len > size { return .None }
-    let list = read_quietly(zip, first, len)?
-    // Yarn unpacks one file right after the other, and writes its own list after the last one. What came more than a
-    // second later gets read, and of the rest, only the size counts. If the folder is newer than the list, somebody else
-    // may have put it there, so all of it gets read.
-    let since = if born < listed { born } else { 0 }
-    let (own, at, things) = (under(under(b"node_modules", name), b""), 0u64, 0u64)
+    if std.bytes.load_u32_le(end, 0) != 0x06054b50 || first + len > size { return 0 }
+    let .Some(list) = read_quietly(zip, first, len) else { return 0 }
+    // Yarn unpacks one file right after the other. Of those, only the size counts. What came `wait` seconds after the one before,
+    // or after the moment `until`, gets read.
+    let (own, since, at, things) = (under(under(b"node_modules", name), b""), born, 0u64, 0u64)
     while at + 46 <= len {
         let stop = at + 46 + std.bytes.load_u16_le(list, at + 28).to_u64()
-        if stop > len { return .None }
+        if stop > len { return 0 }
         let (path, sum, bytes) = (list.view_range(at + 46, stop), std.bytes.load_u32_le(list, at + 16), std.bytes.load_u32_le(list, at + 24))
         at = stop + std.bytes.load_u16_le(list, at + 30).to_u64() + std.bytes.load_u16_le(list, at + 32).to_u64()
         // The folders around the package are in there, too. And what it has in a `node_modules` of its own, Yarn leaves out.
         if path.len <= own.len() || !path.starts_with(own) || path[own.len()..].starts_with(b"node_modules/") { continue }
         let is_folder = path.ends_with(b"/")
         let file = under(place, path[own.len()..if is_folder { path.len - 1 } else { path.len }])
-        let .Ok(s) = (try std.os.lstat_bytes(file)) else { return .Some(~0) }
-        if (std.sys.stat_mode(s) & 0xF000) != (if is_folder { FOLDER } else { PLAIN }) || !is_folder && std.sys.stat_size(s) != bytes.to_i64() { return .Some(~0) }
+        let .Ok(s) = (try std.os.lstat_bytes(file)) else { return ~0 }
+        if (std.sys.stat_mode(s) & 0xF000) != (if is_folder { FOLDER } else { PLAIN }) || !is_folder && std.sys.stat_size(s) != bytes.to_i64() { return ~0 }
         things += 1
         if is_folder { continue }
         let last = std.num.max(in_nanos(std.sys.stat_mtime(s).sec, std.sys.stat_mtime(s).nsec), in_nanos(std.sys.stat_ctime(s).sec, std.sys.stat_ctime(s).nsec))
-        if last <= std.num.min(since + 1000000000, listed) { since = std.num.max(since, last) }
-        else if !(read_quietly(file, 0, bytes.to_u64()) is .Some(text) && crc(text) == sum) { return .Some(~0) }
+        if last <= std.num.min(since + wait * 1000000000, until) { since = std.num.max(since, last); continue }
+        let (its, done) = (~0u32, 0u64)
+        while done < bytes.to_u64() && read_quietly(file, done, std.num.min(bytes.to_u64() - done, 1 << 20)) is .Some(text) { crc(mut its, text, sums); done += text.len() }
+        if ~its != sum { return ~0 }
     }
-    .Some(things)
+    things
 }
 
 /// `len` bytes of a file, from `at` on, or `None` if it has less. It still looks as if nobody had read it.
@@ -159,11 +174,15 @@ priv fn read_quietly(path: [u8], at: u64, len: u64) -> Option<std.bytes.Bytes> n
     if (try file.pread(mut text.slice_mut(0, len), at)) is .Ok(n) && n == len { .Some(text) } else { .None }
 }
 
-/// The checksum that an archive keeps of each file. Blood's own is quicker, but needs 10 KB.
-priv fn crc(text: [u8]) -> u32 {
-    let sum = ~0u32
-    for b in text { for part in [b.to_u32() & 15, b.to_u32() >> 4] { sum = (sum >> 4) ^ CRC[((sum ^ part) & 15).to_u64()] } }
-    ~sum
+/// Goes on with the checksum that an archive keeps of each file, eight bytes at a time. Blood's own needs 10 KB more.
+priv fn crc(mut sum: u32, text: [u8], sums: [u32]) {
+    for i in 0..text.len / 8 {
+        let word = std.bytes.load_u64_le(text, 8 * i) ^ sum.to_u64()
+        sum = 0
+        for k in 0..8u64 { sum = sum ^ sums[(7 - k) * 256 + ((word >> (8 * k)) & 255)] }
+    }
+    for b in text[text.len / 8 * 8..text.len] { sum = (sum >> 8) ^ sums[((sum ^ b.to_u32()) & 255).to_u64()] }
 }
 
-priv const CRC: [u32; 16] = [0, 0x1db71064, 0x3b6e20c8, 0x26d930ac, 0x76dc4190, 0x6b6b51f4, 0x4db26158, 0x5005713c, 0xedb88320, 0xf00f9344, 0xd6d6a3e8, 0xcb61b38c, 0x9b64c2b0, 0x86d3d2d4, 0xa00ae278, 0xbdbdf21c]
+/// What's in the file at `path`, or nothing.
+priv fn text_of(path: [u8]) -> str needs { std.os.Libc } { (read_plain(path) ?? std.bytes.Bytes.new()).into_str_lossy() }

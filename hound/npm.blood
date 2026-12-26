@@ -95,7 +95,7 @@ pub fn Case.look_npm(mut c: Case, m: Machine, project: [u8], folder: [u8], mut u
     let has_all = (try folder_at(m.npm_cache)) is .Ok((_, cache)) && cache.owner == start.owner && is_in_npm_cache(m.npm_cache, recipe, around(folder))
     if !has_all { c.reasons.push("needs the internet to come back") }
     c.look_packages(m, folder, start, recipe.packages, mut u, "npm", LIST) { path, kind, _ =>
-        (npm_doubt(installed, recipe, path, kind), installed.packages.get_view(std.text.from_utf8_lossy(path)) is .Some(p) && p.has_script, .None)
+        (npm_doubt(installed, recipe, path, kind), installed.packages.get_view(std.text.from_utf8_lossy(path)) is .Some(p) && p.has_script, 0)
     }
     // npm writes that file anew with every install. Whatever git doesn't have of it would be lost.
     if !is_missing(under(around(folder), b"yarn.lock")) { c.reasons.push("\"npm ci\" would also rewrite its yarn.lock") }
@@ -103,9 +103,9 @@ pub fn Case.look_npm(mut c: Case, m: Machine, project: [u8], folder: [u8], mut u
 
 /// Goes through the packages that `tool` put into `folder`, and also notes who used them. It wrote its `list` last.
 /// `about` gets the path and kind of each, and what the disk says about it. It answers with what speaks against it,
-/// whether a script of its own writes some of its files, and how many things it has if nobody touched it. Without
-/// that number, only the dates can tell.
-pub fn Case.look_packages(mut c: Case, m: Machine, folder: [u8], start: Entry, recipe: Map<str, Package>, mut u: Use, tool: str, list_name: [u8], about: ([u8], u16, Entry) -> (Option<str>, bool, Option<u64>) from {}) needs { std.os.Libc, Sys } {
+/// whether a script of its own writes some of its files, and how many things it has if nobody touched it. If that's 0,
+/// only the dates can tell.
+pub fn Case.look_packages(mut c: Case, m: Machine, folder: [u8], start: Entry, recipe: Map<str, Package>, mut u: Use, tool: str, list_name: [u8], about: ([u8], u16, Entry) -> (Option<str>, bool, u64) from {}) needs { std.os.Libc, Sys } {
     let packages: Vec<Dates> = []
     let list = start.clone()
     let (written, changed, folders) = (start.written, start.changed, start.nanos)
@@ -157,7 +157,7 @@ pub fn Case.look_packages(mut c: Case, m: Machine, folder: [u8], start: Entry, r
         // until then can't have a newer file either, unless somebody changed it before the next install. A newer folder
         // can also have another package from npm in it. And `npm rebuild` lets a package's own script write again.
         let is_touched = !p.has_script && (is_newer(p, list.nanos, folders) || (p.born < list.born && is_newer(p, list.born, i64.MAX)))
-        let is_same = if p.things is .Some(n) { p.count == n } else { !is_touched && !is_changed(p, list.written, written, changed) }
+        let is_same = if p.things != 0 { p.count == p.things } else { !is_touched && !is_changed(p, list.written, written, changed) }
         if !is_same { c.no("${quoted(p.path.view_range(beside(folder).len, p.path.len()))} was changed after $tool put it there") }
     }
     if packages.any({ p => kind(under(p.path, b"build/Release")) != 0 }) { c.reasons.push("a package was compiled for this machine") }
@@ -193,7 +193,7 @@ priv struct Dates {
     priv has_script: bool = false,
     /// How many files, folders and links it has, without the packages in it, and how many it should have.
     priv count: u64 = 0,
-    priv things: Option<u64> = .None,
+    priv things: u64 = 0,
 }
 
 /// Notes the dates of something in there. Its `package.json` is the recipe.
