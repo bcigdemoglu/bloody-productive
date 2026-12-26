@@ -10,6 +10,7 @@ One of its cuts is done: Hound no longer asks whether each waiting folder has be
 - **Four ways to say “Hound leaves … alone”**, `rest` in `main.blood`: models were tested with them, and it’s two lines.
 - **“at the start”**, `is_start` in `page.blood`: models were tested with it, and it’s one line.
 - **The comma in “only 1,200 more files fit”**, `number` in `page.blood`: models were tested with it, and 150,000 is easier to read than 150000.
+- **The rule for `/var/lib`** in `check.blood`: names of container tools can’t replace it. With those from their makers’ pages, Hound would have cleaned 9 more of 29 projects in a box with the mounts that these tools make, such as in LXC’s copies (`overlay/delta`) and on a pod’s disk (`globalmount`), and with those from their code still 4 more. Neither saved 500 bytes.
 
 ## Looks superfluous, but isn’t
 
