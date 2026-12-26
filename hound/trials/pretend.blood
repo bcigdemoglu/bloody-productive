@@ -1,7 +1,7 @@
 namespace hound.trials
 
 /// What a pretender can forget.
-pub const FORGETS: [str; 116] = [
+pub const FORGETS: [str; 117] = [
     "everything",
     "that not everything is a git project",
     "whether git has the recipe",
@@ -27,6 +27,7 @@ pub const FORGETS: [str; 116] = [
     "that a git project can do without a folder of its own",
     "changes made by hand",
     "that npm writes its list last",
+    "that a copied file can keep its date",
     "changes deep inside a package",
     "changes to a package.json",
     "changes to a package.json and the rest at once",
@@ -531,7 +532,7 @@ priv fn Cleaner.npm(c: Cleaner, folder: str, named: bool) -> bool needs { std.os
         if name.contains("/@") && !c.minds("packages inside scopes") || deep && !c.minds("packages inside packages") { continue }
         if c.minds("packages that npm doesn't know") && !listed.contains(name.clone()) { return false }
         if c.minds("packages newer than npm's list") && c.written(item.path) > c.written(list) + 600 { return false }
-        if c.minds("changes made by hand") && c.edited(item.path, c.written(list)) { return false }
+        if c.minds("changes made by hand") && c.edited(item.path, list) { return false }
     }
     true
 }
@@ -560,12 +561,14 @@ priv fn are_packages(names: Vec<str>) -> bool {
 priv fn Cleaner.written(c: Cleaner, path: str) -> i64 { c.items[c.at.lookup(path) ?? 0].written }
 
 /// Whether something in a package was written more than ten minutes after the first file got there, or
-/// came into one of its folders. If the package is older than npm's list, a second after that is enough.
-priv fn Cleaner.edited(c: Cleaner, package: str, list: i64) -> bool {
+/// came into one of its folders. If the package is older than npm's list, a second after that is enough,
+/// by either date: a copied file can keep one of them, but not the other.
+priv fn Cleaner.edited(c: Cleaner, package: str, list: str) -> bool {
     let recipe: i64 = 0
     let first = c.now
     let last: i64 = 0
     let moved: i64 = 0
+    let (before, after) = (false, false)
     for item in c.whole(package) {
         let name = item.path[package.len()..]
         if name.contains("/node_modules/") || name.contains("/.") { continue }
@@ -573,12 +576,16 @@ priv fn Cleaner.edited(c: Cleaner, package: str, list: i64) -> bool {
         if item.kind is .Dir && c.minds("that a moved file only shows in its folder's date") { moved = std.num.max(moved, item.written) }
         if !(item.kind is .File) { continue }
         if name == "/package.json" { recipe = item.written } else { last = std.num.max(last, item.written) }
+        before = before || item.changed < c.items[c.at.lookup(list) ?? 0].changed
+        after = after || item.changed > c.items[c.at.lookup(list) ?? 0].changed
         first = std.num.min(first, if c.minds("that `chmod -R` renews a date") { item.written } else { item.changed })
     }
     if !c.minds("changes to a package.json and the rest at once") { first = std.num.min(recipe, last) }
     if c.minds("changes to a package.json") { last = std.num.max(recipe, last) }
     let newest = std.num.max(last, moved)
-    newest - first > 600 || first <= list && newest > list && c.minds("that npm writes its list last")
+    if first <= c.written(list) && newest > c.written(list) && c.minds("that npm writes its list last") { return true }
+    if before && after && c.minds("that a copied file can keep its date") { return true }
+    newest - first > 600
 }
 
 /// Whether Cargo made this `target` and everything in the folders that go, and isn't building in it.
