@@ -42,17 +42,17 @@ priv fn disks_in(list: str) -> Vec<Disk> needs { std.os.Libc, Sys } {
 }
 
 /// A folder where programs find a disk, or a part of one.
-priv struct Mount { priv disk: str, priv path: std.bytes.Bytes, priv entry: Entry, priv is_memory: bool, priv can_write: bool }
+priv struct Mount { priv disk: str, priv root: std.bytes.Bytes, priv path: std.bytes.Bytes, priv entry: Entry, priv is_memory: bool, priv can_write: bool }
 
 /// Makes sense of a line in `/proc/self/mountinfo`, such as this one:
 /// `36 35 98:0 /root /path rw,noatime shared:1 - ext4 /dev/sda1 rw`
-priv fn mount_in(line: str, others: Vec<Mount>) -> Option<Mount> needs { std.os.Libc } {
+priv fn mount_in(line: str, others: Vec<Mount>) -> Option<Mount> needs { std.os.Libc, Sys } {
     let words = line.split(" ")
     let dash = words.find_index({ w => w == "-" })?
     if dash < 6 || words.len() < dash + 4 { return .None }
     let kind = words[dash + 1]
     let source = words[dash + 2]
-    let path = unescape(words[4])
+    let (root, path) = (unescape(words[3]), unescape(words[4]))
     let is_memory = kind.ends_with("tmpfs")
     let is_disk = (source.starts_with("/dev/") && (!kind.starts_with("fuse") || kind == "fuseblk")) || kind == "zfs"
     // A container's own disk has any name, and a sandbox in there has parts of it at their own places.
@@ -65,7 +65,9 @@ priv fn mount_in(line: str, others: Vec<Mount>) -> Option<Mount> needs { std.os.
     let entry = Entry { is_folder: true, is_elsewhere: false, bytes: std.sys.stat_blocks(s).to_u64() * 512, links: std.sys.stat_nlink(s), id, room: id.ino }
     // All parts of a ZFS pool share the same room.
     let disk = if kind == "zfs" { source.split("/")[0].clone() } else { words[2].clone() }
-    .Some(Mount { disk, path, entry, is_memory, can_write: words[5].starts_with("rw") && words[dash + 3].starts_with("rw") })
+    // Docker also shows somebody's own folder as a volume. Where it really is, it says whose it is.
+    if name_of(path) == b"_data" { for m in others { if m.disk == disk && inside(root, m.root) is .Some(rest) && (try folder_at(under(m.path, rest))) is .Ok((there, e)) && e.id == id { path = there } } }
+    .Some(Mount { disk, root, path, entry, is_memory, can_write: words[5].starts_with("rw") && words[dash + 3].starts_with("rw") })
 }
 
 /// That file writes a space as `\040`, and some others the same way.
