@@ -37,10 +37,11 @@ What goes in: only what loses something, breaks what a page promises, or sends s
   - Merge `main`. Git doesn’t show that `Machine.seen_at` only knows npm’s list. For Cargo’s folders it has to go by `.cargo-lock`.
   - New trials by somebody who hasn’t read Hound’s code (`claude/hound-trials`). The old ones are red there, because they expect `build` to go completely.
   - Finish the pages, delete `hound/known/` and its two workflow files. Then a reader who has never seen it.
-- [ ] **Small things, ready on `claude/hound-after`** (tested together): smaller code, Windows’ drives in WSL 2, npm’s cache at another place. Bring in `claude/hound-small-faults` (seven small cures) and the new `main` first.
+- [ ] **Small things, ready on `claude/hound-after`** (tested together): smaller code, Windows’ drives in WSL 2, npm’s cache at another place. Bring in `claude/hound-small-faults` (nine small cures) and the new `main` first.
+- [ ] **Long command lines in containers, ready on `claude/hound-names`** (`c8b0dea`, tested on its own): one line more, so Hound follows as many names of a program in a sandbox or of another user as of any other. `7eeabfb` next to it is only for two strange machines.
 - [ ] In a container, `hound clean` lists up to ten packages from the image among those that stay, though deleting them frees nothing.
 - [ ] **Deleted files that a program still has open** (issue #9): show them with the program and their size.
-- [ ] **“Look closer” leads into caches that say nothing** (issue #11), such as npm’s.
+- [x] **“Look closer” leads into caches that say nothing** (issue #11), such as npm’s: cured on `claude/hound-small-faults`.
 - [ ] **Yarn 4** (`claude/hound-yarn`, `28acaa8`, contains Cargo): built, with pages. 9 of 11 known projects go and come back without the internet. Left, in this order:
   - The last round over the known projects judges changes with `hound`, but only `hound clean` looks closely enough. Let `change_things` in `hound/known-yarn/main.blood` ask `hound clean`, as `copy_it` does, and put the new run’s link into `checks.md` and `ideas/pnpm-yarn-bun.md`. Then delete `hound/known-yarn/` and its two workflow files.
   - After “Parts of it are gone”, use the same words as for npm, with `yarn install --immutable`. In `Hound.md`, “under 900 KB” is no longer true with Yarn.
@@ -57,7 +58,7 @@ What goes in: only what loses something, breaks what a page promises, or sends s
 | #8 | True. We had found the first half ourselves on the same day | Part 1 |
 | #9 | True: only one sentence hints at it, and only from 1 GB on | Part 3 |
 | #10 | True, both halves | Cured, part 1 |
-| #11 | True, but costs only one more command | The one word is in, the rest in part 3 |
+| #11 | True, but costs only one more command | The one word is in, the rest is ready on `claude/hound-small-faults` |
 | #12 | Good ideas, nothing broken. GitHub’s release page shows each file’s SHA-256 by itself | Part 3 |
 | #13 | Mostly true, and it found a real hole. Wrong in one row: npm can’t exclude only Intel Macs | Part 1 |
 
