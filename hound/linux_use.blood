@@ -123,7 +123,7 @@ priv fn look_into(mut all: Map<FileId, str>, mut outputs: Vec<FileId>, mut seen:
 /// Notes what a program uses, on both systems: what's in `used` already, the `folder` it stands in, the
 /// packages that Node would find from there, and what its command line names. `look` says what's at a
 /// path, seen from there.
-pub fn note(mut all: Map<FileId, str>, name: str, number: str, is_ours: bool, words: [u8], folder: [u8], move used: Vec<FileId>, look: |[u8]| -> FileId) {
+pub fn note(mut all: Map<FileId, str>, name: str, number: str, is_ours: bool, words: [u8], folder: [u8], move used: Vec<FileId>, look: |[u8]| -> FileId) needs { Sys } {
     let line = std.text.from_utf8_lossy(words)
     // These only hold what runs in them, even if they were started with the name of a project. And
     // another Hound only looks. Two that get the same project would stop each other, with their shells.
@@ -154,6 +154,13 @@ pub fn note(mut all: Map<FileId, str>, name: str, number: str, is_ours: bool, wo
             while path.len > 0 && path.len < 4096 && tried.insert(path.to_vec()) {
                 let id = look(path)
                 if id != stands { used.push(id) }
+                // Node looks for packages from there upwards, too. It first follows links, such as `/usr/local/bin/tool`. Java
+                // can name hundreds of files, and none of them is a script.
+                if id.ino != 0 && tried.len() < 100 {
+                    let (place, target) = (under(folder, path), [0u8; 4096])
+                    while (try LinuxSys.readlink(ending_in_zero(place), mut target)) is .Ok(len) { place = under(around(place), target[0..len.to_u64()]) }
+                    for i in 0..place.len() + 1 { if i == place.len() || place.byte(i) == '/' { let list = under(place.view_range(0, i), b"node_modules").into_vec(); if tried.insert(list.clone()) { used.push(look(list)) } } }
+                }
                 path = if is_ours || id.ino != 0 { b"" } else { around(path) }
             }
         }
