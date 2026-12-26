@@ -1,6 +1,14 @@
 # Get Hound
 
-[Hound](https://github.com/bcigdemoglu/bloody-productive/blob/main/Hound.md) shows what fills a disk, and deletes what can come back: npm’s packages, so far. It’s for AI agents, and for people too.
+**[Hound](https://github.com/bcigdemoglu/bloody-productive/blob/main/Hound.md) intends to become the standard filesystem maintenance tool for autonomous agents.** That’s the goal:
+
+- **Tiny** enough to ship inside virtually every development environment.
+- **Fast** enough to run frequently without interrupting work.
+- **Simple** enough for an unfamiliar model to use correctly.
+- **Safe** enough to operate without human supervision.
+- **Universal** enough to serve personal computers, containers and cloud machines.
+
+So far, it shows what fills a disk, and deletes what can come back: npm’s packages. It’s for AI agents, and for people too.
 
 **It isn’t released yet, so none of these lines works today.**
 
@@ -25,7 +33,7 @@ For cloud agents, the npm line belongs into the setup of their machine, so that 
 
 Then type `hound`. It changes nothing, and its last line says what to do next.
 
-Hound is one small file, for Linux (x64 and arm64) and for Macs with an Apple chip and macOS 15 or later. **There’s no install script, and there never was.** If a page or a chat gives you one, it isn’t ours. Neither are npm’s plain `hound` and `hound-cli`. So if you only want to try it with `npx`, type the whole name every time: `npx @bloody-productive/hound`.
+Hound is one small file, for Linux 4.18 or later (x64 and arm64) and for Macs with an Apple chip and macOS 15 or later. **There’s no install script, and there never was.** If a page or a chat gives you one, it isn’t ours. Neither are npm’s plain `hound` and `hound-cli`. So if you only want to try it with `npx`, type the whole name every time: `npx @bloody-productive/hound`.
 
 ## When the disk is already full
 

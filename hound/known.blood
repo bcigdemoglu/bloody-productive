@@ -1,16 +1,15 @@
 /// What the biggest folders usually are. Hound leaves them alone, but it can say how a person would clear them.
 namespace hound
 
-/// Where they are on Linux and on Macs, what's in there, their maker's own command, and what that
-/// does. All of it comes from `research/known-folders.md`. Agents ask a person for exactly the command that
-/// they read here. So there's none for Hugging Face: its own often frees nothing, and they took it for the
-/// one that deletes the models.
-priv const KNOWN: [(str, str, str, str); 24] = [
+/// Where they are on Linux and on Macs, what's in there, their maker's own command, and what happens if a
+/// person agrees. All of it comes from `research/known-folders.md`. Agents ask for exactly the command that
+/// they read here. So there's none for Hugging Face and pnpm, because theirs often free nothing.
+priv const KNOWN: [(str, str, str, str); 25] = [
     ("/var/lib/docker|/var/lib/containerd|~/Library/Containers/com.docker.docker|~/Library/Group Containers/HUAQ24HBR6.dev.orbstack", "Docker's images, containers and data, maybe databases.", "docker builder prune -f", "deletes only leftovers of builds."),
     ("~/.npm", "npm's downloaded packages. \"npm ci\" brings packages back from here.", "npm cache clean --force --logs-max=0", "deletes them, then npm needs the internet."),
     ("~/.cache/yarn|/usr/local/share/.cache/yarn|~/Library/Caches/Yarn", "Yarn's downloaded packages.", "cd / && yarn cache clean", "deletes them, then Yarn needs the internet."),
     ("~/.yarn/berry/cache", "Yarn's downloaded packages. Projects run right out of this folder.", "cd / && yarn cache clean", "deletes them, and those projects stand still until the next \"yarn install\"."),
-    ("~/.local/share/pnpm/store|~/Library/pnpm/store", "pnpm's shared packages.", "pnpm store prune", "deletes those that no project uses."),
+    ("~/.local/share/pnpm/store|~/Library/pnpm/store", "pnpm's shared packages.", "", ""),
     ("~/.bun/install/cache", "Bun's downloaded packages.", "bun pm cache rm", "deletes them, then Bun needs the internet."),
     ("~/.cache/uv", "uv's downloaded Python packages.", "uv cache clean", "deletes them, then uv needs the internet."),
     ("~/.cache/pip|~/Library/Caches/pip", "pip's downloaded Python packages.", "pip cache purge", "deletes them, then pip needs the internet."),
@@ -18,7 +17,8 @@ priv const KNOWN: [(str, str, str, str); 24] = [
     ("~/.cache/go-build|~/Library/Caches/go-build", "Go's build cache.", "go clean -cache", "deletes it, and the next build makes it again."),
     ("~/go/pkg/mod|/go/pkg/mod", "Go's downloaded packages.", "go clean -modcache", "deletes them, then Go needs the internet."),
     ("~/.cache/ms-playwright|/ms-playwright|~/Library/Caches/ms-playwright", "Playwright's browsers.", "npx --yes --logs-max=0 playwright uninstall --all", "deletes them, and \"npx playwright install\" downloads them again."),
-    ("~/.cache/huggingface", "AI models from Hugging Face, maybe also recordings and your login.", "", ""),
+    ("~/.cache/huggingface/hub", "AI models and datasets from Hugging Face.", "", "the folder can go. Then whatever is needed has to be downloaded again."),
+    ("~/.cache/huggingface/lerobot", "Recordings made with LeRobot, maybe the only copy.", "", ""),
     ("~/.cargo/registry|~/.cargo/git|/usr/local/cargo/registry|/usr/local/cargo/git", "Cargo's downloaded packages.", "", ""),
     ("~/.m2/repository", "Maven's packages, maybe your own too.", "", ""),
     ("/tmp/claude-0|/tmp/claude-1000|/private/tmp/claude-501", "Claude Code's scratch files. Running sessions work in there.", "", ""),
@@ -33,13 +33,26 @@ priv const KNOWN: [(str, str, str, str); 24] = [
 ]
 
 /// What a folder is, if Hound knows it. A command alone looks like permission, and an agent that cleared
-/// npm's cache took away what the packages come back from.
+/// npm's cache took away what the packages come back from. With "If they agree", one model asked in 10 of 10
+/// sessions, and without that line in 5 of 10.
 pub fn about(path: [u8], home: [u8]) -> Option<str> {
     let place = if home.len > 1 && inside(path, home) is .Some(rest) { "~/${std.text.from_utf8_lossy(rest)}" } else { std.text.from_utf8_lossy(path) }
     for (places, what, command, does) in KNOWN {
-        if places.split("|").contains(place) { return .Some("$what $DECIDES${if command.is_empty() { "" } else { "\n           If they agree, \"$command\" $does" }}") }
+        let how = if command.is_empty() { "" } else { "\"$command\" " }
+        if places.split("|").contains(place) { return .Some("$what $DECIDES${if does.is_empty() { "" } else { "\n           If they agree, $how$does" }}") }
     }
     .None
+}
+
+/// The same for whoever looks into it, or into a part of it. The closer they look, the less the names on the
+/// list say. The command is for all of it, so a part comes without.
+pub fn warning(path: [u8], home: [u8]) -> str {
+    let folder = path
+    while !folder.is_empty() {
+        if about(folder, home) is .Some(note) { return "${quoted(folder)}: ${if folder == path { note } else { note.split("\n")[0].clone() }}\n\n" }
+        folder = around(folder)
+    }
+    ""
 }
 
 /// Whether it's in what the tools for containers keep. A project in there looks like any other, but

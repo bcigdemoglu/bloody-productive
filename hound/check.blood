@@ -37,6 +37,8 @@ pub struct Machine {
 priv struct Use {
     /// When somebody changed a file in there, or read one of its packages.
     priv last: i64 = 0,
+    /// When git wrote its list of files. Just typing `git status` can do that.
+    priv index: i64 = 0,
     /// A program that works in there, apart from Hound and what started it.
     priv program: str = "",
     /// Whether one of those does.
@@ -107,10 +109,10 @@ pub fn Machine.check(m: Machine, project: [u8], folders: Vec<std.bytes.Bytes>) -
         if !u.saw_all { reasons.push("Hound can't see everything that uses it") }
         if is_in_the_cloud(project) { reasons.push("the cloud would delete it on other machines, too") }
     }
-    let age = m.now.saturating_sub(u.last)
+    let (age, quiet) = (m.now.saturating_sub(u.last), m.now.saturating_sub(std.num.max(u.last, u.index)))
     let is_full = (try folder_at(project)) is .Ok((_, e)) && m.full.contains(e.id.dev)
     // After a quiet week, whoever wanted the lock is gone, too.
-    if age < WEEK && (u.is_locked || !is_full) { reasons.push("used ${ago(age)}${if u.is_locked { ", and git has locked a copy" } else { "" }}") }
+    if quiet < (if is_full && !u.is_locked { HOUR } else { WEEK }) { reasons.push("${if quiet < age { "git was used there" } else { "used" }} ${ago(quiet)}${if u.is_locked { ", and git has locked a copy" } else { "" }}") }
     let verdicts: Vec<Verdict> = []
     for c in cases {
         let all = c.reasons.clone()
@@ -137,6 +139,20 @@ priv fn Machine.first_doubt(m: Machine, project: [u8], list: Option<std.bytes.By
     git_doubt(names, inside(folder, project) ?? folder, ["package.json", "package-lock.json"])
 }
 
+/// Why `folder` can't move into `git`, as far as that shows before. Agents often work in a sandbox that
+/// only lets them read git's folder. And a worktree can be on another disk than its main copy.
+pub fn what_blocks(git: [u8], folder: [u8]) -> str needs { std.os.Libc, Sys } {
+    try {
+        let (path, e) = folder_at(git)?
+        let it = std.os.DirFd.open_path_bytes(path, false)?
+        defer std.os.DirFd.close_quiet(move it)
+        // To write in there, and to go in at all.
+        if !it.access_bytes(b".", 3) { "Hound isn't allowed to write into ${quoted(path)}" }
+        else if e.id.dev != folder_at(folder)?.1.id.dev { "${quoted(path)} is on another disk" }
+        else { "" }
+    } catch { std.os.Errno { .. } => "Hound can't open what git keeps" }
+}
+
 priv fn Machine.is_guarded(m: Machine, path: [u8]) -> bool { m.guarded.any { g => inside(path, g).is_some() } }
 
 /// Goes through everything in `folder`, and notes who used it.
@@ -155,7 +171,7 @@ priv fn Use.look(mut u: Use, m: Machine, folder: [u8]) needs { std.os.Libc, Sys 
             if is_git && name == b"logs" { waiting.push((under(here, name), true)) }
             // The rest also changes when nobody works there, such as after a fetch in the background.
             if is_git && name != b"index" && name != b"HEAD" { return }
-            u.note(m, e, false)
+            u.note(m, e, false, is_git && name == b"index")
             // Often, a copy that an agent made in a container points to a folder that's only there.
             if name == b".git" { if git_folder(here) is .Some(git) && !is_missing(git) { waiting.push((git, true)) }; return }
             // A copy with packages of its own doesn't need others.
@@ -168,12 +184,13 @@ priv fn Use.look(mut u: Use, m: Machine, folder: [u8]) needs { std.os.Libc, Sys 
 }
 
 /// Notes what a file or folder says about it. Reading only counts for packages.
-priv fn Use.note(mut u: Use, m: Machine, e: Entry, is_package: bool) {
-    if e.is_folder || !is_package { u.all.insert(e.id, if is_package { e.changed } else { 0 }) }
+priv fn Use.note(mut u: Use, m: Machine, e: Entry, is_package: bool, is_index: bool = false) {
+    // What changes twice in one second has the same date both times. So a date of this very second proves nothing.
+    if e.is_folder || !is_package { u.all.insert(e.id, if is_package && e.changed < m.now { e.changed } else { 0 }) }
     if !e.is_folder {
         // A date that's missing or still to come can stand for right now.
-        let last = if e.changed == 0 { m.now } else if is_package { std.num.max(e.changed, e.read) } else { e.changed }
-        u.last = std.num.max(u.last, std.num.min(last, m.now))
+        let last = std.num.min(m.now, if e.changed == 0 { m.now } else if is_package { std.num.max(e.changed, e.read) } else { e.changed })
+        if is_index { u.index = std.num.max(u.index, last) } else { u.last = std.num.max(u.last, last) }
     }
     if m.using.get_view(e.id) is .Some(who) { if who.is_empty() { u.is_ours = true } else { u.program = who.to_owned() } }
 }

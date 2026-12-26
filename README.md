@@ -1,12 +1,12 @@
 # Bloody Productive
 
-**[Hound](Hound.md) wants to become the standard way for AI agents to make room on a full disk.** That takes a tool that’s:
+**[Hound](Hound.md) intends to become the standard filesystem maintenance tool for autonomous agents.** That’s the goal:
 
-- **Tiny** enough to ship inside almost every development environment.
-- **Fast** enough to run often without interrupting work.
-- **Simple** enough for a model that has never seen it.
-- **Safe** enough to run with nobody watching.
-- **Universal** enough for personal computers, containers and cloud machines.
+- **Tiny** enough to ship inside virtually every development environment.
+- **Fast** enough to run frequently without interrupting work.
+- **Simple** enough for an unfamiliar model to use correctly.
+- **Safe** enough to operate without human supervision.
+- **Universal** enough to serve personal computers, containers and cloud machines.
 
 So far, it shows what fills a disk, and deletes npm’s packages if they can come back and nobody uses them. It isn’t released yet.
 
