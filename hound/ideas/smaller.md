@@ -2,7 +2,14 @@
 
 **On the night before the first release, an agent that had never seen Hound read all of its code, looking for what nobody would miss.** It found about 20 lines and one rule. Every other odd line that it followed led to something that had really gone wrong. So if Hound should ever be much simpler, cut the promise never to lose a changed file, not the code.
 
-Two of its cuts are done: Hound no longer asks whether each waiting folder has become a link, and [`/var/lib` has no rule of its own](../checks.md#where-it-is-and-who-uses-it) any more. We decided against the four others, because one would have taken the project’s name away from the leftovers in worktrees, our main case, and three would have changed a page that models were tested with, for six lines in total.
+One of its cuts is done: Hound no longer asks whether each waiting folder has become a link. At worst, one look now shows a wrong number: in a test that swapped folders all the time, 498 of 1,114 did. Before anything goes, Hound checks it all again.
+
+## Not cut, and why
+
+- **Whose leftovers these are**, `project_with` in `git.blood`: for a worktree, our main case, the path doesn’t name the project.
+- **Four ways to say “Hound leaves … alone”**, `rest` in `main.blood`: models were tested with them, and it’s two lines.
+- **“at the start”**, `is_start` in `page.blood`: models were tested with it, and it’s one line.
+- **The comma in “only 1,200 more files fit”**, `number` in `page.blood`: models were tested with it, and 150,000 is easier to read than 150000.
 
 ## Looks superfluous, but isn’t
 
