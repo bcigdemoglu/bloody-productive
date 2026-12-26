@@ -1,0 +1,62 @@
+# What’s being done, and what’s left
+
+For whoever takes over: one line per piece of work, the most urgent first. The newest version is always on the branch `claude/hound-next` (`git show origin/claude/hound-next:todo.md`). Whoever finishes, starts or drops something changes its line. Read `AGENTS.md` and `diary.md` first.
+
+**As of December 26, 2026, 19:50 UTC.** Hound 0.1.0 is built and tested, but nothing is published. Only the owner publishes, makes accounts or allows money to be spent.
+
+## 1. Now: the last changes for 0.1.0, on `claude/hound-next`
+
+What goes in: only what loses something, breaks what a page promises, or sends somebody the wrong way. Everything else waits for the next version.
+
+- [x] Words, pages and commands that can be followed to the letter. Services’ folders in `/var/lib` under other names. Folders of another system (OrbStack). Workspaces.
+- [ ] **Issue #8:** where `/` is an overlay, its layer can be seen a second time (Fly, Jules, AgentCore). Cured in `d0912fd`. Still being checked: exactly the machine in the issue, where Docker’s data is on the same disk as the layer and still has to show. Also two small faults from the issue: `check.blood:314` and `walk_tests.blood:17`.
+- [ ] Docker and BuildKit without root, Docker on a Synology, and disks that a cluster shares (GPFS, OCFS2, GFS2): built, not pushed yet.
+- [ ] **Issue #10:** programs that have only mapped a file, and a place with a broken name in the mount list.
+- [ ] **Issue #13:** if somebody changed `package.json` but not `package-lock.json`, `npm ci` fails, but Hound still deletes. Needs a check in `npm.blood`. And correct every sentence that the issue proves wrong.
+- [ ] Issue #11, one word: `/opt/ms-playwright` belongs beside `/ms-playwright`.
+- [ ] Then: slow round (`hound-slow-checks.yml` by hand on that branch), all green. macOS 26 often gets no machine within 15 minutes: run the failed job again. Then a pull request to `main`, with a merge commit, no squash. Rehearsal of the release (`hound-release.yml`), then renew `claude/hound-released`.
+
+## 2. Waiting for the owner
+
+- [ ] Publish 0.1.0: every step is in `hound/release.md`. Before that, all of part 1 should be on `main`.
+- [ ] Right after publishing: merge `claude/hound-released` (the pages without “not released yet”), and change the two sentences about it in `AGENTS.md`.
+- [ ] Delete finished branches. We aren’t allowed to: `claude/hound-mac`, `-mac-pages`, `-mac-try`, `-mac-wide`, `-npm`, `-pause`, `-race-try`, `-speed`, `-wide-arm`, `-wsl-pages`, `-wsl-room`, `-wsl-room-2`, `-wsl-try`, `hound-ci-try`, `hound-try-stops`.
+
+## 3. After 0.1.0, in this order
+
+- [ ] **Cargo** (`claude/hound-cargo`): built, 80% of `target` goes, green on Linux and macOS 15. Left: bring in the new `main`, a reader who has never seen it, and new trials (`claude/hound-trials`, by somebody who hasn’t read Hound’s code). Its tester works on `claude/hound-wide`.
+- [ ] **What came with the image** (issue #8, second half): on an overlay, folders from the image count as if they could be freed. They should be left out, as anything older than `/` itself. That also makes a look much faster there.
+- [ ] **Small things, ready on `claude/hound-after`** (tested together): smaller code, Windows’ drives in WSL 2, npm’s cache at another place. Bring in `claude/hound-small-faults` (seven small cures) and the new `main` first.
+- [ ] **Deleted files that a program still has open** (issue #9): show them with the program and their size.
+- [ ] **“Look closer” leads into caches that say nothing** (issue #11), such as npm’s.
+- [ ] **Yarn 4** (`claude/hound-yarn`, contains Cargo): built, all eleven known projects measured. Left: pages, then somebody new who attacks it.
+- [ ] npm: an edit within ten minutes after its package was installed can get lost if another `npm install` follows (issue #13). The sure cure is comparing with npm’s archive.
+- [ ] npm: a change that was made before the project was copied with `cp -r`. Yarn’s part has a trick for it.
+- [ ] Homebrew on Linux, `.deb` files and a container image (issue #12): see `hound/ideas/distribution.md`.
+- [ ] pnpm and Bun, Yarn 1 (`hound/ideas/pnpm-yarn-bun.md`), then `hound duplicates` (`hound/ideas/duplicates.md`), then a disk map.
+
+## 4. Issues
+
+| Issue | What we found | Where it is |
+| --- | --- | --- |
+| #8 | True. We had found the first half ourselves on the same day | Part 1, the rest in part 3 |
+| #9 | True: only one sentence hints at it, and only from 1 GB on | Part 3 |
+| #10 | Being rebuilt | Part 1 |
+| #11 | True, but costs only one more command | Part 1 (one word) and part 3 |
+| #12 | Good ideas, nothing broken. GitHub’s release page shows each file’s SHA-256 by itself | Part 3 |
+| #13 | Mostly true | Part 1 |
+
+## 5. When you merge
+
+- `claude/hound-small-faults` with Cargo: in `Found.leftovers` in `clean.blood`, keep Cargo’s `continue` line, then the cure’s lines after it.
+- `claude/hound-after` after Cargo: in `check.blood`, take Cargo’s side. In `npm.blood`, drop the old line about `/var/lib`. In `clean.blood`, keep `let code = if first == 0 { rename(…) } else { first }`, and Cargo’s line after it. In `trials/pretend.blood`, the count becomes 122.
+- `diary.md` is sorted by its dates. After a merge, put entries that landed in the wrong place where they belong.
+- `claude/hound-released` only changes pages. If its sentences no longer fit, look for “released yet” in all pages and change them by hand.
+
+## 6. How to check something
+
+- On every push, GitHub runs the quick checks (about 5 minutes) and, if needed, the trials. `hound-slow-checks.yml` tries seven Linux versions and three Macs (about 25 minutes): start it by hand on your branch before anything goes to `main`.
+- Here: in `hound/`, `blood check`, `blood lint` and `blood test --timeout 90` (Blood 0.0.22, `.github/install-blood.sh`).
+- Never run `hound clean` on a real machine or home folder. `hound/strange` builds throwaway ones.
+- Only merge what’s green, through a pull request, and never skip a test. One branch per piece of work.
+- Rounds that ask models cost money. They start when `hound/eval/run.json` or `hound/race/run.json` changes on `claude/stoic-keller-llmhqb`. Only free models without the owner’s OK.
