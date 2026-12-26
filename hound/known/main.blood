@@ -22,12 +22,12 @@ priv const KNOWN: [(str, str, str); 12] = [
     ("gitui-org/gitui", "d7214eccb3cac52ce3f8d9ca18f218671821eeee", "gitui"),
 ]
 
-/// What makes a new project for Tauri older. Since 18 November 2026, version 2.7.6, its macros give their files a date in
-/// the year 2000. Before, those were younger than the build script's last word.
-priv const OLDER: [str; 4] = ["add tauri@=2.12.6", "add --build tauri-build@=2.7.5", "update tauri-macros --precise 2.7.5", "update tauri-codegen --precise 2.7.5"]
+/// What makes a new project for Tauri older. Since version 2.7.4 of 21 October 2026, its macros give the files that they put
+/// beside the build script's a date in the year 2000. Before, those were younger than the script's last word.
+priv const OLDER: [str; 4] = ["add tauri@=2.12.4", "add --build tauri-build@=2.7.3", "update tauri-macros --precise 2.7.3", "update tauri-codegen --precise 2.7.3"]
 
-/// What may go.
-priv const CARGOS: [str; 4] = ["build", "deps", "incremental", ".fingerprint"]
+/// What goes completely.
+priv const CARGOS: [str; 3] = ["deps", "incremental", ".fingerprint"]
 
 pub fn main() -> u8 {
     provide { std.sys.Host } {
@@ -40,9 +40,12 @@ pub fn main() -> u8 {
 
 /// A project between two steps.
 priv struct State {
-    /// How much its `target` takes, in KB.
+    /// How much its `target` takes, and how much of that is in the folders where build scripts ran, in KB.
     priv size: u64,
-    /// Everything but Cargo's own folders, and what's in there.
+    priv scripts: u64,
+    /// What may go.
+    priv goes: Vec<str>,
+    /// Everything else, and what's in there.
     priv rest: Map<str, str>,
     /// What the finished program answers.
     priv says: str,
@@ -86,14 +89,15 @@ priv fn clean_up(words: Vec<str>) -> bool needs { std.sys.Clock, std.sys.Env, st
         std.sys.Stdio.eprintln("$$ $line\n${page.stdout}${page.stderr}(${page.elapsed_ms} ms)\n")
     }
     turn_clock(-8)?
-    let table = "\n| Project | `target` | Went | First build | Again, without a network | Finished files that came out the same |\n|---|---|---|---|---|---|\n"
+    let table = "\n| Project | `target` | Went | In the build scripts' folders | First build | Again, without a network | Files that came out the same |\n|---|---|---|---|---|---|---|\n"
     let is_good = true
     let ids = "--reuid ${ask("/", "id -u")?.stdout.trim()} --regid ${ask("/", "id -g")?.stdout.trim()} --init-groups"
     for i in 0..chosen.len() {
         let (name, at, line) = chosen[i].clone()
         let after = state(at, line)?
         let faults = differences(before[i].rest, after.rest)
-        for name in CARGOS { if std.sys.Fs.exists("$at/target/debug/$name")? { faults.push("target/debug/$name is still there") } }
+        for path in after.goes { faults.push("$path is still there") }
+        if before[i].goes.is_empty() { faults.push("nothing in there could go") }
         if after.says != before[i].says { faults.push("$line says something else: ${after.says}") }
         for fault in faults { std.sys.Stdio.eprintln("WRONG: $name: $fault"); is_good = false }
         let again = ask(at, "sudo -E unshare --net setpriv $ids env PATH=$path HOME=$home CARGO_INCREMENTAL=1 cargo $cargo build --offline")?.elapsed_ms / 1000
@@ -101,7 +105,7 @@ priv fn clean_up(words: Vec<str>) -> bool needs { std.sys.Clock, std.sys.Env, st
         let others = differences(before[i].rest, same.rest)
         for other in others { std.sys.Stdio.eprintln("$name: after the second build, $other") }
         let went = before[i].size - after.size
-        table.push("| $name | ${before[i].size / 1024} MB | ${went / 1024} MB, ${went * 100 / before[i].size}% | ${first[i]} s | $again s | ${if others.is_empty() { "all" } else { "all but ${others.len()}" }} |\n")
+        table.push("| $name | ${before[i].size / 1024} MB | ${went / 1024} MB, ${went * 100 / before[i].size}% | ${before[i].scripts / 1024} MB | ${first[i]} s | $again s | ${if others.is_empty() { "all" } else { "all but ${others.len()}" }} |\n")
     }
     std.sys.Stdio.eprintln(table)
     is_good
@@ -109,22 +113,40 @@ priv fn clean_up(words: Vec<str>) -> bool needs { std.sys.Clock, std.sys.Env, st
 
 /// What a project looks like right now.
 priv fn state(at: str, line: str) -> State needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
-    let rest: Map<str, str> = Map.new()
+    let (rest, goes, scripts): (Map<str, str>, Vec<str>, Vec<str>) = (Map.new(), [], [])
     let waiting: Vec<str> = [at.clone()]
     while waiting.try_pop() is .Some(folder) {
         for e in std.sys.Fs.list(folder)? {
             let path = "$folder/${e.name}"
-            if folder == "$at/target/debug" && CARGOS.any({ name => name == e.name }) { continue }
+            let short = path[at.len() + 1..].clone()
+            let parts = short.split("/")
+            if folder == "$at/target/debug" && CARGOS.any({ name => name == e.name }) { goes.push(short); continue }
             let s = std.sys.Fs.lstat(path)?
             if s.kind is .Dir { waiting.push(path.clone()) }
-            rest.insert(path[at.len() + 1..].clone(), match s.kind {
+            if short == "target/debug/build" { continue }
+            // Such as `build/app-0123456789abcdef`, or `build/app/0123456789abcdef` since version 1.100. A script has run where
+            // the first kind has an `out`, or the second one a `run`.
+            if short.starts_with("target/debug/build/") && parts.len() < 6 {
+                let has_code = parts[3].len() > 17 && parts[3][parts[3].len() - 17..].starts_with("-") && std.bytes.of_str(parts[3][parts[3].len() - 16..]).all({ b => std.enc.is_lower_hex_byte(b) })
+                if parts.len() == 4 && !has_code { continue }
+                if parts.len() == 4 || !has_code {
+                    if std.sys.Fs.exists("$path/${if has_code { "out" } else { "run" }}")? { scripts.push(short.clone()) } else { let _ = waiting.try_pop(); goes.push(short); continue }
+                }
+            }
+            rest.insert(short, match s.kind {
                 .Dir => "",
                 .Symlink => std.sys.Fs.read_link(path)?,
                 _ => "${s.mode} ${std.enc.hex_32(std.crypto.sha256(std.sys.Fs.read(path)?))}",
             })
         }
     }
-    State { size: std.text.parse_u64(ask(at, "du -sk target")?.stdout.split("\t")[0]) ?? 0, rest: rest, says: ask(at, line)?.stdout }
+    State { size: kilobytes(at, "target")?, scripts: if scripts.is_empty() { 0 } else { kilobytes(at, std.text.join(scripts, " "))? }, goes, rest, says: ask(at, line)?.stdout }
+}
+
+/// How much these folders take.
+priv fn kilobytes(at: str, folders: str) -> u64 needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let lines = ask(at, "du -sck $folders")?.stdout.trim().split("\n")
+    std.text.parse_u64(lines[lines.len() - 1].split("\t")[0]) ?? 0
 }
 
 /// What isn't the same any more.

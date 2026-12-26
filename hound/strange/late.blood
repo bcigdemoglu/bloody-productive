@@ -40,8 +40,17 @@ priv fn lost(root: str, before: Map<str, Fact>, place: str, size: u64, what: str
         if !is_new && !is_old || page.contains("Parts of it are gone") { continue }
         for path in before.keys_view() { if path.starts_with("$old/") && !now.contains("${if is_new { new } else { old }}${path[old.len()..]}") { return .Some("$what is still there, but $path is gone, and the page doesn't say so: $page") } }
     }
+    // Cargo's `build` stays where it is. If it's right in there or with a build script, the rest can go without a word.
+    let scripts = scripts_in(before)
+    if goes_with(at, scripts) == .Some(BUILD.clone()) && before.keys_view().any({ path => path.starts_with("$BUILD/") && at.starts_with("$path/") }) && !page.contains("$seen/$BUILD    Parts of it are gone") {
+        for path in before.keys_view() { if goes_with(path, scripts) == .Some(BUILD.clone()) && !now.contains_str(path) { return .Some("$what is still there, but $path is gone, and the page doesn't say so: $page") } }
+    }
     .None
 }
+
+/// What's gone from its place once Hound has checked `folder`, and only the last look is still to come. Cargo's `build` stays
+/// in its place, but `.fingerprint` moves right before its turn.
+priv fn sign_of(folder: str) -> str { if folder == BUILD { "${std.path.parent(BUILD) ?? ""}/.fingerprint" } else { folder.clone() } }
 
 /// Lets one thing arrive in each place, through a folder that was open before. That's like a program that has
 /// already found the folder. Hound runs among programs of its own here, so it can't see who has it open.
@@ -78,7 +87,7 @@ priv fn late(root: str, name: str, can_ask: bool, mut r: std.rand.Rng) -> u8 nee
             let into: [u8] = question.slice_mut(0, 24)
             let is_question = asked >= 0 && (try std.os.Libc.read(asked, mut into)) is .Ok(24)
             let now = std.sys.Clock.now()
-            if moved == 0 && (try std.sys.Fs.exists("$at/$folder")) == .Ok(false) { moved = now }
+            if moved == 0 && (try std.sys.Fs.exists("$at/${sign_of(folder)}")) == .Ok(false) { moved = now }
             if moved > 0 && due == 0 && (is_anytime || is_question && reads == read) { due = now + later }
             if is_waiting && due > 0 && now >= due { is_in = (try arrive(door, mine, way, index(folder))).is_ok(); is_waiting = false }
             if is_question {
@@ -179,7 +188,7 @@ priv fn crowd(root: str, name: str, has_notes: bool, mut r: std.rand.Rng) -> u8 
         let before = facts("$root/$n", [])?
         let notes = if std.os.target() is .Linux && has_notes { take_notes(root, n)? } else { -1i32 }
         // Some appear right away, and others when Hound is further.
-        let page = clean_in_a_crowd(root, n, if r.below(2) == 0 { 0 } else { r.below(5000000) })?
+        let page = clean_in_a_crowd(root, n, if r.below(2) == 0 { 0 } else { r.below(5000000) }, r.below(80000000))?
         for line in page.lines() { if line.contains("Parts of it are gone") { parts += 1 } else if line.contains("somebody just used it") { whole += 1 } }
         let read = if notes < 0 { [true, true, true, true] } else { read_later(notes) }
         for i in 0..MOVERS {
@@ -227,8 +236,9 @@ priv fn read_later(notes: i32) -> [bool; 4] needs { std.os.Libc } {
 }
 
 /// Lets Hound clean the place `n` in the middle of the crowd. As soon as packages have moved, the things of those who
-/// want to go there appear, `later` nanoseconds after that.
-priv fn clean_in_a_crowd(root: str, n: u64, later: u64) -> str needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+/// want to go there appear, `later` nanoseconds after that. Whoever wants to go to Cargo's `build` can do that at any time,
+/// because it doesn't move. So that takes `more`, up to a moment when Hound is already deleting.
+priv fn clean_in_a_crowd(root: str, n: u64, later: u64, more: u64) -> str needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
     let me = std.sys.Process.self_path()?
     let crowd: Vec<std.sys.IoChild> = []
     for i in 0..MOVERS {
@@ -240,8 +250,8 @@ priv fn clean_in_a_crowd(root: str, n: u64, later: u64) -> str needs { std.sys.C
         let waiting: Vec<u64> = [0, 1, 2, 3]
         while !waiting.is_empty() && (try hound.try_wait()) is .Ok(.None) {
             waiting.retain { k =>
-                if (try std.sys.Fs.exists("$root/$n/${four(n)[k]}")) != .Ok(false) { return true }
-                wait(later)
+                if (try std.sys.Fs.exists("$root/$n/${sign_of(four(n)[k])}")) != .Ok(false) { return true }
+                wait(later + if four(n)[k] == BUILD { more } else { 0 })
                 for way in 0..4 { let _ = (try std.sys.Fs.rename("$root/crowd/.$n-${way * 4 + k}", "$root/crowd/$n-${way * 4 + k}")).is_ok() }
                 false
             }

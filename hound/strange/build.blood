@@ -27,9 +27,9 @@ git init -q; git add .; git commit -qm one; git worktree add -q ../wt 2> /dev/nu
 echo 'gitdir: /home/me/app/.git/worktrees/wt' > ../wt/.git; echo /home/me/wt/.git > .git/worktrees/wt/gitdir; echo mine | tee target/notes.md target/debug/notes.md > target/release/notes.md
 mkdir ../fixed; cp -r Cargo.* src part mac tests .gitignore ../fixed/; cd ../fixed; for v in 1.99.0 1.101.0; do cargo +$$v build -q --offline; done; git init -q; git add .; git commit -qm one
 for f in $$(find ../app/target -name c7.c); do echo mine | tee $${f%/*}/notes.md > $${f%/*/*}/notes.md; done; for f in $$(find target -name c7.c); do echo '/* mine */' >> $$f; done
-cd ../../..; ago='60 days ago'; find . -xdev -exec touch -h -d \"$$ago\" {} +; find . -xdev -printf \"set_inode_field <%i> ctime $$(date -u -d \"$$ago\" +%Y%m%d%H%M%S)\\n\" > ../dates
+cd ../../..; ago=@$$((EPOCHSECONDS - 5184000)); find . -xdev -exec touch -h -d \"$$ago\" {} +; find . -xdev -printf \"set_inode_field <%i> ctime $$(date -u -d \"$$ago\" +%Y%m%d%H%M%S)\\n\" > ../dates
 ago='50 days ago'; for f in $$(find home/me/fixed/target -name c7.c); do touch -d \"$$ago\" $$f; echo \"set_inode_field <$$(stat -c %i $$f)> ctime $$(date -u -d \"$$ago\" +%Y%m%d%H%M%S)\" >> ../dates; done
-cd ..; umount now; debugfs -w -f dates rust.img &> /dev/null"
+cd ..; for n in 1 2 3 4 5; do umount now && break; sleep 1; done; debugfs -w -f dates rust.img &> /dev/null"
 
 /// The same on btrfs, which keeps all dates when it's made like that.
 priv const ON_BTRFS: str = "set -e; mount -o loop,ro rust.img now; truncate -s 900M btrfs.img; mkfs.btrfs -q --rootdir now btrfs.img; umount now"
@@ -57,7 +57,7 @@ move() { while [ -e /proc/$$1 ] && [ -d $$app/target/debug/deps ] && [ -d $$app/
 delete() { while [ -e /proc/$$1 ] && ! [ -e $$t/hound-$$id ]; do :; done; }"
 
 /// The folders in which a build script ran. They always stay where they are, with all that's in there.
-priv fn scripts_in(all: Map<str, Fact>) -> Vec<str> {
+priv fn where_scripts_ran(all: Map<str, Fact>) -> Vec<str> {
     [p.split("/run/invoked.timestamp")[0].split("/invoked.timestamp")[0].clone() for p in all.keys_view() if p.contains("/build/") && p.ends_with("/invoked.timestamp") && !p.contains("/fingerprint/")]
 }
 
@@ -73,7 +73,7 @@ priv fn may_go(path: str, scripts: Vec<str>) -> bool {
 /// And the folders around those have new dates, too. What Cargo itself writes or cleans doesn't count, if it `came` for that.
 priv fn changed(before: Map<str, Fact>, after: Map<str, Fact>, came: str) -> Vec<str> {
     let wrong: Vec<str> = []
-    let scripts = scripts_in(before)
+    let scripts = where_scripts_ran(before)
     for i in 0..before.len() {
         let (path, was) = (before.keys_view()[i].clone(), before.values_view()[i].clone())
         if path.is_empty() || may_go(path, scripts) { continue }
@@ -113,7 +113,7 @@ pub fn builds_on(dir: str, hound: str, seed: u64, kind: str, minutes: u64) -> u8
     let first = on_a_copy(dir, image, "$RUST; $WORK; list; s=$${EPOCHREALTIME/[.,]}; clean exec > page & move $$!; echo $$(($${EPOCHREALTIME/[.,]} - s)); wait; echo $$(($${EPOCHREALTIME/[.,]} - s)); echo ----; list; cat page; echo ----; rm -rf now/home/me/rest*; works 1.99.0 app 1; works 1.101.0 app 1; fixed")?
     let before = facts_in(first[0], [])
     let times = first[1].trim().split("\n").map({ t => t.trim().parse_u64() ?? 0 })
-    let (after, scripts) = (facts_in(first[2], []), scripts_in(before))
+    let (after, scripts) = (facts_in(first[2], []), where_scripts_ran(before))
     let faults = changed(before, after, "")
     // All that may go has to go, except for the folders around those that stay.
     let left = [p.clone() for p in after.keys_view() if may_go(p, scripts) && !scripts.any({ s => s.starts_with("$p/") })]
