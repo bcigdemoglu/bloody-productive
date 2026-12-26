@@ -145,11 +145,10 @@ test "a cleaning doesn't stop when nobody reads what it says" {
 
 test "a log that's full gets everything as soon as there's room" {
     let out = Out {}
-    provide { std.sys.Stdio.Full } { out.say("one\n"); out.say("two\n") }
-    assert out.code(0) == 1
-    provide { std.sys.Stdio.Capture } {
+    provide { std.sys.Env.Empty, std.sys.Stdio.Full } { out.say("one\n"); out.say("two\n"); assert out.end(0) == 1 }
+    provide { std.sys.Env.Empty, std.sys.Stdio.Capture } {
         out.say("three\n")
-        assert std.sys.Stdio.CaptureControl.stdout_text()? == "one\ntwo\nthree\n" && out.code(0) == 0
+        assert std.sys.Stdio.CaptureControl.stdout_text()? == "one\ntwo\nthree\n" && out.end(0) == 0
     }
 }
 
@@ -353,7 +352,7 @@ for i in $$(seq 80); do mkdir -p new/{1,2,3,4,5,6,7,8}/lib; touch new/{1,2,3,4,5
 priv fn delete_all(a: str, names: Vec<str>) -> u8 needs { std.sys.Clock, std.os.Libc, Sys, std.tasks.Tasks } {
     let c = new_cleaning()
     let leftovers = names.map { n => (bytes_of("$a/shop/.git/$n"), Row { bytes: 1, what: n.clone(), note: "" }) }
-    provide { std.sys.Stdio.Capture } { c.run(quiet_machine(a, 200), FileId { dev: 0, ino: 0 }, leftovers, [], []) }
+    provide { std.sys.Env.Empty, std.sys.Stdio.Capture } { c.run(quiet_machine(a, 200), FileId { dev: 0, ino: 0 }, leftovers, [], []) }
 }
 
 test "two that delete the same don't mind each other" {
@@ -375,7 +374,7 @@ test "two that delete the same don't mind each other" {
 priv fn count_gone(a: str, names: Vec<str>) -> u64 needs { std.sys.Clock, std.os.Libc, Sys, std.tasks.Tasks } {
     let c = new_cleaning()
     let leftovers = names.map { n => (bytes_of("$a/shop/.git/$n"), Row { bytes: 1, what: n.clone(), note: "" }) }
-    provide { std.sys.Stdio.Capture } { let _ = c.run(quiet_machine(a, 200), FileId { dev: 0, ino: 0 }, leftovers, [], []) }
+    provide { std.sys.Env.Empty, std.sys.Stdio.Capture } { let _ = c.run(quiet_machine(a, 200), FileId { dev: 0, ino: 0 }, leftovers, [], []) }
     let n = 0u64
     for bytes in c.gone.values() { n += bytes }
     n
@@ -526,7 +525,7 @@ test "if much less came back than went, the last line says so" {
 priv layer Neighbour(n: u64, is_due: std.sync.WaitFlag, is_done: std.sync.WaitFlag): std.sys.Clock needs { std.sys.Clock } {
     let times: std.sync.Shared<std.sync.Atomic<u64>> = std.sync.Shared.new_atomic<u64>(0)
     fn wall() -> std.time.Timestamp {
-        if times.with({ t => t.fetch_add(1, .Relaxed) }) + 1 == n { is_due.notify_all(); let _ = is_done.wait_timeout(20000000000) }
+        if times.with({ t => t.fetch_add(1, .Relaxed) }) + 1 == n { is_due.notify_all(); let _ = is_done.wait_timeout(100000000000) }
         std.sys.Clock.wall()
     }
     ..
@@ -558,7 +557,7 @@ test "whoever starts something while Hound cleans keeps what's still there, and 
                 let (is_due, is_done) = (std.sync.WaitFlag.new(), std.sync.WaitFlag.new())
                 scope {
                     let neighbour = fork {
-                        let _ = is_due.wait_timeout(20000000000)
+                        let _ = is_due.wait_timeout(100000000000)
                         let said = if is_hound { clean_beside(here, 0, is_due, is_done) } else { let _: Option<str> = try act("$here/shop/src", "work; mv pid ../.."); "" }
                         is_done.notify_all()
                         said
