@@ -1,0 +1,78 @@
+namespace hound.trials
+
+/// Everything on the disk at one moment, by name.
+pub struct Snapshot { priv things: Map<str, Thing> = Map.new() }
+
+/// A file, folder or link.
+priv struct Thing {
+    /// Its kind, mode, owner, target and content.
+    what: str,
+    written: str,
+    /// The date of the last change of any kind, which nobody can set.
+    changed: str,
+    /// How many names it has. When one of them goes, the date of the others changes too.
+    names: str,
+}
+
+/// What happened to one thing between two snapshots.
+pub struct Change { pub name: str, pub how: How }
+
+@derive(Copy, Eq)
+pub enum How {
+    Gone,
+    New,
+    Changed,
+    /// Only its dates are different.
+    Dated,
+}
+
+/// How to say it, after "is".
+pub fn How.said(how: How) -> str {
+    match how { .Gone => "gone", .New => "new", .Changed => "different", .Dated => "not as old as it was" }
+}
+
+/// Looks at everything on the machine's disk, but for what only fills it up, and the folder with the
+/// bad spot. The dates already say whether a file has changed, because nobody can set them back in
+/// here. `read` compares every byte.
+pub fn look(dir: str, read: bool) -> Snapshot needs { std.sys.Fs, std.sys.Process } fails { Broken, std.sys.IoError } {
+    let things: Map<str, Thing> = Map.new()
+    let fields = plain(ask(dir, "sudo find look -mindepth 1 -path look/full -prune -o -path look$HOME/bad-spot/src -prune -o -printf '%P\\0%y %m %U %G %l\\0%T@\\0%C@\\0%n\\0'")?).split("%00")
+    for i in 0..fields.len() / 5 {
+        let name = fields[i * 5]
+        let what = fields[i * 5 + 1].clone()
+        if read && what.starts_with("f") {
+            let path = std.bytes.of_str("$dir/look/")
+            path.push_bytes(raw(name).view_of())
+            what.push(" ${std.hash.xxh64(std.sys.Fs.read_os(std.path.OsPath.from_bytes(path))?, 0)}")
+        }
+        things.insert(name.clone(), Thing { what, written: fields[i * 5 + 2].clone(), changed: fields[i * 5 + 3].clone(), names: fields[i * 5 + 4].clone() })
+    }
+    Snapshot { things }
+}
+
+pub fn Snapshot.has(s: Snapshot, name: str) -> bool { s.things.contains(name) }
+
+/// Everything that's called `node_modules` or `target`, but not what's in there.
+pub fn Snapshot.packages(s: Snapshot) -> Vec<str> {
+    let found: Vec<str> = []
+    s.things.for_each { name, _thing => if !name.contains("/node_modules/") && (name.ends_with("/node_modules") || name.ends_with("/target")) { found.push(name.clone()) } }
+    found
+}
+
+/// What's different after something happened.
+pub fn Snapshot.changes(before: Snapshot, after: Snapshot) -> Vec<Change> {
+    let changes: Vec<Change> = []
+    before.things.for_each { name, old =>
+        let how: Option<How> = match after.things.get_view(name) {
+            .None => .Some(.Gone),
+            .Some(new) if new.what != old.what => .Some(.Changed),
+            .Some(new) if new.written != old.written || new.changed != old.changed && new.names == old.names => .Some(.Dated),
+            .Some(_) => .None,
+        }
+        if how is .Some(how) { changes.push(Change { name: name.clone(), how }) }
+    }
+    after.things.for_each { name, _new =>
+        if before.things.get_view(name) is .None { changes.push(Change { name: name.clone(), how: .New }) }
+    }
+    changes
+}

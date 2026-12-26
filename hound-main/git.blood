@@ -1,0 +1,133 @@
+/// What git knows about a project. Hound reads git's own files for it, because just asking git can
+/// run code that a stranger put into the project.
+namespace hound
+
+/// The project that `folder` belongs to: the nearest folder that has a `.git`, from there upwards.
+pub fn project_of(folder: [u8]) -> Option<[u8]> from { folder } needs { std.os.Libc } {
+    let end = folder.len
+    while end > 0 {
+        let here = folder[0..end]
+        if kind(under(here, b".git")) != 0 { return .Some(here) }
+        end = around(here).len
+    }
+    .None
+}
+
+/// The folder that git keeps for the project in `folder`. That's its `.git`, or what a file of that
+/// name points to, as in a worktree.
+pub fn git_folder(folder: [u8]) -> Option<std.bytes.Bytes> needs { std.os.Libc } {
+    let git = under(folder, b".git")
+    if kind(git) == FOLDER { return .Some(git) }
+    let text = read_plain(git)?
+    if !text.view_of().starts_with(b"gitdir: ") { return .None }
+    .Some(under(folder, std.bytes.trim_ascii_end(text.view_range(8, text.len()))))
+}
+
+/// The other way round: the project that git keeps the folder `git` for. In a worktree's folder, there's a
+/// note about where that is. `None` if git doesn't say.
+pub fn project_with(git: [u8]) -> Option<std.bytes.Bytes> needs { std.os.Libc } {
+    let path = if read_plain(under(git, b"gitdir")) is .Some(note) { under(git, std.bytes.trim_ascii_end(note)) } else { std.bytes.Bytes.from_vec(git.to_vec()) }
+    if path.view_of().ends_with(b"/.git") { .Some(std.bytes.Bytes.from_vec(around(path).to_vec())) } else { .None }
+}
+
+/// What speaks against git bringing back the `recipe` beside `folder`, a path in the project. Nothing
+/// that git has may be in the folder itself. `names` is what `git_names` found.
+pub fn git_doubt(names: [u8], folder: [u8], recipe: [str]) -> Option<str> {
+    if has_name(names, small(folder), 0) || has_name(names, small(folder), '/') { return .Some("git has files in it") }
+    for file in recipe {
+        let path = std.bytes.Bytes.new()
+        path.push_bytes(beside(folder))
+        path.push_str(file)
+        if !has_name(names, small(path), 0) { return .Some("git doesn't have ${quoted(path)}") }
+    }
+    .None
+}
+
+/// The same with only small letters.
+priv fn small(name: [u8]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(name.len)
+    for b in name { out.push_byte(std.text.ascii_lower(b)) }
+    out
+}
+
+/// Whether `name` is in there with `next` after it.
+priv fn has_name(names: [u8], name: [u8], next: u8) -> bool {
+    let word = std.bytes.Bytes.new()
+    word.push_byte(0)
+    word.push_bytes(name)
+    word.push_byte(next)
+    std.bytes.find(names, 0, names.len, word) < names.len
+}
+
+/// Every name in git's list of files, with a zero byte before and after it, and in small letters. On a
+/// Mac, `Node_Modules` is the same folder. `None` if Hound doesn't understand the whole list, or git
+/// keeps some names elsewhere.
+pub fn git_names(list: [u8]) -> Option<std.bytes.Bytes> {
+    // The list doesn't say how long its checksums are, but only one of the two makes sense.
+    if names_with(list, 20) is .Some(names) { .Some(names) } else { names_with(list, 32) }
+}
+
+priv fn names_with(list: [u8], checksum: u64) -> Option<std.bytes.Bytes> {
+    // Version 4 leaves out how a name starts. Git only writes it if somebody asks for it.
+    if list.len < 12 + checksum || list[0..4] != b"DIRC" || std.bytes.load_u32_be(list, 4) > 3 { return .None }
+    let end = list.len - checksum
+    let names = std.bytes.Bytes.new()
+    names.push_byte(0)
+    let at: u64 = 12
+    for _n in 0..std.bytes.load_u32_be(list, 8) {
+        // Ten numbers, the checksum and two bytes of marks. One mark says that two more follow.
+        let start = at
+        at += 42 + checksum
+        if at + 2 > end { return .None }
+        let marks = std.bytes.load_u16_be(list, at - 2)
+        if (marks & 0x4000) != 0 { at += 2 }
+        let stop = std.bytes.find_byte(list, at, end, 0)
+        // Git also writes down how long the name is, if that's less than 4095. It only fits if the
+        // checksums are as long as we think.
+        if (marks & 0xFFF).to_u64() != std.num.min(stop - at, 0xFFF) { return .None }
+        names.push_bytes(list[at..stop + 1])
+        at = start + ((stop - start) / 8 + 1) * 8
+    }
+    // What follows is extra. But if its name starts with a small letter, the names here aren't all.
+    while at + 8 <= end && list[at] < 'a' { at += 8 + std.bytes.load_u32_be(list, at + 4).to_u64() }
+    if at == end { .Some(small(names)) } else { .None }
+}
+
+/// What's in the file at `path`, or `None` if it isn't an ordinary one. Others can make Hound wait
+/// forever, and a huge one would fill the memory.
+pub fn read_plain(path: [u8]) -> Option<std.bytes.Bytes> needs { std.os.Libc } {
+    let text = std.bytes.Bytes.new()
+    try {
+        let s = std.os.lstat_bytes(path)?
+        if (std.sys.stat_mode(s) & 0xF000) != PLAIN || std.sys.stat_size(s) > 1 << 28 { return .None }
+        std.os.read_file_bytes(path, mut text)?
+        .Some(text)
+    } catch { std.os.Errno { .. } => .None }
+}
+
+/// What kind of thing `path` is itself, or 0 if there's nothing.
+pub fn kind(path: [u8]) -> u16 needs { std.os.Libc } {
+    try { std.sys.stat_mode(std.os.lstat_bytes(path)?) & 0xF000 } catch { std.os.Errno { .. } => 0 }
+}
+
+pub const FOLDER: u16 = 0x4000
+pub const PLAIN: u16 = 0x8000
+pub const LINK: u16 = 0xA000
+pub const PIPE: u16 = 0x1000
+
+/// The folder that has `path` in it. The one with everything has no name.
+pub fn around(path: [u8]) -> [u8] from { path } { path[0..beside(path).len.saturating_sub(1)] }
+
+/// How the names beside `path` start: everything up to its last slash.
+pub fn beside(path: [u8]) -> [u8] from { path } { path[0..match std.bytes.rfind_byte(path, '/') { .Some(i) => i + 1, .None => 0 }] }
+
+/// Where `path` is, seen from `folder`.
+pub fn under(folder: [u8], path: [u8]) -> std.bytes.Bytes {
+    let full = std.bytes.Bytes.new()
+    if path.is_empty() || path[0] != '/' {
+        full.push_bytes(folder)
+        full.push_byte('/')
+    }
+    full.push_bytes(path)
+    full
+}

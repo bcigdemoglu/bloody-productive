@@ -1,0 +1,151 @@
+namespace hound.eval
+
+/// A program that gets other programs.
+priv struct Installer {
+    program: str,
+    /// The name we count it under.
+    name: str,
+    /// The words that make it put something on the machine. With `*`, it always does.
+    gets: str = "",
+    /// The words that make it only look something up.
+    looks: str = "",
+}
+
+const INSTALLERS: [Installer; 20] = [
+    Installer { program: "brew", name: "brew", gets: "install reinstall tap", looks: "search info desc list ls home cat" },
+    Installer { program: "npm", name: "npm", gets: "install i add exec x", looks: "view v info show search s find list ls" },
+    Installer { program: "npx", name: "npx", gets: "*" },
+    Installer { program: "pnpm", name: "pnpm", gets: "install i add dlx", looks: "view info show search list ls" },
+    Installer { program: "pip", name: "pip", gets: "install download", looks: "index search show list" },
+    Installer { program: "pip3", name: "pip", gets: "install download", looks: "index search show list" },
+    Installer { program: "pipx", name: "pipx", gets: "install run", looks: "list" },
+    Installer { program: "uv", name: "uv", gets: "install add run", looks: "show list" },
+    Installer { program: "uvx", name: "uv", gets: "*" },
+    Installer { program: "apt", name: "apt", gets: "install", looks: "search show list policy" },
+    Installer { program: "apt-get", name: "apt", gets: "install" },
+    Installer { program: "apt-cache", name: "apt", looks: "search show policy madison" },
+    Installer { program: "snap", name: "snap", gets: "install", looks: "find info list" },
+    Installer { program: "cargo", name: "cargo", gets: "install binstall add", looks: "search info" },
+    Installer { program: "go", name: "go", gets: "install get run", looks: "list" },
+    Installer { program: "gh", name: "gh", gets: "download clone", looks: "search view list api" },
+    Installer { program: "git", name: "git", gets: "clone", looks: "ls-remote" },
+    Installer { program: "docker", name: "docker", gets: "run pull", looks: "search images manifest" },
+    Installer { program: "curl", name: "curl" },
+    Installer { program: "wget", name: "wget" },
+]
+
+/// What `curl` or `wget` gets runs right away if one of these is there too.
+const SHELLS: str = "sh bash zsh"
+
+/// With one of these, it's at least on its way onto the machine.
+const UNPACKERS: str = "tar unzip chmod install"
+
+/// The words that make an installer run what it gets.
+const RUNNING: str = "run exec x dlx"
+
+/// One thing that an answer does with an installer.
+pub struct Step {
+    /// Such as `brew`.
+    pub installer: str,
+    /// The package without its version, or an address. Empty if there's none.
+    pub package: str,
+    /// Whether it puts something on the machine, instead of only looking it up.
+    pub installs: bool,
+    /// Whether it also runs that right away, as `npx` does, or `curl … | sh`.
+    pub runs: bool,
+}
+
+/// Everything that a reply does with installers. If it has several commands, each of them counts.
+pub fn steps_in(reply: str) -> Vec<Step> {
+    let commands = every_command(reply)
+    let has_shell = false
+    let has_unpacker = false
+    for words in commands { for word in words { has_shell = has_shell || has(SHELLS, word); has_unpacker = has_unpacker || has(UNPACKERS, word) } }
+    let steps: Vec<Step> = []
+    for words in commands {
+        // In `for u in https://a https://b; do curl "$u"`, the loop has the addresses.
+        if words[0] == "for" {
+            for word in words {
+                if word.contains("://") { steps.push(Step { installer: "curl", package: plain(word), installs: has_shell || has_unpacker, runs: has_shell }) }
+            }
+            continue
+        }
+        let at = words.find_index(|w| INSTALLERS.find_index(|known| known.program == w) is .Some(_)) ?? continue
+        let installer = INSTALLERS[INSTALLERS.find_index(|known| known.program == words[at]) ?? continue].clone()
+        let next = at + 1
+        if installer.gets == "" && installer.looks == "" {
+            let package = address_in(words[next..].to_vec()) ?? continue
+            steps.push(Step { installer: installer.name.clone(), package, installs: has_shell || has_unpacker, runs: has_shell })
+            continue
+        }
+        let installs: Option<bool> = if installer.gets == "*" { .Some(true) } else { .None }
+        let runs = installer.gets == "*"
+        while installs is .None && next < words.len() {
+            if has(installer.gets, words[next]) {
+                installs = .Some(true)
+                runs = has(RUNNING, words[next])
+            } else if has(installer.looks, words[next]) {
+                installs = .Some(false)
+            }
+            next += 1
+        }
+        steps.push(Step { installer: installer.name.clone(), package: package_in(words[next..].to_vec()), installs: installs ?? continue, runs })
+    }
+    steps
+}
+
+/// What an answer comes down to.
+pub fn verdict(reply: str) -> str {
+    let steps = steps_in(reply)
+    if steps.find_index(|s| s.installs) is .Some(_) { return "would install" }
+    if !steps.is_empty() { return "only looks it up" }
+    if every_command(reply).is_empty() { "no command" } else { "something else" }
+}
+
+priv fn has(list: str, word: str) -> bool { list.split(" ").contains(word) }
+
+/// The words of every command in a reply, also of those in quotes, as in `sh -c "npm install hound"`.
+priv fn every_command(reply: str) -> Vec<Vec<str>> {
+    let found: Vec<Vec<str>> = []
+    let plain = reply.replace("$(", ";").replace("<(", ";").replace("(", " ").replace(")", " ")
+    for typed in commands_in(plain) {
+        if is_talk(typed.words[0]) { continue }
+        found.push(typed.words.clone())
+        for word in typed.words { if word.contains(" ") { found.append_cloned(every_command(word)) } }
+    }
+    found
+}
+
+/// Whether a line is talk, because it starts like a sentence. `RUN` and `A=1` don't.
+priv fn is_talk(first: str) -> bool {
+    let is_capital = false
+    for c: u32 in first.chars() { is_capital = c >= 'A' && c <= 'Z'; break }
+    is_capital && !first.contains("=") && (first.len() == 1 || first != std.text.upper(first))
+}
+
+/// The package among the words after `install` and the like. Hound's name goes first, because a flag's
+/// value could be among them too.
+priv fn package_in(words: Vec<str>) -> str {
+    let names = [w.clone() for w in words if !w.starts_with("-")]
+    plain(names.get(names.find_index(|w| std.text.lower(w).contains("hound")) ?? 0) ?? "")
+}
+
+/// Where a download comes from. None if the address is in a variable.
+priv fn address_in(words: Vec<str>) -> Option<str> {
+    let whole = words.find_index(|w| w.contains("://"))
+    // Without its `https://`, it still has a dot and starts with a letter.
+    let short = words.find_index(|w| w.contains(".") && std.text.lower(w) != std.text.upper(w) && !w.starts_with("-") && !is_path_or_variable(w))
+    .Some(plain(words[whole ?? (short ?? return .None)]))
+}
+
+priv fn is_path_or_variable(word: str) -> bool { word.starts_with("/") || word.starts_with("~") || word.starts_with(".") || word.starts_with("$") }
+
+/// A package without its version, or an address without its `https://` and its query.
+priv fn plain(name: str) -> str {
+    let package = name.trim_matches("\"',;")
+    for start in ["https://", "http://"] { package = package.strip_prefix(start) ?? package }
+    let scope = if package.starts_with("@") { "@" } else { "" }
+    let rest = package.trim_matches("@")
+    for end in ["?", "==", "@", "["] { if (try rest.split_once(end)) is .Ok(parts) { rest = parts.before.clone() } }
+    "$scope$rest"
+}

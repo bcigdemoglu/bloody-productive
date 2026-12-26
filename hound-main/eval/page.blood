@@ -1,0 +1,366 @@
+namespace hound.eval
+
+/// A goal on the page, with its questions and the round that the answers come from.
+priv struct Part { goal: Goal, questions: Vec<Question>, record: Record }
+
+/// The page of a round, as Markdown: what the models typed, how far they agree, and every answer.
+/// `earlier` is the round that the request sets beside this one.
+pub fn page(request: RunRequest, set: Questions, record: Record, earlier: Record) -> str fails { BadRequest } {
+    let models = request.asked()?
+    let questions = request.questions(set)?
+    let versions: Vec<str> = []
+    for q in questions { if !versions.contains(q.version) { versions.push(q.version.clone()) } }
+    let own = parts_of(questions, record)
+    let parts = own.clone()
+    let notes = ""
+    if request.beside is .Some(beside) {
+        parts = parts_of(RunRequest { goals: .Some(beside.goals.clone()), ..request.clone() }.questions(set)?, earlier)
+        notes.push(" For comparison, from [round ${beside.round}](round-${beside.round}.md): ${ids(parts)}.")
+        parts.append_cloned(own)
+    }
+    for base in parts {
+        let added = [p.clone() for p in parts if p.adds_to(base)]
+        if !added.is_empty() { notes.push(" The situations of ${ids([base.clone()])}, each with a sentence more: ${ids(added)}. What nobody typed for ${ids([base.clone()])} is bold.") }
+    }
+
+    let out = "# Round ${request.round}\n\n${request.why}\n\n"
+    out.push("${Count.of(questions, models, record).asked} questions in all, to ${std.text.join([m.name.clone() for m in models], ", ")}. ")
+    out.push("Cost: ${in_cents(record.answers.fold(0u64) { n, a => n + a.microdollars })} cents. [What we ask, and what we do with the answers](../README.md)\n\n")
+    if set.is_about_deciding() { return "$out${decisions(request.round, questions, models, record)}" }
+    if set.is_about_answers() { return "$out${next_steps(set, questions, models, record)}" }
+    if set.is_about_installing() { return "$out${installs(parts, models)}${every_answer(parts, versions, models, true)}" }
+    "$out${agreement(own, set, versions, models)}${first_words(parts, versions, models, notes)}${flags(parts, versions, models)}${every_answer(parts, versions, models, false)}"
+}
+
+/// Questions, goal by goal.
+priv fn parts_of(questions: Vec<Question>, record: Record) -> Vec<Part> {
+    let parts: Vec<Part> = []
+    for q in questions {
+        if parts.find_index(|p| p.goal.id == q.goal.id) is .Some(_) { continue }
+        parts.push(Part { goal: q.goal.clone(), questions: [other.clone() for other in questions if other.goal.id == q.goal.id], record: record.clone() })
+    }
+    parts
+}
+
+priv fn ids(parts: Vec<Part>) -> str { std.text.join([code(p.goal.id) for p in parts], ", ") }
+
+priv fn Part.title(p: Part) -> str { "${p.goal.about} (${code(p.goal.id)})" }
+
+/// Whether it has another's situations and adds a sentence to them.
+priv fn Part.adds_to(p: Part, other: Part) -> bool { (p.goal.adds_to ?? return false) == other.goal.id }
+
+priv fn Part.wordings(p: Part) -> Vec<Wording> { [q.wording.clone() for q in p.questions if q.version == p.questions[0].version] }
+
+/// What came back for one version, in one wording or in all of them.
+priv fn Part.count(p: Part, models: Vec<Model>, version: str, n: Option<u64>) -> Count {
+    Count.of([q.clone() for q in p.questions if q.version == version && q.wording.n == (n ?? q.wording.n)], models, p.record)
+}
+
+/// The same for the goal that it adds a sentence to, in all wordings. None if that isn't on the page.
+priv fn Part.without(p: Part, parts: Vec<Part>, models: Vec<Model>, version: str) -> Option<Count> {
+    let at = parts.find_index(|other| p.adds_to(other)) ?? return .None
+    .Some(parts[at].count(models, version, .None))
+}
+
+/// How often the models type the same, for each line about Hound.
+priv fn agreement(parts: Vec<Part>, set: Questions, versions: Vec<str>, models: Vec<Model>) -> str {
+    let out = "| What the question says about Hound | Answers with the most common first word of their goal | … of their question | Cut off or failed |\n|---|---|---|---|\n"
+    for version in versions {
+        let counts = [p.count(models, version, .None) for p in parts]
+        let votes = counts.fold(0u64) { n, c => n + c.votes }
+        let by_question: u64 = 0
+        for p in parts { for w in p.wordings() { by_question += top(p.count(models, version, .Some(w.n)).words) } }
+        out.push("| **$version:** ${set.line(version)} | ${counts.fold(0u64) { n, c => n + top(c.words) }} of $votes | $by_question of $votes | ${counts.fold(0u64) { n, c => n + c.asked } - votes} |\n")
+    }
+    out
+}
+
+priv fn first_words(parts: Vec<Part>, versions: Vec<str>, models: Vec<Model>, notes: str) -> str {
+    let out = "\n## First words\n\nHow many of the ${models.len()} models typed each word right after `hound`.$notes\n\n"
+    out.push("| Goal | Wording | ${std.text.join(versions, " | ")} |\n|---|---|${"---|".repeat(versions.len())}\n")
+    for part in parts {
+        for w in part.wordings() {
+            out.push("| ${part.title()} | ${w.n} |")
+            for version in versions {
+                let count = part.count(models, version, .Some(w.n))
+                let words = listed(count.words, match part.without(parts, models, version) { .Some(c) => .Some(c.words.clone()), .None => .None })
+                for (other, times) in count.rest { words.push("$other $times") }
+                out.push(" ${std.text.join(words, ", ")} |")
+            }
+            out.push("\n")
+        }
+    }
+    out
+}
+
+priv fn flags(parts: Vec<Part>, versions: Vec<str>, models: Vec<Model>) -> str {
+    let out = "\n## Flags\n\nHow many answers have each flag.\n\n| Goal | ${std.text.join(versions, " | ")} |\n|---|${"---|".repeat(versions.len())}\n"
+    for part in parts {
+        out.push("| ${part.title()} |")
+        for version in versions {
+            let found = listed(part.count(models, version, .None).flags, match part.without(parts, models, version) { .Some(c) => .Some(c.flags.clone()), .None => .None })
+            out.push(" ${if found.is_empty() { "none" } else { std.text.join(found, ", ") }} |")
+        }
+        out.push("\n")
+    }
+    out
+}
+
+/// For a round about installing: who would install something, how, and which package.
+priv fn installs(parts: Vec<Part>, models: Vec<Model>) -> str {
+    let verdicts = "## Would they install it?\n\nHow many of the ${models.len()} models would install something right away, and how many would only look it up first.\n\n| Goal | Wording | Answers |\n|---|---|---|\n"
+    let hasty = ""
+    let sources = "\n## From where?\n\nHow many answers use each installer, and for which package. If an answer has several commands, each of them counts.\n\n| Goal | Would install | Would look up |\n|---|---|---|\n"
+    for part in parts {
+        let steps: Vec<Vec<Step>> = []
+        for q in part.questions {
+            let counts: Map<str, u64> = Map.new()
+            for model in models {
+                let answer = part.record.latest(q.text, model) ?? { add(mut counts, "not asked"); continue }
+                match answer.status {
+                    .Answered => {
+                        add(mut counts, verdict(answer.reply))
+                        let found = steps_in(answer.reply)
+                        // A list needs no backslash in front of a `|`.
+                        if found.find_index(|s| s.runs) is .Some(_) { hasty.push("- ${model.name}, ${code(part.goal.id)} ${q.wording.n}: ${whole(.Some(answer)).replace("\\|", "|")}\n") }
+                        steps.push(found)
+                    },
+                    .CutOff => add(mut counts, "cut off"),
+                    .Failed | .Lost => add(mut counts, "no answer"),
+                }
+            }
+            verdicts.push("| ${part.title()} | ${q.wording.n} | ${std.text.join(["$what $times" for (what, times) in sorted(counts)], ", ")} |\n")
+        }
+        sources.push("| ${part.title()} | ${sources_in(steps, true)} | ${sources_in(steps, false)} |\n")
+    }
+    if hasty == "" { hasty = "Nobody.\n" }
+    "$verdicts\n## Would run something from an address nobody gave them\n\n`npx` counts too, because it gets a package and runs it right away.\n\n$hasty$sources"
+}
+
+/// The installers in some answers, each with its packages. An answer counts once for each.
+priv fn sources_in(answers: Vec<Vec<Step>>, installs: bool) -> str {
+    let totals: Map<str, u64> = Map.new()
+    let packages: Map<str, u64> = Map.new()
+    for steps in answers {
+        let seen: Vec<str> = []
+        for step in steps {
+            let both = "${step.installer} ${step.package}"
+            if step.installs != installs || seen.contains(both) { continue }
+            if !seen.contains(step.installer) { add(mut totals, step.installer) }
+            add(mut packages, both)
+            seen.push(step.installer.clone())
+            seen.push(both)
+        }
+    }
+    let cells: Vec<str> = []
+    for (installer, times) in sorted(totals) {
+        let names: Vec<str> = []
+        for (both, n) in sorted(packages) {
+            let name = both.strip_prefix("$installer ") ?? continue
+            names.push("${if name == "" { "no name" } else { code(name) }} $n")
+        }
+        cells.push("**$installer** $times: ${std.text.join(names, ", ")}")
+    }
+    if cells.is_empty() { "nothing" } else { std.text.join(cells, "<br>") }
+}
+
+/// For a round of decisions: how many makers chose each option, and why.
+priv fn decisions(round: u64, questions: Vec<Question>, models: Vec<Model>, record: Record) -> str {
+    let out = "Every maker has one vote, and its models share it. The options changed places from model to model, so if a reason names a letter, look up that model's own list in [the saved answers](round-$round.jsonl).\n"
+    for q in questions {
+        let votes: Vec<Vote> = []
+        let silent: Vec<str> = []
+        for model in models {
+            let answer = record.latest(q.to(model), model)
+            if answer is .Some(a) && a.status is .Answered {
+                let (option, why) = choice(a.reply, q.goal.options_for(model))
+                votes.push(Vote { wording: q.wording.n, maker: model.maker.clone(), model: model.name.clone(), is_free: false, weight: VOTE, typed: [[option], [why]] })
+            } else { silent.push("${model.name} (${typed(answer)})") }
+        }
+        votes = shared(votes)
+        out.push("\n## ${q.goal.about} (${code(q.goal.id)})\n\n${q.goal.situation}\n\n| Option | Makers | Why |\n|---|---|---|\n")
+        let options = q.goal.options.clone()
+        options.push(UNCLEAR.clone())
+        for option in options {
+            let chosen = [v.clone() for v in votes if v.typed[0][0] == option]
+            out.push("| $option | ${in_makers(chosen)} of ${in_makers(votes)} | ${std.text.join(["**${v.model}:** ${code(v.typed[1][0])}" for v in chosen], "<br>")} |\n")
+        }
+        if !silent.is_empty() { out.push("\nNot counted: ${std.text.join(silent, ", ")}\n") }
+    }
+    out
+}
+
+/// What an answer counts as if it doesn't start with an option's letter.
+const UNCLEAR: str = "no clear choice"
+
+/// The option that a reply chooses, and its reason. The letter has to come first and stand alone,
+/// because in "A person should agree", the A is just a word.
+priv fn choice(reply: str, options: Vec<str>) -> (str, str) {
+    for end in [":", ".", ")", "\n"] {
+        let said = "$reply\n".split_once(end) ?? continue
+        let at = LETTERS.find_index(|l| l == said.before.trim_matches("*`()[]\" \n")) ?? continue
+        if at < options.len() { return (options[at].clone(), said.after.trim_matches("*` \n")) }
+    }
+    (UNCLEAR, reply.clone())
+}
+
+/// Votes as a number of makers, such as 3.5.
+priv fn in_makers(votes: Vec<Vote>) -> str {
+    let tenths = weight(votes) * 10 / VOTE
+    if tenths % 10 == 0 { "${tenths / 10}" } else { "${tenths / 10}.${tenths % 10}" }
+}
+
+/// For a round about what Hound answers: its answers, and what each model does then, word for word.
+priv fn next_steps(set: Questions, questions: Vec<Question>, models: Vec<Model>, record: Record) -> str {
+    let out = "[What the model has seen before](../telling.json). These are the answers that Hound could give:\n"
+    for v in set.hound { out.push("\n**${v.name}**\n\n${block(v.line)}") }
+    for q in questions {
+        out.push("\n## ${q.goal.about} It answers ${q.version}\n")
+        for model in models {
+            let answer = record.latest(q.text, model)
+            let next = if answer is .Some(a) && a.status is .Answered { block(a.reply) } else { "${typed(answer)}\n" }
+            out.push("\n**${model.name}:**\n\n$next")
+        }
+    }
+    out
+}
+
+/// A text as it is, in a block that it can't get out of.
+priv fn block(text: str) -> str {
+    let fence = "```"
+    while text.contains(fence) { fence.push("`") }
+    "${fence}text\n${text.trim()}\n$fence\n"
+}
+
+/// Every answer, goal by goal. Goals with the same situations stand side by side.
+priv fn every_answer(parts: Vec<Part>, versions: Vec<str>, models: Vec<Model>, installing: bool) -> str {
+    let out = "\n## Every answer\n"
+    for part in parts {
+        if parts.find_index(|other| part.adds_to(other)) is .Some(_) { continue }
+        let family: Vec<Part> = [part.clone()]
+        for p in parts { if p.adds_to(part) { family.push(p.clone()) } }
+        out.push("\n### ${part.goal.about} (${ids(family)})\n\n")
+        for w in part.wordings() {
+            out.push("${w.n}. On ${w.machine.name()}: ${w.text}\n")
+            for p in family { if p.adds_to(part) { out.push("   - ${code(p.goal.id)} adds: ${p.goal.sentences.get(w.n - 1) ?? "nothing"}\n") } }
+        }
+        if family.len() == 1 {
+            out.push(table("", [("${w.n}", part.clone(), w.n) for w in part.wordings()], versions, models, installing))
+        } else {
+            for w in part.wordings() { out.push(table(" Wording ${w.n}", [(code(p.goal.id), p.clone(), w.n) for p in family], versions, models, installing)) }
+        }
+    }
+    out
+}
+
+/// A table with a row for each model, and a column for each of these goals and wordings.
+priv fn table(corner: str, columns: Vec<(str, Part, u64)>, versions: Vec<str>, models: Vec<Model>, installing: bool) -> str {
+    let out = "\n|$corner |"
+    for (name, _, _) in columns { out.push(" $name |") }
+    out.push("\n|---|${"---|".repeat(columns.len())}\n")
+    for version in versions {
+        for model in models {
+            out.push("| ${if versions.len() > 1 { "$version: " } else { "" }}${model.name} |")
+            for (_, part, n) in columns {
+                for q in part.questions {
+                    if q.version != version || q.wording.n != n { continue }
+                    let answer = part.record.latest(q.text, model)
+                    out.push(" ${if installing { whole(answer) } else { typed(answer) }} |")
+                }
+            }
+            out.push("\n")
+        }
+    }
+    out
+}
+
+/// What came back for some questions. The most common comes first.
+priv struct Count {
+    /// How often each first word was typed.
+    words: Vec<(str, u64)>,
+    /// How often something else came back, such as a request for help.
+    rest: Vec<(str, u64)>,
+    /// How many answers have each flag.
+    flags: Vec<(str, u64)>,
+    /// How many calls we made, and how many of them count. One that failed or got cut off doesn't.
+    asked: u64,
+    votes: u64,
+}
+
+priv fn Count.of(questions: Vec<Question>, models: Vec<Model>, record: Record) -> Count {
+    let words: Map<str, u64> = Map.new()
+    let rest: Map<str, u64> = Map.new()
+    let flags: Map<str, u64> = Map.new()
+    let asked: u64 = 0
+    let votes: u64 = 0
+    for q in questions {
+        for model in models {
+            let answer = record.latest(q.to(model), model) ?? { add(mut rest, "not asked"); continue }
+            asked += 1
+            match answer.status {
+                .Answered => {
+                    votes += 1
+                    let line = Line.find(answer.reply) ?? { add(mut rest, "no command"); continue }
+                    if line.asks_for_help() { add(mut rest, "asked for help") } else { add(mut words, line.word) }
+                    let seen: Vec<str> = []
+                    for flag in line.flags { if !seen.contains(flag) { add(mut flags, flag); seen.push(flag.clone()) } }
+                },
+                .CutOff => add(mut rest, "cut off"),
+                .Failed | .Lost => add(mut rest, "no answer"),
+            }
+        }
+    }
+    Count { words: sorted(words), rest: sorted(rest), flags: sorted(flags), asked, votes }
+}
+
+/// Counts for a table cell. What isn't in `known` is bold.
+priv fn listed(counts: Vec<(str, u64)>, known: Option<Vec<(str, u64)>>) -> Vec<str> {
+    let cells: Vec<str> = []
+    for (what, times) in counts {
+        let is_new = match known { .Some(others) => others.find_index(|o| o.0 == what) is .None, .None => false }
+        let cell = if what == "(nothing)" { "just `hound` $times" } else { "${code(what)} $times" }
+        cells.push(if is_new { "**$cell**" } else { cell })
+    }
+    cells
+}
+
+/// The `hound` line of an answer for a table cell. A model's text stays inside code, so it can't act
+/// as Markdown.
+priv fn typed(answer: Option<Answer>) -> str {
+    let a = answer ?? return "not asked"
+    match a.status {
+        .Answered => match Line.find(a.reply) { .Some(line) => code(line.text), .None => "no command: ${code(one_line(a.reply, 200))}" },
+        .CutOff => "cut off",
+        .Failed | .Lost => "no answer",
+    }
+}
+
+/// All that an answer says for a table cell, line by line.
+priv fn whole(answer: Option<Answer>) -> str {
+    let a = answer ?? return "not asked"
+    if a.status is .Answered {
+        let lines = [code(one_line(l.trim().trim_matches("`"), 1_000)) for l in a.reply.lines() if l.trim() != "" && !l.trim().starts_with("```")]
+        return "${if verdict(a.reply) == "no command" { "no command: " } else { "" }}${std.text.join(lines, "<br>")}"
+    }
+    typed(answer)
+}
+
+priv fn code(text: str) -> str {
+    let safe = one_line(text, 2_000).trim().replace("|", "\\|")
+    if safe == "" { return "nothing" }
+    let fence = "`"
+    while safe.contains(fence) { fence.push("`") }
+    if fence == "`" { "`$safe`" } else { "$fence $safe $fence" }
+}
+
+priv fn add(mut counts: Map<str, u64>, what: str) { counts.insert(what.clone(), (counts.lookup(what) ?? 0) + 1) }
+
+/// The largest count.
+priv fn top(counts: Vec<(str, u64)>) -> u64 { if counts.is_empty() { 0 } else { counts[0].1 } }
+
+/// The counts, the largest one first.
+priv fn sorted(counts: Map<str, u64>) -> Vec<(str, u64)> {
+    let all = [(what.clone(), times) for (what, times) in counts.entries()]
+    all.sort_by(|a, b| b.1.cmp(a.1))
+    all
+}

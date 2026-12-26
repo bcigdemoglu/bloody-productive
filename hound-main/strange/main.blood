@@ -1,0 +1,157 @@
+/// `hound-strange` puts Hound on little machines that are strange in one way each, and checks that
+/// it's quick there, that what it says is true, and that it leaves no trace. Then it gets in Hound's way
+/// while it deletes, and kills it many times. Everything happens in memory, and is gone when this ends.
+/// On a Mac, it cleans real projects instead, see mac.blood. And everywhere, this kills and disturbs Hound at
+/// random moments, see stop.blood:
+///
+///     out/strange stops hound
+///
+/// On Linux, this lets something arrive in the packages while Hound deletes them, see late.blood:
+///
+///     out/strange late hound
+namespace hound.strange
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, LinuxSys } {
+        let words = std.os.args()
+        try {
+            match words.len() {
+                1 if words[0] == "rest" => { std.time.sleep(std.time.seconds(60)); 0 },
+                2 if words[0] == "hold" => if std.os.target() is .Linux { hold(words[1])? } else { 2 },
+                2 | 3 if words[0] == "stops" || words[0] == "late" => stops(words[1], if words.len() == 3 { words[2].parse_u64()? } else { std.sys.Clock.wall().ns.to_u64() / 1000 % 1000000 }, words[0] == "late")?,
+                3 | 4 if words[0] == "rounds" => rounds(words[1], words[2].parse_u64()?, if words.len() == 4 { words[3] } else { "" })?,
+                1 => if std.os.target() is .MacOs { clean_a_mac(std.sys.Fs.resolve(words[0])?)? } else {
+                    let begin = std.sys.command("bash")
+                    begin.args = ["-c", "d=$$(mktemp -d) && unshare --mount --pid --fork --kill-child --mount-proc \"$$0\" \"$$(realpath \"$$1\")\" $$d; c=$$?; rmdir $$d; exit $$c", std.sys.Process.self_path()?, words[0].clone()]
+                    begin.stdout = .Inherit
+                    begin.stderr = .Inherit
+                    match std.sys.Process.run_status(begin)?.status { .Code(code) => code, _ => 2 }
+                },
+                2 => try_all(words[0], words[1])?,
+                _ => { std.sys.Stdio.eprintln("usage: sudo hound-strange HOUND"); 2 },
+            }
+        } catch {
+            std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("hound-strange: $path: $kind"); 2 },
+            std.sys.Nonzero { output } => { std.sys.Stdio.eprintln("hound-strange: a machine can't be built: ${output.stderr}"); 2 },
+            std.os.Errno { code } => { std.sys.Stdio.eprintln("hound-strange: a machine can't be built: error $code"); 2 },
+            std.Malformed { .. } | std.Overflow { .. } => { std.sys.Stdio.eprintln("hound-strange: the last word has to be a number"); 2 },
+            Broken { what } => { std.sys.Stdio.eprintln("hound-strange: $what"); 2 },
+        }
+    }
+}
+
+priv shareable extern service LinuxSys {
+    @target(os: "linux")
+    fn fanotify_init(kind: u32, opens: u32) -> i32 fails { std.os.Errno } = "fanotify_init";
+    @target(os: "linux")
+    fn fanotify_mark(asked: i32, adds: u32, what: u64, from: i32, @ptr path: [u8]) -> i32 fails { std.os.Errno } = "fanotify_mark";
+}
+
+/// From now on, whoever opens `folder` waits for a word from this program, until it ends. That's before `timeout`
+/// loses its patience with Hound, because before Linux 5.1, nobody can stop a program that waits for this.
+priv fn hold(folder: str) -> u8 needs { LinuxSys, std.sys.Clock } fails { std.os.Errno } {
+    let asked = LinuxSys.fanotify_init(4, 0)?
+    let _ = LinuxSys.fanotify_mark(asked, 1, 0x40010000, -100, std.bytes.of_str("$folder\0"))?
+    std.time.sleep(std.time.seconds(26))
+    0
+}
+
+/// What a script prints.
+priv fn bash(script: str) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let c = std.sys.command("bash")
+    std.sys.arg(mut c, "-c")
+    std.sys.arg(mut c, script)
+    std.sys.Process.run(c)?.stdout
+}
+
+priv fn try_all(hound: str, dir: str) -> u8 needs { std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero } {
+    let _ = bash("mount -t tmpfs -o size=1G tmpfs $dir")?
+    let bad: u8 = 0
+    for case in cases() {
+        // A new folder for each, because some of them can't be cleaned up before their programs end.
+        let m = bash("mktemp -d -p $dir")?.trim().clone()
+        let _ = bash("set -e; disk() { i=$$(mktemp -p $m); truncate -s $$1 $$i; mkfs.ext4 -q -m 0 -N 3000 -O ^has_journal $$i; mkdir -p $$2; mount -o loop $$i $$2; }
+            disk 30G $m/root; cd $m/root; mkdir -p proc tmp data home/me; touch hound; set +e; ${case.build}; mount --bind $hound $m/root/hound")?
+        // Through these, one can look around without a trace, and without waiting for other disks.
+        let folders = ""
+        for f in case.looks.split(" ") {
+            if f.is_empty() { continue }
+            folders.push(" $m/look$f")
+            let _ = bash("mkdir -p $m/look$f 2> /dev/null; mount --bind $m/root$f $m/look$f && mount -o remount,bind,ro,noatime $m/look$f")?
+        }
+        if !tell(case.about, check(case, m, folders)?)? { bad = 1 }
+    }
+    let _ = bash("cd $dir; touch hound; mount --bind $hound hound; $PROJECTS; $FULL")?
+    for it in obstacles() { if !tell(it.about, check_with(it, dir)?)? { bad = 1 } }
+    // These free so little that there's hardly ever room for a new name, not even when all packages are gone.
+    let _ = bash("mkdir $dir/small; cd $dir/small; touch hound; mount --bind $hound hound; big=1; $PROJECTS; $FULL")?
+    for (place, image, times, note) in [(dir.clone(), "old.img", 200u64, ""), (dir.clone(), "full.img", 100, ", with no room for a new name"), ("$dir/small", "full.img", 50, ", with small projects and no room for a new name")] {
+        let faults: Vec<str> = []
+        let what = kill_often(place, image, times, mut faults)?
+        if !tell("$what$note", faults)? { bad = 1 }
+    }
+    bad
+}
+
+/// Says what came of one of them. Answers whether it went well.
+priv fn tell(about: str, faults: Vec<str>) -> bool needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("${if faults.is_empty() { "ok" } else { "WRONG" }}: $about\n")?
+    for fault in faults { std.sys.Stdio.write_out("    ${fault.trim().replace("\n", "\n    ")}\n")? }
+    faults.is_empty()
+}
+
+/// What's wrong with what Hound does there.
+priv fn check(case: Case, m: str, folders: str) -> Vec<str> needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let faults: Vec<str> = []
+    let snapshot = "find $folders -xdev -printf '%p %i %s %A@ %T@ %C@\\n' | sort"
+    let before = if folders.is_empty() { "" } else { bash(snapshot)? }
+    let page = look(case, m, case.words)?
+    if !folders.is_empty() {
+        let news = bash(snapshot)?.split("\n")
+        news.retain { line => !before.contains(line) }
+        if !news.is_empty() { faults.push("The look left traces, such as this one: ${news[0]}") }
+    }
+    if !page.ends_with("\ncode ${case.code}\n") { faults.push("It should end with code ${case.code}.") }
+    for text in case.shows { if !page.contains(text) { faults.push("This isn't on the page: $text") } }
+    for text in case.hides { if page.contains(text) { faults.push("This shouldn't be on the page: $text") } }
+    for line in page.lines() {
+        // The numbers of each disk are those of `df`.
+        let parts = line.split(" usable on ")
+        if parts.len() == 2 {
+            let df = bash("df -h --output=avail,used,pcent $m/root${parts[1].split(",")[0]} | tail -1")?.split(" ")
+            df.retain { word => !word.is_empty() }
+            let truth = "${amount(df[0])} usable on ${parts[1].split(",")[0]}, ${amount(df[1])} used (${df[2].trim()})."
+            if !line.starts_with(truth) { faults.push("df says: $truth") }
+        }
+        // Whoever does what Hound says must get somewhere. Cleaning has trials of its own.
+        let parts = line.split(": hound ")
+        if parts.len() == 2 && !parts[1].starts_with("clean") {
+            let next = look(case, m, parts[1])?
+            if !next.ends_with("\ncode 0\n") || next.contains("$line\n") { faults.push("Its own advice leads nowhere: hound ${parts[1]}\n$next") }
+        }
+    }
+    if case.words.is_empty() && page.contains("\nLook everywhere: hound\n") { faults.push("It proposes what it has just done.") }
+    // The sum is that of `du`.
+    if !folders.is_empty() {
+        let sum = amount(bash("du -xsch $folders | tail -1 | cut -f1")?.trim())
+        if !page.contains(" alone, $sum, biggest first:") { faults.push("du says: $sum") }
+    }
+    if !faults.is_empty() { faults.push(page) }
+    faults
+}
+
+/// `1.5G` is how `df` and `du` write what Hound calls `1.5 GB`.
+priv fn amount(word: str) -> str {
+    let unit = word[word.len() - 1..]
+    if unit >= "0" && unit <= "9" { "$word B" } else { "${word[..word.len() - 1]} ${unit}B" }
+}
+
+/// What somebody sees there after typing `hound` and `words`, and the exit code. Nothing outside of
+/// this line is running there.
+priv fn look(case: Case, m: str, words: str) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let proc = if case.has_proc { "--mount-proc" } else { "" }
+    let line = "cd $m/root; ${case.limit} env -i HOME=/root PATH=$$PATH timeout -s KILL 30 unshare --mount $proc --root=$m/root --wd=${case.at} --setgid=${case.user} --setuid=${case.user} /hound $words 2>&1; echo code $$?"
+    let alone = std.sys.argv_command(["unshare", "--pid", "--fork", "--kill-child", "bash", "-c", line])
+    alone.stdout = .Capture
+    std.sys.Process.run(alone)?.stdout
+}

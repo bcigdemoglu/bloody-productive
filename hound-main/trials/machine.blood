@@ -1,0 +1,132 @@
+namespace hound.trials
+
+/// The user that owns the machine in the box.
+pub const OWNER: u64 = 1000
+
+/// How long ago everything on the machine happened, in seconds: 60 days.
+const OLD: i64 = 5_184_000
+
+/// Something that the trials need didn't work, so they can't say anything about a cleaner.
+pub struct Broken { pub what: str }
+
+/// Builds the machine. This is the only part that needs the internet.
+pub fn build(dir: str, hound: Option<str>) needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Broken, std.sys.IoError } {
+    run(dir, "sudo truncate -s 1G new")?
+    // Some machines would stop completely when a disk has a bad spot, and ours will have one.
+    run(dir, "sudo mkfs.ext4 -q -m 0 -N 16000 -e continue -O ^has_journal new")?
+    run(dir, "sudo mkdir disk")?
+    run(dir, "sudo mount -o loop new disk")?
+    run(dir, "sudo mkdir -p disk/proc disk/dev disk/usr/bin disk/srv/ada disk/srv/bob disk/var/lib/buildkite-agent disk/work disk/app")?
+    run(dir, "sudo mknod -m 666 disk/dev/null c 1 3")?
+    run(dir, "sudo mknod -m 666 disk/dev/full c 1 7")?
+    run(dir, "sudo chown $OWNER:$OWNER disk/srv/ada disk/srv/bob disk/var/lib/buildkite-agent")?
+    run(dir, "sudo cp ${std.sys.Process.self_path()?} disk/usr/bin/trials")?
+    for name in ["bash", "tmux"] { run(dir, "sudo ln disk/usr/bin/trials disk/usr/bin/$name")? }
+    if hound is .Some(path) { run(dir, "sudo cp $path disk/usr/bin/hound")? }
+    std.sys.write_text("$dir/disk/mark", MARK)?
+    run(dir, "sudo chmod 644 disk/mark")?
+    enter(dir)?
+    install()?
+    for case in cases() { case.build()? }
+    run(dir, "sudo umount /srv /var/lib")?
+    age(dir)?
+    run(dir, "sudo umount disk")?
+    run(dir, "sudo debugfs -w -f dates new")?
+}
+
+/// Whoever builds something on the machine has to see the names that the cleaner will see. Nobody
+/// outside of the trials sees them, because the trials have mounts of their own.
+pub fn enter(dir: str) needs { std.sys.Process } fails { Broken } {
+    for folder in ["/srv", "/var/lib"] { run(dir, "sudo mount --bind disk$folder $folder")? }
+}
+
+/// Puts a fresh copy of the machine's disk in place. Containers put theirs together from layers, so
+/// a `layered` one has the projects on top of an empty image.
+pub fn fresh(dir: str, layered: bool = false) needs { std.sys.Fs, std.sys.Process } fails { Broken, std.sys.IoError } {
+    if std.sys.Fs.exists("$dir/look/mark")? { run(dir, "sudo umount -R look beside disk")? }
+    // A new file, because a box that just ended may still write to the old one.
+    run(dir, "sudo cp --sparse=always --remove-destination ../new used")?
+    run(dir, "sudo mount -o loop used disk")?
+    // Looking must not change anything, not even the date of the last reading.
+    run(dir, "sudo mount --bind disk look")?
+    run(dir, "sudo mount -o remount,bind,ro,noatime look")?
+    if layered {
+        run(dir, "sudo mkdir -p disk/full/image disk/full/work")?
+        // Without `uuid=off`, mounting this changes the date of `srv`. It's called like a disk of the
+        // machine itself, because any other one like it belongs to a container, and Hound stays out.
+        let layers = "lowerdir=disk/full/image,upperdir=disk/srv,workdir=disk/full/work"
+        // Linux 5.10 and older don't know that word yet, and leave the date alone anyway.
+        if (try run(dir, "sudo mount -t overlay /dev/layers -o uuid=off,$layers disk/srv")) is .Err(_) { run(dir, "sudo mount -t overlay /dev/layers -o $layers disk/srv")? }
+    }
+    // Containers have another name for the project that they work in.
+    run(dir, "sudo mount --bind disk beside")?
+    run(dir, "sudo mount --bind disk$HOME/contained beside/work")?
+    run(dir, "sudo mount --bind disk$HOME/contained-root beside/app")?
+    for case in cases() { for line in case.start { run(dir, line)? } }
+}
+
+/// Writes down new dates for everything on the disk. Nobody can set the date of the last change
+/// back while the disk is in use, which is why Hound trusts it. `debugfs` can while it isn't.
+priv fn age(dir: str) needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Broken, std.sys.IoError } {
+    let now = std.sys.Clock.wall().ns / 1_000_000_000
+    let dates = ""
+    let inodes: Map<str, str> = Map.new()
+    let fields = plain(ask(dir, "sudo find disk -printf '%P\\0%i\\0%Ts\\0'")?).split("%00")
+    for i in 0..fields.len() / 3 {
+        let inode = fields[i * 3 + 1]
+        let written = (std.text.parse_u64(fields[i * 3 + 2]) ?? 0).to_i64()
+        dates.push("sif <$inode> mtime @${written - OLD}\n")
+        // Nothing in a container is older than its top folder, unless it came with the image. `debugfs` leaves the
+        // parts of a second alone, so that folder has to be older by a whole one.
+        let made = now - OLD - if fields[i * 3] == "srv" { 1 } else { 0 }
+        for date in ["atime", "ctime", "crtime"] { dates.push("sif <$inode> $date @$made\n") }
+        inodes.insert(fields[i * 3].clone(), inode.clone())
+    }
+    let files = inodes.entries()
+    for case in cases() {
+        for date in case.dates {
+            let name = if date.file.starts_with("../") { date.file[3..] } else { "${case.name}/${date.file}" }
+            let ends = "${HOME[1..]}/$name".split("*")
+            let mine = [inode.clone() for (file, inode) in files if file.starts_with(ends[0]) && file.ends_with(ends[ends.len() - 1])]
+            if mine.is_empty() { fail Broken { what: "there's no $name" } }
+            for inode in mine { for what in date.what { dates.push("sif <$inode> $what @${now - date.ago * 60}\n") } }
+        }
+        if inodes.lookup("${HOME[1..]}/${case.name}/${case.broken}") is .Some(inode) { dates.push("clri <$inode>\n") }
+    }
+    std.sys.write_text("$dir/dates", dates)?
+}
+
+/// Runs one of this machine's own programs in a folder, to build something. `sudo` in front means
+/// as root. Everything else runs as the owner of the machine in the box.
+pub fn run(dir: str, line: str) needs { std.sys.Process } fails { Broken } { let _ = ask(dir, line)? }
+
+/// The same, and hands over what the program says.
+pub fn ask(dir: str, line: str) -> Vec<u8> needs { std.sys.Process } fails { Broken } {
+    let words = split(line) ?? fail Broken { what: "the trials can't split this into words: $line" }
+    if words[0] == "sudo" { words.drop_front(1) } else { words = split("setpriv --reuid=$OWNER --regid=$OWNER --clear-groups $line") ?? [] }
+    start(dir, words)?
+}
+
+/// Runs a program and hands over what it says. Its words are written the way `plain` does.
+pub fn start(dir: str, words: Vec<str>) -> Vec<u8> needs { std.sys.Process } fails { Broken } {
+    let out = finish(dir, words)?
+    if out.status != .Code(0) { fail Broken { what: "`${std.text.join(words, " ")}` failed in $dir: ${std.text.from_utf8_lossy(out.stderr)}" } }
+    out.stdout
+}
+
+/// The same, however it ends.
+pub fn finish(dir: str, words: Vec<str>) -> std.sys.BytesOutput needs { std.sys.Process } fails { Broken } {
+    let command = std.sys.RawCommand.new([raw(word) for word in words])
+    command.cwd = dir.clone()
+    let outs = try { std.sys.run_bytes_batch([command], 1)? } catch { std.sys.IoError { .. } => [] }
+    outs.pop() ?? fail Broken { what: "can't run `${words[0]}`" }
+}
+
+/// Leaves nothing free on the machine's disk: no space, and no room for the name of a new file.
+pub fn fill(dir: str) needs { std.sys.Process } fails { Broken } {
+    run(dir, "sudo mkdir disk/full")?
+    let left = std.text.from_utf8_lossy(ask(dir, "sudo stat -f -c %d disk")?).trim()
+    let names = ["disk/full/$n" for n in 0..std.text.parse_u64(left) ?? 0]
+    // All three take what they can get and then fail, which is what we want.
+    for line in ["sudo touch ${std.text.join(names, " ")}", "sudo fallocate -l 1G disk/full/0", "sudo cp /dev/zero disk/full/1"] { let _ = (try run(dir, line)).ok() }
+}

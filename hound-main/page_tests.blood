@@ -1,0 +1,56 @@
+namespace hound
+
+test "the numbers in a list add up, however long it is" {
+    let rows: Vec<Row> = []
+    for i in 0..10u64 { rows.push(Row { bytes: (i + 1) << 20, what: "/$i", note: if i == 3 { "why" } else { "" } }) }
+    let ten = "   10 MB  /9\n   9.0 MB  /8\n   8.0 MB  /7\n   7.0 MB  /6\n   6.0 MB  /5\n   5.0 MB  /4\n   4.0 MB  /3    why\n   3.0 MB  /2\n   2.0 MB  /1\n   1.0 MB  /0\n"
+    assert section(rows.clone(), 0, "Here", ", all of it:") == "\nHere, 55 MB, all of it:\n $ten"
+    assert section(rows.clone(), 3, "Here", ":") == "\nHere, 56 MB:\n $ten      3 B  everything else    A person decides.\n"
+    // Both are smaller than those above, and alike.
+    for what in ["/b", "/a"] { rows.push(Row { bytes: 1 << 19, what: what.clone(), note: "" }) }
+    assert section(rows.clone(), 0, "Here", ":") == "\nHere, 56 MB:\n $ten   1.0 MB  2 more\n"
+    assert section(rows[10..].to_vec(), 0, "Here", ":") == "\nHere, 1.0 MB:\n   512 KB  /a\n   512 KB  /b\n"
+    assert section([], 7, "Here", ":") == "\nHere, 7 B:\n      7 B  everything else    A person decides.\n" && section([], 0, "Here", ":") == ""
+    // Whatever isn't in its place or isn't whole always gets a line, even if it's one of the smallest.
+    rows.push(Row { bytes: 0, what: "/c", note: "", needs_line: true })
+    assert section(rows.clone(), 0, "Here", ":") == "\nHere, 56 MB:\n $ten      0 B  /c\n   1.0 MB  2 more\n"
+    // Copies can share all their room with others.
+    assert section([Row { bytes: 0, what: "/$i", note: "" } for i in 0..12], 0, "Here", ":").ends_with("      0 B  /7\n      0 B  2 more\n")
+    assert section([Row { bytes: 0, what: "/x", note: "why" }], 0, "Here", ":") == "\nHere, 0 B:\n      0 B  /x    why\n"
+}
+
+test "a long look says what it found so far, but not where the answer goes" {
+    provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        put("${t.path()}/shop/x", 9000)?
+        let found = look_in(t.path())?
+        provide { std.sys.Stdio.Capture } {
+            tell(found, " of 3.0 GB", b"")
+            let text = std.sys.Stdio.CaptureControl.stderr_text()?
+            assert text.starts_with("\nFound so far, 8.8 MB of 3.0 GB, biggest first:\n   8.8 MB  ") && text.ends_with("\nStill looking, and nothing was deleted yet. The first time can take two minutes.\n")
+            assert std.sys.Stdio.CaptureControl.stdout_text()? == ""
+        }
+    }
+}
+
+test "the state of a disk is one line" {
+    for (usable, used, files_left, files_max, line) in [
+        (3300000000u64, 249u64 << 30, 5000000u64, 9000000u64, "3.1 GB usable on /, 249 GB used (99%). Nearly full."),
+        // Little, but not for a disk of this size, and the other way round.
+        (15 << 30, 100 << 30, 5000000, 9000000, "15 GB usable on /, 100 GB used (87%)."), (90 << 30, 9000 << 30, 5000000, 9000000, "90 GB usable on /, 8.8 TB used (100%)."),
+        (10 << 30, 90 << 30, 5000000, 9000000, "10 GB usable on /, 90 GB used (90%)."), (9 << 30, 89 << 30, 5000000, 9000000, "9.0 GB usable on /, 89 GB used (91%). Nearly full."),
+        (100 << 30, 100 << 30, 1200, 9000000, "100 GB usable on /, 100 GB used (50%). Nearly out of inodes: only 1,200 more files fit."),
+        (100 << 30, 100 << 30, 105001, 9000000, "100 GB usable on /, 100 GB used (50%). Nearly out of inodes: only 105,001 more files fit."), (100 << 30, 100 << 30, 0, 9000000, "100 GB usable on /, 100 GB used (50%). Nearly out of inodes: only 0 more files fit."),
+        (100 << 30, 100 << 30, 500000, 9000000, "100 GB usable on /, 100 GB used (50%)."),
+        // Not every disk has such a limit.
+        (100 << 30, 100 << 30, 0, 0, "100 GB usable on /, 100 GB used (50%)."),
+        (0, 7 << 30, 5, 5, "0 B usable on /, 7.0 GB used (100%). Nearly full."), (0, 0, 0, 0, "Nobody knows how much room there is on /."),
+        // That's what gVisor says.
+        ((1 << 63) - 4096, 0, 0, 0, "Nobody knows how much room there is on /."),
+    ] {
+        assert state(Room { usable, used, files_left, files_max, is_read_only: false }, "/") == "$line\n"
+        assert state(Room { usable, used, files_left, files_max, is_read_only: true }, "/") == "/ is read-only.\n"
+    }
+    assert state(Room { usable: 3300000000, used: 249 << 30, files_left: 1200, files_max: 9000000, is_read_only: false }, "/", true) == "3.1 GB usable on / at the start. Nearly out of inodes: only 1,200 more files fit.\n"
+}

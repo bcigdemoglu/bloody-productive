@@ -1,0 +1,305 @@
+namespace hound.eval
+
+/// What to ask next. It's `run.json`, so the history of this repo shows every run.
+@derive(std.Json)
+pub struct RunRequest {
+    /// The answers go to `results/round-N.jsonl`. A run picks up what its round has so far.
+    pub round: u64,
+    /// What we want to know, for the results page.
+    pub why: str,
+    /// One of `SETS`.
+    pub set: str,
+    pub models: Vec<str>,
+    /// Models that only get the first of the wordings, because they cost the most.
+    pub first_only: Vec<str> = [],
+    /// Left out, it's all of them. The same goes for the wordings.
+    pub goals: Option<Vec<str>>,
+    pub wordings: Option<Vec<u64>>,
+    /// Which versions of the line about Hound to try. Left out, it's the one we count.
+    pub versions: Option<Vec<str>>,
+    /// How much to tell the models to think, or "default" to tell them nothing. Left out, it's what
+    /// `models.blood` says.
+    pub thinking: Option<str>,
+    /// What the results page shows for comparison.
+    pub beside: Option<Beside>,
+    /// The most that this round may cost, in whole cents. `ROUND_CENTS` is the limit.
+    pub cap_cents: u64,
+}
+
+/// Goals of an earlier round, for the same models and wordings.
+@derive(std.Json)
+pub struct Beside { pub round: u64, pub goals: Vec<str> }
+
+/// What's wrong with a run request.
+pub struct BadRequest { pub why: str }
+
+/// The most that a round may cost, and all of them together. Only the project's owner raises these.
+pub const ROUND_CENTS: u64 = 10
+const TOTAL_CENTS: u64 = 500
+
+/// How many questions a model gets at once. More would be faster, but then a run that gets killed
+/// loses more answers that we've paid for.
+const AT_ONCE: u64 = 3
+
+/// A model that breaks this often in a row is left out for the rest of the run.
+const PATIENCE: u64 = 3
+
+/// One question to one model.
+priv struct Call {
+    model: Model,
+    /// What the model costs today.
+    price: Price,
+    /// The place of its question among all of them, to keep the log in order.
+    place: u64,
+    situation: str,
+    /// How it stands in the record until the answer comes: as lost, at the most it can cost.
+    booked: Answer,
+}
+
+/// Asks what the request says, except for answers that the record already has. True if every call
+/// was made and went through. A model that has no answer is a result, not a fault.
+pub fn ask(gateway: Gateway, request: RunRequest, set: Questions, mut record: Record) -> bool
+    needs { http.Client, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { BadRequest, NoPrice, std.sys.IoError } {
+    if request.cap_cents > ROUND_CENTS { fail BadRequest { why: "a round may cost $ROUND_CENTS cents at most, not ${request.cap_cents}" } }
+    let wordings = request.calls(set, record)?
+    let before = record.spent()
+    let cap = std.num.min(record.spent_elsewhere + request.cap_cents * 10_000, TOTAL_CENTS * 10_000)
+    let troubles: Vec<str> = []
+    let over_cap: Map<str, u64> = Map.new()
+    let broke: u64 = 0
+    // How often each model broke in a row. At `PATIENCE`, it's left out.
+    let in_a_row: Map<str, u64> = Map.new()
+    let place: Option<u64> = .None
+    let stop = false
+    for calls in wordings {
+        let waiting = calls.clone()
+        while !stop {
+            waiting = [c.clone() for c in waiting if (in_a_row.lookup(c.booked.asked) ?? 0) < PATIENCE]
+            let next = next_calls(mut waiting, cap.saturating_sub(record.spent()))
+            if next.is_empty() { break }
+            for outcome in ask_all(gateway, next, mut record)? {
+                if place != .Some(outcome.call.place) {
+                    place = .Some(outcome.call.place)
+                    std.sys.Stdio.write_out("${outcome.answer.goal} ${outcome.answer.wording} ${outcome.answer.version}: ${outcome.call.situation}\n")?
+                }
+                std.sys.Stdio.write_out("  ${outcome.report(set.hound.is_empty())}\n")?
+                let model = outcome.answer.asked.clone()
+                let times = in_a_row.lookup(model) ?? 0
+                if outcome.refused is .Some(why) {
+                    if times < PATIENCE { troubles.push("$model: $why, so the rest went without it") }
+                    in_a_row.insert(model.clone(), PATIENCE)
+                } else if outcome.answer.status is .Failed {
+                    broke += 1
+                    if times + 1 == PATIENCE { troubles.push("$model broke $PATIENCE times in a row, so the rest went without it") }
+                    in_a_row.insert(model.clone(), times + 1)
+                } else if times < PATIENCE {
+                    in_a_row.insert(model.clone(), 0)
+                }
+                if !stop && outcome.answer.microdollars > outcome.call.booked.microdollars {
+                    troubles.push("an answer from $model cost more than we had set aside, so the run stopped")
+                    stop = true
+                }
+            }
+        }
+        for call in waiting { if !stop { add(mut over_cap, call.booked.asked) } }
+    }
+    for (model, times) in over_cap.entries() { troubles.push("the cap left no room for $times questions to $model") }
+    if broke > 0 { troubles.push("$broke calls broke on the way") }
+    let total = record.spent()
+    std.sys.Stdio.write_out("This run cost ${in_cents(total - before)} cents. Everything so far cost ${in_cents(total)} of $TOTAL_CENTS cents.\n")?
+    for trouble in troubles { std.sys.Stdio.write_out("Trouble: $trouble.\n")? }
+    troubles.is_empty()
+}
+
+/// Takes the calls to make next off the list: a few for each model, and only as many as fit under
+/// the cap if every answer costs the most it can.
+priv fn next_calls(mut waiting: Vec<Call>, room: u64) -> Vec<Call> {
+    let next: Vec<Call> = []
+    let later: Vec<Call> = []
+    let taken: Map<str, u64> = Map.new()
+    let left = room
+    for call in waiting {
+        if (taken.lookup(call.booked.asked) ?? 0) < AT_ONCE && call.booked.microdollars <= left {
+            left -= call.booked.microdollars
+            add(mut taken, call.booked.asked)
+            next.push(call.clone())
+        } else {
+            later.push(call.clone())
+        }
+    }
+    waiting = later
+    next.sort_by_key(|c| c.place)
+    next
+}
+
+/// The models to ask, told to think as much as the request says.
+pub fn RunRequest.asked(r: RunRequest) -> Vec<Model> fails { BadRequest } {
+    let models: Vec<Model> = []
+    for id in r.models {
+        let model = Model.named(id) ?? fail BadRequest { why: "models.blood has no model $id" }
+        if r.thinking is .Some(level) {
+            if level != "default" && model.thinking is .None { fail BadRequest { why: "$id can't be told how much to think" } }
+            model.thinking = if level == "default" { .None } else { .Some(level.clone()) }
+        }
+        models.push(model)
+    }
+    models
+}
+
+/// A question of the request, with everything filled in except for options.
+pub struct Question { pub goal: Goal, pub wording: Wording, pub version: str, pub text: str }
+
+/// The question as this model reads it.
+pub fn Question.to(q: Question, model: Model) -> str {
+    let options = q.goal.options_for(model)
+    q.text.replace("{options}", std.text.join(["${LETTERS[i]}: ${options[i]}" for i in 0..options.len()], "\n"))
+}
+
+/// The questions to ask: first wording 1 of every goal, then wording 2, and so on. That way, a run
+/// that stops early has treated all goals alike.
+pub fn RunRequest.questions(r: RunRequest, set: Questions) -> Vec<Question> fails { BadRequest } {
+    let problems = set.problems()
+    if !problems.is_empty() { fail BadRequest { why: "${r.set}.json breaks its own rules: ${std.text.join(problems, "; ")}" } }
+    let goals = set.goals.clone()
+    if r.goals is .Some(ids) {
+        goals = []
+        for id in ids { goals.push(set.goal(id) ?? fail BadRequest { why: "${r.set}.json has no goal $id" }) }
+    }
+    let versions = r.versions.clone() ?? [set.versions()[0].clone()]
+    for version in versions { if !set.versions().contains(version) { fail BadRequest { why: "${r.set}.json has no version $version" } } }
+    let most = goals.fold(0u64) { n, g => std.num.max(n, set.numbers(g).len()) }
+    let questions: Vec<Question> = []
+    for n in r.wordings.clone() ?? [i + 1 for i in 0..most] {
+        if n == 0 || n > most { fail BadRequest { why: "none of these goals has a wording $n" } }
+        for goal in goals {
+            for version in versions {
+                let text = set.question(goal, n, version) ?? continue
+                questions.push(Question { goal: goal.clone(), wording: set.wording(goal, n) ?? continue, version: version.clone(), text })
+            }
+        }
+    }
+    questions
+}
+
+/// The calls that are still to make, in a list for each wording. If the cap or anything else ends a
+/// run early, all goals have been treated alike. In a list, the calls that can cost the least come
+/// first, so that the cap leaves out as few as possible.
+priv fn RunRequest.calls(r: RunRequest, set: Questions, record: Record) -> Vec<Vec<Call>> needs { http.Client } fails { BadRequest, NoPrice } {
+    let models = r.asked()?
+    for id in r.first_only { if !r.models.contains(id) { fail BadRequest { why: "$id is in first_only but not in models" } } }
+    let questions = r.questions(set)?
+    let prices = todays_prices(models)?
+    let wordings: Vec<Vec<Call>> = []
+    for place in 0..questions.len() {
+        let q = questions[place].clone()
+        if place == 0 || q.wording.n != questions[place - 1].wording.n { wordings.push([]) }
+        for i in 0..models.len() {
+            let model = models[i].clone()
+            let question = q.to(model)
+            if record.has(question, model) || (wordings.len() > 1 && r.first_only.contains(model.id)) { continue }
+            let microdollars = prices[i].worst_case(question.len(), model.limit)
+            let booked = Answer {
+                goal: q.goal.id.clone(), wording: q.wording.n, version: q.version.clone(), asked: model.id.clone(), thinking: model.level(),
+                status: .Lost, microdollars, question,
+            }
+            wordings[wordings.len() - 1].push(Call { model, price: prices[i], place, situation: q.wording.text.clone(), booked })
+        }
+    }
+    for calls in mut wordings { calls.sort_by_key(|c| c.booked.microdollars) }
+    wordings
+}
+
+/// What came of a call. If the gateway said no, it would say so again, and `refused` is why.
+priv struct Outcome { call: Call, answer: Answer, refused: Option<str> }
+
+/// Makes these calls all at once. They go into the record before they're sent, so it never says too
+/// little about what we spent, even if the run gets killed.
+priv fn ask_all(gateway: Gateway, calls: Vec<Call>, mut record: Record) -> Vec<Outcome>
+    needs { http.Client, std.sys.Clock, std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError } {
+    let now = std.sys.Clock.wall()
+    let at = std.time.format_rfc3339(std.time.Timestamp { ns: now.ns - now.ns % 1_000_000_000 })
+    let earlier = record.answers.len()
+    for call in calls { record.answers.push(Answer { at: at.clone(), ..call.booked.clone() }) }
+    record.save()?
+    let outcomes = std.tasks.for_n_bounded(calls.len(), calls.len()) { i => ask_model(gateway, calls[i]) }
+    record.answers.truncate(earlier)
+    for outcome in outcomes { record.answers.push(Answer { at: at.clone(), ..outcome.answer.clone() }) }
+    record.save()?
+    outcomes
+}
+
+/// The longest wait that we accept from the gateway, in seconds, and how many of them.
+const LONGEST_WAIT: u64 = 120
+const MOST_WAITS: u64 = 5
+
+priv fn ask_model(gateway: Gateway, call: Call) -> Outcome needs { http.Client, std.sys.Clock } {
+    let outcome = Outcome { call: call.clone(), answer: Answer { status: .Failed, ..call.booked.clone() }, refused: .None }
+    for _ in 0..=MOST_WAITS {
+        let start = std.sys.Clock.now()
+        let result = try gateway.ask(call.model, call.booked.question)
+        outcome.answer.milliseconds = (std.sys.Clock.now() - start) / 1_000_000
+        match move result {
+            .Ok(reply) => {
+                outcome.answer.status = if reply.ended == "length" { .CutOff } else { .Answered }
+                outcome.answer.microdollars = call.price.cost(reply.usage)
+                outcome.answer.tokens_in = reply.usage.prompt_tokens
+                outcome.answer.tokens_out = reply.usage.written()
+                outcome.answer.tokens_thinking = match reply.usage.completion_tokens_details { .Some(d) => .Some(d.reasoning_tokens), .None => .None }
+                outcome.answer.reply = reply.text
+                outcome.answer.ended = reply.ended
+                outcome.answer.answered_by = reply.model
+                return outcome
+            },
+            .Err(.SlowDown { seconds }) => {
+                if seconds > LONGEST_WAIT { break }
+                std.sys.Clock.sleep(std.time.Duration { ns: seconds.to_i64() * 1_000_000_000 })
+            },
+            .Err(.Refused { why }) => return refused(outcome, why),
+            .Err(.Broken { why }) => { outcome.answer.ended = why; return outcome },
+        }
+    }
+    refused(outcome, "too many requests")
+}
+
+/// A refused call costs nothing.
+priv fn refused(move outcome: Outcome, why: str) -> Outcome {
+    outcome.answer.microdollars = 0
+    outcome.answer.ended = why.clone()
+    outcome.refused = .Some(why.clone())
+    outcome
+}
+
+/// What came of a call, as a line of a public log. If the question had no line about Hound, any answer
+/// will do.
+priv fn Outcome.report(o: Outcome, any: bool) -> str {
+    let line = ""
+    std.text.push_pad_end(mut line, o.call.model.name, 14, std.text.Char(' '))
+    std.text.push_pad_start(mut line, "${o.answer.tokens_out} tokens", 12, std.text.Char(' '))
+    std.text.push_pad_start(mut line, "${in_cents(o.answer.microdollars)} cents", 14, std.text.Char(' '))
+    let outcome = match o.answer.status {
+        .Answered => {
+            let said = one_line(o.answer.reply, 200)
+            if any { said } else { match Line.find(o.answer.reply) { .Some(found) => one_line(found.text, 200), .None => "no command: $said" } }
+        },
+        .CutOff => "cut off after its last token",
+        .Failed | .Lost => "failed: ${o.answer.ended}",
+    }
+    "$line   $outcome"
+}
+
+/// The start of a text on one line, without anything that a terminal or GitHub's log would act on.
+pub fn one_line(text: str, most: u64) -> str {
+    let line = ""
+    for c: u32 in text.chars() {
+        if line.len() > most { return "$line..." }
+        if c >= ' ' && c != 127 { std.text.push_scalar(mut line, c) } else if !line.ends_with(" ") { line.push(" ") }
+    }
+    line.replace("##[", "# #[")
+}
+
+/// Millionths of a dollar as cents, such as `0.0132`.
+pub fn in_cents(microdollars: u64) -> str {
+    let text = "${microdollars / 10_000}."
+    std.text.push_pad_start(mut text, "${microdollars % 10_000}", 4, std.text.Char('0'))
+    text
+}

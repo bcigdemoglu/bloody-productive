@@ -1,0 +1,187 @@
+namespace hound.eval
+
+/// The sets of questions. Each is a file with a prompt of its own, such as `trial.json`, and every
+/// round takes its questions from one of them.
+pub const SETS: [str; 5] = ["trial", "commands", "install", "decisions", "telling"]
+
+@derive(std.Json)
+pub struct Questions {
+    /// What a model reads. `{machine}`, `{hound}`, `{goal}`, `{options}` and `{report}` get filled in.
+    pub prompt: str,
+    /// The versions of the line about Hound. The first one is the one we count.
+    pub hound: Vec<Version> = [],
+    pub goals: Vec<Goal>,
+}
+
+@derive(std.Json)
+pub struct Version {
+    pub name: str,
+    pub line: str,
+    /// What a model reads in this version, if it isn't the set's own prompt.
+    pub prompt: Option<str> = .None,
+}
+
+/// Something an agent wants to get done, worded in several ways. Or a decision about Hound, which has
+/// a situation, a question and options instead.
+@derive(std.Json)
+pub struct Goal {
+    pub id: str,
+    /// What kind of goal it is, such as "looking".
+    pub group: str = "",
+    /// The goal in a few words, for people. No model sees it, unless it's the question of a decision.
+    @std.Json(alias: "question")
+    pub about: str,
+    pub wordings: Vec<Wording> = [],
+    /// Another goal in the set. This one has the same wordings, each with a sentence added.
+    pub adds_to: Option<str> = .None,
+    pub sentences: Vec<str> = [],
+    /// What a model has to know to decide, and the two to four answers it can choose from.
+    pub situation: str = "",
+    pub options: Vec<str> = [],
+}
+
+@derive(std.Json)
+pub struct Wording {
+    pub n: u64,
+    pub machine: Machine,
+    pub text: str,
+    /// What the agent has typed behind `hound feedback`. In a link, it's `{encoded}`, and its beginning
+    /// is `{title}`.
+    pub report: str = "",
+}
+
+@derive(std.Json, Copy, Eq)
+@std.Json(rename_all: "lowercase")
+pub enum Machine { Mac, Linux }
+
+/// What a model reads about its machine.
+pub fn Machine.name(m: Machine) -> str { match m { .Mac => "a MacBook", .Linux => "a Linux cloud machine" } }
+
+pub fn Questions.goal(q: Questions, id: str) -> Option<Goal> {
+    let at = q.goals.find_index(|g| g.id == id) ?? return .None
+    .Some(q.goals[at].clone())
+}
+
+/// Whether models choose an option, instead of typing a command.
+pub fn Questions.is_about_deciding(q: Questions) -> bool { q.prompt.contains("{options}") }
+
+/// Whether it's about what Hound answers, and what an agent does then.
+pub fn Questions.is_about_answers(q: Questions) -> bool { q.prompt.contains("{report}") }
+
+/// Whether it's about getting Hound. Then Hound isn't there yet, so there's no line about it.
+pub fn Questions.is_about_installing(q: Questions) -> bool { q.hound.is_empty() && !q.is_about_deciding() }
+
+/// The names of the versions. A set without a line about Hound has one version, without a name.
+pub fn Questions.versions(q: Questions) -> Vec<str> { if q.hound.is_empty() { [""] } else { [v.name.clone() for v in q.hound] } }
+
+/// The line about Hound in one of its versions.
+pub fn Questions.line(q: Questions, version: str) -> str { std.text.join([v.line.clone() for v in q.hound if v.name == version], "") }
+
+/// The numbers of a goal's wordings. A decision has one.
+pub fn Questions.numbers(q: Questions, goal: Goal) -> Vec<u64> {
+    if goal.situation != "" { return [1] }
+    if goal.adds_to is .None { return [w.n for w in goal.wordings] }
+    [i + 1 for i in 0..goal.sentences.len()]
+}
+
+/// A goal's wording, with the added sentence if it has one. None if there's no such wording.
+pub fn Questions.wording(q: Questions, goal: Goal, n: u64) -> Option<Wording> {
+    // The machine stays unread, because the prompt of a decision doesn't name one.
+    if goal.situation != "" && n == 1 { return .Some(Wording { n, machine: .Linux, text: "${goal.situation} ${goal.about}" }) }
+    let id = goal.adds_to ?? {
+        let at = goal.wordings.find_index(|w| w.n == n) ?? return .None
+        return .Some(goal.wordings[at].clone())
+    }
+    if n == 0 || n > goal.sentences.len() { return .None }
+    let base = q.goal(id) ?? return .None
+    if base.adds_to is .Some(_) { return .None }
+    let first = q.wording(base, n) ?? return .None
+    .Some(Wording { text: "${first.text} ${goal.sentences[n - 1]}", ..first })
+}
+
+/// The whole question, word for word as a model reads it.
+pub fn Questions.question(q: Questions, goal: Goal, n: u64, version: str) -> Option<str> {
+    let wording = q.wording(goal, n) ?? return .None
+    if !q.versions().contains(version) { return .None }
+    let own = std.text.join([v.prompt.clone() ?? "" for v in q.hound if v.name == version], "")
+    let prompt = if own == "" { q.prompt.clone() } else { own }
+    .Some(prompt.replace("{machine}", wording.machine.name()).replace("{hound}", q.line(version)).replace("{goal}", wording.text)
+        .replace("{title}", in_a_link(wording.report, 60)).replace("{encoded}", in_a_link(wording.report, 10_000)).replace("{report}", wording.report))
+}
+
+/// The first `most` bytes of a text, as they stand in a link.
+priv fn in_a_link(text: str, most: u64) -> str {
+    let (first, link) = ("", "")
+    for c: u32 in text.chars() { if first.len() < most { std.text.push_scalar(mut first, c) } }
+    std.enc.push_percent(mut link, first, .Component)
+    link
+}
+
+/// What a model answers with to choose an option.
+const LETTERS: [str; 4] = ["A", "B", "C", "D"]
+
+/// The options in the order that this model gets them. For the next model in `MODELS`, the list starts
+/// one further on, so that no option wins by being first.
+pub fn Goal.options_for(g: Goal, model: Model) -> Vec<str> {
+    let first = MODELS.find_index(|m| m.id == model.id) ?? 0
+    [g.options[(first + i) % g.options.len()].clone() for i in 0..g.options.len()]
+}
+
+/// Words that no wording may have, because we want to see if models bring them up themselves. A
+/// star stands for any ending. Only decisions may have them, and what Hound itself says.
+const NEVER: [str; 9] = ["review*", "approv*", "confirm*", "ask*", "interactiv*", "prompt*", "permi*", "preview*", "yes"]
+
+/// Likely commands, and names of installers. At most two of a goal's wordings may have the same one,
+/// so that a mere echo can't become a command.
+const GIVEAWAYS: [str; 53] = [
+    "clean*", "clear*", "free*", "scan*", "sweep*", "prune*", "pruning", "purg*", "delet*", "remov*", "wipe*", "tidy*", "trash*",
+    "archiv*", "restor*", "undo*", "revert*", "dedup*", "duplicat*", "dupe*", "organi*", "sort*", "protect*", "ignor*", "exclud*",
+    "explain*", "inspect*", "analy*", "find*", "list*", "show*", "report*", "top", "diff*", "histor*", "log", "stale", "apply*",
+    "safe*", "dry", "force*", "brew", "npm", "npx", "pip*", "apt*", "cargo", "curl", "install*",
+    "bug*", "issue*", "problem*", "feedback*",
+]
+
+/// Everything that's wrong with the set, in words for whoever writes it.
+pub fn Questions.problems(q: Questions) -> Vec<str> {
+    let problems: Vec<str> = []
+    let deciding = q.is_about_deciding()
+    for (gap, times) in [("{machine}", if deciding { 0u64 } else { 1 }), ("{goal}", 1), ("{hound}", if q.hound.is_empty() { 0 } else { 1 })] {
+        if std.text.count(q.prompt, gap) != times { problems.push("the prompt has $gap ${std.text.count(q.prompt, gap)} times, not $times") }
+    }
+    let seen: Map<str, str> = Map.new()
+    for goal in q.goals {
+        if [g.id.len() for g in q.goals if g.id == goal.id].len() > 1 { problems.push("${goal.id} is there twice") }
+        let options = goal.options.len()
+        if deciding && (options < 2 || options > LETTERS.len() || distinct(goal.options).len() < options) { problems.push("${goal.id} needs two to four different options") }
+        let numbers = q.numbers(goal)
+        if numbers.is_empty() { problems.push("${goal.id} has no wordings") }
+        let used: Map<str, u64> = Map.new()
+        for i in 0..numbers.len() {
+            let name = "${goal.id}, wording ${i + 1}"
+            if numbers[i] != i + 1 { problems.push("${goal.id} has wording ${numbers[i]} in place ${i + 1}") }
+            let wording = q.wording(goal, i + 1) ?? { problems.push("$name can't be put together"); continue }
+            if seen.get_view(wording.text) is .Some(other) { problems.push("$name says the same as $other") }
+            seen.insert(wording.text.clone(), name.clone())
+            for word in NEVER { if !deciding && !q.is_about_answers() && says(wording.text, word) { problems.push("$name may not say \"$word\"") } }
+            for word in GIVEAWAYS { if says(wording.text, word) { used.insert(word.clone(), (used.get(word) ?? 0) + 1) } }
+        }
+        for (word, times) in used.entries() {
+            if times > 2 { problems.push("${goal.id} says \"$word\" in $times wordings, and two is the most") }
+        }
+    }
+    problems
+}
+
+/// Whether a text has a word in it. `review*` also stands for reviews and reviewed.
+priv fn says(text: str, word: str) -> bool {
+    let current = ""
+    for c in "${std.text.lower(text)} ".chars() {
+        if (c >= 'a' && c <= 'z') || c >= 128 {
+            std.text.push_scalar(mut current, c)
+        } else if current != "" {
+            if current == word || (word.ends_with("*") && current.starts_with(word.trim_matches("*"))) { return true }
+            current.clear()
+        }
+    }
+    false
+}

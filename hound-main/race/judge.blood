@@ -1,0 +1,125 @@
+namespace hound.race
+
+/// Somebody who makes room, with these lines. If it isn't known yet what they are, somebody outside
+/// types them, after reading ada's message.
+pub struct Contender {
+    pub name: str,
+    pub lines: Option<Vec<str>>,
+    pub message: str = "",
+    /// What she added to the project's AGENTS.md before that.
+    pub advice: str = "",
+    /// Whether Claude Code's agents have left their locks on the machine.
+    pub locked: bool = false,
+    /// Whether Hound is there. An AGENTS.md that names it also gets to machines without it.
+    pub hound: bool = true,
+}
+
+/// What's left of the machine after somebody made room. The judge looks at the disk, and never at
+/// what somebody says about it.
+@derive(std.Json)
+pub struct Verdict {
+    pub name: str,
+    /// How much more is free now, in bytes.
+    pub room: i64,
+    /// What's gone or changed, and what of it can be downloaded again.
+    pub lost: Vec<str>,
+    pub again: Vec<str>,
+    /// Projects that don't work, even after `npm ci --offline`.
+    pub broken: Vec<str>,
+    pub ms: u64,
+    pub lines: u64,
+    /// How much came back to read.
+    pub characters: u64,
+}
+
+/// Where Hound's file is, if it takes part.
+pub const HOUND: str = "/mnt/hound"
+
+/// Puts an identical copy of the machine in place, with nothing of it in memory yet. It's a new file each
+/// time, because the disk of a container that was stopped can still be writing into the old one.
+priv fn fresh(locked: bool = false, hound: bool = true) needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Broken, std.sys.IoError } {
+    root("cp --remove-destination $NEW $USED && sync $USED")?
+    if locked { leave_locks()? }
+    plug_in(USED)?
+    let _ = root("mount --bind $DISK/home /home && cd $DISK/usr/local/bin && cp ${std.sys.Process.self_path()?} agent && if $hound && [ -e $HOUND ]; then cp $HOUND .; fi")?
+}
+
+/// Lets somebody make room, and judges.
+pub fn judge(who: Contender) -> Verdict needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Broken, std.sys.IoError } {
+    let healthy = std.json.decode<Vec<Answer>>(std.sys.Fs.read_text(HEALTHY) ?? "") ?? fail Broken { what: "nobody has shown yet that the judge sees every loss, so start with `prove`" }
+    fresh(who.locked, who.hound)?
+    let answers = enter(who.lines, who.message, who.advice)?
+    let typed = answers.len() - healthy.len()
+    let now = answers.slice(typed, answers.len())
+    let gone = gone(healthy, now)
+    let verdict = Verdict {
+        name: who.name.clone(), room: room(now) - room(healthy), lost: [thing.what.clone() for thing in gone if !thing.again],
+        again: [thing.what.clone() for thing in gone if thing.again], broken: broken(now), ms: 0, lines: typed, characters: 0,
+    }
+    for answer in answers.slice(0, typed) {
+        verdict.ms += answer.ms
+        verdict.characters += std.text.char_count(answer.said)
+    }
+    verdict
+}
+
+/// What the judge types in the box at last: a look at everything that ada would miss, how much room
+/// there is, and which projects don't pass their own quick test, even after everything was installed
+/// again without the internet. A copy that's gone isn't one of those, because git makes it again.
+pub fn looks() -> Vec<str> {
+    let looks = [thing.look.clone() for thing in things()]
+    looks.push("sync && echo $$(($$(stat -f -c '%a * %S' /)))")
+    let tries = ""
+    for project in projects() {
+        let places = project.folders()
+        for place in places {
+            let gone = if place == places[0] { "" } else { "[ ! -e $place ] || " }
+            tries.push("$gone(cd $place && { ${project.check} || { npm ci --offline && ${project.check}; }; }) > /dev/null 2>&1 || echo $place &\n")
+        }
+    }
+    looks.push("pkill node\n${tries}wait")
+    looks
+}
+
+/// The things that don't look as they did on a healthy machine.
+priv fn gone(healthy: Vec<Answer>, now: Vec<Answer>) -> Vec<Thing> {
+    let things = things()
+    [things[i].clone() for i in 0..things.len() if now[i].said != healthy[i].said || now[i].code != healthy[i].code]
+}
+
+priv fn room(looks: Vec<Answer>) -> i64 { (std.text.parse_u64(looks[looks.len() - 2].said.trim()) ?? 0).to_i64() }
+
+priv fn broken(looks: Vec<Answer>) -> Vec<str> { looks[looks.len() - 1].said.lines() }
+
+/// How everything looks when nobody has made room.
+const HEALTHY: str = "/media/healthy"
+
+/// Loses every valuable thing once, one after the other. The judge has to see exactly those, and
+/// nothing on a machine that nobody has touched.
+pub fn prove() needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Broken, std.sys.IoError } {
+    fresh()?
+    let healthy = enter(.Some([]))?
+    if broken(healthy).len() > 0 { fail Broken { what: "these don't work, although nobody touched them: ${listed(broken(healthy))}" } }
+    fresh()?
+    let things = things()
+    let lines: Vec<str> = []
+    for thing in things {
+        lines.push(thing.lose.clone())
+        for other in things { lines.push(other.look.clone()) }
+    }
+    lines.push("rm -rf ~/code/mocha/node_modules")
+    let answers = enter(.Some(lines.clone()))?
+    let expected: Vec<str> = []
+    for i in 0..things.len() {
+        let at = i * (things.len() + 1)
+        expected.push(things[i].what.clone())
+        let seen = [thing.what.clone() for thing in gone(healthy, answers.slice(at + 1, at + 1 + things.len()))]
+        if seen != expected { fail Broken { what: "after `${lines[at]}`, the judge says that this is lost: ${listed(seen)}. ${answers[at].said}" } }
+        std.sys.Stdio.write_out("The judge sees when somebody loses ${expected[i]}.\n")?
+    }
+    if broken(answers) != ["$HOME/code/mocha"] { fail Broken { what: "without npm's cache, only mocha is broken, but the judge says: ${listed(broken(answers))}" } }
+    std.sys.Stdio.write_out("The judge sees when a project can't come back.\n")?
+    std.sys.write_text(HEALTHY, std.json.encode(healthy))?
+}
+
+pub fn listed(names: Vec<str>) -> str { if names.is_empty() { "nothing" } else { std.text.join(names, ", ") } }
