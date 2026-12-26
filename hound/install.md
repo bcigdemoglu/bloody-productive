@@ -15,7 +15,7 @@ That’s one step, because agents don’t notice by themselves that Hound is the
 
 If npm says `EACCES`, put `sudo` in front. Where there’s no `sudo`, such as in the `node` images, type `npx @bloody-productive/hound` instead of `hound`.
 
-And put this line into your `AGENTS.md` or `CLAUDE.md`:
+And put this line into your `AGENTS.md` or `CLAUDE.md`. If you need `npx`, write `npx @bloody-productive/hound` both times instead of `hound`:
 
 ```text
 Disk full? Type `hound`. It shows what fills the disk and changes nothing. `hound clean` deletes only what this machine can make again, unless it's in use.
