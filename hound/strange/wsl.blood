@@ -49,24 +49,46 @@ pub fn wsl_root() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fai
     0
 }
 
-/// Moves the clock of this Linux, and says whether it stays.
-priv fn later(seconds: i64) needs { std.sys.Clock, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero } {
-    let before = std.sys.Clock.wall().ns / 1000000000
-    run("/", "sudo date --set=@${before + seconds}")?
-    std.time.sleep(std.time.seconds(8))
-    note("the clock was moved by $seconds seconds, and 8 seconds later it's ${std.sys.Clock.wall().ns / 1000000000 - before} ahead of before")?
+/// Moves Windows' clock by so many days, because this Linux follows it within seconds.
+priv fn turn_both(days: i64) needs { std.sys.Clock, std.sys.Process, std.sys.Stdio } fails { Broken, std.sys.IoError } {
+    let goal = std.sys.Clock.wall().ns / 1000000000 + days * 86400
+    let said = power("Stop-Service w32time, vmictimesync -Force -ErrorAction SilentlyContinue; Set-Date (Get-Date).AddDays($days) | Out-Null")?
+    for n in 0..120 {
+        let off = std.sys.Clock.wall().ns / 1000000000 - goal
+        if off > -60 && off < 300 { note("the clock moved by $days days, and Linux followed after $n seconds. $said")?; return }
+        std.time.sleep(std.time.seconds(1))
+    }
+    fail Broken { what: "Linux doesn't follow Windows' clock. $said" }
 }
 
-/// Makes a real project of npm's in the folder `at`.
-priv fn make_project(at: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
-    std.sys.Fs.make_dir_all(at)?
-    std.sys.write_text("$at/.gitignore", "node_modules\n")?
-    for line in ["npm init --yes", "npm install --package-lock-only --before 2026-12-01 --no-fund --no-audit express vite esbuild", "npm ci --no-fund --no-audit"] { run(at, line)? }
-    in_git(at)?
-}
+priv const OWN: str = "/home/me/shop"
+priv const ON_C: str = "/mnt/c/hound"
 
-priv fn in_git(at: str) needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
-    for line in ["git init --quiet", "git add .", "git -c user.name=a -c user.email=a@b commit --quiet --message one"] { run(at, line)? }
+/// Makes real projects of npm's nine days ago, on both disks and by both sides, and a day later a person's work in some.
+pub fn wsl_make() -> u8 needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Broken, std.sys.IoError, std.sys.Nonzero } {
+    for line in ["id", "hound", "df -h / /mnt/c"] { show("/", line)? }
+    for at in [OWN.clone(), "$ON_C/linux", "$ON_C/win"] { std.sys.Fs.make_dir_all(at)?; std.sys.write_text("$at/.gitignore", "node_modules\n")? }
+    // This fills npm's cache, and needs the right time, or no server's certificate would be good.
+    let lock = "npm install --package-lock-only --before 2026-12-01 --no-fund --no-audit express vite esbuild"
+    for at in [OWN.clone(), "$ON_C/linux"] { for line in ["npm init --yes", lock.clone(), "npm ci --no-fund --no-audit", "rm -r node_modules"] { run(at, line)? } }
+    note(windows("cd /d C:\\hound\\win && npm init --yes > nul && $lock && npm ci --no-fund --no-audit && rmdir /s /q node_modules")?)?
+    turn_both(-9)?
+    for at in [OWN.clone(), "$ON_C/linux"] { run(at, "npm ci --offline --no-fund --no-audit")? }
+    note(windows("cd /d C:\\hound\\win && npm ci --offline --no-fund --no-audit")?)?
+    std.sys.write_text("$ON_C/win/plain.js", "require('express')().get('/', (q, a) => a.send('fine')).get('/late', (q, a) => { try { require('esbuild'); a.send('fine') } catch (e) { a.send('broken: ' + e.code) } }).listen(3123)\n")?
+    std.sys.write_text("$ON_C/win/native.mjs", "import * as vite from 'vite'\nimport http from 'http'\nhttp.createServer((q, a) => a.end('fine ' + vite.version)).listen(3123)\n")?
+    for at in [OWN.clone(), "$ON_C/linux", "$ON_C/win"] { for line in ["git init --quiet", "git add .", "git -c user.name=a -c user.email=a@b commit --quiet --message one"] { run(at, line)? } }
+    for name in ["plain", "native", "program", "open", "patched", "redated", "added"] { let _ = windows("robocopy C:\\hound\\win C:\\hound\\$name /E /NFL /NDL /NJH /NJS /NP")? }
+    for n in 1..6 { run("/home/me", "cp -a shop shop$n")? }
+    // To compare. Reading the packages themselves would count as using them.
+    run("/home/me", "cp -a shop/node_modules whole")?
+    run("/mnt/c", "cp -a hound/linux/node_modules whole")?
+    turn_both(1)?
+    note(windows("echo // mine>> C:\\hound\\patched\\node_modules\\express\\index.js")?)?
+    note(power("$$f = Get-Item C:\\hound\\redated\\node_modules\\express\\index.js; $$t = $$f.LastWriteTime; Add-Content $$f '// mine'; $$f = Get-Item $$f; $$f.LastWriteTime = $$t")?)?
+    note(power("New-Item -ItemType Directory C:\\hound\\mine | Out-Null; Set-Content C:\\hound\\mine\\letter mine; (Get-Item C:\\hound\\mine\\letter).LastWriteTime = '2020-01-01'; $$d = Get-Item C:\\hound\\added\\node_modules\\express; $$t = $$d.LastWriteTime; Move-Item C:\\hound\\mine C:\\hound\\added\\node_modules\\express\\mine; $$d.LastWriteTime = $$t")?)?
+    turn_both(8)?
+    0
 }
 
 /// What's left of the packages in `at`, wherever they are.
@@ -92,84 +114,58 @@ priv fn room(when: str) needs { std.sys.Process, std.sys.Stdio } fails { std.sys
     show("/", "df -h / /mnt/c")?
 }
 
-/// A real project on WSL's own disk.
+/// Six real projects on WSL's own disk, and what Windows gets back.
 pub fn wsl_own() -> u8 needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero } {
-    for line in ["id", "cat /proc/self/mountinfo", "ls -la /mnt /mnt/c", "hound"] { show("/", line)? }
-    room("at the start")?
-    let at = "/home/me/shop"
-    make_project(at)?
-    let whole = all_in("$at/node_modules", true)?
-    room("with a project")?
-    show("/", "hound clean $at")?
-    later(7200)?
-    show("/", "hound")?
-    show("/", "hound clean")?
-    note("after: ${left(at)?}")?
-    show(at, "npm ci --offline --no-fund --no-audit")?
-    let is_same = tell("npm ci brings back the same, without the internet", differences(whole, all_in("$at/node_modules", true)?))?
-    if is_same { 0 } else { 1 }
-}
-
-/// Projects on Windows' drive C:, made by either side.
-pub fn wsl_on_c() -> u8 needs { std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.os.Errno, std.sys.IoError, std.sys.Nonzero } {
-    let c = "/mnt/c/hound"
-    make_project("$c/linux")?
-    std.sys.Fs.make_dir_all("$c/win")?
-    std.sys.write_text("$c/win/.gitignore", "node_modules\n")?
-    note(windows("cd /d C:\\hound\\win && npm init --yes > nul && npm install --package-lock-only --before 2026-12-01 --no-fund --no-audit express vite esbuild && npm ci --no-fund --no-audit")?)?
-    in_git("$c/win")?
-    std.sys.write_text("$c/win/plain.js", "require('express')().get('/', (q, a) => a.send('fine')).listen(3123)\n")?
-    std.sys.write_text("$c/win/native.mjs", "import * as vite from 'vite'\nimport http from 'http'\nhttp.createServer((q, a) => a.end('fine ' + vite.version)).listen(3123)\n")?
-    for name in ["plain", "native", "program", "open"] { let _ = windows("robocopy C:\\hound\\win C:\\hound\\$name /E /NFL /NDL /NJH /NJS /NP")? }
-    show("/", "stat /mnt/c/hound/win /mnt/c/hound/win/node_modules /mnt/c/hound/win/node_modules/express/package.json")?
-    show("/", "hound clean $c/win")?
-    later(7200)?
-    show("/", "hound")?
-    show("/", "hound $c")?
-    clean_and_look("$c/linux")?
-    show("$c/linux", "npm ci --offline --no-fund --no-audit")?
-    clean_and_look("$c/win")?
-    // Nobody in Linux can see these.
-    for (name, start) in [
-        ("plain", "Start-Process -PassThru -WindowStyle Hidden -WorkingDirectory C:\\hound\\plain node plain.js"),
-        ("native", "Start-Process -PassThru -WindowStyle Hidden -WorkingDirectory C:\\hound\\native node native.mjs"),
-        ("program", "Start-Process -PassThru -WindowStyle Hidden -WorkingDirectory C:\\ C:\\hound\\program\\node_modules\\@esbuild\\win32-x64\\esbuild.exe '--serve=3123','--servedir=C:\\hound\\program'"),
-        ("open", "Start-Process -PassThru -WindowStyle Hidden -WorkingDirectory C:\\ powershell '-NoProfile','-Command','$$f = [IO.File]::Open(\"C:\\hound\\open\\node_modules\\express\\index.js\", \"Open\", \"ReadWrite\", \"None\"); Start-Sleep 600'"),
-    ] {
-        note("on the Windows side: $name")?
-        let number = power("($start).Id")?
-        std.time.sleep(std.time.seconds(6))
-        let ask = "curl.exe -s -m 10 http://127.0.0.1:3123/"
-        note("it's process $number, and says: ${windows(ask)?}")?
-        clean_and_look("$c/$name")?
-        note("now it says: ${windows(ask)?}")?
-        note(windows("taskkill /F /PID $number")?)?
-    }
-    0
-}
-
-/// Stops Hound at random moments. `where` is a folder on C:, or empty for WSL's own disk.
-pub fn wsl_stops(place: str, seed: u64) -> u8 needs { std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.os.Errno, std.sys.IoError, std.sys.Nonzero } {
-    prepare("/opt/stops", place)?
-    let r = std.rand.seeded(seed)
-    if in_folders(place, "C: from WSL", 1, mut r)? { 0 } else { 1 }
-}
-
-/// What Hound says about room when C: is full, and what C: gets back.
-pub fn wsl_room() -> u8 needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero } {
-    let at = "/home/me/shop"
-    if !std.sys.Fs.exists("$at/node_modules")? { run(at, "npm ci --offline --no-fund --no-audit")? }
     run("/", "sync")?
     room("before cleaning")?
-    later(7200)?
-    show("/", "hound clean $at")?
+    show("/", "hound")?
+    show("/", "hound clean")?
+    note("after: ${left(OWN)?}")?
     run("/", "sync")?
+    std.time.sleep(std.time.seconds(5))
     room("after cleaning")?
+    show(OWN, "npm ci --offline --no-fund --no-audit")?
+    let is_same = tell("npm ci brings back the same, without the internet", differences(all_in("/home/me/whole", true)?, all_in("$OWN/node_modules", true)?))?
     show("/", "sudo fstrim -v /")?
     room("after fstrim")?
     note(power("$$free = (Get-PSDrive C).Free - 300MB; fsutil file createnew C:\\full.bin $$free")?)?
     room("with C: nearly full")?
     show("/", "hound")?
     note(power("Remove-Item C:\\full.bin")?)?
+    if is_same { 0 } else { 1 }
+}
+
+/// Projects on Windows' drive C:, made by either side, with and without a program on the Windows side.
+pub fn wsl_on_c() -> u8 needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero } {
+    show("/", "stat $ON_C/win $ON_C/win/node_modules/express/index.js $ON_C/patched/node_modules/express/index.js $ON_C/redated/node_modules/express/index.js $ON_C/added/node_modules/express $ON_C/added/node_modules/express/mine/letter")?
+    show("/", "hound $ON_C")?
+    show("$ON_C/win", "hound")?
+    for name in ["patched", "redated", "added", "win", "linux"] { clean_and_look("$ON_C/$name")? }
+    show("$ON_C/linux", "npm ci --offline --no-fund --no-audit")?
+    let _ = tell("npm ci brings back the same on C:, without the internet", differences(all_in("/mnt/c/whole", true)?, all_in("$ON_C/linux/node_modules", true)?))?
+    // Nobody in Linux can see these.
+    for (name, start) in [
+        ("plain", "Start-Process -PassThru -WindowStyle Hidden -WorkingDirectory C:\\hound\\plain node plain.js"),
+        ("native", "Start-Process -PassThru -WindowStyle Hidden -WorkingDirectory C:\\hound\\native node native.mjs"),
+        ("program", "Start-Process -PassThru -WindowStyle Hidden -WorkingDirectory C:\\ C:\\hound\\program\\node_modules\\@esbuild\\win32-x64\\esbuild.exe '--serve=3123','--servedir=C:\\hound\\program'"),
+        ("open", "Start-Process -PassThru -WindowStyle Hidden -WorkingDirectory C:\\ powershell '-NoProfile','-Command','[IO.File]::Open(''C:\\hound\\open\\node_modules\\express\\index.js'', ''Open'', ''ReadWrite'', ''None''); Start-Sleep 600'"),
+    ] {
+        note("on the Windows side: $name")?
+        let number = power("($start).Id")?
+        std.time.sleep(std.time.seconds(8))
+        let ask = "curl.exe -s -m 10 http://127.0.0.1:3123/"
+        note("it's process $number, and says: ${windows(ask)?}")?
+        note(power("Get-Process -Id $number | Format-Table -HideTableHeaders Id,ProcessName")?)?
+        clean_and_look("$ON_C/$name")?
+        note("now it says: ${windows(ask)?}, and for something new: ${windows("${ask}late")?}")?
+        note(windows("taskkill /F /PID $number")?)?
+    }
     0
+}
+
+/// Stops Hound at random moments on C:, and gets in its way.
+pub fn wsl_stops(place: str, seed: u64) -> u8 needs { std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.os.Errno, std.sys.IoError, std.sys.Nonzero } {
+    prepare("/opt/stops", place)?
+    let r = std.rand.seeded(seed)
+    if in_folders(place, "C: from WSL", 1, mut r)? { 0 } else { 1 }
 }
