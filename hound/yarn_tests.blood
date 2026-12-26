@@ -156,9 +156,9 @@ again() { sleep 0.02; cat ../state > $$list; sleep 0.02; }; anew() { rm -f $$lis
 $change")?
 }
 
-/// What Hound says about the packages in there, some hours later.
+/// What Hound says about the packages in there, some hours later and right before they would go.
 priv fn verdict_after(hours: i64, a: str) -> str needs { std.sys.Clock, std.os.Libc, Sys } {
-    let m = Machine { yarn_cache: bytes_of("$a/cache"), yarns: bytes_of("$a/yarns"), ..quiet_machine(a, hours) }
+    let m = Machine { yarn_cache: bytes_of("$a/cache"), yarns: bytes_of("$a/yarns"), is_last: true, ..quiet_machine(a, hours) }
     match m.check(std.bytes.of_str("$a/shop"), [bytes_of("$a/shop/node_modules")]).0[0] {
         .Goes(why) => why.replace("\"yarn install --immutable\" next to it brings it back from Yarn's cache", "goes"), .ByName(why) => "by name: $why", .InUse(why) => why.clone(), .Stays(why) => why.clone(),
     }
@@ -327,6 +327,26 @@ for there in server ../tree; do cp -R node_modules $$there; cp -R parts/a/node_m
             }
             // What the project's parts have stays, as with npm.
             assert bash("cd '$a'; find . -name node_modules | sort; ls shop shop/server tree")? == "./shop/parts/a/node_modules\n./shop/server/parts/a/node_modules\n./tree/parts/a/node_modules\nshop:\npackage.json\nparts\nserver\nsrc\nyarn.lock\n\nshop/server:\npackage.json\nparts\nyarn.lock\n\ntree:\npackage.json\nparts\nserver\nyarn.lock\n"
+        }
+    }
+}
+
+test "a look doesn't read whole copies, but a cleaning does" {
+    provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        let a = t.path().clone()
+        // Somebody changed a digit, and then copied the whole project without its dates. Yarn's list can come first.
+        make_yarns(a, "mkdir -p ../.yarn/berry ../.cache/node/corepack/v1; mv ../cache ../.yarn/berry; mv ../yarns ../.cache/node/corepack/v1/yarn; echo 2 > node_modules/ms/index.js
+mkdir -p ../copy/node_modules; cp $$list ../copy/node_modules; sleep 0.02; for p in .[gy]* [py]* node_modules/*; do cp -R $$p ../copy/$$p; done")?
+        let now = std.sys.Clock.wall().ns.to_u64()
+        provide { std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Test } {
+            std.sys.Env.TestControl.set("HOME", a)
+            std.sys.Clock.TestControl.advance(std.time.nanos(now + (200u64 * 3600 << 30)))
+            for (line, answer) in [("$a/copy", "\"yarn install --immutable\" next to it brings it back from Yarn's cache\n"), ("clean $a/copy", "$EDITED. A person decides.\n")] {
+                let page = hound(line)?
+                assert page.contains("  $a/copy/node_modules    $answer")
+            }
         }
     }
 }
