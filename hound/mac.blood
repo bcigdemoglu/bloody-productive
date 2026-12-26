@@ -2,11 +2,14 @@
 namespace hound
 
 /// Where macOS puts a question on the screen as soon as a program opens a folder: people's own
-/// files, what's in the cloud, and the data of other programs. All of it is in a home folder. The
-/// photos are, too, but the name of their library is in the language of the Mac.
-priv const GUARDED: [str; 14] = [
-    "Desktop", "Documents", "Downloads", "Library/Mobile Documents", "Library/CloudStorage", "Library/Containers", "Library/Group Containers",
-    "Music/Music", "Movies/TV", "Pictures/Photo Booth Library", "Library/Photos", "Library/Calendars", "Library/Reminders", "Library/Application Support/AddressBook",
+/// files, what's in the cloud, and the data of other programs. All of it is in a home folder, and
+/// `*` can be anything. The library of photos has a name in the language of the Mac. And some of
+/// what Apple keeps for itself asks about music, such as `com.apple.avfoundation` since macOS 26.
+/// A list of those would be old with the next macOS.
+priv const GUARDED: [str; 17] = [
+    "Desktop", "Documents", "Downloads", "Music", "Movies/TV", "Pictures/Photo Booth Library", "Pictures/*.photoslibrary",
+    "Library/Mobile Documents", "Library/CloudStorage", "Library/Containers", "Library/Group Containers", "Library/Photos", "Library/Calendars", "Library/Reminders",
+    "Library/Application Support/AddressBook", "Library/Application Support/com.apple.*", "Library/Caches/com.apple.*",
 ]
 
 /// The volume with everything that isn't part of macOS.
@@ -30,7 +33,7 @@ priv fn mac_disks() -> Vec<Disk> needs { std.os.Libc, MacSys } {
         else if !v.is_hidden { left_out.push((std.bytes.Bytes.from_vec(std.bytes.of_str(v.path)), FileId { dev: 0, ino: 0 })) }
     }
     // Nearly everything there has its place under `/` as well, and these are the rest.
-    for name in folders_in(DATA) { if (try facts_about(std.bytes.of_str("/$name"), 1)) is .Err(_) { paths.push("$DATA/$name") } }
+    for (name, _) in folders_in(DATA) { if (try facts_about(std.bytes.of_str("/$name"), 1)) is .Err(_) { paths.push("$DATA/$name") } }
     let folders: Vec<(std.bytes.Bytes, Entry)> = []
     for path in paths { if (try facts_about(std.bytes.of_str(path), 1)) is .Ok(f) { folders.push(f) } }
     // The volume with the system itself is always read-only.
@@ -39,24 +42,30 @@ priv fn mac_disks() -> Vec<Disk> needs { std.os.Libc, MacSys } {
 
 /// The guarded folders of everyone whose home is in `homes`.
 priv fn guarded_in(homes: str) -> Vec<(std.bytes.Bytes, FileId)> needs { std.os.Libc, MacSys } {
-    let paths: Vec<str> = []
-    for name in folders_in(homes) {
-        for folder in GUARDED { paths.push("$homes/$name/$folder") }
-        for folder in folders_in("$homes/$name/Pictures") { if folder.ends_with(".photoslibrary") { paths.push("$homes/$name/Pictures/$folder") } }
-    }
     let found: Vec<(std.bytes.Bytes, FileId)> = []
-    for path in paths { if (try facts_about(std.bytes.of_str(path), 1)) is .Ok(f) { found.push((f.0, f.1.id)) } }
+    for (name, _) in folders_in(homes) { add_guarded("$homes/$name", "", mut found) }
     found
 }
 
-/// The names of the folders in `path`.
-priv fn folders_in(path: str) -> Vec<str> needs { std.os.Libc, MacSys } {
-    let names: Vec<str> = []
+/// Adds what's guarded in `folder`, which is at `place` in somebody's home. It never goes through a link, because
+/// that can lead to a server that's gone, and nothing would end the wait.
+priv fn add_guarded(folder: str, place: str, mut found: Vec<(std.bytes.Bytes, FileId)>) needs { std.os.Libc, MacSys } {
+    for (name, id) in folders_in(folder) {
+        let here = "$place$name"
+        if GUARDED.any({ g => let parts = g.split("*"); here == g || (parts.len() > 1 && here.starts_with(parts[0]) && here.ends_with(parts[1])) }) {
+            found.push((std.bytes.Bytes.from_vec(std.bytes.of_str("$folder/$name")), id))
+        } else if GUARDED.any({ g => g.starts_with("$here/") }) { add_guarded("$folder/$name", "$here/", mut found) }
+    }
+}
+
+/// The folders in `path`, without links and without other disks.
+priv fn folders_in(path: str) -> Vec<(str, FileId)> needs { std.os.Libc, MacSys } {
+    let found: Vec<(str, FileId)> = []
     if (try std.os.DirFd.open_dir(path)) is .Ok(folder) {
-        let _ = mac_read_folder(folder, mut std.bytes.Bytes.new()) { name, e => if e.is_folder && !e.is_elsewhere { names.push(std.text.from_utf8_lossy(name)) } }
+        let _ = mac_read_folder(folder, mut std.bytes.Bytes.new()) { name, e => if e.is_folder && !e.is_elsewhere { found.push((std.text.from_utf8_lossy(name), e.id)) } }
         std.os.DirFd.close_quiet(move folder)
     }
-    names
+    found
 }
 
 priv struct Volume { priv path: str, priv container: str, priv is_read_only: bool, priv is_hidden: bool, priv is_far: bool }
@@ -169,10 +178,10 @@ priv fn mac_read_folder(folder: std.os.DirFd, mut buf: std.bytes.Bytes, each: ([
 @repr(C)
 priv struct Wanted { priv count: u16, priv zero: u16, priv common: u32, priv volume: u32, priv folder: u32, priv file: u32, priv fork: u32 }
 
-/// The name, the disk, what it is, its three dates, its owner, who may do what with it, its flags and its
+/// The name, the disk, what it is, its four dates, its owner, who may do what with it, its flags and its
 /// number there. For a folder, how many names are in it and whether something is mounted on it, for a
 /// file, how many names it has, and for both, what they take and what they were copied from.
-priv const OF_EVERY_NAME: Wanted = Wanted { count: 5, zero: 0, common: 0xA2069C0B, volume: 0, folder: 0xE, file: 0x5, fork: 0x300 }
+priv const OF_EVERY_NAME: Wanted = Wanted { count: 5, zero: 0, common: 0xA2069E0B, volume: 0, folder: 0xE, file: 0x5, fork: 0x300 }
 
 /// What one answer says, and an error if it doesn't. It starts with what's in it, because not
 /// every disk knows everything.
@@ -188,6 +197,7 @@ priv fn entry_in(raw: [u8], at: u64) -> ([u8], Entry, i32) from { raw } {
     let dev = next(raw, mut here, common & 2, 4)
     let kind = next(raw, mut here, common & 8, 4)
     let is_folder = kind == 2
+    let (_, born) = date(raw, mut here, common & 0x200)
     let (written, nanos) = date(raw, mut here, common & 0x400)
     let (changed, _) = date(raw, mut here, common & 0x800)
     let (read, _) = date(raw, mut here, common & 0x1000)
@@ -212,7 +222,7 @@ priv fn entry_in(raw: [u8], at: u64) -> ([u8], Entry, i32) from { raw } {
     let is_elsewhere = mounted != 0 || (is_folder && ((flags & 0x40000000) != 0 || original == 2))
     if code == 0 && !is_folder && (file & 4) == 0 { code = std.os.ENOTSUP }
     // No file takes more than 512 TB, but a broken disk can say anything.
-    (text_at(raw, name), Entry { is_folder, is_elsewhere, is_protected: (is_folder && (mode & 0o200) == 0) || (flags & 0x60006) != 0, bytes: std.num.min(bytes, 1 << 49), links, id: FileId { dev, ino }, room, owner, written, nanos, changed, read: if kind == 5 { 0 } else { read } }, code)
+    (text_at(raw, name), Entry { is_folder, is_elsewhere, is_protected: (is_folder && (mode & 0o200) == 0) || (flags & 0x60006) != 0, bytes: std.num.min(bytes, 1 << 49), links, id: FileId { dev, ino }, room, owner, written, nanos, born, changed, read: if kind == 5 { 0 } else { read } }, code)
 }
 
 /// The next number in an answer, or 0 if it isn't there.

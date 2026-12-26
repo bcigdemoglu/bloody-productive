@@ -1,6 +1,6 @@
 # What the challengers changed
 
-**Before building Hound, we gave the idea to people who had no stake in it: fresh agents that knew nothing of our work, and models from nine makers.** We changed the plan after each group and gave it to the next, until nobody found anything that would change what gets built first.
+**Before building Hound, we gave the idea to others who had no stake in it: AI agents that knew nothing of our work, and models from nine makers.** We changed the plan after each group and gave it to the next, until nobody found anything that would change what gets built first.
 
 ## Four designers
 
@@ -30,7 +30,7 @@ They only knew the problem. All four came up with the same tool: `hound` looks, 
 | Delete at once, or list first and ask for a code? | A code: 5. At once: 4 |
 | Build it? | As it is: 4. Change one thing first: 4. Don’t: nobody |
 
-The third answer settled the fourth. What `hound clean` takes at once can come back without the internet. For the rest, you have to name the project. [All answers](../eval/results/round-11.md)
+The third answer settled the fourth. What `hound clean` takes at once comes back from npm’s cache. For the rest, you have to name the project. [All answers](../eval/results/round-11.md)
 
 ## Real installs
 

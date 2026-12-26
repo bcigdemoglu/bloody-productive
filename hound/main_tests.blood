@@ -86,6 +86,7 @@ test "the closer somebody looks, the warning stays" {
             ] {
                 let page = hound("$a/$folder")?
                 assert page.contains("\n\n$a/$known: $what\nHound leaves all of $a/$folder alone, ") && page.split(what).len() == 2
+                assert page.contains("  $a/.cache/huggingface/hub/models--a/x    A person decides.\n") == folder.contains("hub")
             }
             // On some disks even an empty folder takes room. Only then there's a list, and something to warn about.
             let empty = hound("$a/.npm")?
@@ -100,16 +101,16 @@ test "every list has its reason, and the numbers add up" {
         defer { std.r#test.TempDir.close_quiet(move t) }
         let a = t.path().clone()
         for (name, change) in [
-            ("1", "fallocate -l 90500K node_modules/ms/big; touch node_modules/.package-lock.json"), ("2", "fallocate -l 50500K node_modules/ms/big; mkdir node_modules/ms/build; mkdir node_modules/ms/build/Release; touch node_modules/.package-lock.json"),
+            ("1", "fallocate -l 90500K node_modules/ms/big; first"), ("2", "fallocate -l 50500K node_modules/ms/big; mkdir node_modules/ms/build; mkdir node_modules/ms/build/Release; first"),
             // Somebody read it in a year that's still to come.
-            ("3", "fallocate -l 30500K node_modules/ms/big; touch -a -t 203001010000 node_modules/ms/index.js; touch node_modules/.package-lock.json"), ("4", "fallocate -l 20500K src/big; fallocate -l 9500K node_modules/mine"),
+            ("3", "fallocate -l 30500K node_modules/ms/big; touch -a -t 203001010000 node_modules/ms/index.js; first"), ("4", "fallocate -l 20500K src/big; fallocate -l 9500K node_modules/mine"),
         ] { put("$a/$name/x", 1)?; make_shop("$a/$name", change)? }
         let now = std.sys.Clock.wall().ns.to_u64()
         provide { std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Test } {
             std.sys.Env.TestControl.set("npm_config_cache", "$a/1/cache")
             std.sys.Clock.TestControl.advance(std.time.nanos(now + (200u64 * 3600 << 30)))
             let page = hound(a)?
-            assert page.contains("\n\n\"hound clean $a\" checks again and then deletes these without asking, 89 MB. Nothing in them was made by hand,\nno program is running in these projects, and nothing there changed for an hour:\n    89 MB  $a/1/shop/node_modules    \"npm ci\" next to it brings it back, even offline\n\n")
+            assert page.contains("\n\n\"hound clean $a\" checks again and then deletes these without asking, 89 MB. Hound found nothing made by hand in them,\nno program running in these projects, and no change there for at least an hour:\n    89 MB  $a/1/shop/node_modules    \"npm ci\" next to it brings it back from npm's cache\n\n")
             assert page.contains("\n\nThese stay, 50 MB, unless you type the folder after \"hound clean\". Then only that one goes:\n    50 MB  $a/2/shop/node_modules    a package was compiled for this machine\n\n")
             assert page.contains("\n\nIn use, so not now, 30 MB:\n    30 MB  $a/3/shop/node_modules    used just now, needs an hour without use\n\n")
             // Those three don't count twice.
@@ -119,7 +120,7 @@ test "every list has its reason, and the numbers add up" {
             // Whoever names a project, or anything in there, wants it.
             for named in ["$a/2/shop", "$a/2/shop/node_modules"] {
                 page = hound(named)?
-                assert page.contains("\n\n\"hound clean $named\" checks again and then deletes these without asking, 50 MB. Nothing in them was made by hand,\nno program is running in these projects, and nothing there changed for an hour:\n    50 MB  $a/2/shop/node_modules    \"npm ci\" next to it brings it back (a package was compiled for this machine)\n\n")
+                assert page.contains("\n\n\"hound clean $named\" checks again and then deletes these without asking, 50 MB. Hound found nothing made by hand in them,\nno program running in these projects, and no change there for at least an hour:\n    50 MB  $a/2/shop/node_modules    \"npm ci\" next to it brings it back (a package was compiled for this machine)\n\n")
                 assert page.ends_with("\n\nNext: hound clean $named\n0")
             }
             // This one needs an hour, and nobody's decision.
@@ -129,10 +130,10 @@ test "every list has its reason, and the numbers add up" {
 
             page = hound("clean $a")?
             assert page.contains(" usable on / at the start.\n")
-            assert page.contains("\n\nDeleted. Nothing in them was made by hand, no program was running in these projects, and nothing there had changed for an hour:\n    89 MB  $a/1/shop/node_modules    \"npm ci\" next to it brings it back, even offline\n")
+            assert page.contains("\n\nDeleted. Hound found nothing made by hand in them, no program running in these projects, and no change there for at least an hour:\n    89 MB  $a/1/shop/node_modules    \"npm ci\" next to it brings it back from npm's cache\n")
             assert page.contains("\n\nHound leaves these alone, 40 MB:\n    30 MB  $a/3/shop/node_modules    used just now, needs an hour without use\n   9.4 MB  $a/4/shop/node_modules    npm didn't put node_modules/mine there. A person decides.\n\nThese stay, 50 MB, unless you type the folder after \"hound clean\". Then only that one goes:\n    50 MB  $a/2/shop/node_modules    a package was compiled for this machine\n\nNot enough room? Ask a person what else can go. This shows what's there: hound\n0")
             page = hound("clean $a/2/shop")?
-            assert page.contains("\n\nDeleted. Nothing in them was made by hand, no program was running in these projects, and nothing there had changed for an hour:\n    50 MB  $a/2/shop/node_modules    \"npm ci\" next to it brings it back (a package was compiled for this machine)\n")
+            assert page.contains("\n\nDeleted. Hound found nothing made by hand in them, no program running in these projects, and no change there for at least an hour:\n    50 MB  $a/2/shop/node_modules    \"npm ci\" next to it brings it back (a package was compiled for this machine)\n")
             assert page.contains(" more.") && page.ends_with("\n\nNot enough room? Ask a person what else can go. This shows what's there: hound\n0")
             assert bash("cd '$a' && ls -d */shop/node_modules */shop/.git/hound-* 2> /dev/null; true")? == "3/shop/node_modules\n4/shop/node_modules\n"
         }
@@ -226,6 +227,15 @@ test "the disk that somebody stands on always counts, and small ones only matter
     }
 }
 
+test "a disk that's asked twice counts once, also while programs write" {
+    let r = Room { used: (10 << 30) - 1, usable: 20 << 30, files_left: 0, files_max: 0, is_read_only: false }
+    // A little more, which is another number of whole gibibytes. Then another disk of this size, and a bigger one.
+    for (used, usable, is_same) in [((10u64 << 30) + 4095, (20u64 << 30) - 4096, true), ((12 << 30) - 1, 18 << 30, false), (r.used, 50 << 30, false)] {
+        let other = Room { used, usable, ..r }
+        assert r.is_same(r) && r.is_same(other) == is_same && other.is_same(r) == is_same
+    }
+}
+
 test "naming a guarded folder opens only that one" {
     let (path, e) = folder("/", 1)
     let left_out: Vec<(std.bytes.Bytes, FileId)> = []
@@ -241,7 +251,7 @@ priv fn folder(path: str, dev: u64) -> (std.bytes.Bytes, Entry) {
 }
 
 test "an old Linux is told apart from a broken disk" {
-    assert why_not(b"/", std.os.ENOSYS) == "/ can't be opened, because Hound needs Linux 4.11 or newer."
+    assert why_not(b"/", std.os.ENOSYS) == "/ can't be opened, because Hound needs Linux 4.18 or later."
     assert why_not(b"/", 5) == "/ can't be opened (error 5)."
 }
 

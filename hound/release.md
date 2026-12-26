@@ -40,7 +40,7 @@ In this order, because npm and Homebrew need what step 4 makes public. You relea
    You should see at once how full the Mac is, within about two minutes what fills it, biggest first, and at the end what to type next. Don’t type that: `hound clean` isn’t part of this.
    **Don’t publish, and tell us what it said,** if one of these happens:
    - It says “Nothing can go, because Hound couldn’t find out which programs are running”.
-   - macOS asks on the screen for one permission after the other. Click **Don’t Allow**.
+   - macOS asks something on the screen, even once. Click **Don’t Allow**, and tell us what it wanted to know.
    - It takes longer than five minutes, or a number can’t be right.
 4. **Publish.** [Releases](https://github.com/bcigdemoglu/bloody-productive/releases) → the draft → the pencil. Count its files first, because nobody can add one later. It takes five: `hound-Linux-x86_64`, `hound-Linux-aarch64`, `hound-Darwin-arm64`, `hound.rb`, and one for npm that ends in `.tgz`. Leave the rest as it is → **Publish release**. Now it’s public.
    *Take it back:* delete the release.

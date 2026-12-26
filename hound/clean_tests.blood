@@ -112,7 +112,7 @@ test "all folders of a project and of its copies go" {
         let t = std.r#test.TempDir.with_prefix("hound")?
         defer { std.r#test.TempDir.close_quiet(move t) }
         let a = t.path().clone()
-        make_shop(a, "git worktree add -q ../tree 2> /dev/null; cp -R node_modules ../tree; cp -R node_modules package*.json src; git add src/package*.json; git commit -qm two; fallocate -l 9000K node_modules/ms/big; touch node_modules/.package-lock.json
+        make_shop(a, "git worktree add -q ../tree 2> /dev/null; cp -R node_modules ../tree; cp -R node_modules package*.json src; git add src/package*.json; git commit -qm two; fallocate -l 9000K node_modules/ms/big; first
 for i in {1..25}; do cp -R ../shop ../more; mv ../more ../$$i; done
 for i in {1..20}; do cp -R src p$$i; done; git add p*/package*.json; git commit -qm three")?
         let now = std.sys.Clock.wall().ns.to_u64()
@@ -120,7 +120,7 @@ for i in {1..20}; do cp -R src p$$i; done; git add p*/package*.json; git commit 
             std.sys.Env.TestControl.set("npm_config_cache", "$a/cache")
             std.sys.Clock.TestControl.advance(std.time.nanos(now + (200u64 * 3600 << 30)))
             let page = hound("clean $a")?
-            for folder in ["shop", "shop/src", "shop/p20", "tree", "1", "25/src"] { assert page.contains("  $a/$folder/node_modules    \"npm ci\" next to it brings it back, even offline\n") }
+            for folder in ["shop", "shop/src", "shop/p20", "tree", "1", "25/src"] { assert page.contains("  $a/$folder/node_modules    \"npm ci\" next to it brings it back from npm's cache\n") }
             assert page.ends_with("\n0") && !page.contains("Hound leaves these alone")
         }
         assert bash("cd '$a' && find . -name node_modules -o -name 'hound-*'")? == ""
@@ -171,7 +171,7 @@ test "whatever somebody does at the last moment, their work comes back" {
         let cases = [
             ("", false, "", "", ""),
             // Whoever needs them before that keeps them.
-            ("cd shop/src; work", false, "", "tail (PID) just started in there", "shop/node_modules"),
+            ("cd shop/src; work", false, "", "tail (process PID) just started in there", "shop/node_modules"),
             ("mv shop/node_modules mine", false, "", GONE, "mine/node_modules, again"),
             ("echo fix >> shop/node_modules/ms/index.js", false, "", USED, "shop/node_modules, again"),
             // The file in there keeps its old date. And by now, the project can have another name.
@@ -181,9 +181,9 @@ test "whatever somebody does at the last moment, their work comes back" {
             ("", false, "mv mine there/ms", USED, "shop/node_modules, again"),
             ("", false, "mv shop/src there/ms", USED, "shop/node_modules, again"),
             // Somebody works in a package, or in the project, or names a package that isn't there any more.
-            ("", false, "cd there/ms; work", "tail (PID) just started in there", "shop/node_modules, again"),
-            ("", false, "cd shop/src; work", "tail (PID) just started in there", "shop/node_modules, again"),
-            ("", false, "work shop/node_modules/ms/index.js", "tail (PID) just started in there", "shop/node_modules, again"),
+            ("", false, "cd there/ms; work", "tail (process PID) just started in there", "shop/node_modules, again"),
+            ("", false, "cd shop/src; work", "tail (process PID) just started in there", "shop/node_modules, again"),
+            ("", false, "work shop/node_modules/ms/index.js", "tail (process PID) just started in there", "shop/node_modules, again"),
             // Something else is there now, or there's no way back, or somebody else was faster.
             ("", false, "mv $$there mine; mkdir $$there", "somebody just put something else there", "shop/node_modules, again"),
             ("", false, "echo fix >> there/ms/index.js; mkdir -p shop/node_modules/new", "$USED, and it can't go back. It's in THERE now. A person decides.", "shop/node_modules, again shop/.git/hound-look-N"),
@@ -338,6 +338,101 @@ test "whoever takes packages back before it's their turn gets all of them" {
         provide { std.sys.Stdio.Capture, Rescuer(a) } { for _n in 0..2 { held = c.go_on(m, move held) } }
         for it in move held { close(move it) }
         assert c.failed.is_empty() && c.kept.map({ k => k.note.clone() }) == [GONE] && names_in(a, "2/shop/mine")? == all
+    }
+}
+
+/// As soon as Hound says that the first folder is gone, somebody does something in each of the others. They've had
+/// their last look by then.
+priv layer Latecomer(a: str, acts: Vec<str>): std.sys.Stdio needs { std.sys.Stdio, std.sys.Process } {
+    fn write_out(bytes: [u8]) fails { std.sys.IoError } {
+        for i in 1..acts.len() { let _: Option<str> = try act("$a/$i", "[ -e late ] && exit; touch late; there=$$(echo shop/.git/hound-look-*); ${acts[i]}") }
+        std.sys.Stdio.write_out(bytes)?
+    }
+    ..
+}
+
+test "whatever somebody does after the last look comes back, too" {
+    provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        let a = t.path().clone()
+        // What somebody does, and what's there then that has to be there at the end. The first ones go.
+        let cases = [
+            ("", ""), ("", ""),
+            // An old folder or an old file lands right beside the packages, or in one of them. Then only the folder around it gets a new date.
+            ("mv mine $$there/old", "old/work.js"), ("mv mine/work.js $$there", "work.js"),
+            ("mv mine/work.js $$there/ms", "ms/work.js"), ("mv mine $$there/ms/node_modules/deep/old", "ms/node_modules/deep/old/work.js"),
+            // Somebody saves a file, or puts another one in its place. And an empty folder can go, and another one can have its name.
+            ("echo mine >> $$there/@types/node/index.js", "@types/node/index.js"), ("mv mine/work.js $$there/ms/node_modules/deep/index.js", "ms/node_modules/deep/index.js"),
+            ("rmdir $$there/ms/lib; mv mine $$there/ms/lib", "ms/lib/work.js"),
+            // There's no way back. With this name, it gets another look the next time.
+            ("mv mine $$there/ms; mkdir -p shop/node_modules/new", "../.git/hound-look-*/ms/mine/work.js"),
+        ]
+        for i in 0..cases.len() { put("$a/$i/mine/work.js", 1)?; make_shop("$a/$i", "echo mine > ../mine/work.js; touch -t 202001010000 ../mine/work.js; mkdir node_modules/ms/lib; first")? }
+        // The second one shares a file with the first one, as after a linked copy. From now on, everything is new.
+        let _ = bash("ln -f '$a/0/shop/node_modules/ms/index.js' '$a/1/shop/node_modules/ms/index.js'")?
+        let (ids, since) = ([id_of("$a/$i/shop/node_modules")? for i in 0..cases.len()], std.sys.Clock.wall().ns / 1000000000)
+        let _ = bash("sleep 1.1")?
+        let (m, c, held) = (quiet_machine(a, 200), Cleaning { seen: [Map.new()], ..new_cleaning() }, Vec.new_linear<Held>())
+        for i in 0..cases.len() { if (try hold("$a/$i/shop", ids[i], since, "hound-look-${ids[i].ino}")) is .Ok(it) { held.push_linear(move it) } }
+        provide { std.sys.Stdio.Capture, Latecomer(a, [x.0.clone() for x in cases]) } { for _n in 0..2 { held = c.go_on(m, move held) } }
+        for it in move held { close(move it) }
+        assert c.kept.is_empty() && c.failed.len() == cases.len() - 2
+        for i in 2..cases.len() {
+            let is_last = i + 1 == cases.len()
+            let there = "$a/$i/shop/.git/hound-look-${ids[i].ino}"
+            assert "$i ${c.failed[i - 2].note}" == "$i ${if is_last { "$MISSING, and it can't go back. It's in $there now. A person decides." } else { MISSING }}"
+            assert "$i ${bash("cd '$a/$i/shop/node_modules'; ls -d ../.git/hound-[0-9]* 2> /dev/null; grep -h mine ${cases[i].1} || true")?}" == "$i mine\n"
+        }
+        assert bash("cd '$a'; ls -d [01]/shop/node_modules [01]/shop/.git/hound-* 2> /dev/null || true")? == ""
+    }
+}
+
+/// Moves the folder `mine` of a project to `goal` in its packages, a little after they got their second name. It's on
+/// its way there already, because it has opened that folder before.
+priv fn arrive(project: str, goal: str, id: FileId, steps: u64, is_over: std.sync.WaitFlag) needs { std.os.Libc } fails { std.os.Errno } {
+    let from = open_folder(project)?
+    defer std.os.DirFd.close_quiet(move from)
+    let git = open_folder("$project/shop/.git")?
+    defer std.os.DirFd.close_quiet(move git)
+    let into = open_folder("$project/shop/.git/hound-look-${id.ino}/$goal")?
+    defer std.os.DirFd.close_quiet(move into)
+    while !is_over.is_set() && !is_it(git, name_for("", id.ino), id) {}
+    for _n in 0..steps { let _ = is_it(git, b".", id) }
+    let _ = rename(from, b"mine", into, b"mine")
+}
+
+test "whatever lands in packages while Hound deletes them comes back" {
+    provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        let a = t.path().clone()
+        let _ = bash("cd '$a'; mkdir -p 0/mine 0/shop/.git 0/shop/node_modules/p{1..30}/lib; echo mine > 0/mine/work.js; for p in 0/shop/node_modules/p*/lib; do echo | tee $$p/{a,b,c,d}.js > $$p/e.js; done; for i in {1..59}; do cp -R 0 $$i; done")?
+        // From now on, everything is new.
+        let since = std.sys.Clock.wall().ns / 1000000000
+        let _ = bash("sleep 1.1")?
+        let (m, c) = (quiet_machine(a, 200), Cleaning { seen: [Map.new()], ..new_cleaning() })
+        for i in 0..60u64 {
+            let (project, is_over) = ("$a/$i", std.sync.WaitFlag.new())
+            let id = id_of("$project/shop/node_modules")?
+            let held = Vec.new_linear<Held>()
+            if (try hold("$project/shop", id, since, "hound-look-${id.ino}")) is .Ok(it) { held.push_linear(move it) }
+            provide { std.sys.Stdio.Capture } {
+                held = c.go_on(m, move held)
+                scope {
+                    let other = fork { let _ = try arrive(project, [".", "p15", "p30/lib", "p1/lib"][i % 4], id, i * i, is_over) }
+                    held = c.go_on(m, move held)
+                    is_over.notify_all()
+                    std.tasks.Task.join_ok(move other)
+                }
+            }
+            for it in move held { close(move it) }
+            std.sync.WaitFlag.close(move is_over)
+        }
+        assert bash("cd '$a'; find */mine */shop/node_modules -name work.js | wc -l; ls -d */shop/.git/* 2> /dev/null || true")?.trim() == "60"
+        assert c.kept.is_empty() && c.failed.all({ k => k.note == MISSING })
+        // Both threads stop as soon as one of them has found it. So mostly, more than that one package is left.
+        assert (bash("cd '$a'; for f in */shop/node_modules; do ls $$f | wc -l; done | sort -n | tail -1")?.trim().parse_u64() ?? 0) > 3
     }
 }
 
@@ -575,7 +670,7 @@ if [ ! -d shop/node_modules ]; then echo gone; elif [ -z \"$$(find shop/node_mod
             }
             seen.push(row)
         }
-        let (goes, old) = ("node_modules    \"npm ci\" next to it brings it back, even offline", ".git/hound-look-OLD    a stopped \"hound clean\" left it")
+        let (goes, old) = ("node_modules    \"npm ci\" next to it brings it back from npm's cache", ".git/hound-look-OLD    a stopped \"hound clean\" left it")
         // Where the packages are at the end if the neighbour starts a program in the project. And if he starts
         // another Hound instead, what that one says, and what this one says after it.
         assert seen == [
@@ -596,7 +691,7 @@ if [ ! -d shop/node_modules ]; then echo gone; elif [ -z \"$$(find shop/node_mod
 test "whoever stands right in the folder that Hound was asked for counts, and Hound's own line doesn't" {
     provide { std.sys.Host, std.os.Libc, Sys } {
         let asked = FileId { dev: 1, ino: 2 }
-        for (who, is_there) in [("", false), ("tail (7)", true)] {
+        for (who, is_there) in [("", false), ("tail (process 7)", true)] {
             let using: Map<FileId, str> = Map.new()
             using.insert(asked, who.clone())
             // It also asks anew what's mounted, because that could be in a folder that goes.
