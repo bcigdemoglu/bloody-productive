@@ -17,6 +17,10 @@ pub fn clean_a_mac(hound: str) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys
     make_projects(all)?
     std.sys.write_text("$home/.srt-settings.json", "{\"network\": {\"allowedDomains\": [], \"deniedDomains\": []}, \"filesystem\": {\"denyRead\": [], \"allowWrite\": [\".\"], \"denyWrite\": []}}")?
     std.sys.write_text("$all/hidden", "(version 1) (allow default) (deny process-info*)")?
+    std.sys.Fs.make_dir_all("$all/secret")?
+    std.sys.write_text("$all/apart.rules", "(version 1) (allow default) (deny file-read* (subpath \"$all/secret\"))")?
+    let elsewhere = stand_in("$all/secret")?
+    defer { std.sys.IoChild.abort(move elsewhere) }
     let in_capitals = std.text.ascii_upper_str("$all/upper")
     let locked = "Hound isn't allowed to write into $all/codex/.git. A person decides."
     let results = [
@@ -25,6 +29,8 @@ pub fn clean_a_mac(hound: str) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys
         ("a sandbox that hides who's running", clean_there("$all/codex", "sandbox-exec -f $all/hidden $hound clean $all/codex", [], ["Hound couldn't find out which programs are running"])?),
         ("Claude Code's sandbox", clean_there("$all/claude", "srt $hound clean $all/claude", ["node_modules"], ["\nDeleted. "])?),
         ("a path in capital letters", clean_there("$all/upper", "$hound clean $in_capitals", ["node_modules"], ["\nDeleted. "])?),
+        ("a program that stands in a folder that's closed to Hound", clean_there("$all/apart", "sandbox-exec -f $all/apart.rules $hound clean $all/apart", ["node_modules"], ["\nDeleted. "])?),
+        ("a program in the project itself, whatever a sandbox hides", in_sandboxes(hound, "$all/busy")?),
         ("as root, who sees everybody's programs", clean_there("$all/root", "sudo $hound clean $all/root", ["node_modules"], ["\nDeleted. "])?),
         ("$LITTLE little projects beside a build that starts programs all the time", beside_a_build(hound, all)),
     ]
@@ -56,7 +62,7 @@ priv fn make_projects(all: str) needs { std.sys.Clock, std.sys.Fs, std.sys.Proce
     run(shop, "chflags uchg locked/node_modules/express/index.js")?
     run("$shop/web", "git worktree add --quiet ../tree")?
     run(shop, "cp -cR web/node_modules tree")?
-    for name in ["claude", "upper", "root"] { run(all, "cp -cR codex $name")? }
+    for name in ["claude", "upper", "root", "apart", "busy"] { run(all, "cp -cR codex $name")? }
     for n in 1..LITTLE { run("$all/many", "cp -cR 0 $n")? }
     // A Mac writes down that a file was read only when somebody asks, and by then, the clock would be another.
     let _ = all_in(all, false)?
@@ -72,9 +78,7 @@ priv fn turn_clock(days: i64) needs { std.sys.Clock, std.sys.Process } fails { s
 /// Cleans a folder with several projects, of which only two may go, and brings those back.
 priv fn real_projects(hound: str, all: str) -> Vec<str> needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
     let shop = "$all/shop"
-    let sleep = std.sys.argv_command(["sleep", "900"])
-    sleep.cwd = "$shop/busy/node_modules/express"
-    let sleeper = std.sys.spawn_io(sleep, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: true })?
+    let sleeper = stand_in("$shop/busy/node_modules/express")?
     defer { std.sys.IoChild.abort(move sleeper) }
     let says = [
         ("web", "\"npm ci\" next to it brings it back, even offline"),
@@ -89,6 +93,29 @@ priv fn real_projects(hound: str, all: str) -> Vec<str> needs { std.sys.Fs, std.
     for name in ["web", "tree"] {
         run("$shop/$name", "npm ci --offline --no-fund --no-audit")?
         faults.append_move(differences(whole, all_in("$shop/$name/node_modules", true)?))
+    }
+    faults
+}
+
+/// Nothing may go while a program stands in the project, whatever a sandbox hides from Hound. In the first one,
+/// Hound sees everything there, so it has to name the program.
+priv fn in_sandboxes(hound: str, project: str) -> Vec<str> needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let sleeper = stand_in(project)?
+    defer { std.sys.IoChild.abort(move sleeper) }
+    let most = "(allow file-write*) (allow process*) (allow sysctl*) (allow mach*) (allow ipc*) (allow signal)"
+    let faults: Vec<str> = []
+    for (rules, says) in [
+        ("(allow default) (deny file-read* (subpath \"$project.not\"))", "sleep (${sleeper.pid()}) is running in there. A person decides."),
+        ("(allow default) (deny file-read-metadata (literal \"$project\"))", ""),
+        ("(allow default) (deny file-read-metadata (subpath \"$project\"))", ""),
+        ("(deny default) (allow file-read*) $most", ""),
+        ("(deny default) (allow file-read-data) (allow file-read-metadata) $most", ""),
+        ("(allow default) (deny process-info-pidinfo (target others))", ""),
+        ("(allow default) (deny sysctl-read (sysctl-name-prefix \"kern.procargs\"))", ""),
+    ] {
+        std.sys.write_text("$project.rules", "(version 1) $rules")?
+        let wrong = clean_there(project, "sandbox-exec -f $project.rules $hound clean $project", [], [says.clone()])?
+        if !wrong.is_empty() { faults.push("with $rules: ${std.text.join(wrong, "\n")}") }
     }
     faults
 }
@@ -162,6 +189,13 @@ priv fn differences(before: Map<str, str>, after: Map<str, str>) -> Vec<str> {
     }
     for path in after.keys_view() { if !before.contains_str(path) { faults.push("$path is new") } }
     faults
+}
+
+/// Starts a program that does nothing but stand in a folder.
+priv fn stand_in(folder: str) -> std.sys.IoChild needs { std.sys.Process } fails { std.sys.IoError } {
+    let sleep = std.sys.argv_command(["sleep", "900"])
+    sleep.cwd = folder.clone()
+    std.sys.spawn_io(sleep, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: true })?
 }
 
 /// Starts a program in a folder, and hands over all it says.
