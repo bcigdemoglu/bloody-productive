@@ -153,6 +153,8 @@ priv fn things_in(zip: [u8], name: [u8], place: [u8], born: i64, wait: i64, unti
     // Yarn unpacks one file right after the other. Of those, only the size counts. What came `wait` seconds after the one before,
     // or after the moment `until`, gets read.
     let (own, since, at, things) = (under(under(b"node_modules", name), b""), born, 0u64, 0u64)
+    // Only gVisor has this file.
+    let is_gvisor = !is_missing(b"/proc/sentry-meminfo")
     while at + 46 <= len {
         let stop = at + 46 + std.bytes.load_u16_le(list, at + 28).to_u64()
         if stop > len { return 0 }
@@ -169,19 +171,24 @@ priv fn things_in(zip: [u8], name: [u8], place: [u8], born: i64, wait: i64, unti
         let last = std.num.max(in_nanos(std.sys.stat_mtime(s).sec, std.sys.stat_mtime(s).nsec), in_nanos(std.sys.stat_ctime(s).sec, std.sys.stat_ctime(s).nsec))
         if last <= std.num.min(since + wait * 1000000000, until) { since = std.num.max(since, last); continue }
         let (its, done) = (~0u32, 0u64)
-        while done < bytes.to_u64() && read_quietly(file, done, std.num.min(bytes.to_u64() - done, 1 << 20)) is .Some(text) { crc(mut its, text, sums); done += text.len() }
+        while done < bytes.to_u64() && read_quietly(file, done, std.num.min(bytes.to_u64() - done, 1 << 20), is_gvisor) is .Some(text) { crc(mut its, text, sums); done += text.len() }
         if ~its != sum { return ~0 }
     }
     things
 }
 
-/// `len` bytes of a file, from `at` on, or `None` if it has less. It still looks as if nobody had read it.
-priv fn read_quietly(path: [u8], at: u64, len: u64) -> Option<std.bytes.Bytes> needs { std.os.Libc } {
+/// `len` bytes of a file, from `at` on, or `None` if it has less. It still looks as if nobody had read it. gVisor only
+/// leaves that date alone if the file is mapped. Elsewhere, a broken disk would end Hound that way.
+priv fn read_quietly(path: [u8], at: u64, len: u64, is_mapped: bool = false) -> Option<std.bytes.Bytes> needs { std.os.Libc } {
     let .Ok(file) = (try std.os.open_bytes(path, std.os.o_nofollow(), 0)) else { return .None }
     defer std.os.close_quiet(move file)
     let _ = (try std.os.Libc.fcntl(file.borrow().raw_fd(), std.os.F_SETFL, NO_TRACE)).is_ok()
     let text = std.bytes.Bytes.zeroed(len)
-    if (try file.pread(mut text.slice_mut(0, len), at)) is .Ok(n) && n == len { .Some(text) } else { .None }
+    if !is_mapped { return if (try file.pread(mut text.slice_mut(0, len), at)) == .Ok(len) { .Some(text) } else { .None } }
+    let .Ok(map) = (try file.borrow().mmap_ro_fd(at + len)) else { return .None }
+    let _ = map.read_into(at, mut text.slice_mut(0, len))
+    let _ = (try map.close()).is_ok()
+    .Some(text)
 }
 
 /// Goes on with the checksum that an archive keeps of each file, eight bytes at a time. Blood's own needs 10 KB more.

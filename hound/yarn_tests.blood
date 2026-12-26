@@ -245,11 +245,18 @@ test "Hound compares files of every size, and nobody sees that it has read them"
         let files: [(str, str)] = [("node_modules/ms/$i.js", texts[i].clone()) for i in 0..texts.len()]
         std.sys.Fs.write("$a/cache/$zip", pack(files).into_vec())?
         for (name, text) in files { std.sys.Fs.write("$a/shop/$name", std.bytes.of_str(text))? }
+        std.sys.Fs.write("$a/cache/digits", std.bytes.of_str("0123456789"))?
         // They're newer than Yarn's list, so their dates don't count.
-        let _ = bash("cd '$a' && touch -a -t 202601010000 cache/$zip shop/node_modules/ms/*.js")?
+        let _ = bash("cd '$a' && touch -a -t 202601010000 cache/{digits,$zip} shop/node_modules/ms/*.js")?
         assert verdict_after(200, a) == "goes"
+        // In gVisor, it maps them.
+        for is_mapped in [false, true] {
+            for (at, len, text) in [(0u64, 10u64, "0123456789"), (3, 4, "3456"), (10, 0, ""), (3, 8, "?"), (11, 1, "?")] {
+                assert (read_quietly(std.bytes.of_str("$a/cache/digits"), at, len, is_mapped) ?? std.bytes.Bytes.from_vec(b"?".to_vec())).into_str_lossy() == text
+            }
+        }
         let dates = if std.os.target() is .MacOs { "stat -f %Sa -t %Y-%m-%d" } else { "stat -c %x" }
-        assert bash("cd '$a' && $dates cache/$zip shop/node_modules/ms/*.js | cut -c1-10 | uniq")? == "2026-01-01\n"
+        assert bash("cd '$a' && $dates cache/{digits,$zip} shop/node_modules/ms/*.js | cut -c1-10 | uniq")? == "2026-01-01\n"
         // The last letter of one is another one.
         for i in 1..files.len() {
             for (text, answer) in [("${"x".repeat(texts[i].len() - 1)}y", EDITED.clone()), (texts[i].clone(), "goes")] {
