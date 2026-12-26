@@ -31,8 +31,8 @@ One of its cuts is done: Hound no longer asks whether each waiting folder has be
 
 - **Packages in some containers can go by themselves**, if npm’s cache has them all. Outside of `/var/lib`, and in a folder that a user has there, `is_in_container` doesn’t know BuildKit’s and LXC’s folders of a user without root (`~/.local/share/buildkit`, `~/.local/share/lxc`), LXD as a snap, or Proxmox’s `subvol-…`. We only tried made-up projects there, and nobody has reported it.
   - **Cure:** a name for each, once somebody has the problem. LXC needs two, because its copies are in `overlay/delta`.
-- **`npm cache clean --force` can empty another folder than the one on the page.** Hound names `~/.npm`, but npm goes by `npm_config_cache`, or by `cache=` in an `.npmrc`.
-  - **Cure:** `--cache ~/.npm` at the end of that line in `known.blood`. With npm 10.9, 11.21 and 12.2, only the folder on the page was empty then, even on a full disk. pip, uv, Go, Bun and Yarn have their own variables for this, and the same problem.
+- **The commands of pip, uv, Go, Bun and Yarn can empty another folder than the one on the page.** These tools go by variables such as `UV_CACHE_DIR`. npm did, too, so its line now ends with `--cache ~/.npm`.
+  - **Cure:** name the folder in these lines as well, once somebody has the problem.
 - **With npm’s own `install-strategy=linked`, the page says “something else than npm put … there”.** npm links to a hidden folder then, just as pnpm and Deno do, and `npm_doubt` in `npm.blood` goes by that.
   - **Cure:** say only what’s sure, that it’s a link to a hidden folder in there. It still stays.
 - **As root, a folder in somebody’s home that’s also a Docker volume “belongs to a container”.** Hound starts in every mounted folder (`disks_in` in `linux.blood`), so it finds this one under the volume’s name.
