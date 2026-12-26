@@ -35,7 +35,5 @@ One of its cuts is done: Hound no longer asks whether each waiting folder has be
   - **Cure:** `--cache ~/.npm` at the end of that line in `known.blood`. With npm 10.9, 11.21 and 12.2, only the folder on the page was empty then, even on a full disk. pip, uv, Go, Bun and Yarn have their own variables for this, and the same problem.
 - **With npm’s own `install-strategy=linked`, the page says “something else than npm put … there”.** npm links to a hidden folder then, just as pnpm and Deno do, and `npm_doubt` in `npm.blood` goes by that.
   - **Cure:** say only what’s sure, that it’s a link to a hidden folder in there. It still stays.
-- **While `npm ci` runs, the page says “npm’s own list isn’t in it”**, and not who’s running. npm writes that list last: in our test, it was missing for 2.8 of 3.3 seconds. The page says the same if another Hound has just moved the folder.
-  - **Cure:** if the list isn’t there, `first_doubt` in `check.blood` looks whether the folder still is, and then which program runs in the project.
 - **As root, a folder in somebody’s home that’s also a Docker volume “belongs to a container”.** Hound starts in every mounted folder (`disks_in` in `linux.blood`), so it finds this one under the volume’s name.
   - **Cure:** don’t start in a mounted folder if its whole disk is mounted, too.
