@@ -58,11 +58,13 @@ Hound does this with up to 20 folders at a time, because asking which programs a
 
 Between the question in step 3 and the move, Hound sees nobody new. That’s a few milliseconds, and whoever slips in gets the packages back in step 5. `npm ci` isn’t that quick. On four processors with nothing else to do, it first looked at the packages after 225 ms or more, even in a project with a single one, and Hound took 14 ms at most. Beside 16 programs that want all of the processors, it was 3 seconds against 0.16. But a Hound with `nice -n 19` beside 8 of them took up to 3.8 seconds, so there it can get close. If Hound stands still right there, such as after Ctrl+Z, `npm ci` can say that all is well although files are missing. Another `npm ci` brings them.
 
-Hound’s lists end after the ten biggest folders, except for the one of what it has just deleted. But whatever it couldn’t put back or delete completely always gets its own line, and so does what a stopped one left behind. And if the exit code is 1, the page says why.
+Hound’s lists end after the ten biggest folders, except for the one of what it has just deleted. But whatever it couldn’t put back or delete completely always gets its own line, and so does what a stopped one left behind. And if the exit code is 1, Hound says why.
 
 On a network drive, a lock on a folder only holds within one machine (tried on NFS 4.2). If Hounds on two machines clean the same project there at once, the second one takes what the first has just moved for something that a stopped one left. It still gets a last look then, but only the first one knows who uses the project on its machine.
 
 A folder that somebody moves into the packages keeps the old dates of its files, but gets a new one itself. That holds on ext4, xfs, btrfs, tmpfs and overlayfs, and on a Mac on APFS. It doesn’t on HFS+, Apple’s older format, so nothing goes there.
+
+On Linux, we killed Hound 105,223 times at random moments and cut the power 37,080 times, on x64 and on ARM, on ext4, btrfs and xfs and in gVisor. Another 62,371 times, something old of somebody’s moved into the packages while Hound was checking them. Nothing got lost, and twice, packages came back in parts, and Hound said so (measured on [x64](https://github.com/bcigdemoglu/bloody-productive/actions/runs/51934766832) and [ARM](https://github.com/bcigdemoglu/bloody-productive/actions/runs/51933101468)). gVisor had no power cuts, and btrfs only had them right after it had written everything down.
 
 On three Macs (macOS 15, 26 and 27), we sent 2,160 programs into the packages, each at a random moment of a cleaning ([measured](https://github.com/bcigdemoglu/bloody-productive/actions/runs/51846993528)). They stood in a package, read, saved, changed or wrote a file, or moved a folder in. 870 of them got in before the packages were gone, and none of those lost anything. Whoever already holds the folder open can still arrive after the move, so we tried that, too, with a program of root’s, because a Mac doesn’t tell Hound what those hold open. Of the 1,291 things that arrived, none got lost, while an older Hound, which didn’t wait and deleted whatever it found, lost 141 of 555 on the same Macs ([measured](https://github.com/bcigdemoglu/bloody-productive/actions/runs/51934474682)). When `npm ci` started at a random moment, the packages were complete at the end, all 180 times ([measured](https://github.com/bcigdemoglu/bloody-productive/actions/runs/51845643135)).
 
@@ -100,14 +102,14 @@ Codex’s sandbox keeps Hound from writing into `.git`, on a Mac and on Linux, s
 - Where somebody pointed a link by hand, such as the one to a part of the project, and which rights they gave a file. npm sets both back.
 - What somebody changed in the last second, if they had moved the worktree by hand and `git worktree prune` runs in the middle of the cleaning. Git then takes the place away where Hound has put the packages.
 - Work that somebody moved into the packages right before a power cut, if the disk keeps no journal. Two of 3,532 power cuts lost something, both among the 230 on ext4 without one.
-- What somebody saves over a file in the packages between Hound’s list of that folder and the file’s deletion, mostly far less than a millisecond. Only a program that had already found the folder before it moved can do that. A second look at every single file would only make that time shorter. In the crowd of step 6 above, 77,908 things arrived after the move, and two got lost, both in this way ([measured](https://github.com/bcigdemoglu/bloody-productive/actions/runs/51934174224)).
+- What somebody saves over a file in the packages between Hound’s list of that folder and the file’s deletion, mostly far less than a millisecond. Only a program that had already found the folder before it moved can do that. A second look at every single file would only make that time shorter. When our test aimed at exactly this moment, 70 of 716 got lost ([measured](https://github.com/bcigdemoglu/bloody-productive/actions/runs/51936359427)). In the crowd of step 6 above, 77,908 things arrived after the move, and two got lost, both in this way ([measured](https://github.com/bcigdemoglu/bloody-productive/actions/runs/51934174224)).
 - What such a program puts into the packages, if Hound is killed before it has noticed. The next one deletes what the first one had begun to delete without another look.
 
 **Use.** If Hound misses one of these, a program stops until `npm ci` has run. Only what it writes into the packages at that very moment is lost:
 - Reading, on disks that don’t record it, and a second reading on the same day on most Linux disks. A Mac records only the first reading after a change, so there, “nobody read the packages” proves nothing. It writes the date down by itself, up to 74 seconds after the reading ([measured](https://github.com/bcigdemoglu/bloody-productive/actions/runs/51879003144)), or when somebody asks before that. So it can be a little late, but never too early.
 - What isn’t running right now, such as a job that starts every night and changes nothing in the project.
 - Somebody who saves a file in the project between its check and its move, usually within a second, if no program stays there. The file itself is safe.
-- Programs outside of its own container or sandbox, and on Linux also those of other machines that share a network drive.
+- Programs outside of its own container or sandbox, those of Windows if it runs in WSL, and on Linux also those of other machines that share a network drive.
 - Programs on other machines, if something like Syncthing keeps the project the same there. Only a Mac marks such folders, and only those of some services.
 - Programs in an overlay, such as a sandbox that puts a folder for its changes on top of the project. They read the packages below, and that leaves no trace there.
 - On a Mac, containers run in a Linux machine of their own, and what they use shows only in the files that this machine has open. That works with Colima. And even when the containers are gone, their machine can keep a project open. Then it stays although nobody uses it.
@@ -117,6 +119,7 @@ Codex’s sandbox keeps Hound from writing into `.git`, on a Mac and on Linux, s
 - A program that comes from the packages of a copy inside the project, but stands somewhere else.
 - A link to the packages from somewhere else, if you only ask about one folder and no program stands there. After `npm link`, it then doesn’t even see a running one. If the other project was installed with Yarn, pnpm or Bun, it never does.
 - That the project’s own server runs the agent, if the agent names that project.
+- That a project belongs to a container, if it lies where BuildKit or LXC keep theirs without root (`~/.local/share/buildkit` and `~/.local/share/lxc`), where the snap of LXD does, or in one of Proxmox’s `subvol-…`. Its packages go like any others there, and the container lacks them. We only tried that with made-up projects.
 
 **Whether `npm ci` brings everything back.** Nobody’s work is lost here, but it can take one more line. We tried each of these with real packages, though not with every version of npm:
 - What a package’s own install script wants from the internet. 13 of 18 well-known projects had such a package when we looked, mostly `esbuild`. If the script fails, as with `bcrypt` 5, `npm ci` brings back nothing at all, or reports success and leaves out the package if it’s optional. Once there’s internet again, another `npm ci` brings everything back, and nothing of yours is lost.
@@ -138,12 +141,16 @@ Others only wait for the next `npm install`:
 
 **Folders that never open.** If a network drive’s server is gone, or a Mac asks on its screen and nobody is there, other programs wait forever. Hound shows what it has found by then, names the folder, and ends without deleting anything, usually within 20 seconds. But if only git’s folder or npm’s cache is on such a drive, it waits, too, and so it does if it’s started in there or your home folder is there. If a server disappears in the middle of a cleaning, Hound puts back what it has just moved, and ends.
 
+**Windows’ drives in WSL 2.** Under `/mnt/c`, Hound only looks if you name a folder there or stand in one. Otherwise, it doesn’t mention C: at all. It can’t see Windows’ programs, and `hound clean` with the name of a project there doesn’t say so. While `node.exe` or `esbuild.exe` ran out of the packages, this happened:
+- As WSL comes, Hound moved the packages into `.git`, didn’t recognize them there, and put them back with a wrong reason: “somebody just put something else there”. It did the same where nobody used the project, so [nothing was deleted at all](https://github.com/bcigdemoglu/bloody-productive/actions/runs/51942896989).
+- With `virtiofs=true` in `.wslconfig`, [it deleted them](https://github.com/bcigdemoglu/bloody-productive/actions/runs/51944284998). `node.exe` went on with what it had already loaded, but found nothing new any more. Only the files that Windows had open were left, in `.git`. `npm ci` brings the packages back.
+
 ## What nobody has tried yet
 
 **Tricking Hound on purpose.** Everything we tried could also happen by accident. But somebody on the same machine could wait for the right moment and put a link where a folder was. Hound works through folders that it holds open and follows no links, so that shouldn’t get them anywhere, but nobody has tested it. So on a machine that you share with people you don’t trust, don’t run Hound as root.
 
 **Systems that we never had, or only for a moment.** Nobody has really worked with `hound clean` on any of these yet:
-- Windows with WSL 2. `hound` alone could look around there. WSL 1 is too old for it.
+- Anybody’s own Windows with WSL 2. We only had GitHub’s, with a fresh Ubuntu and without Docker Desktop. WSL 1 is too old for Hound.
 - A Mac where containers run in Docker Desktop, OrbStack or Podman. Colima is the only one we know.
 - Anybody’s own Mac. It asks on its screen before a program may open `Documents`, Apple’s protection of the system is on, and maybe there’s iCloud Drive, Dropbox or OneDrive. GitHub’s Macs have none of that.
 - Older systems: macOS before 15, and Linux before 4.18. On 4.11 and 4.15, a look and a cleaning worked, but that’s all we tried.
