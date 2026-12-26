@@ -342,7 +342,7 @@ priv fn get_in_the_way(root: str, place: str, pace: Pace, before: Map<str, Fact>
 }
 
 /// Makes a new disk in a file, with Hound on it.
-priv fn make_disk(dir: str, image: str, is_full: bool) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+priv fn make_disk(dir: str, image: str, is_full: bool) needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
     let size: u64 = if is_full { 150 } else { 400 }
     if is_mac() { run("/", "hdiutil create -size ${size}m -fs APFS -volname Hound $image")? }
     else { run("/", "truncate -s ${size}M $image")?; run("/", "${if is_full { "mkfs.btrfs -q --mixed" } else { "mkfs.ext4 -q" }} $image")? }
@@ -358,8 +358,14 @@ priv fn attach(image: str, root: str) needs { std.sys.Fs, std.sys.Process } fail
     run("/", "mount -t proc proc $root/proc")?
 }
 
-priv fn detach(root: str) needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
-    run("/", "${if is_mac() { "hdiutil detach -force" } else { "umount -R" }} $root")?
+/// On a Mac, somebody else can be busy with a new disk for a moment, such as Spotlight.
+priv fn detach(root: str) needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let line = "${if is_mac() { "hdiutil detach -force" } else { "umount -R" }} $root"
+    for _ in 0..60 {
+        if std.sys.Process.run_status(typed("/", line))?.status == .Code(0) || !std.sys.Fs.exists("$root/hound")? { return }
+        std.time.sleep(std.time.millis(500))
+    }
+    run("/", line)?
 }
 
 /// Copies a disk that can be in use. On a Mac, that takes one moment.
