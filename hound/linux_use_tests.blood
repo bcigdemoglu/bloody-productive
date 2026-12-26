@@ -83,6 +83,22 @@ test "links that lead in a circle don't hold Hound up" {
 }
 
 @target(os: "linux")
+test "Hound finds what a program uses that has its own /, but only root can start one" {
+    provide { std.sys.Host, std.os.Libc, Sys } {
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        let a = t.path().clone()
+        let (line, root) = if (std.os.current_euid() ?? 1) == 0 { ("chroot . /bin/tail", "") } else { ("/bin/tail", a.clone()) }
+        // With its own `/`, `shop.js` leads somewhere only in there. But what it has in memory, Linux lists as Hound sees it.
+        let number = bash("cd '$a'; mkdir -p shop/node_modules tool/node_modules; touch shop/cli.js; ln -s '$root/shop/cli.js' shop.js; cp --parents /bin/tail $$(ldd /bin/tail | grep -o '/[^ ]*') .; cp $$(grep -om1 '/.*\\.so[.0-9]*$$' /proc/self/maps) tool/node_modules/x.node
+LD_PRELOAD='$root/tool/node_modules/x.node' $line -f '$root/shop.js' > /dev/null 2>&1 & while ! grep -q x.node /proc/$$!/maps; do sleep 0.01; done; echo $$!")?.trim().clone()
+        let users = users_of(["$a/shop/node_modules", "$a/tool/node_modules/x.node"], "self")?
+        let _ = bash("kill -9 $number")?
+        assert users == ["tail (process $number)", "tail (process $number)"]
+    }
+}
+
+@target(os: "linux")
 test "what started Hound and what reads from it is no stranger, but a server in the same folder is one" {
     provide { std.sys.Host, std.os.Libc, Sys } {
         let t = std.r#test.TempDir.with_prefix("hound")?

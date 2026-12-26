@@ -21,8 +21,9 @@ pub struct Case {
     pub words: str = "",
 }
 
-/// How a machine gets a project with packages from npm.
-priv const MAKE: str = "make() { mkdir -p $$1/node_modules/a; (cd $$1; echo '{\"packages\":{\"node_modules/a\":{\"version\":\"1\",\"integrity\":\"sha1-x\"}}}' | tee package.json package-lock.json node_modules/.package-lock.json > node_modules/a/package.json; git init -q; git add package*); }";
+/// How a machine gets a project with packages from npm. Its list is the last file, as with npm. Hound compares their
+/// dates, and the clock can tick between any two.
+priv const MAKE: str = "make() { mkdir -p $$1/node_modules/a; (cd $$1; echo '{\"packages\":{\"node_modules/a\":{\"version\":\"1\",\"integrity\":\"sha1-x\"}}}' > node_modules/a/package.json; tee package.json package-lock.json node_modules/.package-lock.json < node_modules/a/package.json > /dev/null; git init -q; git add package*); }";
 
 /// How a machine gets the old projects on a disk that's big enough for Hound to look at without being asked.
 priv const BIG: str = "cd ..; cp --sparse=always ../old.img .; resize2fs -f old.img 3G &> /dev/null; mkdir disk; mount -o loop old.img disk";
@@ -133,10 +134,11 @@ pub fn cases() -> Vec<Case> {
             looks: "", shows: ["sleep (process 2) is running in there."], words: "/home/me/shop",
         },
         Case {
-            about: "a container that got a folder further up, where a program names a tool that has a link to the packages of another project",
-            build: "$MAKE; make home/me/shop; mkdir home/me/tool; ln -s ../shop/node_modules home/me/tool; touch home/me/tool/cli.js; ln -s tool/cli.js home/me/tool.js",
-            limit: "unshare --mount bash -c 'mount --bind home /mnt; cd /mnt/me; exec bash -c \"sleep 99; true\" tool.js' & sleep 0.3;",
-            looks: "", shows: ["bash (process 2) is running in there."], words: "/home/me/shop",
+            // From where it stands and through links, by the whole path, by a link that leads nowhere outside, and through an overlay with the same names.
+            about: "a container that got a folder further up, where four programs name what they run in four ways",
+            build: "$MAKE; for p in shop api web site; do make home/me/$$p; touch home/me/$$p/cli.js; done; mkdir home/me/tool top work; ln -s ../shop/node_modules home/me/tool; touch home/me/tool/cli.js; ln -s tool/cli.js home/me/tool.js; ln -s /mnt/me/web/cli.js home/me/web.js",
+            limit: "unshare --mount bash -c 'mount --bind home /mnt; mount -t overlay overlay -o lowerdir=home,upperdir=top,workdir=work /home; for f in tool.js /mnt/me/{api/cli,web}.js /home/me/site/cli.js; do cd /; [ $$f != tool.js ] || cd /mnt/me; bash -c \"sleep 99; true\" $$f & done; wait' & sleep 0.3;",
+            looks: "", shows: ["/home/me/shop/node_modules    bash (process ", "/home/me/api/node_modules    bash (process ", "/home/me/web/node_modules    bash (process ", "/home/me/site/node_modules    bash (process "], words: "/home/me",
         },
         Case {
             about: "a container whose root may not look into what others run, as in Docker, and somebody's program in a project",

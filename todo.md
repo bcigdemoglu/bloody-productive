@@ -13,6 +13,7 @@ What goes in: only what loses something, breaks what a page promises, or sends s
 - [x] **Issue #8, second half:** what came with the image counted as if it could be freed. If `/` is an overlay, whatever is older than that gets left out now, and `hound` says so.
 - [x] **Issue #10:** programs that have only mapped a file, and a place with a broken name in the mount list.
 - [x] A tool that was started with its path, and that has only a link to another project’s packages: `hound clean` on that project deleted them under it.
+- [x] A program in a container that names its script by its whole path, such as `node /app/server.js`: Hound only looked for that in its own `/`. It didn’t see it if the container got a folder further up.
 - [ ] **Issue #13, a hole:** if somebody changed `package.json` but not `package-lock.json`, `npm ci` fails, but Hound still deletes. Being closed on `claude/hound-recipe`.
 - [x] **Issue #13, our words:** corrected, row by row (`e965541`).
 - [ ] The race gets a fair row, `rm -rf` on exactly the folders that Hound deletes: run 51997880520, on `claude/hound-race-same`. Its author puts the numbers into `hound/race/README.md`.
