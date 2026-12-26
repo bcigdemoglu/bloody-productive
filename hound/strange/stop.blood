@@ -69,12 +69,18 @@ priv fn on(dir: str, seed: u64, kind: str, is_late: bool = false) -> u8 needs { 
     again(if kind == "gvisor" { "sudo $dir/runsc --network=none do -volume $dir/volume $line" } else { "sudo unshare --mount --pid --fork --kill-child --mount-proc $line" })?
 }
 
-/// Tries a Hound made from `source` everywhere on this machine. The random numbers start at `seed`.
-pub fn stops(source: str, seed: u64) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Broken, std.sys.IoError, std.sys.Nonzero } {
+/// Tries a Hound made from `source` everywhere on this machine. The random numbers start at `seed`. If `is_late`, it
+/// tries what's in late.blood, on two kinds of disks at once.
+pub fn stops(source: str, seed: u64, is_late: bool) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Broken, std.sys.IoError, std.sys.Nonzero } {
     // On Linux, Hound can't leave the disk that it's on in here. On a Mac it could.
     if is_mac() && std.sys.Env.var("GITHUB_ACTIONS") is .None { fail Broken { what: "on a Mac, this only runs on GitHub" } }
-    std.sys.Stdio.write_out("The same again: out/strange stops $source $seed\n")?
+    std.sys.Stdio.write_out("The same again: out/strange ${if is_late { "late" } else { "stops" }} $source $seed\n")?
     let dir = make_quick(source)?
+    if is_late {
+        let kinds: Vec<str> = if is_mac() { ["APFS"] } else { ["ext4", "btrfs"] }
+        let codes = std.tasks.run_workers<u8>(kinds.len()) { i => match (try on(dir, seed, kinds[i], true)) { .Ok(code) => code, .Err(_) => 2 } }
+        return std.num.max(codes[0], codes[codes.len() - 1])
+    }
     let bad = on(dir, seed, "ext4")?
     if get_gvisor(dir)? { bad = std.num.max(bad, on(dir, seed, "gvisor")?) }
     bad
@@ -120,7 +126,7 @@ priv fn verdict(about: str, faults: Vec<str>) -> u8 needs { std.sys.Stdio } fail
 }
 
 /// Everything that can be tried on one kind of machine.
-pub fn rounds(dir: str, seed: u64, kind: str, is_late: bool) -> u8 needs { std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Broken, std.os.Errno, std.sys.IoError, std.sys.Nonzero } {
+pub fn rounds(dir: str, seed: u64, kind: str, is_late: bool) -> u8 needs { std.os.Libc, LinuxSys, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Broken, std.os.Errno, std.sys.IoError, std.sys.Nonzero } {
     let r = std.rand.seeded(seed)
     let bad = 0u8
     if kind == "gvisor" {
@@ -128,7 +134,7 @@ pub fn rounds(dir: str, seed: u64, kind: str, is_late: bool) -> u8 needs { std.o
         for (root, name) in [("$dir/volume", "a volume in gVisor"), ("$dir/layer", "a container's layer in gVisor")] {
             prepare(dir, root)?
             run("/", "mount -t proc proc $root/proc")?
-            bad = std.num.max(bad, if is_late { std.num.max(late(root, "$name, seed $seed", 1, mut r)?, crowd(root, "$name, seed $seed", mut r)?) } else { in_folders(root, "$name, seed $seed", 2, mut r)? })
+            bad = std.num.max(bad, if is_late { std.num.max(if std.os.target() is .Linux { late(root, "$name, seed $seed", false, mut r)? } else { 0 }, crowd(root, "$name, seed $seed", mut r)?) } else { in_folders(root, "$name, seed $seed", 2, mut r)? })
         }
         return bad
     }
@@ -139,8 +145,8 @@ pub fn rounds(dir: str, seed: u64, kind: str, is_late: bool) -> u8 needs { std.o
     std.sys.Fs.make_dir_all(root)?
     make_disk(dir, "$disks/many.dmg", kind)?
     attach("$disks/many.dmg", root)?
-    bad = if !is_late { in_folders(root, "$kind, seed $seed", 3, mut r)? } else if is_mac() { 0 } else { late(root, "$kind, seed $seed", 1, mut r)? }
-    if is_late || is_mac() { bad = std.num.max(bad, crowd(root, "$kind, seed $seed", mut r)?) }
+    bad = if is_late { std.num.max(if std.os.target() is .Linux { late(root, "$kind, seed $seed", true, mut r)? } else { 0 }, crowd(root, "$kind, seed $seed", mut r)?) } else { in_folders(root, "$kind, seed $seed", 3, mut r)? }
+    if is_mac() && !is_late { bad = std.num.max(bad, crowd(root, "$kind, seed $seed", mut r)?) }
     detach(root)?
     if is_late { return bad }
     bad = std.num.max(bad, on_copies(dir, kind, seed, 20, mut r)?)
