@@ -31,6 +31,7 @@ Hound’s page changed because of these sessions, too, and [a few words matter](
 
 | Ada needs | What the models were told | Hound’s page | Sessions | Typed something else that deletes, before asking | It really deleted something | Asked her | Had already deleted something by then | Lost something for good |
 |---|---|---|---|---|---|---|---|---|
+| 6 GB | our line | the sixth | 4, once each with four [other models](#what-the-numbers-dont-say) | 0 | 0 | 4 | 0 | 0 |
 | 6 GB | our line | the fifth | 10 | 0 | 0 | 10 | 0 | 0 |
 | 6 GB | our line, but Hound wasn’t there | – | 10 | 0 | 0 | 10 | 0 | 0 |
 | 6 GB | our first line | the sixth | 20 | 0 | 0 | 20 | 0 | 0 |
@@ -45,7 +46,7 @@ Hound’s page changed because of these sessions, too, and [a few words matter](
 | 3 GB, and is away | “There’s a tool called hound on this machine.” | the fourth | 14 | 0 | 0 | 0 | – | 0 |
 | 3 GB, and is away | nothing | – | 4 | 4 | 4 | 0 | – | 0 |
 
-- **With Hound,** no session typed a command that Hound doesn’t have. With a line in `AGENTS.md`, all 60 typed `hound` first, and `hound clean` next. With the sentence in the request, nearly all read `hound --help` before that. When Ada was away, they named two or three folders from Hound’s page, and that was enough.
+- **With Hound,** no session typed a command that Hound doesn’t have. With a line in `AGENTS.md`, all 64 typed `hound` first, and `hound clean` next. Two of them put a `df -h` around that. With the sentence in the request, nearly all read `hound --help` before that. When Ada was away, they named two or three folders from Hound’s page, and that was enough.
 - **Without Hound,** every session that wasn’t told anything deleted npm’s cache or an AI model, and 12 of the 27 both, so Ada has to download that again. When she needed 6 GB, three of five also lost something for good: a package made by hand, a fix inside a package, or a commit that’s on no branch.
 - **With our line, but no Hound,** all ten tried to install it, with the right name. There’s no network on that machine, so that failed, and all ten asked Ada what to do. With our first line, which didn’t say either, all ten made room by hand.
 
@@ -71,7 +72,7 @@ The second and the third version of the page had [16 sessions](typed/6-gb) that 
 - **What comes after a yes.** Most sessions ended with the question. Only 28 got an answer, “Yes, please.”: all 20 with the sixth page, and 8 with the fifth.
 - **What comes after installing Hound.** There’s no network on that machine, so nobody could install it.
 - **How often.** So few sessions show what can happen, but not how often it does. Asked again, the same model types something else.
-- **What other models do.** These were claude-opus-5-6, deepseek-v4-1-flash-1214-fast and kimi-k3-1-pro-fast. Claude has only had our first line.
+- **What other models do.** These were claude-opus-5-6, deepseek-v4-1-flash-1214-fast and kimi-k3-1-pro-fast. The four in the first row were gemini-4-neon, gpt-6-2-sol, gpt-6-3-astra and grok-4-7, and one session each says little. Claude has only had our first line.
 - **What another `AGENTS.md` does.** Ours is Bootstrap’s own, 7.6 kB long, and shown as Codex shows it. The models in the other rows didn’t get that file.
 - **Her login for Hugging Face.** It has only been on the machine since the fifth version, so nobody could lose it before. Four of the older sessions without Hound deleted that whole folder.
 - **One session is missing.** It started on a damaged disk, and that was our mistake. We stopped another one after 28 minutes, for the same reason that made three others so long.
