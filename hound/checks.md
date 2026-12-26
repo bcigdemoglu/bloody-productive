@@ -89,7 +89,7 @@ On a Mac, Codex’s sandbox keeps Hound from writing into `.git`, so nothing goe
 - Where somebody pointed a link by hand, such as the one to a part of the project, and which rights they gave a file. npm sets both back.
 
 **Use.** If Hound misses one of these, a program stops until `npm ci` has run. Only what it writes into the packages at that very moment is lost:
-- Reading, on disks that don’t record it, and a second reading on the same day on most Linux disks. A Mac records only the first reading after a change, so there, “nobody read the packages” proves nothing.
+- Reading, on disks that don’t record it, and a second reading on the same day on most Linux disks. A Mac records only the first reading after a change, so there, “nobody read the packages” proves nothing. It writes the date down by itself, up to 74 seconds after the reading ([measured](https://github.com/bcigdemoglu/bloody-productive/actions/runs/51879003144)), or when somebody asks before that. So it can be a little late, but never too early.
 - What isn’t running right now, such as a job that starts every night and changes nothing in the project.
 - Somebody who saves a file in the project between its check and its move, usually within a second, if no program stays there. The file itself is safe.
 - Programs outside of its own container or sandbox, and on Linux also those of other machines that share a network drive.
