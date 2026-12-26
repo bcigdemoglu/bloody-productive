@@ -21,11 +21,11 @@ Then put this line into your `AGENTS.md` or `CLAUDE.md`. If you need `npx`, writ
 Disk full? Type `hound`. It shows what fills the disk and changes nothing. `hound clean` deletes only what this machine can make again, unless it's in use. Not installed? `npm install -g @bloody-productive/hound`. Ask before you make room any other way.
 ```
 
-With this line, your agents may type `hound clean` without asking you, and that looks at the whole machine. If they name a project, such as `hound clean ~/projects/shop`, Hound is [less strict](https://github.com/bcigdemoglu/bloody-productive/blob/main/Hound.md#what-goes). If you’d rather be asked, add “Ask before `hound clean`, too.” If git also takes that file to cloud machines, where nobody has to ask, add “On a Mac, ask before `hound clean`, too.” instead. In Codex’s sandbox, it deletes nothing, because Hound may not write into `.git` there. Then type it yourself.
+With this line, your agents may type `hound clean` without asking you, and that looks at the whole machine. If they name a project, such as `hound clean ~/projects/shop`, Hound is [less strict](https://github.com/bcigdemoglu/bloody-productive/blob/main/Hound.md#what-goes), and also deletes packages that npm has to download again. If you’d rather be asked, add “Ask before `hound clean`, too.” If git also takes that file to cloud machines, where nobody has to ask, add “On a Mac, ask before `hound clean`, too.” instead. In Codex’s sandbox, it deletes nothing, because Hound may not write into `.git` there. Then type it yourself.
 
 For cloud agents, the npm line belongs into the setup of their machine, and in a Dockerfile above `USER`. Once the disk is full, npm may have no room left to install anything.
 
-Then type `hound`, without `sudo`. It changes nothing, and its last line says what to do next. What `hound clean` deletes comes back with `npm ci` in the same project. If a package has an install script of its own, that can need the internet.
+Then type `hound`, without `sudo`. It changes nothing, and its last line says what to do next. What `hound clean` deletes comes back with `npm ci` in the folder where it was. If a package has an install script of its own, that can need the internet.
 
 If something goes wrong, [tell us](https://github.com/bcigdemoglu/bloody-productive/issues). `hound feedback` shows that address, too.
 
@@ -57,7 +57,7 @@ No `curl`, but npm? Then root can type this in Docker:
 npm_config_cache=/dev/npm npm install -g --prefix /dev/npm @bloody-productive/hound && /dev/npm/bin/hound
 ```
 
-Without root or `sudo`, Hound has to be there before the disk is full.
+In Docker without root or `sudo`, Hound has to be there before the disk is full.
 
 Mac with an Apple chip. The first line makes a small disk in memory, and erases nothing on your real one:
 
