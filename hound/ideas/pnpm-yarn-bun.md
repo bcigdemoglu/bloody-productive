@@ -1,14 +1,24 @@
 # Could Hound clear what Yarn, pnpm and Bun install?
 
-[Hound](../../Hound.md) deletes npm’s `node_modules` if it can prove that everything comes back and nobody uses it.
+[Hound](../../Hound.md) deletes a `node_modules` from npm, and now also from Yarn 4, if it can prove that everything comes back and nobody uses it.
 
-**With Yarn, the same works. With pnpm and Bun, it’s the wrong place to look.** We’d build them in this order:
+**With Yarn, the same works. With pnpm and Bun, it’s the wrong place to look.** We build them in this order:
 
-1. **Yarn 4,** where a project sets `nodeLinker: node-modules`. 12 of the 14 known projects we looked up do. It’s the closest to npm, and deleting gave everything back on each disk we tried.
+1. **Yarn 4,** where a project sets `nodeLinker: node-modules`. 12 of the 14 known projects we looked up do. It’s the closest to npm, and deleting gave everything back on each disk we tried. **That’s built,** and [these are its rules](../checks.md#the-same-for-yarn-4).
 2. **Yarn 1.** About as much work, but where files can share their room, little comes back.
 3. **pnpm, then Bun,** with another idea. Their packages are mostly second names for files in a store that all projects share. Deleting 18 GB of them freed 7%.
 
-Each Yarn takes roughly 100 lines. That’s a guess: npm’s own part has 82, and our throwaway check in Python took 38 for Yarn 4 and 37 for Yarn 1. It let 7 of 11 untouched projects go. React Native rightly stayed, because its install rewrites its own recipe, and so did Babel, which sets another `nodeLinker`. Electron Forge and Relay only stayed because the check is rough. In two projects, it found whatever we changed or added, but not a deleted file. The first one also has to [make room for a second tool](cargo.md#a-seam-for-more-tools).
+## What came of Yarn 4
+
+In eleven known projects, **Hound would free 4.2 of 5.8 GB,** 73%. Nine go by themselves. Electron Fiddle (848 MB) and Electron Forge (696 MB) stay, whoever asks. We didn’t try Relay, Babel and React Native again. [Our run](https://github.com/bcigdemoglu/bloody-productive/actions/runs/51987388908) names all eleven.
+
+It took 237 lines and 25 KB. We had guessed 100 lines, because our throwaway check in Python had 38. But that one went by dates, and it missed a deleted file. Hound compares each package with Yarn’s own archive of it, so it has to read ZIP files.
+
+**How Hound tells a copy from an install.** In a copy without dates, such as with `cp -r`, somebody’s change is as old as all the rest. But `cp` makes one package after the other, and Yarn several at once. So Hound looks when each package’s folder was made and when the last thing came into it. If no other package was being made meanwhile, `hound clean` reads every file in there before anything goes. After a real install of [ylabs](https://github.com/YaleComputerSociety/ylabs), that was so for 2 of 749 packages, and in a copy for all of them.
+
+If Hound takes an install for a copy, it only reads more. The other way round, it can miss a change that keeps the file’s size. We made 12 such changes and copied the project after each one. With one `cp -r` or `rsync -r`, Hound noticed all 12, but only 8 when four `cp` ran at the same time.
+
+A look reads next to nothing in there. At first it did, and three copies with 0.75 GB that weren’t in memory took 4.5 seconds. So 50 copies like those in ylabs would take minutes, and Claude Code gives a command two of them unless told otherwise. `hound clean` reads each project right before it goes. So a look can say that a copy goes, and then `hound clean` finds somebody’s change in there and leaves it alone. The same goes for a character that was changed within ten seconds after the install. In our last run, looks missed 7 of 60.
 
 ## What we measured
 
@@ -25,9 +35,9 @@ On December 26, 2026, we installed 33 known projects on Linux, deleted their pac
 
 ## What each one needs that npm’s rules don’t have
 
-**Yarn 4**
-- **Two readers.** Its list, `node_modules/.yarn-state.yml`, names every package and every place, like npm’s. The checksums are in `yarn.lock`. Neither is JSON.
-- **An exception for install scripts.** Yarn runs them after it has written the list, so what they make is newer. In Electron Forge, that was 33 files and folders.
+**Yarn 4,** which has all of this now
+- **Two readers.** Its list, `node_modules/.yarn-state.yml`, names every package and every place, like npm’s. `yarn.lock` says what they are. Neither is JSON.
+- **No exception for install scripts.** Yarn runs them after it has written the list, so what they make is newer. We thought that many projects would stay without an exception. Of the eleven, only Fiddle did.
 - **Its own cache,** in the home folder or [in the project](https://yarnpkg.com/configuration/yarnrc#enableGlobalCache). Packages for other systems can be missing there, and `yarn.lock` says which those are.
 - With Yarn’s default, [Plug’n’Play](https://yarnpkg.com/features/pnp), there is no `node_modules`: programs run right out of the cache.
 
@@ -53,7 +63,7 @@ With pnpm and Bun on ext4, somebody who edits a package in one project changes i
 
 ## Where the room really is
 
-- **Yarn 4:** [about 50 copies for agents, 0.7 GB each, disk 99% full](https://github.com/YaleComputerSociety/ylabs/issues/6113).
+- **Yarn 4:** [about 50 copies for agents, 0.7 GB each, disk 99% full](https://github.com/YaleComputerSociety/ylabs/issues/6113). They have solved that themselves: [their script](https://github.com/YaleComputerSociety/ylabs/blob/7e1b115864a4568acdd0356cd2a272dcb47a713f/scripts/new-agent-worktree.sh) makes copies with hard links now, and each adds about 0.3 MB. There’s next to nothing left to win there, so Hound helps those whose copies don’t share.
 - **Yarn 1:** [840 MB to install, 626 MB free](https://github.com/givelotus/rapture/issues/427).
 - **Bun:** [71.6 GiB in 949 copies](https://github.com/alex-mextner/ubuntu-tweaks/issues/270) that shared nothing, because the cache was mounted separately.
 - **pnpm:** [89 GB in 337 stores](https://github.com/Luke-Bradford/mission-control/issues/979), one for each copy.
@@ -64,4 +74,4 @@ So pnpm and Bun fill disks where they *don’t* share. By its code, `hound` alre
 
 ## Not tried
 
-Macs and Windows, private registries, packages from git, Yarn’s `nmMode: hardlinks-global`, and `hound` on any of these projects. None of this is built.
+Windows, private registries and packages from git. For Yarn 1, pnpm and Bun also Macs, and `hound` itself, because only Yarn 4 is built.

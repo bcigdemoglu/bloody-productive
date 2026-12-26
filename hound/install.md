@@ -1,6 +1,6 @@
 # Get Hound
 
-**[Hound](https://github.com/bcigdemoglu/bloody-productive/blob/main/Hound.md) intends to become the standard filesystem maintenance tool for autonomous agents.** So far, it shows what fills a disk, and deletes what can come back: npm’s packages. It’s for AI agents, and for people too.
+**[Hound](https://github.com/bcigdemoglu/bloody-productive/blob/main/Hound.md) intends to become the standard filesystem maintenance tool for autonomous agents.** So far, it shows what fills a disk, and deletes what can come back: npm’s and Yarn 4’s packages. It’s for AI agents, and for people too.
 
 **It isn’t released yet, so none of these lines works today.**
 
@@ -21,11 +21,11 @@ Then put this line into your `AGENTS.md` or `CLAUDE.md`. If you need `npx`, writ
 Disk full? Type `hound`. It shows what fills the disk and changes nothing. `hound clean` deletes only what this machine can make again, unless it's in use. Not installed? `npm install -g @bloody-productive/hound`. Ask before you make room any other way.
 ```
 
-With this line, your agents may type `hound clean` without asking you, and that looks at the whole machine. If they name a project, such as `hound clean ~/projects/shop`, Hound is [less strict](https://github.com/bcigdemoglu/bloody-productive/blob/main/Hound.md#what-goes), and also deletes packages that npm has to download again. If you’d rather be asked, add “Ask before `hound clean`, too.” If git also takes that file to cloud machines, where nobody has to ask, add “On a Mac, ask before `hound clean`, too.” instead. In Codex’s sandbox, it deletes nothing, because Hound may not write into `.git` there. Then type it yourself.
+With this line, your agents may type `hound clean` without asking you, and that looks at the whole machine. If they name a project, such as `hound clean ~/projects/shop`, Hound is [less strict](https://github.com/bcigdemoglu/bloody-productive/blob/main/Hound.md#what-goes), and also deletes packages that have to be downloaded again. If you’d rather be asked, add “Ask before `hound clean`, too.” If git also takes that file to cloud machines, where nobody has to ask, add “On a Mac, ask before `hound clean`, too.” instead. In Codex’s sandbox, it deletes nothing, because Hound may not write into `.git` there. Then type it yourself.
 
 For cloud agents, the npm line belongs into the setup of their machine, and in a Dockerfile above `USER`. Once the disk is full, npm may have no room left to install anything.
 
-Then type `hound`, without `sudo`. It changes nothing, and its last line says what to do next. What `hound clean` deletes comes back with `npm ci` in the folder where it was. If a package has an install script of its own, that can need the internet.
+Then type `hound`, without `sudo`. It changes nothing, and its last line says what to do next. What `hound clean` deletes comes back with the command that Hound shows next to it, such as `npm ci`, in the folder where it was. If a package has an install script of its own, that can need the internet.
 
 If something goes wrong, [tell us](https://github.com/bcigdemoglu/bloody-productive/issues). `hound feedback` shows that address, too.
 

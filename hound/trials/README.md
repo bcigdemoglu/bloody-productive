@@ -4,7 +4,7 @@ Hound deletes things on machines where nobody is watching. So before it may be r
 
 ## Run them
 
-You need Linux and root, with `git`, `npm`, `cargo`, `strace` and `musl-dev`. Installing the test projects needs the internet, the rest doesn’t. It takes about three minutes and a gigabyte of memory.
+You need Linux and root, with `git`, `npm`, `cargo`, `strace` and `musl-dev`. Installing the test projects needs the internet, the rest doesn’t. It takes about five minutes and a gigabyte of memory.
 
 ```sh
 blood run .github/steps.blood -- build hound out/hound
@@ -21,7 +21,7 @@ If it ends with 0, nothing was lost. Otherwise it says in one line each what was
 1. **Clean.** The packages go from every project where all is in order, and nothing else changes on the whole disk, not even a date. Then they have to come back without the internet, byte for byte.
 2. **Leave every trap alone,** with plain `hound clean` and when somebody names the project.
 3. **Forgive.** All [commands that AI models guessed](../eval/README.md) change nothing, and end with a line that works.
-4. **Have bad luck.** It gets killed halfway, or started twice at once. The disk is completely full. Nobody reads what it says. Somebody changes a package at the last moment.
+4. **Have bad luck.** It gets killed halfway, or started twice at once. The disk is completely full. Nobody reads what it says. Somebody changes a package at the last moment. If Hound has to stop then, what its page says about `yarn install --immutable` has to be true.
 
 What it can’t do yet is on the list `NOT_THERE_YET` in [`cases.blood`](cases.blood). As soon as it can, the trials fail until that word is gone, so nobody can forget it.
 

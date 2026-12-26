@@ -1,6 +1,6 @@
 # Hound
 
-**Shows what fills a disk, and deletes what can come back: npm’s packages, so far.** A tiny, free command-line tool, for AI agents first and people second, on Linux cloud machines and on Macs with an Apple chip. All in [Blood](https://github.com/anomalyco/blood), one file under 900 KB, so it fits on a floppy disk.
+**Shows what fills a disk, and deletes what can come back: npm’s and Yarn 4’s packages, so far.** A tiny, free command-line tool, for AI agents first and people second, on Linux cloud machines and on Macs with an Apple chip. All in [Blood](https://github.com/anomalyco/blood), one file under 900 KB, so it fits on a floppy disk.
 
 [Bloody Productive](README.md) · [Get Hound](hound/install.md) · **It isn’t released yet.** Everything on this page works, except for what’s under “Later”. Nobody has tried `hound clean` on a Mac of their own yet, only on cloud machines and on GitHub’s Macs.
 
@@ -20,19 +20,19 @@ There’s nothing else to learn, because **a wrong word can’t hurt**. Hound th
 
 ## What goes
 
-One kind of folder so far: npm’s `node_modules`, if it passes three checks. If Hound can’t make one of them, the folder stays. A few things no check can see, and [we’ve listed them](hound/checks.md#what-it-cant-see).
+One kind of folder so far: `node_modules` from npm or [Yarn 4](hound/checks.md#the-same-for-yarn-4), if it passes three checks. If Hound can’t make one of them, the folder stays. A few things no check can see, and [we’ve listed them](hound/checks.md#what-it-cant-see).
 
-1. **This machine can make it again.** Git tracks the recipe, `package-lock.json`, and npm still has every package from it in its own cache. So `npm ci` brings the folder back without downloading a package. Only what a package’s own install script fetches can still need the internet.
-2. **Nothing in it looks like your work.** Every package in there comes from the recipe, git tracks nothing in there, and no file’s date says that somebody changed it after the install.
+1. **This machine can make it again.** Git tracks the recipe, `package-lock.json` or `yarn.lock`, and npm or Yarn still has every package from it in its own cache. So `npm ci` or `yarn install --immutable` brings the folder back without downloading a package. Only what a package’s own install script fetches can still need the internet.
+2. **Nothing in it looks like your work.** Every package in there comes from the recipe, git tracks nothing in there, and no file’s date says that somebody changed it after the install. With Yarn 4, Hound also compares each package with Yarn’s own archive of it.
 3. **Nothing says that it’s in use.** For a week, no file in the project changed, and nobody read the packages, as far as the disk notes that. (A Mac’s hardly does.) If the disk was nearly full at the start (under 10% and under 20 GB usable, or nearly out of inodes), an hour is enough. No program works there, and you didn’t start Hound in there. Other open terminals don’t count.
 
-**Name the project,** or a folder in it, such as `hound clean ~/projects/shop`, and Hound is less strict. (`~/projects` alone names none of them.) Then one quiet hour is always enough, even if you’re in there or have just typed `git status`. The packages also go if npm has to download them again, or if Hound can’t see everybody who uses them. iCloud and Dropbox then delete them on your other machines, too. A running program, or anything that looks like your work, still stops it. `hound` says which projects need their name, and why.
+**Name the project,** or a folder in it, such as `hound clean ~/projects/shop`, and Hound is less strict. (`~/projects` alone names none of them.) Then one quiet hour is always enough, even if you’re in there or have just typed `git status`. The packages also go if they have to be downloaded again, or if Hound can’t see everybody who uses them. iCloud and Dropbox then delete them on your other machines, too. A running program, or anything that looks like your work, still stops it. `hound` says which projects need their name, and why.
 
 [Every check, and what went wrong without it](hound/checks.md). Another kind of folder joins once a test has deleted a real one and brought it back.
 
 ## What stays
 
-Everything else, whoever asks: [project copies](hound/research/people-and-ai-clutter.md#13-old-copies-can-hold-the-only-copy-of-some-work-4-to-130-gb) and worktrees themselves, what pnpm, Yarn, Bun or Cargo put into a project, [chats](hound/research/people-and-ai-clutter.md#12-nobody-wants-to-lose-their-chats-25-to-172-gb-kept), logs, crash reports, snapshots, download caches, AI models, [Docker’s data](hound/research/people-and-ai-clutter.md#20-other-peoples-databases), programs. Hound shows the biggest ones, and says what they are and that a person decides. For some of them, Hound names [their maker’s command](hound/research/known-folders.md), such as `uv cache clean`, for when that person agrees.
+Everything else, whoever asks: [project copies](hound/research/people-and-ai-clutter.md#13-old-copies-can-hold-the-only-copy-of-some-work-4-to-130-gb) and worktrees themselves, what pnpm, Bun, Cargo or an older Yarn put into a project, [chats](hound/research/people-and-ai-clutter.md#12-nobody-wants-to-lose-their-chats-25-to-172-gb-kept), logs, crash reports, snapshots, download caches, AI models, [Docker’s data](hound/research/people-and-ai-clutter.md#20-other-peoples-databases), programs. Hound shows the biggest ones, and says what they are and that a person decides. For some of them, Hound names [their maker’s command](hound/research/known-folders.md), such as `uv cache clean`, for when that person agrees.
 
 On a Mac, Hound doesn’t enter the folders for which macOS would put a question on the screen, such as Documents, unless you name them. It says which ones it left out.
 
@@ -90,7 +90,7 @@ Four AI agents that had never seen our work each designed such a tool, and all f
 ## Later
 
 1. **What Cargo builds.** We [tried it by hand](hound/ideas/cargo.md) on 12 known Rust projects: 82% of `target` could go, and all 12 came back without the internet.
-2. **What Yarn, pnpm and Bun install.** We [tried them by hand](hound/ideas/pnpm-yarn-bun.md), too. Yarn 4 comes first, because nearly everything becomes free there. With pnpm and Bun, only 6 to 7% does, because all projects share one store.
+2. **What Yarn 1, pnpm and Bun install.** We [tried them by hand](hound/ideas/pnpm-yarn-bun.md), too. With pnpm and Bun, only 6 to 7% becomes free, because all projects share one store.
 3. **Duplicates and messy folders,** on people’s own computers. Each gets its own round of guesses first.
 4. **A disk map** to look at.
 

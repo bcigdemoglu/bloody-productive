@@ -2,7 +2,7 @@
 
 **Before a folder goes, Hound makes all of these checks, right then.** Every one is here because something went wrong without it, or would have. If one can’t be made, the folder stays. If you name the project, the second table doesn’t count, and a few others are less strict, as they say. What no check can see is [further down](#what-it-cant-see).
 
-This page belongs to [Hound](../Hound.md), which clears npm’s `node_modules` so far. We tried it by hand first, with throwaway scripts: we installed 13 public projects with npm or Yarn, among them React, webpack and TypeScript, built and tested them, deleted `node_modules` and brought it back. Of 465,701 files, folders and links, 465,699 came back identical. The other two were npm’s own lists. For six of them, we cut off the internet first, and all six came back.
+This page belongs to [Hound](../Hound.md), which clears `node_modules` from npm and Yarn 4 so far. We tried it by hand first, with throwaway scripts: we installed 13 public projects with npm or Yarn, among them React, webpack and TypeScript, built and tested them, deleted `node_modules` and brought it back. Of 465,701 files, folders and links, 465,699 came back identical. The other two were npm’s own lists. For six of them, we cut off the internet first, and all six came back.
 
 ## What’s in it, and whether it comes back
 
@@ -26,6 +26,34 @@ It goes by itself only if this holds too. Otherwise it goes when you name the pr
 | No package was compiled during the install (it has no `build/Release`). | After an update to npm 12, `npm ci` ended without an error, but the compiled package didn’t start. |
 | There’s no `yarn.lock` next to `package.json`. | npm writes that file anew with every install, `npm ci` included. A change that nobody had committed was gone, and a list from Yarn 4 was one for Yarn 1 afterwards. npm leaves the lists of pnpm and Bun alone. |
 | On a Mac, it isn’t in a folder that iCloud Drive, Dropbox or a service like them keeps the same on several machines. | What goes from there goes everywhere, and nobody can tell who uses it on the others. |
+
+### The same for Yarn 4
+
+Yarn 4 puts packages into `node_modules` if a project asks for it. Then the rest of this page holds there, too, with `yarn install --immutable` in place of `npm ci`. But for npm’s packages, Hound has to go by dates. Yarn’s cache has an archive of each package, and that lists every file in it.
+
+| Check, in place of those for npm | Without it |
+|---|---|
+| Git has the `package.json` and `yarn.lock` beside the folder. It also has a `.yarnrc.yml` that says `nodeLinker: node-modules`, there or at the top of the project. | Yarn’s default is [another way](https://yarnpkg.com/features/pnp), without any `node_modules`. |
+| Yarn’s own list, `.yarn-state.yml`, is inside, and npm’s isn’t. It names every package folder, also in the project’s parts. Beside them, there’s only what starts with a dot. Links lead only to those parts. | `yarn install` said nothing about packages that somebody had made by hand. |
+| `yarn.lock` has each package in the same version, and it comes from npm. Yarn may have patched it. | One came from a local file, and that was gone. Then nothing came back at all, not even the others. |
+| The files belong to this project alone (`nmMode: classic`). | With `hardlinks-global`, all projects share them, so there’s next to nothing to win. In ylabs, a copy then [takes 0.3 MB](https://github.com/YaleComputerSociety/ylabs/blob/7e1b115864a4568acdd0356cd2a272dcb47a713f/scripts/new-agent-worktree.sh) instead of 0.7 GB, as they say. |
+| Each package has exactly the files that its archive lists, in the same sizes. Hound reads those that somebody can have written after the install, and compares their checksums (CRC-32). In a copy without dates, such as with `cp -r`, `hound clean` reads them all before anything goes. A look reads less, because with many copies that would take minutes. So it can say that a folder goes, and `hound clean` then leaves it alone. | `yarn install` didn’t notice a changed file, either. In nine known projects, we changed one character, added a file or a package, or took a file away, 117 times in all, and Hound noticed each one. So did `hound clean` when we changed one and then copied the project. Since a look reads less, it has missed 7 of 60 changed characters, all of them from seconds after the install. |
+
+It goes by itself only if this holds too. Otherwise it goes when you name the project, and a package without an archive then goes by its dates, like npm’s:
+
+| Check, in place of those for npm | Without it |
+|---|---|
+| Yarn’s cache has the archive of everything in `yarn.lock`, in the home folder or in the project. Only those for other systems may be missing. | One archive was missing, there was no internet, and not a single package came back. |
+| Yarn itself is there: in the project (`yarnPath`), or where corepack keeps the version that `package.json` names. | Corepack wanted to download it first. |
+| There’s no `package-lock.json` next to `yarn.lock`. | Then npm has a recipe there, too, and Hound can’t tell which one counts. |
+
+**There’s no exception for install scripts.** If one of them changed or added a file in its package, that looks like your work, and the whole folder stays, even if you name the project. An exception would hide your own changes in there, too. Yarn 4.19 only runs such scripts if the project says `enableScripts: true`.
+
+**Yarn’s own list goes first.** As long as it’s there, Yarn believes that all the rest is, too: it said “Done”, though a package had lost its files. Without the list, it unpacks everything again. So Hound deletes that before anything else, and if it can’t, nothing goes. If a full disk has no room for the move and Hound is stopped halfway, `yarn install --immutable` brings everything back, but the next `hound clean` leaves the rest to a person.
+
+**If Hound had to stop, move out what’s yours before you type `yarn install --immutable`.** That brings back the missing parts, but it deletes whatever isn’t from Yarn, anywhere in `node_modules`. [Our trials](trials/README.md) check that with the real Yarn, on every push.
+
+**We tried it on eleven known projects** with Yarn 4.10 to 4.19, and on a worktree of each ([measured](https://github.com/bcigdemoglu/bloody-productive/actions/runs/51987388908)). Nine went by themselves, and without the internet, every file of every package came back the same. So it did after a kill right after the list had gone, after one halfway on a full disk, and after a new file had turned up in between. Without the worktrees, that’s 4.2 of 5.8 GB. Electron Fiddle stayed because a script downloads Electron into its own package, and Electron Forge because it has packages that aren’t from npm.
 
 ## Where it is, and who uses it
 
@@ -106,6 +134,7 @@ Codex’s sandbox keeps Hound from writing into `.git`, on a Mac and on Linux, s
 - Work that somebody moved into the packages right before a power cut, if the disk keeps no journal. Two of 3,532 power cuts lost something, both among the 230 on ext4 without one.
 - What somebody saves over a file in the packages between Hound’s list of that folder and the file’s deletion, mostly far less than a millisecond. Only a program that had already found the folder before it moved can do that. A second look at every single file would only make that time shorter. When our test aimed at exactly this moment, 70 of 716 got lost ([measured](https://github.com/bcigdemoglu/bloody-productive/actions/runs/51936359427)). In the crowd of step 6 above, 77,908 things arrived after the move, and two got lost, both in this way ([measured](https://github.com/bcigdemoglu/bloody-productive/actions/runs/51934174224)).
 - What such a program puts into the packages, if Hound is killed before it has noticed. The next one deletes what the first one had begun to delete without another look.
+- With Yarn 4, dates hide less, because Hound compares every package with its archive. What’s left is a change that keeps the file’s size, in two cases: it was made within ten seconds after the package got there, and another install followed. Or several programs copied the packages at the same time, without their dates. With four `cp` at once, Hound missed 4 of 12 such changes, and with a single `cp -r` or `rsync -r` none.
 
 **Use.** If Hound misses one of these, a program stops until `npm ci` has run. Only what it writes into the packages at that very moment is lost:
 - Reading, on disks that don’t record it, and a second reading on the same day on most Linux disks. A Mac records only the first reading after a change, so there, “nobody read the packages” proves nothing. It writes the date down by itself, up to 74 seconds after the reading ([measured](https://github.com/bcigdemoglu/bloody-productive/actions/runs/51879003144)), or when somebody asks before that. So it can be a little late, but never too early.
@@ -134,12 +163,21 @@ Codex’s sandbox keeps Hound from writing into `.git`, on a Mac and on Linux, s
 - A mark on `node_modules` itself, such as `com.dropbox.ignored`, which keeps Dropbox from uploading it. It goes with the folder, so Dropbox uploads the next one.
 - Whose command it is, if two packages have one with the same name. Afterwards, `.bin` can lead to the other one.
 
+**Whether `yarn install --immutable` does,** in projects with Yarn 4:
+- What the project’s own install script does. Yarn runs that, too, even with `enableScripts: false`. We tried one that copies `.env.example` to `.env`, and the only copy of a key was gone.
+- What a package’s own install script has fetched. The one in ylabs had put MongoDB into `node_modules/.cache`, 211 MB. Without the internet, Yarn reported success, and MongoDB was missing.
+- Whether the recipe still says the same. If `package.json` was changed since, `yarn install --immutable` refuses, and `yarn install` helps.
+- Whether Yarn goes by the project’s settings. Hound doesn’t read `~/.yarnrc.yml`, and of Yarn’s variables it only knows `YARN_GLOBAL_FOLDER`. So it wouldn’t notice another `nodeLinker` there.
+- Whether the archives are whole. Hound only reads the list of files in each one.
+
 **What it keeps, although nothing in it is yours.** Whatever writes into a package after the install looks like you, even if you name the project. Electron does that from version 42 on, because it downloads itself at its first start, and Gatsby whenever it builds. So does what a project changes itself right after the install, such as with `patch-package`, `ts-patch`, `jetify` or `ngcc`. A package with an install script has ten minutes for that, but `npx prisma generate`, or `npm rebuild` with npm 12, can come later. Such folders wait for a person.
 
 Others only wait for the next `npm install`:
 - A project whose `package-lock.json` is still from npm 6 or older (`lockfileVersion: 1`). Hound can’t read that, and `npm ci` leaves it as it is. Of 511 projects on GitHub with such a file that somebody worked on in 2026, 12 had an old one.
 - A new project with NestJS or Nuxt 3. There, npm 11 and 12 first install a package or two that they take out again the next time.
 - One that somebody copied with `cp -al`. An `npm install` in the copy can also change npm’s list in the first one, because both share it.
+
+With Yarn 4, a part of the project can have a `node_modules` of its own. Yarn keeps no list in there, so Hound leaves it alone. In react-map-gl, that’s 51 MB. And in gVisor, a folder can come from the machine around it, such as a Docker volume. There, Hound can’t hide that it has read a few files, so after each look, such packages count as just used.
 
 **Folders that never open.** If a network drive’s server is gone, or a Mac asks on its screen and nobody is there, other programs wait forever. Hound shows what it has found by then, names the folder, and ends without deleting anything, usually within 20 seconds. But if only git’s folder or npm’s cache is on such a drive, it waits, too, and so it does if it’s started in there or your home folder is there. If a server disappears in the middle of a cleaning, Hound puts back what it has just moved, and ends.
 
@@ -155,6 +193,7 @@ Others only wait for the next `npm install`:
 - Anybody’s own Windows with WSL 2. We only had GitHub’s, with a fresh Ubuntu and without Docker Desktop. WSL 1 is too old for Hound.
 - A Mac where containers run in Docker Desktop, OrbStack or Podman. Colima is the only one we know.
 - Anybody’s own Mac. It asks on its screen before a program may open `Documents`, Apple’s protection of the system is on, and maybe there’s iCloud Drive, Dropbox or OneDrive. GitHub’s Macs have none of that.
+- Packages from Yarn 4, except on GitHub’s and our own Linux machines and on GitHub’s Macs. And those from a private registry.
 - Older systems: macOS before 15, and Linux before 4.18. On 4.11 and 4.15, a look and a cleaning worked, but that’s all we tried.
 - Folders that a virtual machine gets from the computer around it, and network drives with a server somewhere else. When the server was the same machine, a look and a cleaning worked on NFS 3, NFS 4.2 and SMB.
 
