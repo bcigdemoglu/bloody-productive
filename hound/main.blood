@@ -53,7 +53,11 @@ priv fn answer(words: Vec<std.bytes.Bytes>) -> u8 needs { std.sys.Stdio, std.sys
     let here = if is_all { try { folder_at(b".")? } catch { std.os.Errno { .. } => start.clone() } } else { start.clone() }
     let all = disks()
     let guarded = guarded_on(all, start.0)
+    // The home folder, or nothing if there's none. On a network drive or in a layer of its own, it gets a line, like the folder that one stands in.
+    let home = try { folder_at(std.os.env_bytes("HOME") ?? std.bytes.Bytes.new())? } catch { std.os.Errno { .. } => (std.bytes.Bytes.new(), start.1.clone()) }
+    let is_apart = is_all && home.1.id.dev != start.1.id.dev && home.1.id.dev != here.1.id.dev && !all.any({ d => d.folders.any { f => f.1.id.dev == home.1.id.dev } })
     let disks = disks_for(start, here, move all)
+    if is_apart { disks.push(Disk { path: home.0.clone(), room: room_at(home.0), is_minor: false, folders: [] }) }
     let used: u64 = 0
     // A container and the folders it shares are often on the same disk, which then counts once.
     let seen: Vec<Room> = []
@@ -64,13 +68,11 @@ priv fn answer(words: Vec<std.bytes.Bytes>) -> u8 needs { std.sys.Stdio, std.sys
         else if !seen.any({ r => r.is_same(d.room) }) { seen.push(d.room); used = used.saturating_add(d.room.used) }
     }
 
-    // The home folder, or nothing if there's none.
-    let home = try { folder_at(std.os.env_bytes("HOME") ?? std.bytes.Bytes.new())?.0 } catch { std.os.Errno { .. } => std.bytes.Bytes.new() }
-    let found = look(disks, if is_all { " of ${size(used)}" } else { "" }, home, start.0, !typed.wants_clean || typed.unknown.is_some())
+    let found = look(disks, if is_all { " of ${size(used)}" } else { "" }, home.0, start.0, !typed.wants_clean || typed.unknown.is_some())
     // Whatever another Hound moves after the question who's running, this one can't judge. So it may only know
     // what was there before.
     let elsewhere = found.leftovers_elsewhere(start.0, guarded)
-    with_programs { using => finish(mut found, elsewhere, using, typed, start, disks, guarded, home, if is_all { used } else { 0 }, mut out) }
+    with_programs { using => finish(mut found, elsewhere, using, typed, start, disks, guarded, home.0, if is_all { used } else { 0 }, mut out) }
 }
 
 /// Finds out what programs use, and hands it to `then`. It's `None` if the system doesn't tell.
