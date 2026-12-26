@@ -2,7 +2,7 @@
 
 **For 12 of these 30 folders, the maker has a command that deletes only what can be had again, with [rare exceptions](#before-you-type-one). For the other 18, ask the owner: there’s no such command, or it would also take chats, data or somebody’s work.**
 
-An agent that only reads “stays: 41 GB in `~/.cache/huggingface`” reaches for `rm -rf`. This is what [Hound](../../Hound.md) could say instead. It isn’t built yet.
+An agent that only reads “stays: 41 GB in `~/.cache/huggingface`” reaches for `rm -rf`. So [Hound](../../Hound.md) says what most of these folders are. For some, it names the maker’s command.
 
 - **Where:** the usual place. A variable in brackets moves it, as well-known Docker images do.
 - **Biggest seen:** the biggest size in a report that we could open. The table is sorted by it.
