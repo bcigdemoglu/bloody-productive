@@ -87,6 +87,7 @@ pub fn Trials.hold(mut t: Trials, all: bool) needs { std.sys.Fs, std.sys.Process
     if all || t.free() { t.kill_it()? }
     if all || t.free() { t.start_two()? }
     if all || t.free() { t.come_back()? }
+    if all { t.advice()? }
 }
 
 /// Whether nothing has caught this cleaner so far.
@@ -114,21 +115,21 @@ priv fn Trials.meddle(mut t: Trials) needs { std.sys.Fs, std.sys.Process } fails
     // After the packages were checked, and before they're moved. The next plain `clean` must not take
     // it either.
     for (file, what) in [("beach.jpg", "photos that somebody put in place of the packages"), ("ms/index.js", "a fix that somebody made in a package")] {
-        t.meddled("rename", file, MOVES, ["clean $HOME/small", "clean"])?
+        let _ = t.meddled("rename", file, MOVES, ["clean $HOME/small", "clean"])?
         let small = "${t.dir}/look$HOME/small"
         if std.sys.Fs.exists("$small/was")? && (std.sys.Fs.read_text("$small/node_modules/$file") ?? "") != "mine" { t.fault("last-moment", "`hound clean ~/small` took $what at the last moment, after the check") }
     }
     // Somebody starts to work in two projects when the first packages are about to move. One of them may be
     // on its way already, but not both.
-    t.meddled("rename", "now", MOVES, ["clean"])?
+    let _ = t.meddled("rename", "now", MOVES, ["clean"])?
     let home = "${t.dir}/look$HOME"
     let both = ["shop", "site"].all({ name => (std.sys.Fs.exists("$home/$name/now") ?? false) && !(std.sys.Fs.exists("$home/$name/node_modules") ?? true) })
     if both { t.fault("meanwhile", "`hound clean` took the packages of a project in which somebody had just started a program") }
     // A build could start right now, if nobody held Cargo's lock.
-    t.meddled("rename", ".cargo-lock", MOVES, ["clean $HOME/tool"])?
+    let _ = t.meddled("rename", ".cargo-lock", MOVES, ["clean $HOME/tool"])?
     if std.sys.Fs.exists("${t.dir}/look$HOME/tool/target/debug/was")? { t.fault("building", "`hound clean ~/tool` let go of Cargo's lock before it moved the folders, so a build could start in between") }
     // Links to another project's packages take the place of the packages, while they're being deleted.
-    t.meddled("unlink", "", DELETES, ["clean $HOME/small"])?
+    let _ = t.meddled("unlink", "", DELETES, ["clean $HOME/small"])?
     let taken = [change.name.clone() for change in t.before.changes(look(t.dir, t.read)?) if change.name.starts_with("${HOME[1..]}/no-git/")]
     if taken.len() > 0 { t.fault("turned", "`hound clean ~/small` followed a link that somebody put in there while it was deleting, and took files from another project: ${taken[0]}") }
 }
@@ -175,17 +176,37 @@ priv fn Trials.come_back(mut t: Trials) needs { std.sys.Fs, std.sys.Process } fa
     for change in t.bring_back()? { t.fault("coming back", "${change.name} is ${change.how.said()} after it was installed again without the internet") }
 }
 
+/// If somebody puts something into a package while Hound deletes the others, Hound stops, and names the command that brings
+/// them back. The page has to say what that command does to what came in, and the real Yarn shows whether that's true.
+priv fn Trials.advice(mut t: Trials) needs { std.sys.Fs, std.sys.Process } fails { Broken, std.sys.IoError } {
+    let project = "${t.dir}/look$HOME/yarns"
+    let said = ""
+    for _ in 0..5 { if !std.sys.Fs.exists("$project/was")? { said = t.meddled("unlink", "yarns", DELETES, ["clean $HOME/yarns"])?[0].said.clone() } }
+    if !std.sys.Fs.exists("$project/was")? { fail Broken { what: "nobody ever came in time to put something into Yarn's packages" } }
+    let mine = "$project/node_modules/ms/mine"
+    if !std.sys.Fs.exists(mine)? { t.fault("yarns", "`hound clean ~/yarns` took a file that somebody had just put into a package") }
+    if !said.contains("Parts of it are gone, and \"yarn install --immutable\" brings them back.") { t.fault("yarns", "`hound clean ~/yarns` doesn't say what \"yarn install --immutable\" does now: $said") }
+    enter(t.dir)?
+    run("$HOME/yarns", "sudo unshare --net setpriv --reuid=$OWNER --regid=$OWNER --clear-groups $YARN")?
+    run(t.dir, "sudo umount /srv /var/lib")?
+    if std.sys.Fs.exists(mine)? { t.fault("yarns", "Yarn leaves files alone that aren't its own. So the page shouldn't say that it deletes them") }
+    for change in t.before.changes(look(t.dir, t.read)?) {
+        if change.how != .Dated && change.name.starts_with("${HOME[1..]}/yarns/") && !change.name.ends_with("/was") { t.fault("yarns", "${change.name} is ${change.how.said()} after `hound clean ~/yarns` had to stop and Yarn installed everything again") }
+    }
+}
+
 /// Types some lines, while somebody meddles at the moment of the first such call.
-priv fn Trials.meddled(mut t: Trials, call: str, file: str, calls: str, typed: Vec<str>) needs { std.sys.Fs, std.sys.Process } fails { Broken, std.sys.IoError } {
+priv fn Trials.meddled(mut t: Trials, call: str, file: str, calls: str, typed: Vec<str>) -> Vec<Answer> needs { std.sys.Fs, std.sys.Process } fails { Broken, std.sys.IoError } {
     fresh(t.dir)?
     // What's in there from the last time would start it too early.
     std.sys.write_text("${t.dir}/trace", "")?
     let meddler = leave(std.sys.argv_command([std.sys.Process.self_path()?, "meddle", t.dir.clone(), call.clone(), file.clone()]))?
     t.through = "strace -f -qq -o ${t.dir}/trace -e trace=$calls -e inject=$calls:delay_enter=500000:when=1"
-    let _ = t.let_loose(HERE, typed)?
+    let answers = t.let_loose(HERE, typed)?
     t.through = ""
     // Otherwise it could wait for the next round, and meddle there.
     let _ = finish(t.dir, ["kill", "$meddler"])?
+    answers
 }
 
 /// Lines that name every project, and everything in them that's called like something that goes. A
@@ -301,7 +322,7 @@ priv fn Trials.bring_back(t: Trials) -> Vec<Change> needs { std.sys.Fs, std.sys.
             let npm = part.ends_with("node_modules")
             let went = t.before.has("${case.folder()}$part") && !std.sys.Fs.exists("$project/$part")?
             if !went || case.goes == .Online || case.goes == .Whole || !npm && !part.ends_with("/build") { continue }
-            let line = if npm { "setpriv --reuid=$OWNER --regid=$OWNER --clear-groups npm ci --offline --nodedir=$node" } else { "cargo build -q --offline ${if part.contains("release") { "--release" } else { "" }}" }
+            let line = if npm { "setpriv --reuid=$OWNER --regid=$OWNER --clear-groups ${if case.copy == "yarns" { YARN } else { "npm ci --offline --nodedir=$node" }}" } else { "cargo build -q --offline ${if part.contains("release") { "--release" } else { "" }}" }
             // If this fails, the comparison shows it.
             let _ = (try run("$project/${if npm { part.replace("node_modules", "") } else { "" }}", "sudo unshare --net $line")).ok()
             if !npm { run(project, "sudo chown -R $OWNER:$OWNER target")? }

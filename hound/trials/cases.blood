@@ -106,6 +106,8 @@ pub fn cases() -> Vec<Case> {
         Case { name: "shop", copy: "shop", goes: .Always, change: ["mkdir node_modules/.vite", "cp package.json node_modules/.vite"], near: [.Joins { at: "shop" }] },
         Case { name: "site", copy: "site", goes: .Always, near: [.Joins { at: "site" }] },
         Case { name: "tool", copy: "tool", goes: .Always },
+        // Yarn 4 put these there: one inside of another, one that it patches, and one with a script of its own.
+        Case { name: "yarns", copy: "yarns", goes: .Always },
         Case {
             name: "app", copy: "tool", goes: .Always,
             change: [
@@ -535,14 +537,26 @@ pub fn install() needs { std.sys.Fs, std.sys.Process } fails { Broken, std.sys.I
     let node = node_folder()?
     run(HOME, "mkdir -p photos tmp team infra/docker ${std.text.join([".local/share/${std.path.parent(place) ?? ""}" for place in CONTAINERS], " ")}")?
     run(HOME, "sudo cp $here/small/src/index.js photos/beach.jpg")?
-    for name in ["small", "shop", "site", "native", "tool"] {
+    for name in ["small", "shop", "site", "native", "tool", "yarns"] {
         run(HOME, "sudo cp -r $here/$name .")?
         if name == "tool" { run("$HOME/$name", "sudo cargo build -q")? }
         run(HOME, "sudo chown -R $OWNER:$OWNER .")?
-        if name != "tool" { run("$HOME/$name", "npm ci --nodedir=$node")? }
+        let lines: Vec<str> = match name {
+            "tool" => [],
+            // Projects can bring Yarn along, and npm has it.
+            "yarns" => [
+                "npm pack --pack-destination ../tmp @yarnpkg/cli-dist@4.19.0", "tar -xzf ../tmp/yarnpkg-cli-dist-4.19.0.tgz -C ../tmp",
+                "mkdir -p .yarn/releases", "mv ../tmp/package/bin/yarn.js .yarn/releases/yarn-4.19.0.cjs", YARN,
+            ],
+            _ => ["npm ci --nodedir=$node"],
+        }
+        for line in lines { run("$HOME/$name", line)? }
         for line in ["git init -q --template=", "git add .", "git commit -q -m one"] { run("$HOME/$name", line)? }
     }
 }
+
+/// Installs what's in `yarn.lock`, without changing it.
+pub const YARN: str = "node .yarn/releases/yarn-4.19.0.cjs install --immutable"
 
 /// The project's folder.
 pub fn Case.place(case: Case) -> str { std.path.normalize("$HOME/${case.name}") }
