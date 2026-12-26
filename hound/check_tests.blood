@@ -20,6 +20,7 @@ echo node_modules > .gitignore; git init -q; git add .; git commit -qm one
 swap() { for list in package-lock.json node_modules/.package-lock.json; do sed \"s,$$1,$$2,\" $$list > new; cat new > $$list; done; rm new; }
 # Linux's clock for files only ticks every few milliseconds.
 install() { sleep 0.02; touch node_modules/.package-lock.json; sleep 0.02; }
+first() { sleep 0.02; cp node_modules/.package-lock.json new; mv new node_modules/.package-lock.json; sleep 0.02; }
 around() { echo \"{$$2}\" > ../package.json;echo \"{\\\"packages\\\":{\\\"node_modules/$$1\\\":{\\\"resolved\\\":\\\"$$1\\\",\\\"link\\\":true}}}\" > ../package-lock.json; }
 $change")?
 }
@@ -67,6 +68,16 @@ test "a folder goes if nothing speaks against it, and one thing is enough to kee
             // Somebody changed a file right after the install, emptied it, took one away, or put an old one there.
             ("install; echo 'module.exports = 2' >> node_modules/ms/index.js", "node_modules/ms was changed after npm put it there"), ("install; : > node_modules/ms/index.js", "node_modules/ms was changed after npm put it there"),
             ("install; mkdir node_modules/.vite; mv node_modules/ms/old.js ..", "node_modules/ms was changed after npm put it there"), ("install; mv node_modules/.cache/tool/old.js node_modules/ms/index.js", "node_modules/ms was changed after npm put it there"),
+            // The same between two installs, also in its `package.json`. The second one can bring a package in which a script unpacks files with old dates.
+            ("first; echo 2 >> node_modules/ms/index.js; install", "node_modules/ms was changed after npm put it there"), ("first; echo {} | tee node_modules/ms/package.json > node_modules/ms/index.js; install", "node_modules/ms was changed after npm put it there"),
+            ("first; install", "goes"), ("first; cp -R node_modules/ms new; rm -r node_modules/ms; mv new node_modules/ms; touch -t 200001010000 node_modules/ms/old.js; install", "goes"),
+            // npm puts another package into an old one.
+            ("mv node_modules/ms/node_modules ..; first; mv ../node_modules node_modules/ms; install", "goes"),
+            // Some copies make all folders first.
+            ("mv node_modules/ms all; mkdir node_modules/ms; first; cp -R all/. node_modules/ms; rm -r all; install", "goes"),
+            // `npm rebuild` runs the script of a package again, after the last install and between two.
+            ("swap '\"integrity\"' '\"hasInstallScript\":true\\,\"integrity\"'; first; echo > node_modules/ms/path.txt", "goes"),
+            ("swap '\"integrity\"' '\"hasInstallScript\":true\\,\"integrity\"'; first; echo > node_modules/ms/path.txt; install", "goes"),
             // `cp -r` makes everything new. It got to the first package a tenth of a second before the list, and to the second one after it. Then the same with a file on the wrong side.
             ("cd node_modules; find ms -type f -exec touch -d 2025-01-01T00:00:00.1 {} +; touch -d 2025-01-01T00:00:00.2 .package-lock.json; touch -d 2025-01-01T00:00:00.3 @types/node/*", "goes"),
             ("cd node_modules; find ms -type f -exec touch -d 2025-01-01T00:00:00.1 {} +; touch -d 2025-01-01T00:00:00.2 .package-lock.json; touch -d 2025-01-01T00:00:00.3 @types/node/* ms/index.js", "node_modules/ms was changed after npm put it there"),
