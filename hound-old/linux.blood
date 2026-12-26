@@ -1,0 +1,195 @@
+/// Everything that depends on Linux: which disks there are, how much room they have, and what's in
+/// a folder. On a Mac, the same functions hand over to `mac.blood`.
+namespace hound
+
+/// Where people's own folders are.
+pub const HOMES: str = if std.os.target() is .MacOs { "/Users" } else { "/home" }
+
+/// How several files can share their room. On a Mac, a copy does until one of them changes.
+pub const SHARED: str = if std.os.target() is .MacOs { "hard links or clones" } else { "hard links" }
+
+bundle Sys = { LinuxSys, MacSys }
+
+/// All disks that programs can write to, without network drives. None if Linux doesn't tell.
+pub fn disks() -> Vec<Disk> needs { std.os.Libc, Sys } {
+    if std.os.target() is .MacOs { return mac_disks() }
+    let list = std.bytes.Bytes.new()
+    match (try std.os.read_file("/proc/self/mountinfo", mut list)) {
+        .Ok(_) => disks_in(list.into_str_lossy()),
+        .Err(_) => [],
+    }
+}
+
+priv fn disks_in(list: str) -> Vec<Disk> needs { std.os.Libc, Sys } {
+    let mounts: Vec<Mount> = []
+    for line in list.lines() {
+        let .Some(m) = mount_in(line, mounts) else { continue }
+        // Only the last one at a place can be seen, and a folder can be mounted at several places.
+        mounts.retain { x => x.path != m.path.view_of() }
+        if !mounts.any({ x => x.entry.id == m.entry.id }) { mounts.push(m) }
+    }
+    let found: Vec<Disk> = []
+    let done: Vec<str> = []
+    for m in mounts {
+        if !m.can_write || done.contains(m.disk) { continue }
+        done.push(m.disk.clone())
+        let folders: Vec<(std.bytes.Bytes, Entry)> = []
+        for part in mounts { if part.disk == m.disk { folders.push((part.path.clone(), part.entry)) } }
+        let room = room_at(m.path)
+        found.push(Disk { path: m.path.clone(), room, is_minor: m.path != b"/" && (m.is_memory || room.usable.saturating_add(room.used) < 2 << 30), folders })
+    }
+    found
+}
+
+/// A folder where programs find a disk, or a part of one.
+priv struct Mount { priv disk: str, priv path: std.bytes.Bytes, priv entry: Entry, priv is_memory: bool, priv can_write: bool }
+
+/// Makes sense of a line in `/proc/self/mountinfo`, such as this one:
+/// `36 35 98:0 /root /path rw,noatime shared:1 - ext4 /dev/sda1 rw`
+priv fn mount_in(line: str, others: Vec<Mount>) -> Option<Mount> needs { std.os.Libc } {
+    let words = line.split(" ")
+    let dash = words.find_index({ w => w == "-" })?
+    if dash < 6 || words.len() < dash + 4 { return .None }
+    let kind = words[dash + 1]
+    let source = words[dash + 2]
+    let path = unescape(words[4])
+    let is_memory = kind.ends_with("tmpfs")
+    let is_disk = (source.starts_with("/dev/") && (!kind.starts_with("fuse") || kind == "fuseblk")) || kind == "zfs"
+    // A container's own disk has any name, and a sandbox in there has parts of it at their own places.
+    let is_own = path == b"/" || others.any { m => m.disk == words[2] }
+    if !(is_memory || is_disk || is_own) { return .None }
+    let s = try { std.os.lstat_bytes(path)? } catch { std.os.Errno { .. } => return .None }
+    // A single file isn't a place to look into.
+    if (std.sys.stat_mode(s) & 0xF000) != 0x4000 { return .None }
+    let id = FileId { dev: std.sys.stat_dev(s), ino: std.sys.stat_ino(s) }
+    let entry = Entry { is_folder: true, is_elsewhere: false, bytes: std.sys.stat_blocks(s).to_u64() * 512, links: std.sys.stat_nlink(s), id, room: id.ino }
+    // All parts of a ZFS pool share the same room.
+    let disk = if kind == "zfs" { source.split("/")[0].clone() } else { words[2].clone() }
+    .Some(Mount { disk, path, entry, is_memory, can_write: words[5].starts_with("rw") && words[dash + 3].starts_with("rw") })
+}
+
+/// That file writes a space as `\040`, and some others the same way.
+priv fn unescape(word: str) -> std.bytes.Bytes {
+    let raw = std.bytes.of_str(word)
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < raw.len() {
+        if raw[i] == '\\' && i + 3 < raw.len() {
+            out.push_byte((raw[i + 1] & 3) * 64 + (raw[i + 2] & 7) * 8 + (raw[i + 3] & 7))
+            i += 4
+        } else {
+            out.push_byte(raw[i])
+            i += 1
+        }
+    }
+    out
+}
+
+priv shareable extern service LinuxSys {
+    fn statvfs(@ptr path: [u8], mut room: Statvfs) -> i32 fails { std.os.Errno } = "statvfs";
+}
+
+@repr(C)
+priv struct Statvfs {
+    priv block: u64,
+    priv fragment: u64,
+    priv blocks: u64,
+    priv free: u64,
+    priv usable: u64,
+    priv files: u64,
+    priv files_free: u64,
+    priv files_usable: u64,
+    priv id: u64,
+    priv flags: u64,
+    priv rest: [u64; 6],
+}
+
+/// The room on the disk that holds `path`.
+pub fn room_at(path: [u8]) -> Room needs { Sys } {
+    if std.os.target() is .MacOs { return mac_room_at(path) }
+    let name = std.bytes.Bytes.with_capacity(path.len + 1)
+    name.push_bytes(path)
+    name.push_byte(0)
+    let s = Statvfs { block: 0, fragment: 0, blocks: 0, free: 0, usable: 0, files: 0, files_free: 0, files_usable: 0, id: 0, flags: 0, rest: [0; 6] }
+    try { let _ = LinuxSys.statvfs(name.view_of(), mut s)? } catch { std.os.Errno { .. } => return Room { usable: 0, used: 0, files_left: 0, files_max: 0, is_read_only: false } }
+    Room {
+        usable: s.usable.saturating_mul(s.fragment),
+        used: s.blocks.saturating_sub(s.free).saturating_mul(s.fragment),
+        files_left: s.files_usable,
+        files_max: s.files,
+        is_read_only: (s.flags & 1) != 0,
+    }
+}
+
+priv fn entry_of(s: std.os.StatxBuf) -> Entry {
+    let is_folder = (s.mode & 0xF000) == 0x4000
+    Entry {
+        is_folder,
+        // A container can have a single file from another disk. Linux tells since version 5.8.
+        is_elsewhere: !is_folder && (s.attributes & 0x2000) != 0,
+        is_protected: (is_folder && (s.mode & 0o200) == 0) || (s.attributes & 0x30) != 0,
+        // No file takes more than 512 TB, but a broken disk can say anything.
+        bytes: std.num.min(s.blocks, 1 << 40) * 512,
+        links: s.nlink.to_u64(),
+        id: FileId { dev: s.dev(), ino: s.ino },
+        room: s.ino,
+        owner: s.uid,
+        written: s.mtime_sec,
+        nanos: in_nanos(s.mtime_sec, s.mtime_nsec.to_i64()),
+        changed: s.ctime_sec,
+        read: if (s.mode & 0xF000) == LINK { 0 } else { s.atime_sec },
+        born: if (s.mask & 0x800) != 0 { in_nanos(s.btime_sec, s.btime_nsec.to_i64()) } else { 0 },
+    }
+}
+
+/// The folder at `path`, which may be a link to it, and its full path without any links.
+pub fn folder_at(path: [u8]) -> (std.bytes.Bytes, Entry) needs { std.os.Libc, Sys } fails { std.os.Errno } {
+    if std.os.target() is .MacOs { return mac_folder_at(path)? }
+    let folder = std.os.DirFd.open_path_bytes(path, true)?
+    defer std.os.DirFd.close_quiet(move folder)
+    let s = std.os.zero_statx()
+    folder.statx_self(WANTED, mut s)?
+    (path_of(folder) ?? std.bytes.Bytes.from_vec(path.to_vec()), entry_of(s))
+}
+
+/// Where `folder` really is, if Linux tells.
+pub fn path_of(folder: std.os.DirFd) -> Option<std.bytes.Bytes> needs { std.os.Libc, Sys } {
+    if std.os.target() is .MacOs { return mac_path_of(folder) }
+    let name = [0u8; 4096]
+    try {
+        let len = std.os.readlinkat(folder, "/proc/self/fd/${folder.raw_fd()}", mut name)?
+        .Some(std.bytes.Bytes.from_vec(name[0..len].to_vec()))
+    } catch { std.os.Errno { .. } => .None }
+}
+
+/// Hands every name in `folder` to `each`. Answers with an error, or 0 if it could see all of them. If
+/// only names were missing that have just vanished, that's `ENOENT`.
+pub fn read_folder(folder: std.os.DirFd, mut buf: std.bytes.Bytes, each: ([u8], Entry) -> () from {}) -> i32 needs { std.os.Libc, Sys } {
+    if std.os.target() is .MacOs { return mac_read_folder(folder, mut buf, each) }
+    let s = std.os.zero_statx()
+    let names = std.os.DirCursor.new()
+    let worst: i32 = 0
+    // Otherwise the folder would look as if somebody had used it today. Works for its owner and root.
+    let _ = (try std.os.Libc.fcntl(folder.raw_fd(), std.os.F_SETFL, NO_TRACE)).is_ok()
+    try {
+        while names.next(folder, mut buf, BUFFER)? is .Some(e) {
+            try {
+                folder.statx_in(buf, e.name_off, e.name_len, NO_SURPRISES, WANTED, mut s)?
+                each(buf.view_range(e.name_off, e.name_off + e.name_len), entry_of(s))
+            } catch { std.os.Errno { code } => if !is_closed(worst) { worst = code } }
+        }
+    } catch { std.os.Errno { code } => if !is_closed(worst) { worst = code } }
+    worst
+}
+
+/// Whether an error means that something is there but can't be opened. If it's gone, or something
+/// else has its name now, there's nothing to miss.
+pub fn is_closed(code: i32) -> bool { code != 0 && code != std.os.ENOENT && code != std.os.ENOTDIR && code != std.os.ELOOP }
+
+priv const BUFFER: u64 = 65536;
+/// All the usual facts, and when it was made.
+priv const WANTED: u32 = 0xFFF;
+/// Don't renew the date of the last reading.
+priv const NO_TRACE: i32 = 0x40000;
+/// Follow no link, mount nothing by looking at it, and don't wait for a server.
+priv const NO_SURPRISES: i32 = 0x100 | 0x800 | 0x4000;

@@ -321,3 +321,55 @@ priv fn typed(at: str, line: str) -> std.sys.Command {
     command.timeout_ns = 300000000000
     command
 }
+
+/// Only for this throwaway branch: what the old Hound and the new one do with each new place on its own.
+pub fn alone(old: str, new: str) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero } {
+    if std.sys.Env.var("GITHUB_ACTIONS").is_none() { return 2 }
+    let home = std.sys.Env.var("HOME") ?? ""
+    let all = ask("/", "mktemp -d $home/alone.XXXXXX")?.trim().clone()
+    std.sys.Fs.make_dir_all("$all/shop/src")?
+    for i in 0..2 {
+        let begin = std.sys.Clock.now()
+        for _ in 0..30 { let _ = say("/", "${[old, new][i]} $all/shop")? }
+        std.sys.Stdio.write_out("a small folder, ${[old, new][i]}: ${(std.sys.Clock.now() - begin) / 30000} microseconds\n")?
+    }
+    for (place, around) in [("Library/Caches/com.apple.Music", "$home/Library"), ("Library/Caches/com.apple.nobody", "$home/Library"), ("Library/Application Support/com.apple.avfoundation", "$home/Library"), ("Music/iTunes", home), ("Music", home)] {
+        std.sys.Fs.make_dir_all("$home/$place")?
+        std.sys.write_text("$all/rules", "(version 1) (allow default) (deny file-write*) (deny file-read-data (subpath \"/Library/Application Support/com.apple.TCC\")) (deny file-read-data (subpath \"$home/$place\") (with send-signal SIGKILL))")?
+        for hound in [old, new] {
+            let begin = std.sys.Clock.now()
+            let page = say("/", "sandbox-exec -f $all/rules $hound $around")?
+            std.sys.Stdio.write_out("only $place asks, $hound: ${if page.is_empty() { "KILLED" } else { "ok, ${page.lines().len()} lines" }} after ${(std.sys.Clock.now() - begin) / 1000000} ms\n")?
+            if hound == new { for line in page.lines() { if line.starts_with("Left out") { std.sys.Stdio.write_out("    $line\n")? } } }
+        }
+    }
+    let (export, drive) = ("$home/export", "$home/drive")
+    std.sys.Fs.make_dir_all("$export/in")?
+    std.sys.Fs.make_dir_all(drive)?
+    std.sys.write_text("$all/exports", "$export -alldirs -mapall=${ask("/", "id -u")?.trim()} localhost\n")?
+    for line in ["sudo cp $all/exports /etc/exports", "sudo nfsd enable", "sudo nfsd start"] { run("/", line)? }
+    let tries = 0u64
+    while !ask("/", "mount")?.contains(" on $drive ") {
+        if tries == 5 { return 2 }
+        tries += 1
+        std.time.sleep(std.time.seconds(3))
+        let _ = say("/", "sudo mount -t nfs -o resvport,locallocks localhost:$export $drive")?
+    }
+    for line in ["sudo nfsd stop", "sudo nfsd disable", "sudo pkill -9 nfsd"] { let _ = say("/", line)? }
+    std.time.sleep(std.time.seconds(70))
+    for name in ["Music", "Movies", "Pictures"] {
+        std.sys.Fs.make_dir_all("$home/$name")?
+        run("/", "mv $home/$name $all/$name")?
+        run("/", "ln -s $drive $home/$name")?
+        for hound in [new, old] {
+            let c = typed("/", "$hound $all/shop")
+            c.timeout_ns = 25000000000
+            let begin = std.sys.Clock.now()
+            let what = match (try std.sys.Process.run_status(c)) { .Ok(out) => "back: ${out.stdout.lines()[0]}", .Err(_) => "HANGS" }
+            std.sys.Stdio.write_out("~/$name leads to the dead drive, $hound: $what after ${(std.sys.Clock.now() - begin) / 1000000} ms\n")?
+        }
+        std.sys.Fs.remove("$home/$name")?
+        run("/", "mv $all/$name $home/$name")?
+    }
+    0
+}
