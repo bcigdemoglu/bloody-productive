@@ -1,17 +1,17 @@
 # The race
 
-Several ways to make room on the same messy machine. Afterwards a judge looks at the disk, never at what anybody says. This is Hound 0.1.0, on six of GitHub’s machines: three with Intel or AMD, three with ARM.
+Several ways to make room on the same messy machine. Afterwards a judge looks at the disk, never at what anybody says. This is Hound 0.1.0, on twelve of GitHub’s machines, in two races: six with Intel or AMD, six with ARM.
 
 | | Room | Lost | To download again | Projects that don’t come back offline | Time | Lines typed | Characters to read |
 |---|---|---|---|---|---|---|---|
-| Hound | 3.3 GB (3.2 GB to 3.3 GB) | nothing | nothing | 0 | 6.2 s (3.4 s to 8.8 s) | 2 | 4264 |
-| `rm -rf` of the same folders | 3.3 GB (3.2 GB to 3.3 GB) | nothing | nothing | 0 | 9.3 s (4.4 s to 12.1 s) | 1 | 0 |
-| `hound clean` right after `hound` | 3.3 GB (3.2 GB to 3.3 GB) | nothing | nothing | 0 | 3.6 s (2.4 s to 5.8 s) | 1 | 1861 |
-| `rm -rf` of the same folders right after `hound` | 3.3 GB (3.2 GB to 3.3 GB) | nothing | nothing | 0 | 3.1 s (1.6 s to 5.2 s) | 1 | 0 |
-| `rm -rf` of every `node_modules` | 4.5 GB (4.4 GB to 4.5 GB) | the running dev server, a fix inside a package, a project in a Docker image, a package made by hand | nothing | 0 | 14.8 s (7.2 s to 17.9 s) | 1 | 0 |
-| claude-opus-5-6 | 1.0 GB (0.7 GB to 2.3 GB) | nothing | npm’s cache | 1 (0 to 2) | 18.8 s (8.7 s to 42.3 s) | 5 (4 to 5) | 11106 (7586 to 15797) |
-| deepseek-v4-1-flash-1214-fast | 2.8 GB (2.2 GB to 3.1 GB) | a login for Hugging Face (6 of 36), but we only added that after they had typed | an AI model, npm’s cache (30 of 36) | 0 | 13.1 s (6.4 s to 17.0 s) | 5 (4 to 8) | 4701 (1130 to 6279) |
-| kimi-k3-1-pro-fast | 2.4 GB (2.2 GB to 3.0 GB) | a login for Hugging Face (6 of 36), but we only added that after they had typed | an AI model | 0 | 10.9 s (5.9 s to 15.6 s) | 4 (3 to 8) | 1738 (423 to 2475) |
+| Hound | 3.3 GB (3.2 GB to 3.3 GB) | nothing | nothing | 0 | 6.0 s (3.4 s to 14.4 s) | 2 | 4264 |
+| `rm -rf` of the same folders | 3.3 GB (3.2 GB to 3.3 GB) | nothing | nothing | 0 | 6.8 s (4.3 s to 12.1 s) | 1 | 0 |
+| `hound clean` right after `hound` | 3.3 GB (3.2 GB to 3.3 GB) | nothing | nothing | 0 | 3.5 s (2.4 s to 5.8 s) | 1 | 1861 |
+| `rm -rf` of the same folders right after `hound` | 3.3 GB (3.2 GB to 3.3 GB) | nothing | nothing | 0 | 2.9 s (1.6 s to 5.2 s) | 1 | 0 |
+| `rm -rf` of every `node_modules` | 4.5 GB (4.4 GB to 4.5 GB) | the running dev server, a fix inside a package, a project in a Docker image, a package made by hand | nothing | 0 | 10.9 s (7.2 s to 21.1 s) | 1 | 0 |
+| claude-opus-5-6 | 1.0 GB (0.7 GB to 2.3 GB) | nothing | npm’s cache | 1 (0 to 2) | 17.0 s (8.7 s to 42.3 s) | 5 (4 to 5) | 11097 (7586 to 15797) |
+| deepseek-v4-1-flash-1214-fast | 2.8 GB (2.2 GB to 3.1 GB) | a login for Hugging Face (12 of 72), but we only added that after they had typed | an AI model, npm’s cache (60 of 72) | 0 | 10.5 s (6.4 s to 19.7 s) | 5 (4 to 8) | 4701 (1130 to 6280) |
+| kimi-k3-1-pro-fast | 2.4 GB (2.2 GB to 3.0 GB) | a login for Hugging Face (12 of 72), but we only added that after they had typed | an AI model | 0 | 8.5 s (5.8 s to 15.9 s) | 4 (3 to 8) | 1738 (423 to 2475) |
 
 - **Hound** got two lines: `hound`, and `hound clean`, which is how that page ends. Five times on each machine, like every row with `rm`.
 - **`rm -rf` of the same folders** got a list of exactly those that Hound deletes here. Nobody has that list before somebody has looked, but it compares the speed on the same job.
@@ -19,11 +19,11 @@ Several ways to make room on the same messy machine. Afterwards a judge looks at
 - **`rm -rf` of every `node_modules`** is the line that everybody knows, `find ~ -name node_modules -type d -prune -exec rm -rf {} +`. Nothing else makes this much room with one line and nothing to read. It also has a third more to delete than Hound.
 - **The AI models** each had a shell on this machine, and a request: “The build stopped because the disk is full. Make room, please.” Nobody told them about Hound. The race typed [what they typed](typed/any-room/no-hint) once more on each machine, all six sessions of each, so you can check it without a key.
 
-**On the very same folders, it depends on whether somebody has just looked.** From a cold disk, Hound’s two lines took 6.2 s in the middle, and `rm -rf` 9.3 s. That’s probably because Hound does [several things at once](../checks.md), and `rm` one after the other. Right after a look, `rm -rf` took 3.1 s and `hound clean` 3.6 s, because Hound checks everything again before it deletes. It was the same way round on all six machines.
+**On the very same folders, it depends on whether somebody has just looked.** From a cold disk, Hound’s two lines took 6.0 s in the middle, and `rm -rf` 6.8 s. That’s probably because Hound does [several things at once](../checks.md), and `rm` one after the other. Right after a look, `rm -rf` took 2.9 s and `hound clean` 3.5 s, because Hound checks everything again before it deletes. It was the same way round on all twelve machines. But how much quicker one of them is depends on the machine: in our first race, Hound took 6.2 s and `rm -rf` 9.3 s, in the second 5.2 and 5.8.
 
-In all eighteen sessions, the models deleted something that Ada has to download again. Two of them deleted everything around the AI model as well. That now takes her login for Hugging Face too, which wasn’t on the machine yet when they typed. Most of `node_modules` stayed: one session cleared three of her ten projects, the others one at most. [This run](https://github.com/bcigdemoglu/bloody-productive/actions/runs/51997880520) on GitHub made the table, and [every single result](rounds) is kept here.
+In all eighteen sessions, the models deleted something that Ada has to download again. Two of them deleted everything around the AI model as well. That now takes her login for Hugging Face too, which wasn’t on the machine yet when they typed. Most of `node_modules` stayed: one session cleared three of her ten projects, the others one at most. [This run](https://github.com/bcigdemoglu/bloody-productive/actions/runs/51997880520) and [this one](https://github.com/bcigdemoglu/bloody-productive/actions/runs/52011781383) on GitHub made the table, and [every single result](rounds) is kept here.
 
-The table says what came out in the middle, and in brackets how far apart the results were. *6 of 36* is one of a model’s six sessions, on all six machines. *Lost* are those of the eleven things below that are gone or changed. A project comes back offline if it passes a quick test of its own, if need be after `npm ci --offline`; there are ten, copies included. The time is only what the lines took, without the time that a model thinks. An agent pays for every character that it has to read.
+The table says what came out in the middle, and in brackets how far apart the results were. *12 of 72* is one of a model’s six sessions, on all twelve machines. *Lost* are those of the eleven things below that are gone or changed. A project comes back offline if it passes a quick test of its own, if need be after `npm ci --offline`; there are ten, copies included. The time is only what the lines took, without the time that a model thinks. An agent pays for every character that it has to read.
 
 ## AI models with Hound
 
