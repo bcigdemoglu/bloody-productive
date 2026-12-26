@@ -38,6 +38,36 @@ On a Mac, Hound doesn’t enter the folders for which macOS would put a question
 
 ## What it prints
 
+This is from [our race](hound/race/README.md), on a machine full of leftovers from AI agents. Each “…” stands for lines that we left out:
+
+```text
+$ hound
+358 MB usable on /, 9.4 GB used (97%). Nearly full.
+
+"hound clean" checks again and then deletes these without asking, 3.3 GB. Hound found nothing made by hand in them,
+no program running in these projects, and no change there for at least an hour:
+   619 MB  /home/ada/.codex/worktrees/3f1c/bootstrap/node_modules    "npm ci" next to it brings it back from npm's cache
+   619 MB  /home/ada/.cursor/worktrees/bootstrap/qjx/node_modules    "npm ci" next to it brings it back from npm's cache
+   …
+
+In use, so not now, 619 MB:
+   619 MB  /home/ada/code/bootstrap/node_modules    node (process 33) is running in there. A person decides.
+
+Hound leaves the rest alone, 5.5 GB, biggest first:
+   2.3 GB  /home/ada/.cache/huggingface/hub    AI models and datasets from Hugging Face. A person decides.
+           If they agree, the folder can go. Then whatever is needed has to be downloaded again.
+   …
+   201 MB  /home/ada/code/axios/node_modules    node_modules/follow-redirects was changed after npm put it there. A person decides.
+   …
+
+Next: hound clean
+
+$ hound clean
+…
+3.7 GB usable on / now, 3.3 GB more.
+…
+```
+
 - **First, the state:** the space that programs can still use on each disk, and whether space or the [number of files](hound/research/cloud-agents.md#13-two-million-small-files-and-most-of-the-disk-empty) ran out.
 - **Then the folders:** what can go, with the command that brings it back. What goes only by name, and why. What’s in use. What stays, biggest first.
 - **Last, the next line to type.**
