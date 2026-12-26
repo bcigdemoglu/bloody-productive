@@ -1,9 +1,9 @@
 # Tests Hound on both kinds of Linux machines and on a Mac, and builds the one file for each. Then that
 # file looks at the machine it's on. On Linux, it also looks at one with nothing on it, a container
-# that's locked down, and little machines that are each strange in one way. On some of those it cleans,
-# and gets killed hundreds of times on the way. On the Mac, it cleans real projects. GitHub is short of
-# Macs: if none comes within 15 minutes, that part fails without having tried anything. Releases try
-# macOS 15.
+# that's locked down, and little machines that are each strange in one way. On some of those it cleans. On
+# the Mac, it cleans real projects. At the end, it cleans on Linux, in gVisor and on the Mac while we kill
+# it, disturb it and cut the power, hundreds of times. GitHub is short of Macs: if none comes within 20
+# minutes, that part fails without having tried anything. Releases try macOS 15.
 name: Hound checks
 
 on:
@@ -32,7 +32,7 @@ jobs:
       group: hound-checks-${{ matrix.os }}-${{ github.ref }}
       cancel-in-progress: false
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -57,3 +57,32 @@ jobs:
         run: out/strange out/hound
         # Until it has passed there once.
         continue-on-error: true
+      # Kill it, disturb it, and cut the power, at random moments. The first line says how to repeat that.
+      - run: out/strange stops hound
+
+  # Containers bring their own system, but share the kernel of the machine below. So all other machines here have
+  # nearly the same one. These two boot an official build of an old one in a virtual machine, which sees all files
+  # of this machine, but not its disk. The older one is what the install page promises.
+  old:
+    name: Check (Linux ${{ matrix.linux }})
+    strategy:
+      fail-fast: false
+      matrix:
+        linux: [v4.18, v5.10]
+    concurrency:
+      group: hound-checks-${{ matrix.linux }}-${{ github.ref }}
+      cancel-in-progress: false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: sh .github/install-blood.sh
+      - run: sudo apt-get install --update --yes --no-install-recommends musl-dev btrfs-progs virtme-ng qemu-system-x86 busybox-static
+      - run: blood run .github/steps.blood -- build hound out/hound
+      - run: blood run .github/steps.blood -- build hound/strange out/strange
+      # This machine's own `unshare` wants something that Linux only has since 5.3.
+      - run: docker create --name older ubuntu:22.04
+      - run: docker cp older:/usr/bin/unshare out/
+      - run: sudo vng --run ${{ matrix.linux }} --force-9p --user root --cpus 4 --memory 8G --network user -- env PATH=$PWD/out:$PATH $PWD/out/strange $PWD/out/hound
