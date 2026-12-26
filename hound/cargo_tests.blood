@@ -343,7 +343,7 @@ test "whatever lands in a build while Hound deletes it isn't lost" {
         let a = t.path().clone()
         // Somebody moves an old file into each of these but the first one, right after their last look. Then what Hound
         // says, where the file is, and what's in `target/debug`.
-        let gone = "Parts of it are gone, and \"cargo build\" makes them again. The rest stays, because $USED"
+        let gone = "Parts of it are gone, and \"cargo build\" makes them again, but may not keep what's new in there. The rest stays, because $USED"
         let cases = [
             ("deps", "", "", "mine", "build incremental tool "), ("deps", "mv mine/lib.so $$there", gone.clone(), "tool/target/debug/deps", "build deps incremental tool "),
             ("incremental", "mv mine/lib.so $$there/x-3ogfon4jvr4mw/$SESSION", gone.clone(), "tool/target/debug/incremental/x-3ogfon4jvr4mw/$SESSION", "build deps incremental tool "),
@@ -384,6 +384,15 @@ test "without any room, the compiler's lists go last, because only they tell who
     }
 }
 
+/// Leaves a note if Hound says that a part of the build in `$a/1/tool` is gone, and somebody could already build there.
+priv layer Onlooker(a: str): std.sys.Stdio needs { std.sys.Stdio, std.sys.Process, std.os.Libc } {
+    fn write_out(bytes: [u8]) fails { std.sys.IoError } {
+        if std.text.from_utf8_lossy(bytes).contains(" $a/1/tool/target/debug/") && is_free("$a/1/tool/target/debug") { let _: Option<str> = try bash("touch '$a/too-early'") }
+        std.sys.Stdio.write_out(bytes)?
+    }
+    ..
+}
+
 test "what Cargo made goes, also what a stopped Hound left of it, but no finished program and nothing of a build script" {
     provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
         let t = std.r#test.TempDir.with_prefix("hound")?
@@ -391,8 +400,11 @@ test "what Cargo made goes, also what a stopped Hound left of it, but no finishe
         let a = t.path().clone()
         for i in 1..=3 { make_tool("$a/$i")? }
         put("$a/1/tool/target/debug/build/x-4b46ee53813a05a7/out/any-name", 5000)?
-        for i in 1..=2 { put("$a/$i/tool/target/debug/build/v/4b46ee53813a05a7/run/any-name", 7000)? }
-        put("$a/1/tool/target/debug/build/y/4b46ee53813a05a7/out/liby-4b46ee53813a05a7.rlib", 3000)?
+        for i in 1..=2 {
+            put("$a/$i/tool/target/debug/build/v/4b46ee53813a05a7/run/any-name", 7000)?
+            for code in ["04b46ee53813a05a", "74b46ee53813a05a", "f4b46ee53813a05a"] { put("$a/$i/tool/target/debug/build/v/$code/out/libv-$code.rlib", 1)? }
+        }
+        put("$a/1/tool/target/debug/build/y/4b46ee53813a05a7/out/liby-4b46ee53813a05a7.rlib", 2940)?
         // In the second project, Hound was stopped in the middle of `build`, after the last look at `incremental` and before
         // the one at `deps`. In the third one, that has an old file of somebody's own in it.
         let left = bash("cd '$a'; one() { set -- \"$$1\" $$(ls -di \"$$2/$$3\") \"$$2\"; mv \"$$3\" \"$$4/hound-$$1$$2\"; echo \"$$4/hound-$$1$$2\"; }
@@ -402,13 +414,16 @@ one '' '$a/2/tool/target/debug' incremental; one look- '$a/2/tool/target/debug' 
         provide { std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Test } {
             std.sys.Clock.TestControl.advance(std.time.nanos(now + (200u64 * 3600 << 30)))
             for line in ["$a", "clean $a"] {
-                let page = hound(line)?
+                let page = if line == a { hound(line)? } else { provide { Onlooker(a) } { hound(line)? } }
                 for part in ["1/tool/target/debug/deps", "1/tool/target/debug/incremental", "1/tool/target/debug/.fingerprint", "2/tool/target/debug/.fingerprint", "2/tool/target/debug/build"] { assert page.contains("  $a/$part    \"cargo build\" makes it again\n") }
                 assert page.contains("  3.0 MB  $a/1/tool/target/debug/build    \"cargo build\" makes it again\n")
                 for l in left[..2] { assert page.contains("  $l    a stopped \"hound clean\" left it\n") }
                 assert page.contains("  ${left[2]}    a part of a build, left by a stopped \"hound clean\" and maybe changed since. \"cargo build\" makes it again. A person decides.\n")
                 assert page.contains("\nFinished Rust programs stay. \"cargo build\" needs the internet only if it did before.\n") && page.ends_with("\n0")
+                // Cargo believes its notes. So they go before what they're about, although there's more room in the others.
+                assert line == a || page.lines().find_index({ l => l.contains(" $a/1/") }) == page.lines().find_index({ l => l.contains(" $a/1/tool/target/debug/.fingerprint ") })
             }
+            assert kind(bytes_of("$a/too-early")) == 0
             // What's left of these isn't worth a line.
             assert !hound("clean $a/1/tool")?.contains("/target/")
         }
