@@ -34,7 +34,7 @@ priv fn quiet_machine(a: str, hours: i64) -> Machine needs { std.sys.Clock } {
 /// What it says about the packages of the project in `$a/$project`.
 priv fn Machine.says(m: Machine, a: str, project: str) -> str needs { std.os.Libc, Sys } {
     let folder = std.bytes.Bytes.from_vec(std.bytes.of_str("$a/$project/node_modules"))
-    match m.check(std.bytes.of_str("$a/$project"), [folder]).0[0] { .Goes(why) => why.replace("\"npm ci\" next to it brings it back, even offline", "goes"), .ByName(why) => "by name: $why", .InUse(why) => why.clone(), .Stays(why) => "$why. A person decides." }
+    match m.check(std.bytes.of_str("$a/$project"), [folder]).0[0] { .Goes(why) => why.replace("\"npm ci\" next to it brings it back from npm's cache", "goes"), .ByName(why) => "by name: $why", .InUse(why) => why.clone(), .Stays(why) => "$why. A person decides." }
 }
 
 test "a folder goes if nothing speaks against it, and one thing is enough to keep it" {
@@ -122,7 +122,7 @@ priv fn id_of(path: str) -> FileId needs { std.os.Libc } fails { std.os.Errno } 
     FileId { dev: std.sys.stat_dev(s), ino: std.sys.stat_ino(s) }
 }
 
-priv const STRANGER: str = "node (4711) is running in there. A person decides."
+priv const STRANGER: str = "node (process 4711) is running in there. A person decides."
 priv const YOU: str = "by name: whoever started Hound works in there"
 
 test "a folder goes only after nobody has used it for a while" {
@@ -155,7 +155,7 @@ test "a folder goes only after nobody has used it for a while" {
             ("shop", "other", "goes", "goes"), ("shop", ".", "goes", "goes"),
         ] {
             let m = quiet_machine(a, 200)
-            for (who, answer) in [("node (4711)", for_stranger.clone()), ("", for_you.clone())] {
+            for (who, answer) in [("node (process 4711)", for_stranger.clone()), ("", for_you.clone())] {
                 m.using.insert(id_of("$a/$path")?, who.clone())
                 assert "$project, $path: ${m.says(a, project)}" == "$project, $path: $answer"
             }
@@ -175,7 +175,7 @@ test "a folder goes only after nobody has used it for a while" {
         // Another project has a link to a part of this one among its packages, such as after `npm link`.
         let _ = bash("cd '$a'; mkdir -p app/node_modules/@my; echo {} > app/node_modules/.package-lock.json; ln -s ../../../shop/parts/part app/node_modules/@my/part")?
         let m = quiet_machine(a, 200)
-        m.using.insert(id_of("$a/app")?, "node (4711)")
+        m.using.insert(id_of("$a/app")?, "node (process 4711)")
         let _ = m.decide([std.bytes.Bytes.from_vec(std.bytes.of_str("$a/app/node_modules"))])
         assert m.says(a, "shop") == STRANGER
 
@@ -184,7 +184,7 @@ test "a folder goes only after nobody has used it for a while" {
         for (path, answer) in [("node_modules_old/app", STRANGER), ("node_modules_old", "goes"), ("other", "goes")] {
             let m = quiet_machine(a, 200)
             m.links.push(std.bytes.Bytes.from_vec(std.bytes.of_str("$a/node_modules_old/app/node_modules")))
-            m.using.insert(id_of("$a/$path")?, "node (4711)")
+            m.using.insert(id_of("$a/$path")?, "node (process 4711)")
             assert "$path: ${m.says(a, "shop")}" == "$path: $answer"
         }
     }
@@ -267,6 +267,13 @@ test "dates tell whether somebody changed a package after npm put it there" {
         let start = 20000 * day
         let d = Dates { path: std.bytes.Bytes.new(), recipe: start + recipe, others: start + others, first: start + first, changed: start + changed, written: start + written, npm: start + npm, inner: start + inner, folder: 0 }
         assert is_changed(d, start + listed, start + oldest_written, start + oldest_changed) == answer
+    }
+    // Somebody changed its `package.json` and another file. After that came another install and a `chown -R`, so only the oldest file still tells. Electron
+    // unpacks old ones at its first start, others in a script that npm runs, and some disks don't know when a folder was made. The last package is untouched.
+    let (start, nanos): (i64, i64) = (20000 * day, 1000000000)
+    for (edited, oldest, born, has_script, answer) in [(3 * day, start + 1, start, false, true), (3 * day, 0i64, start, false, false), (3 * day, start + 1, start, true, false), (3 * day, start + 1, 0, false, false), (540, start + 1, start, false, false)] {
+        let d = Dates { path: std.bytes.Bytes.new(), recipe: start + edited, others: start + edited, first: start + 5 * day, changed: start + 5 * day, written: start, npm: start + 4 * day, folder: 0, born: born * nanos, oldest: oldest * nanos, has_script }
+        assert is_changed(d, start + 4 * day, start, start + 5 * day) == answer
     }
     // A file, an empty one, a folder, and a link. npm 9 leaves one to Python in what it compiles, and after a `chmod -R`, only links keep their old date.
     for (is_folder, read, changed, bytes, answer, exact) in [(false, 1i64, 1i64, 512u64, (1i64, 5i64), (7i64, 7i64, 0i64)), (false, 1, 1, 0, (1, 5), (i64.MAX, 7, 0)), (true, 1, 9, 512, (5, 9), (i64.MAX, 0, 7)), (false, 0, 1, 512, (5, 5), (i64.MAX, 0, 0))] {

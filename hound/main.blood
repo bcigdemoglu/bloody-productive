@@ -7,8 +7,8 @@ hound             shows what fills the disk, and changes nothing
 hound clean       deletes what this machine can make again, unless it's in use
 hound feedback    says where to report a problem with Hound
 
-A folder after the first two means \"only in there\", such as: hound ~/projects
-A wrong guess can't hurt: any other word deletes nothing, and shows what hound shows.
+The first two look everywhere, or only in a folder that you name, such as: hound ~/projects
+A wrong word can't hurt: Hound then deletes nothing, and shows what hound shows.
 
 Next: hound
 "
@@ -108,6 +108,7 @@ priv fn comes_back(is_back: std.sync.WaitFlag, steps: std.sync.Atomic<u64>, peri
 priv fn guarded_on(disks: Vec<Disk>, named: [u8]) -> Vec<std.bytes.Bytes> {
     let all: Vec<std.bytes.Bytes> = []
     for d in disks { for (path, _) in d.left_out { if inside(named, path).is_none() { all.push(path.clone()) } } }
+    all.sort_by { a, b => std.bytes.cmp(a, b) }
     all
 }
 
@@ -157,7 +158,7 @@ priv fn finish(mut found: Found, elsewhere: Vec<(std.bytes.Bytes, Row)>, using: 
     }
     if typed.wants_clean && typed.unknown.is_none() {
         busy.append_move(move stays)
-        let c = Cleaning { out: out.clone(), heading: "\nDeleted. Nothing in them was made by hand, no program was running in these projects, and nothing there had changed for an hour:\n", gone: Map.new(), by_name: move by_name, kept: move busy, can_tell }
+        let c = Cleaning { out: out.clone(), heading: "\nDeleted. Hound found nothing made by hand in them, no program running in these projects, and no change there for at least an hour:\n", gone: Map.new(), by_name: move by_name, kept: move busy, can_tell }
         return c.run(m, start.1.id, may_finish, move goes, disks)
     }
     let page = if can_tell { "" } else { "\nNothing can go, because Hound couldn't find out which programs are running.\n" }
@@ -166,7 +167,7 @@ priv fn finish(mut found: Found, elsewhere: Vec<(std.bytes.Bytes, Row)>, using: 
     let command = if place.is_empty() { "hound clean" } else { "hound clean $place" }
     let can_go = !goes.is_empty()
     let is_rest = can_go || !by_name.is_empty() || !busy.is_empty()
-    page.push(section(goes.map({ g => g.1.clone() }), 0, "\"$command\" checks again and then deletes these without asking", ". Nothing in them was made by hand,\nno program is running in these projects, and nothing there changed for an hour:"))
+    page.push(section(goes.map({ g => g.1.clone() }), 0, "\"$command\" checks again and then deletes these without asking", ". Hound found nothing made by hand in them,\nno program running in these projects, and no change there for at least an hour:"))
     page.push(section(move by_name, 0, "These stay", UNLESS))
     page.push(section(move busy, 0, "In use, so not now", ":"))
     let rest = if place.is_empty() { if is_rest { "the rest" } else { "everything" } } else { if is_rest { "the rest of $place" } else { "all of $place" } }
@@ -178,8 +179,14 @@ priv fn finish(mut found: Found, elsewhere: Vec<(std.bytes.Bytes, Row)>, using: 
     rows.append_move(move stays)
     page.push(section(move rows, extra, "${warning(start.0, home)}Hound leaves $rest alone", ", biggest first:"))
     page.push("\n${found.unseen()}")
-    let left_out = guarded.filter { g => inside(g, start.0).is_some() }
-    if !left_out.is_empty() { page.push("Left out unless you name one, because macOS may ask a person first: ${std.text.join(left_out.map({ g => quoted(g) }), ", ")}\n") }
+    let left_out: Vec<str> = []
+    for g in guarded {
+        // Everybody has dozens of those.
+        let parts = g.clone().into_str_lossy().split("/com.apple.")
+        let name = if parts.len() > 1 { "${quoted(std.bytes.of_str(parts[0]))}/com.apple.*" } else { quoted(g) }
+        if inside(g, start.0).is_some() && !left_out.contains(name) { left_out.push(name) }
+    }
+    if !left_out.is_empty() { page.push("Left out unless you name one, because macOS may ask a person first: ${std.text.join(left_out, ", ")}\n") }
     if missing > 1 << 30 && missing > used / 10 {
         let hidden = if std.os.target() is .MacOs { "folders Hound left out or couldn't open" } else { "folders Hound couldn't open, outside this container" }
         page.push("${size(missing)} more are in use. That can be in $hidden, in snapshots, or in deleted files that a program still has open.\n")
@@ -240,7 +247,7 @@ priv fn why_not(folder: [u8], code: i32) -> str {
     let problem = if code == std.os.ENOENT { "doesn't exist" }
         else if code == std.os.ENOTDIR { "isn't a folder" }
         else if code == std.os.EACCES || code == std.os.EPERM { "can't be opened without permission" }
-        else if code == std.os.ENOSYS { "can't be opened, because Hound needs Linux 4.11 or newer" }
+        else if code == std.os.ENOSYS { "can't be opened, because Hound needs Linux 4.18 or later" }
         else { "can't be opened (error $code)" }
     "${quoted(folder)} $problem."
 }
