@@ -24,6 +24,7 @@ It goes by itself only if this holds too. Otherwise it goes when you name the pr
 | Every package that the recipe asks for is still in npm’s cache, that cache belongs to the project’s owner, and the file there isn’t empty. Only optional ones that aren’t installed may be missing, because they’re for other systems. | With no cache and no internet, nothing came back. The same after `npm ci --omit=dev`, because plain `npm ci` wants the rest too. |
 | No package was compiled during the install (it has no `build/Release`). | After an update to npm 12, `npm ci` ended without an error, but the compiled package didn’t start. |
 | There’s no `yarn.lock` next to `package.json`. | npm writes that file anew with every install, `npm ci` included. A change that nobody had committed was gone, and a list from Yarn 4 was one for Yarn 1 afterwards. npm leaves the lists of pnpm and Bun alone. |
+| On a Mac, it isn’t in a folder that iCloud Drive, Dropbox or a service like them keeps the same on several machines. | What goes from there goes everywhere, and nobody can tell who uses it on the others. |
 
 ## Where it is, and who uses it
 
@@ -32,6 +33,7 @@ It goes by itself only if this holds too. Otherwise it goes when you name the pr
 | Everything in the folder belongs to the project’s owner, nobody protected anything in it against changes, and nothing is mounted in it. Hound itself runs as that owner, or as root. | A library that was mounted there from the same disk lost its own files. And somebody who shares a project could move its packages away, but not delete them. Then they were gone and still took up room. |
 | It didn’t come with a container’s image. Everything that did is older than the container’s own top folder. | Such a folder can’t move, and deleting it frees nothing. `hound` said that it would go, `hound clean` said that it couldn’t, and an agent could have gone back and forth between the two forever. |
 | On a Mac, it’s on a disk with Apple’s current format, APFS, not on a network drive or on a stick with FAT or ExFAT. | On ExFAT, a file has one number in a list and another one by name. So Hound didn’t notice that a program had one of the project’s files open. On HFS+, Apple’s older format, nothing gets a new date when somebody moves it. |
+| On a Mac, macOS tells Hound the paths of the project and of the packages. | If Hound may not see a folder, macOS doesn’t say either that a program stands in it. Other people’s Macs always have a few of those, and Hound did nothing there, because it couldn’t tell where they were. Now it knows that they aren’t in this project. |
 | It isn’t where container tools keep their data, such as Docker’s `overlay2`. | A project in an image looks like any other. Without its packages the image would be broken, and nobody would know. |
 | It isn’t in `/var/lib`, unless you name it. | Services keep their own things there. But so do build machines: 30 Buildkite agents [filled one disk](https://github.com/buildkite/elastic-ci-stack-for-aws/issues/1255) with their projects. |
 | Nobody wrote a file in the project for a week, by the date that nobody can set back, and nobody read the packages. If you name the project, or the disk is nearly full, an hour is enough. A date in the future counts as right now. In git’s own folder, only `index`, `HEAD` and `logs/HEAD` count. | A tool that was started from its git clone now and then didn’t start any more. And a `git fetch` in the background would keep a project forever. |
@@ -87,6 +89,7 @@ On a Mac, Codex’s sandbox keeps Hound from writing into `.git`, so nothing goe
 - What isn’t running right now, such as a job that starts every night and changes nothing in the project.
 - Somebody who saves a file in the project between its check and its move, usually within a second, if no program stays there. The file itself is safe.
 - Programs outside of its own container or sandbox, and on Linux also those of other machines that share a network drive.
+- Programs on other machines, if something like Syncthing keeps the project the same there. Only a Mac marks such folders, and only those of some services.
 - Programs in an overlay, such as a sandbox that puts a folder for its changes on top of the project. They read the packages below, and that leaves no trace there.
 - On a Mac, containers run in a Linux machine of their own, and what they use shows only in the files that this machine has open. That works with Colima. And even when the containers are gone, their machine can keep a project open. Then it stays although nobody uses it.
 - Much about other people’s programs, unless it runs as root. It only sees their command lines and, on Linux, whether a container was given the project. If the container was given a folder further up, Hound doesn’t know which project it works in.
@@ -104,7 +107,7 @@ On a Mac, Codex’s sandbox keeps Hound from writing into `.git`, so nothing goe
 - Where somebody types it, and with which npm. Packages for a container with Alpine only come back in there. With `NODE_ENV=production`, those for development don’t. npm 12 refuses packages from an address (`EALLOWREMOTE`). Older ones leave out what `npm patch` has changed, and if there’s an `npm-shrinkwrap.json`, they go by that instead.
 - Whose command it is, if two packages have one with the same name. Afterwards, `.bin` can lead to the other one.
 
-If a network drive’s server is gone and git’s folder or npm’s cache is on there, Hound waits, as every other program does.
+**Folders that never open.** If a network drive’s server is gone, or a Mac asks on its screen and nobody is there, other programs wait forever. Hound shows what it has found by then, names the folder, and ends without deleting anything, usually within 20 seconds. But if only git’s folder or npm’s cache is on such a drive, it waits, too.
 
 ## What nobody has tried yet
 

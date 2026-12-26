@@ -8,11 +8,12 @@
 namespace hound.strange
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, LinuxSys } {
         let words = std.os.args()
         try {
             match words.len() {
                 1 if words[0] == "rest" => { std.time.sleep(std.time.seconds(60)); 0 },
+                2 if words[0] == "hold" => if std.os.target() is .Linux { hold(words[1])? } else { 2 },
                 2 | 3 if words[0] == "stops" => stops(words[1], if words.len() == 3 { words[2].parse_u64()? } else { std.sys.Clock.wall().ns.to_u64() / 1000 % 1000000 })?,
                 3 | 4 if words[0] == "rounds" => rounds(words[1], words[2].parse_u64()?, words.len() == 4)?,
                 1 => if std.os.target() is .MacOs { clean_a_mac(std.sys.Fs.resolve(words[0])?)? } else {
@@ -33,6 +34,22 @@ pub fn main() -> u8 {
             Broken { what } => { std.sys.Stdio.eprintln("hound-strange: $what"); 2 },
         }
     }
+}
+
+priv shareable extern service LinuxSys {
+    @target(os: "linux")
+    fn fanotify_init(kind: u32, opens: u32) -> i32 fails { std.os.Errno } = "fanotify_init";
+    @target(os: "linux")
+    fn fanotify_mark(asked: i32, adds: u32, what: u64, from: i32, @ptr path: [u8]) -> i32 fails { std.os.Errno } = "fanotify_mark";
+}
+
+/// From now on, whoever opens `folder` waits for a word from this program, until it ends. That's before `timeout`
+/// loses its patience with Hound, because before Linux 5.1, nobody can stop a program that waits for this.
+priv fn hold(folder: str) -> u8 needs { LinuxSys, std.sys.Clock } fails { std.os.Errno } {
+    let asked = LinuxSys.fanotify_init(4, 0)?
+    let _ = LinuxSys.fanotify_mark(asked, 1, 0x40010000, -100, std.bytes.of_str("$folder\0"))?
+    std.time.sleep(std.time.seconds(26))
+    0
 }
 
 /// What a script prints.
