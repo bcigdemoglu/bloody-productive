@@ -119,7 +119,7 @@ test "one of Cargo's folders goes if nothing speaks against it, and one thing is
             ("touch -a -t 203001010000 target/debug/deps/*", "used just now, needs an hour without use"), ("touch -a -t 203001010000 target/debug/app", "\"cargo build\" makes it again"),
             ("touch -t 203001010000 target/debug/app", "used just now, needs an hour without use"),
             // Somebody moved something old in there, where names don't tell. Nothing but the folder's date says so.
-            ("touch -t 203001010000 target/debug/deps/x", MOVED), ("touch -t 203001010000 target/debug/deps", MOVED), ("touch -d '190 hours' target/debug/deps", "by name: changed 10 hours ago, such as by a stopped \"hound clean\""), ("touch -t 203001010000 target/debug", "\"cargo build\" makes it again"),
+            ("touch -t 203001010000 target/debug/deps/x", MOVED), ("touch -t 203001010000 target/debug/deps", MOVED), ("touch -t $$(date -v+190H +%Y%m%d%H%M 2> /dev/null || date -d '190 hours' +%Y%m%d%H%M) target/debug/deps", "by name: changed 10 hours ago, such as by a stopped \"hound clean\""), ("touch -t 203001010000 target/debug", "\"cargo build\" makes it again"),
         ] {
             let t = std.r#test.TempDir.with_prefix("hound")?
             defer { std.r#test.TempDir.close_quiet(move t) }
@@ -188,20 +188,21 @@ test "what a build script made stays, and what's newer than that keeps it from r
             // Nothing in there is judged. Whoever just reads it or gives the folder around it a new date changes nothing.
             ("", ""), ("true $before/made.rs; cat $now/made.rs; touch .", ""), ("git init -q app-$code", ""),
             // Somebody wrote it, put an older one there, moved one there, took one away, or did that further down.
-            ("echo mine > $before/made.rs", "$before/made.rs"), ("echo mine > $now/deep/notes.md", "$now/deep/notes.md"), ("touch -d 2020-01-01 $before/made.rs", "$before/made.rs"), ("cp -p /etc/passwd $now/made.rs", "$now/made.rs"),
+            ("echo mine > $before/made.rs", "$before/made.rs"), ("echo mine > $now/deep/notes.md", "$now/deep/notes.md"), ("touch -t 202001010000 $before/made.rs", "$before/made.rs"), ("cp -p /etc/passwd $now/made.rs", "$now/made.rs"),
             ("mv ../deps/old $before/made.rs", "$before/made.rs"), ("mv ../deps/old $now", "$now/old"), ("rm $before/made.rs", before.clone()), ("rm $now/deep/notes.md", "$now/deep"), ("rm -r $now/deep", now.clone()), ("mkdir $now/deep/new", "$now/deep/new"),
             // Tauri's macros add these, and give them an old date.
-            ("echo > $before/$sum; mkdir $now/assets; echo > $now/assets/$sum.html; touch -d 2000-01-01 $now/assets/$sum.html", ""), ("echo > $before/$long", "$before/$long"), ("echo > $before/$sum; sleep 0.02; rm $before/made.rs", before.clone()),
-            // In a copy, every file has just changed, and each has its old date of writing. So a new one still shows, as long as it came later.
-            ("copy", ""), ("echo mine > $before/made.rs; copy", ""), ("copy; touch -d 2020-01-01T11:00 $now/made.rs", "$now/made.rs"),
+            ("echo > $before/$sum; mkdir $now/assets; echo > $now/assets/$sum.html; touch -t 200001010000 $now/assets/$sum.html", ""), ("echo > $before/$long", "$before/$long"), ("echo > $before/$sum; sleep 0.02; rm $before/made.rs", before.clone()),
+            // In a copy, everything has just changed, one after the other, and has its old date of writing. So what's new still shows.
+            ("copy; sleep 0.02; touch -t 202001011000 $now/made.rs", ""), ("echo mine > $before/made.rs; copy", ""), ("copy; touch -t 202001011100 $now/made.rs", "$now/made.rs"), ("copy; rm $now/made.rs", now.clone()),
+            ("copy; echo > $before/$sum; touch -t 200001010000 $before/$sum", ""), ("export TZ=UTC; find . -exec touch -t 197001010000 {} +", ""), ("export TZ=UTC; find . -exec touch -t 197001010000 {} +; echo mine > $before/made.rs", "$before/made.rs"),
             // One that somebody stopped runs again anyway.
             ("rm app-$code/root-output app/$code/run/root-output; echo mine | tee $before/made.rs $now/made.rs", ""),
             // The same script can have run for another kind of program, or for another machine.
             ("mkdir -p ../../riscv64/release; cp -a . ../../riscv64/release/build; echo mine > ../../riscv64/release/build/$now/made.rs", "/../../riscv64/release/build/$now/made.rs"),
         ] {
-            let says = says_about("put build/{app-$code/{invoked.timestamp,out/{made.rs,deep/notes.md}},app/$code/{run/invoked.timestamp,out/{made.rs,deep/notes.md}}}; put build/y/$code/{fingerprint/lib-y,out/liby-$code.rlib}; touch -d 2020-01-01 target/debug/deps/old; sleep 0.02
+            let says = says_about("put build/{app-$code/{invoked.timestamp,out/{made.rs,deep/notes.md}},app/$code/{run/invoked.timestamp,out/{made.rs,deep/notes.md}}}; put build/y/$code/{fingerprint/lib-y,out/liby-$code.rlib}; touch -t 202001010000 target/debug/deps/old; sleep 0.02
 put build/{app-$code/{output,root-output},app/$code/run/{stdout,root-output}}; sleep 0.02; cd target/debug/build
-copy() { find . -exec touch -d 2020-01-01T10:00 {} +; touch -d 2020-01-01T10:01 app-$code/root-output app/$code/run/root-output; }; $change", ["build", ".fingerprint", "incremental"])?
+copy() { find . -exec touch -t 202001011000 {} +; touch -t 202001011001 app-$code/root-output app/$code/run/root-output; }; $change", ["build", ".fingerprint", "incremental"])?
             let why = if newer.is_empty() { AGAIN.clone() } else { "target/debug/build/$newer is newer than its build script's last full run".replace("debug/build//../../", "") }
             assert "$change: ${std.text.join(says, ", ")}" == "$change: $why, $why, $AGAIN"
         }
@@ -343,7 +344,7 @@ test "whatever lands in a build while Hound deletes it isn't lost" {
         let a = t.path().clone()
         // Somebody moves an old file into each of these but the first one, right after their last look. Then what Hound
         // says, where the file is, and what's in `target/debug`.
-        let gone = "Parts of it are gone, and \"cargo build\" makes them again, but may not keep what's new in there. The rest stays, because $USED"
+        let gone = "Parts of it are gone. Move out what's new: \"cargo build\" makes them again, but can delete it. The rest stays, because $USED"
         let cases = [
             ("deps", "", "", "mine", "build incremental tool "), ("deps", "mv mine/lib.so $$there", gone.clone(), "tool/target/debug/deps", "build deps incremental tool "),
             ("incremental", "mv mine/lib.so $$there/x-3ogfon4jvr4mw/$SESSION", gone.clone(), "tool/target/debug/incremental/x-3ogfon4jvr4mw/$SESSION", "build deps incremental tool "),
@@ -360,7 +361,7 @@ test "whatever lands in a build while Hound deletes it isn't lost" {
         for it in move held { close(move it) }
         assert c.kept.is_empty()
         for i in 0..cases.len() {
-            let seen = bash("cd '$a/$i'; find * -name lib.so -printf '%h\\n'; ls tool/target/debug | tr '\\n' ' '")?.split("\n")
+            let seen = bash("cd '$a/$i'; dirname $$(find * -name lib.so); ls tool/target/debug | tr '\\n' ' '")?.split("\n")
             let says = std.text.join([f.note.clone() for f in c.failed if f.what.starts_with("$i ")], ", ")
             assert "$i $says: ${seen[0]}: ${seen[1]}" == "$i ${cases[i].2}: ${cases[i].3}: ${cases[i].4}"
         }
