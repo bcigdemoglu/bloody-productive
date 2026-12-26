@@ -114,41 +114,35 @@ pub fn Case.look_cargo(mut c: Case, m: Machine, project: [u8], folder: [u8], mut
 /// write over it.
 pub fn Use.note_newer(mut u: Use, path: [u8]) needs { std.os.Libc, Sys } {
     let last_note = under(path, std.bytes.of_str(if name_of(path).len == 16 { "run/root-output" } else { "root-output" }))
-    let (written, changed) = (date_at(last_note, true), date_at(last_note, false))
+    let (written, changed) = dates_of(last_note)
     if changed == i64.MIN { return }
-    // In a copy, everything has changed since, and the dates of writing are as they were. What changed long after that did
-    // so in the copy.
-    let is_copy = changed.saturating_sub(written) > 10000000
-    if is_copy { note_after(mut u, under(path, b"out"), written, true) }
-    note_after(mut u, under(path, b"out"), if is_copy { changed.saturating_add(MINUTE) } else { changed }, false)
-}
-
-priv const MINUTE: i64 = 60000000000
-
-/// Notes what in the folder `out`, or that something there, was `written` or changed after `end`.
-priv fn note_after(mut u: Use, move out: std.bytes.Bytes, end: i64, written: bool) needs { std.os.Libc, Sys } {
-    let waiting: Vec<std.bytes.Bytes> = [out]
+    // In a copy, everything has changed since, and only the dates of writing are as they were. What changed more than a
+    // minute after that note did so in the copy. On a Mac, `cp -cR` also gives every folder a new date of writing.
+    let end = if changed.saturating_sub(written) > 10000000 { changed.saturating_add(60000000000) } else { changed }
+    let folders_tell = dates_of(around(last_note)).0 <= written
+    let waiting: Vec<std.bytes.Bytes> = [under(path, b"out")]
     while waiting.try_pop() is .Some(here) {
-        let last = end
+        let last = (written, end)
         let _ = read_at(here, mut std.bytes.Bytes.new()) { name, e =>
             let its = under(here, name)
-            let date = date_at(its, written)
+            let date = dates_of(its)
             // Tauri's macros add something later, call it by its checksum, and give it an old date of writing.
             let is_tauris = name.len >= 64 && name[0..64].all({ b => std.enc.is_lower_hex_byte(b) })
-            last = if is_tauris && written { i64.MAX } else { std.num.max(last, date) }
-            if e.is_folder { waiting.push(its) } else if date > end && !is_tauris { u.newer = its }
+            last = (if is_tauris { i64.MAX } else { std.num.max(last.0, date.0) }, std.num.max(last.1, date.1))
+            if e.is_folder { waiting.push(its) } else if !is_tauris && (date.0 > written || date.1 > end) { u.newer = its }
         }
         // Whatever comes into a folder is as new as that. So something has left this one.
-        if date_at(here, written) > last { u.newer = here }
+        let date = dates_of(here)
+        if (folders_tell && date.0 > last.0) || date.1 > last.1 { u.newer = here }
     }
 }
 
-/// When anything about what's at `path` changed, or when it was `written`, in nanoseconds. Before everything else if there's
+/// When what's at `path` was written, and when anything about it changed, in nanoseconds. Before everything else if there's
 /// nothing, because on some disks each date is 0.
-priv fn date_at(path: [u8], written: bool) -> i64 needs { std.os.Libc } {
-    let .Ok(s) = (try std.os.lstat_bytes(path)) else { return i64.MIN }
-    let date = if written { std.sys.stat_mtime(s) } else { std.sys.stat_ctime(s) }
-    in_nanos(date.sec, date.nsec)
+priv fn dates_of(path: [u8]) -> (i64, i64) needs { std.os.Libc } {
+    let .Ok(s) = (try std.os.lstat_bytes(path)) else { return (i64.MIN, i64.MIN) }
+    let (written, changed) = (std.sys.stat_mtime(s), std.sys.stat_ctime(s))
+    (in_nanos(written.sec, written.nsec), in_nanos(changed.sec, changed.nsec))
 }
 
 /// Whether Hound has the lock at `path` for itself alone, or can have it right now. Cargo shares `.cargo-lock` with others

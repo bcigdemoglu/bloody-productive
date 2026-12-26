@@ -189,11 +189,13 @@ test "what a build script made stays, and what's newer than that keeps it from r
             ("", ""), ("true $before/made.rs; cat $now/made.rs; touch .", ""), ("git init -q app-$code", ""),
             // Somebody wrote it, put an older one there, moved one there, took one away, or did that further down.
             ("echo mine > $before/made.rs", "$before/made.rs"), ("echo mine > $now/deep/notes.md", "$now/deep/notes.md"), ("touch -t 202001010000 $before/made.rs", "$before/made.rs"), ("cp -p /etc/passwd $now/made.rs", "$now/made.rs"),
-            ("mv ../deps/old $before/made.rs", "$before/made.rs"), ("mv ../deps/old $now", "$now/old"), ("rm $before/made.rs", before.clone()), ("rm $now/deep/notes.md", "$now/deep"), ("rm -r $now/deep", now.clone()), ("mkdir $now/deep/new", "$now/deep/new"),
+            ("mv ../deps/old $before/made.rs", before.clone()), ("mv ../deps/old $now", now.clone()), ("rm $before/made.rs", before.clone()), ("rm $now/deep/notes.md", "$now/deep"), ("rm -r $now/deep", now.clone()), ("mkdir $now/deep/new", "$now/deep/new"),
             // Tauri's macros add these, and give them an old date.
             ("echo > $before/$sum; mkdir $now/assets; echo > $now/assets/$sum.html; touch -t 200001010000 $now/assets/$sum.html", ""), ("echo > $before/$long", "$before/$long"), ("echo > $before/$sum; sleep 0.02; rm $before/made.rs", before.clone()),
             // In a copy, everything has just changed, one after the other, and has its old date of writing. So what's new still shows.
-            ("copy; sleep 0.02; touch -t 202001011000 $now/made.rs", ""), ("echo mine > $before/made.rs; copy", ""), ("copy; touch -t 202001011100 $now/made.rs", "$now/made.rs"), ("copy; rm $now/made.rs", now.clone()),
+            ("copy; sleep 0.02; touch -t 202001011000 $now/made.rs", ""), ("echo mine > $before/made.rs; copy", ""), ("copy; touch -t 202001011100 $now/made.rs", "$now/made.rs"), ("copy; rm $now/made.rs", now.clone()), ("copy; echo mine > $now/new.rs", "$now/new.rs"),
+            // On a Mac, `cp -cR` keeps the dates of files, but gives every folder a new one.
+            ("cp -cR . ../copy 2> /dev/null || cp -a . ../copy; mv ../build ../other; mv ../copy ../build", ""), ("copy; find . -type d -exec touch {} +", ""), ("copy; touch -t 202001011100 $now/made.rs; find . -type d -exec touch {} +", "$now/made.rs"),
             ("copy; echo > $before/$sum; touch -t 200001010000 $before/$sum", ""), ("export TZ=UTC; find . -exec touch -t 197001010000 {} +", ""), ("export TZ=UTC; find . -exec touch -t 197001010000 {} +; echo mine > $before/made.rs", "$before/made.rs"),
             // One that somebody stopped runs again anyway.
             ("rm app-$code/root-output app/$code/run/root-output; echo mine | tee $before/made.rs $now/made.rs", ""),
@@ -203,6 +205,8 @@ test "what a build script made stays, and what's newer than that keeps it from r
             let says = says_about("put build/{app-$code/{invoked.timestamp,out/{made.rs,deep/notes.md}},app/$code/{run/invoked.timestamp,out/{made.rs,deep/notes.md}}}; put build/y/$code/{fingerprint/lib-y,out/liby-$code.rlib}; touch -t 202001010000 target/debug/deps/old; sleep 0.02
 put build/{app-$code/{output,root-output},app/$code/run/{stdout,root-output}}; sleep 0.02; cd target/debug/build
 copy() { find . -exec touch -t 202001011000 {} +; touch -t 202001011001 app-$code/root-output app/$code/run/root-output; }; $change", ["build", ".fingerprint", "incremental"])?
+            // Whoever moves a file on a Mac only gives the folder a new date.
+            if change.starts_with("mv") { says = says.map({ s => s.replace("/made.rs is", " is").replace("/old is", " is") }) }
             let why = if newer.is_empty() { AGAIN.clone() } else { "target/debug/build/$newer is newer than its build script's last full run".replace("debug/build//../../", "") }
             assert "$change: ${std.text.join(says, ", ")}" == "$change: $why, $why, $AGAIN"
         }
@@ -407,7 +411,8 @@ test "what Cargo made goes, also what a stopped Hound left of it, but no finishe
             put("$a/$i/tool/target/debug/build/v/4b46ee53813a05a7/run/any-name", 7000)?
             for code in ["04b46ee53813a05a", "74b46ee53813a05a", "f4b46ee53813a05a"] { put("$a/$i/tool/target/debug/build/v/$code/out/libv-$code.rlib", 1)? }
         }
-        put("$a/1/tool/target/debug/build/y/4b46ee53813a05a7/out/liby-4b46ee53813a05a7.rlib", 2940)?
+        // Together with the rest, that's 3.0 MB on every disk, also where folders take no room.
+        put("$a/1/tool/target/debug/build/y/4b46ee53813a05a7/out/liby-4b46ee53813a05a7.rlib", 2960)?
         // In the second project, Hound was stopped in the middle of `build`, after the last look at `incremental` and before
         // the one at `deps`. In the third one, that has an old file of somebody's own in it.
         let left = bash("cd '$a'; one() { set -- \"$$1\" $$(ls -di \"$$2/$$3\") \"$$2\"; mv \"$$3\" \"$$4/hound-$$1$$2\"; echo \"$$4/hound-$$1$$2\"; }
@@ -419,7 +424,7 @@ one '' '$a/2/tool/target/debug' incremental; one look- '$a/2/tool/target/debug' 
             for line in ["$a", "clean $a"] {
                 let page = if line == a { hound(line)? } else { provide { Onlooker(a) } { hound(line)? } }
                 for part in ["1/tool/target/debug/deps", "1/tool/target/debug/incremental", "1/tool/target/debug/.fingerprint", "2/tool/target/debug/.fingerprint", "2/tool/target/debug/build"] { assert page.contains("  $a/$part    \"cargo build\" makes it again\n") }
-                assert page.contains("  3.0 MB  $a/1/tool/target/debug/build    \"cargo build\" makes it again\n")
+                assert page.split("\n")[page.lines().find_index({ l => l.contains("/1/tool/target/debug/build ") }) ?? 0] == "   3.0 MB  $a/1/tool/target/debug/build    \"cargo build\" makes it again"
                 for l in left[..2] { assert page.contains("  $l    a stopped \"hound clean\" left it\n") }
                 assert page.contains("  ${left[2]}    a part of a build, left by a stopped \"hound clean\" and maybe changed since. \"cargo build\" makes it again. A person decides.\n")
                 assert page.contains("\nFinished Rust programs stay. \"cargo build\" needs the internet only if it did before.\n") && page.ends_with("\n0")
