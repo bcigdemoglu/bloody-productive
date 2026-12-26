@@ -11,7 +11,7 @@ What goes in: only what loses something, breaks what a page promises, or sends s
 - [x] Words, pages and commands that can be followed to the letter. Services’ folders in `/var/lib` under other names. Folders of another system (OrbStack). Workspaces.
 - [ ] **Issue #8:** where `/` is an overlay, its layer can be seen a second time (Fly, Jules, AgentCore). Cured in `d0912fd`. Still being checked: exactly the machine in the issue, where Docker’s data is on the same disk as the layer and still has to show. Also two small faults from the issue: `check.blood:314` and `walk_tests.blood:17`.
 - [ ] Docker and BuildKit without root, Docker on a Synology, and disks that a cluster shares (GPFS, OCFS2, GFS2): built, not pushed yet.
-- [ ] **Issue #10:** programs that have only mapped a file, and a place with a broken name in the mount list.
+- [x] **Issue #10:** programs that have only mapped a file, and a place with a broken name in the mount list.
 - [ ] **Issue #13, a hole:** if somebody changed `package.json` but not `package-lock.json`, `npm ci` fails, but Hound still deletes. Being closed on `claude/hound-recipe`.
 - [ ] **Issue #13, our words:** every sentence that it proves wrong is being corrected on `claude/hound-honest`. The race gets a fair row, `rm -rf` on exactly the folders that Hound deletes, on `claude/hound-race-same`.
 - [ ] Issue #11, one word: `/opt/ms-playwright` belongs beside `/ms-playwright`.
@@ -51,7 +51,7 @@ What goes in: only what loses something, breaks what a page promises, or sends s
 | --- | --- | --- |
 | #8 | True. We had found the first half ourselves on the same day | Part 1, the rest in part 3 |
 | #9 | True: only one sentence hints at it, and only from 1 GB on | Part 3 |
-| #10 | Being rebuilt | Part 1 |
+| #10 | True, both halves | Cured, part 1 |
 | #11 | True, but costs only one more command | Part 1 (one word) and part 3 |
 | #12 | Good ideas, nothing broken. GitHub’s release page shows each file’s SHA-256 by itself | Part 3 |
 | #13 | Mostly true | Part 1 |
