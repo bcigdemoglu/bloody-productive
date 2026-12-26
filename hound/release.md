@@ -59,6 +59,10 @@ In this order, because npm and Homebrew need what step 4 makes public. You relea
 7. **Try what everybody gets,** on your Mac: `npx @bloody-productive/hound`, then `brew install bloody-productive/tap/hound` and `hound`. Hound only looks then, and deletes nothing.
 8. **Tell us.** We take “released yet” off every page.
 
+## If this repo ever moves
+
+Never make another repo under the old address, not even a fork. Every released Hound sends people there, and GitHub only leads them on to the new place as long as nothing else is at the old one.
+
 ## If something dangerous is out
 
 Do the “take it back” of steps 5, 6 and 4, in that order. Hound never goes online, so machines that already have it keep it. Warn them with [an advisory](https://github.com/bcigdemoglu/bloody-productive/security/advisories/new), then release a fixed one.
