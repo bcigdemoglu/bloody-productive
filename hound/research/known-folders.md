@@ -44,7 +44,7 @@ An agent that only reads “stays: 41 GB in `~/.cache/huggingface`” reaches fo
 
 ## Before you type one
 
-- **`hound clean` comes first, the caches last.** Hound needs npm’s and Cargo’s caches to prove that a project folder can come back.
+- **`hound clean` comes first, the caches last.** Hound needs npm’s cache to prove that a project’s packages can come back.
 - **Trust `df`, not the message.** uv, pnpm and Bun share their files with your projects. uv said “Removed 120.1MiB”, and the disk got 5 MB back. Docker on a Mac [takes a few minutes](https://docs.docker.com/desktop/troubleshoot-and-support/faqs/macfaqs/).
 - **Nothing free at all?** npm can’t write its own log then, so a plain `npm cache clean --force` stops and frees nothing. With `--logs-max=0` it works. So did the other lines, but `npx` can’t fetch Playwright if it isn’t there yet. Don’t restart Docker: ours didn’t start again.
 - **Wait for builds, installs and downloads.** The commands of pnpm, Go, conda, Bun, npm and Hugging Face broke ours while they ran, pnpm’s and Go’s nearly every time. Those of uv, pip and Docker didn’t. Programs started with `uvx` or `bunx`, often an agent’s own MCP servers, run right out of these caches. uv [waits for them](https://docs.astral.sh/uv/concepts/cache/#cache-safety), so never add `--force`. Bun breaks them.
