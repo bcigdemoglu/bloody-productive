@@ -251,7 +251,7 @@ test "what isn't the folder that was checked goes back, and what's gone is nobod
         defer { std.r#test.TempDir.close_quiet(move t) }
         let a = t.path().clone()
         make_shop(a, "")?
-        let (all, id) = (names_in(a, "shop")?, id_of("$a/shop/node_modules")?)
+        let (all, id, ms) = (names_in(a, "shop")?, id_of("$a/shop/node_modules")?, id_of("$a/shop/node_modules/ms")?)
         let (m, c, held) = (quiet_machine(a, 200), Cleaning { seen: [Map.new()], ..new_cleaning() }, Vec.new_linear<Held>())
         // When it's the second one's turn, the folder isn't there any more.
         for _n in 0..2 { if (try hold("$a/shop", FileId { dev: 1, ino: 1 }, m.now, "hound-look-1")) is .Ok(it) { held.push_linear(move it) } }
@@ -259,15 +259,16 @@ test "what isn't the folder that was checked goes back, and what's gone is nobod
             held = c.go_on(m, move held)
             held = c.go_on(m, move held)
             // Now it is that folder. But right before it moves, Hound can't find out any more who's running, and
-            // the next time right after that.
-            for turns in [1u64, 2] {
-                if (try hold("$a/shop", id, m.now, "hound-look-1")) is .Ok(it) { held.push_linear(move it) }
+            // the next time right after that. At last, Hound's own shell stands in a package.
+            m.using.insert(ms, "")
+            for turns in [1u64, 2, 3] {
+                if (try hold("$a/shop", id, m.now, "hound-look-${id.ino}")) is .Ok(it) { held.push_linear(move it) }
                 for turn in 1..=turns { c.can_tell = turn < turns; held = c.go_on(m, move held) }
             }
         }
         for it in move held { close(move it) }
         assert c.is_well && names_in(a, "shop")? == all
-        assert c.kept.map({ k => k.note.clone() }) == [GONE, "somebody just put something else there", "Hound couldn't find out who uses it", "Hound couldn't find out who uses it"]
+        assert c.kept.map({ k => k.note.clone() }) == [GONE, "somebody just put something else there", "Hound couldn't find out who uses it", "Hound couldn't find out who uses it", USED]
     }
 }
 
@@ -467,5 +468,17 @@ if [ ! -d shop/node_modules ]; then echo gone; elif [ -z \"$$(find shop/node_mod
             // It's done.
             "gone; ; $old, $goes",
         ]
+    }
+}
+
+test "whoever stands right in the folder that Hound was asked for counts, and Hound's own line doesn't" {
+    provide { std.sys.Host, std.os.Libc, Sys } {
+        let asked = FileId { dev: 1, ino: 2 }
+        for (who, is_there) in [("", false), ("tail (7)", true)] {
+            let using: Map<FileId, str> = Map.new()
+            using.insert(asked, who.clone())
+            // It also asks anew what's mounted, because that could be in a folder that goes.
+            assert quiet_machine("/", 0).right_now(.Some(move using), asked) is .Some(m) && m.using.contains(asked) == is_there && !m.mounts.is_empty()
+        }
     }
 }
