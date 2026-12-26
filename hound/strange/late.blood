@@ -1,0 +1,104 @@
+/// Lets something of somebody's arrive in the packages after Hound has moved them. When a program moves or saves
+/// something, Linux first finds the folder, and does the rest when it's that program's turn. By then, the folder can
+/// have another name, and Hound can have had its last look.
+///
+/// Whatever arrives has to be there afterwards, and if it can't go back, the page has to say where it is. Only one
+/// kind can get lost, and is counted on its own: a file that takes the place of another one, or is written in place,
+/// once Hound has read the names in its folder for the last time. Its name is on the list then, so it goes. One more
+/// look at every single file would only make that rarer.
+namespace hound.strange
+
+/// The size of what arrives, to find it again.
+priv const MINE: u64 = 20000
+
+/// What can arrive, and in which one of the packages.
+priv fn ways() -> Vec<(str, str)> {
+    [("", "a folder beside the packages"), ("/p2", "a folder in a package"), ("/p2/lib", "a folder deeper in a package"), ("/p3", "a new file"), ("/p3", "a file saved over another one"), ("/p3", "a file written in place")]
+}
+
+/// Lets one thing arrive in each place. Whenever Hound wants to read the names in that folder, Linux asks this program
+/// first, and Hound waits for the answer. Most lists take two reads: one gets the names, and one hears that this was
+/// all. So the first 20 things arrive right before one of the first four reads after the move, and the others shortly
+/// after one. Each question comes with the open folder. That's how they get in, like a program that had found it.
+priv fn late(root: str, name: str, mut r: std.rand.Rng) -> bool needs { std.os.Libc, LinuxSys, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.os.Errno, std.sys.IoError } {
+    for n in 0..PLACES { make(root, "$n", 10)?; put("$root/mine/$n/folder/letter", "x".repeat(MINE))?; put("$root/mine/$n/file", "x".repeat(MINE))? }
+    std.time.sleep(std.time.seconds(HOUR.to_i64() + 1))
+    let faults: Vec<str> = []
+    let (all, gone, too_late, too_late_gone) = (0u64, 0u64, 0u64, 0u64)
+    for n in 0..PLACES {
+        let at = "$root/$n"
+        let before = facts(at, [])?
+        let folder = goes()[r.below(4)].0.clone()
+        let (way, read, later) = if n < 20 { (n % 5, n / 5, 0u64) } else { (r.below(6), r.below(4), 1 + r.below(200000)) }
+        let asked = LinuxSys.fanotify_init(7, 0)?
+        let _ = LinuxSys.fanotify_mark(asked, 9, 0x40020000, -100, std.bytes.of_str("$at/$folder${ways()[way].0}\0"))?
+        let hound = start(root, "$n")?
+        let (door, due, reads) = (-1i32, 0u64, 0u64)
+        let (is_in, is_seen) = (false, false)
+        while (try hound.try_wait()) is .Ok(.None) {
+            let question = std.bytes.Bytes.zeroed(24)
+            let into: [u8] = question.slice_mut(0, 24)
+            let open = if (try std.os.Libc.read(asked, mut into)) is .Ok(24) { std.bytes.load_i32_le(question.view_of(), 16) } else { -1i32 }
+            // Before the move, Hound only checks.
+            if open >= 0 && (try std.sys.Fs.exists("$at/$folder")) == .Ok(false) {
+                if reads == read { door = open; due = std.sys.Clock.now() + later }
+                reads += 1
+            }
+            if door >= 0 && std.sys.Clock.now() >= due {
+                is_in = (try arrive("$root/mine/$n", "/proc/self/fd/$door", way)).is_ok()
+                if door != open { shut(door) }
+                door = -1i32
+            }
+            if open < 0 { continue }
+            is_seen = is_seen || is_in
+            if open != door { shut(open) }
+            let yes = std.bytes.Bytes.new()
+            yes.push_u32_le(open.to_u32())
+            yes.push_u32_le(1)
+            let _ = (try std.os.Libc.write(asked, yes.view_of())).is_ok()
+        }
+        if door >= 0 { shut(door) }
+        shut(asked)
+        let page = hound.close()?.stdout
+        if !is_in { continue }
+        let counts = way < 4 || way == 4 && is_seen
+        if counts { all += 1 } else { too_late += 1 }
+        let what = "${ways()[way].1}, which came to $folder ${if later == 0 { "right before" } else { "${later / 1000} µs after" }} read ${read + 1},"
+        let wrong = lost(root, before, "$n", what, page)?
+        // The next one may not take it, either.
+        if wrong is .None { wrong = lost(root, Map.new(), "$n", "$what and stayed until the next one,", clean(root, "$n")?.0.stdout)? }
+        let .Some(fault) = wrong else { continue }
+        if counts { gone += 1; faults.push("place $n: $fault") } else { too_late_gone += 1 }
+    }
+    if all < 10 { faults.push("too few arrived to say anything") }
+    faults.truncate(3)
+    tell("on $name, $all things arrived after the move, $gone lost. $too_late files came too late for a look, $too_late_gone lost", faults)?
+}
+
+/// Puts one of the things in `mine` into the folder `there`.
+priv fn arrive(mine: str, there: str, way: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    match way {
+        3 => std.sys.write_text("$there/new.js", "x".repeat(MINE))?,
+        4 => std.sys.Fs.rename("$mine/file", "$there/index.js")?,
+        5 => std.sys.write_text("$there/index.js", "x".repeat(MINE))?,
+        _ => std.sys.Fs.rename("$mine/folder", "$there/late")?,
+    }
+}
+
+priv fn shut(open: i32) needs { std.os.Libc } { std.os.close_quiet(std.os.from_raw(open)) }
+
+/// What's wrong once `what` has arrived: it's lost, or `page` doesn't say where it is, or that parts of the packages
+/// around it are gone. `before` is what was in `place`.
+priv fn lost(root: str, before: Map<str, Fact>, place: str, what: str, page: str) -> Option<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let now = facts("$root/$place", [])?
+    let .Some(i) = now.values_view().find_index({ f => f.rest.starts_with("$MINE ") }) else { return .Some("$what is lost: $page") }
+    let at = now.keys_view()[i].clone()
+    for (new, old) in moves_in(before) {
+        let (is_new, is_old) = (at.starts_with("$new/"), at.starts_with("$old/"))
+        if is_new && !page.contains("/$place/$new") { return .Some("$what is in $new, and the page doesn't say so: $page") }
+        if is_old && parts_of(page)[0].contains(" /$place/$old ") { return .Some("$what is in $old, and the page says that this is gone: $page") }
+        if !is_new && !is_old || page.contains("Parts of it are gone") { continue }
+        for path in before.keys_view() { if path.starts_with("$old/") && !now.contains("${if is_new { new } else { old }}${path[old.len()..]}") { return .Some("$what is there, but $path is gone, and the page doesn't say so: $page") } }
+    }
+    .None
+}
