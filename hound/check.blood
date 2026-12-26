@@ -160,7 +160,7 @@ priv fn Use.look(mut u: Use, m: Machine, folder: [u8]) needs { std.os.Libc, Sys 
     if m.is_guarded(folder) { u.saw_all = false; return }
     let .Ok((top, start)) = (try folder_at(folder)) else { u.saw_all = false; return }
     if !can_tell_use(top) { u.saw_all = false }
-    u.note(m, start, false)
+    note_use(mut u, m, start, false)
     let buf = std.bytes.Bytes.new()
     // The second one says whether it's git's.
     let waiting: Vec<(std.bytes.Bytes, bool)> = [(top, false)]
@@ -171,7 +171,7 @@ priv fn Use.look(mut u: Use, m: Machine, folder: [u8]) needs { std.os.Libc, Sys 
             if is_git && name == b"logs" { waiting.push((under(here, name), true)) }
             // The rest also changes when nobody works there, such as after a fetch in the background.
             if is_git && name != b"index" && name != b"HEAD" { return }
-            u.note(m, e, false, is_git && name == b"index")
+            note_use(mut u, m, e, false, is_git && name == b"index")
             // Often, a copy that an agent made in a container points to a folder that's only there.
             if name == b".git" { if git_folder(here) is .Some(git) && !is_missing(git) { waiting.push((git, true)) }; return }
             // A copy with packages of its own doesn't need others.
@@ -184,10 +184,11 @@ priv fn Use.look(mut u: Use, m: Machine, folder: [u8]) needs { std.os.Libc, Sys 
 }
 
 /// Notes what a file or folder says about it. Reading only counts for packages.
-priv fn Use.note(mut u: Use, m: Machine, e: Entry, is_package: bool, is_index: bool = false) {
-    // What changes twice in one second has the same date both times. So a date of this very second proves nothing.
-    if e.is_folder || !is_package { u.all.insert(e.id, if is_package && e.changed < m.now { e.changed } else { 0 }) }
-    if !e.is_folder {
+priv fn note_use(mut u: Use, m: Machine, e: Entry, is_package: bool, is_index: bool = false) {
+    if e.is_folder || !is_package { u.all.insert(e.id, if is_package { e.changed } else { 0 }) }
+    // A folder in the packages may be new, but not from this very second. What changes twice in one second has the
+    // same date both times, so the last look couldn't tell.
+    if !e.is_folder || is_package && e.changed >= m.now {
         // A date that's missing or still to come can stand for right now.
         let last = std.num.min(m.now, if e.changed == 0 { m.now } else if is_package { std.num.max(e.changed, e.read) } else { e.changed })
         if is_index { u.index = std.num.max(u.index, last) } else { u.last = std.num.max(u.last, last) }
@@ -218,15 +219,27 @@ priv struct Dates {
     priv written: i64,
     priv npm: i64,
     priv inner: i64 = 0,
+    /// Its oldest file, its newest one, and its newest folder, in nanoseconds.
+    priv oldest: i64 = i64.MAX,
+    priv newest: i64 = 0,
+    priv folder: i64,
 }
 
 /// Notes the dates of something in there. Its `package.json` is the recipe.
 priv fn note_dates(mut d: Dates, e: Entry, is_recipe: bool) {
-    if e.is_folder { d.inner = std.num.max(d.inner, e.written); d.changed = std.num.max(d.changed, e.changed); return }
-    // Only links have no date for reading. `chmod -R` leaves them out, so they can be older.
-    if e.read != 0 { d.first = std.num.min(d.first, e.changed) }
+    if e.is_folder { d.inner = std.num.max(d.inner, e.written); d.changed = std.num.max(d.changed, e.changed); d.folder = std.num.max(d.folder, e.nanos); return }
+    // Only links have no date for reading. `chmod -R` leaves them out, so they can be older. Some
+    // copies give them a new date, but not the files.
+    if e.read != 0 { d.first = std.num.min(d.first, e.changed); d.newest = std.num.max(d.newest, e.nanos) }
+    // When Node copies something, only empty files keep their date.
+    if e.read != 0 && e.bytes != 0 { d.oldest = std.num.min(d.oldest, e.nanos) }
     if is_recipe { d.recipe = e.written } else { d.others = std.num.max(d.others, e.written) }
 }
+
+/// Whether it was there before npm's list, but something in it is newer. npm writes that list last, and
+/// a copy renews one package after the other. Some copies only renew folders, but then every one of
+/// them, and `folders` is the oldest.
+priv fn is_newer(d: Dates, listed: i64, folders: i64) -> bool { d.oldest < listed && (listed < d.newest || (folders < listed && listed < d.folder)) }
 
 /// Whether somebody changed it after npm put it there. npm wrote its list last, and `listed` is when.
 /// Copies and `chmod -R` renew a date in every folder. So a new one only says something if others are
@@ -251,7 +264,7 @@ priv fn Case.look(mut c: Case, m: Machine, project: [u8], folder: [u8], mut u: U
     // Anybody who shares the project could move it, but only its owner and root can delete what's in it.
     if m.user != 0 && m.user != owner { c.no("belongs to somebody else") }
     if start.is_protected { c.no("is protected against changes") }
-    u.note(m, start, true)
+    note_use(mut u, m, start, false)
     // In a container, what came with its image is older than the container's own top folder, and can't move.
     let is_layered = (read_plain(b"/proc/self/mountinfo") ?? std.bytes.Bytes.new()).into_str_lossy().lines().any { l => l.contains(" / / ") && l.contains(" - overlay ") }
     let born = if is_layered && (try folder_at(b"/")) is .Ok((_, top)) && top.id.dev == start.id.dev { top.born } else { 0 }
@@ -263,7 +276,7 @@ priv fn Case.look(mut c: Case, m: Machine, project: [u8], folder: [u8], mut u: U
     }
     let packages: Vec<Dates> = []
     let list = start.clone()
-    let (written, changed) = (start.written, start.changed)
+    let (written, changed, folders) = (start.written, start.changed, start.nanos)
     let buf = std.bytes.Bytes.new()
     let waiting: Vec<(std.bytes.Bytes, Where)> = [(std.bytes.Bytes.from_vec(folder.to_vec()), .Between(0))]
     // `npm ci` also renews what the project's own parts and libraries have. Outside of it, only parts.
@@ -280,7 +293,7 @@ priv fn Case.look(mut c: Case, m: Machine, project: [u8], folder: [u8], mut u: U
             let path = under(here, name)
             // In npm's lists, names start beside the folder.
             let short = path.view_range(beside(folder).len, path.len())
-            u.note(m, e, name != LIST)
+            note_use(mut u, m, e, name != LIST)
             // Such as an agent that was installed there. Even if it names the folder, it would break.
             if m.using.get_view(e.id) is .Some(who) && who.is_empty() { c.no("something in there is running Hound right now") }
             if e.owner != owner { c.no("${quoted(short)} belongs to somebody else") }
@@ -289,7 +302,7 @@ priv fn Case.look(mut c: Case, m: Machine, project: [u8], folder: [u8], mut u: U
             // The last look doesn't go deeper.
             if e.is_folder && std.bytes.count_byte(short, '/') >= DEEP { c.no(UNSEEN) }
             if e.is_folder && (e.is_elsewhere || e.id.dev != start.id.dev) { c.no("${quoted(short)} isn't on this disk") }
-            if e.is_folder { oldest = std.num.min(oldest, e.born); if inside(here, folder).is_some() { written = std.num.min(written, e.written) } }
+            if e.is_folder { oldest = std.num.min(oldest, e.born); if inside(here, folder).is_some() { written = std.num.min(written, e.written); folders = std.num.min(folders, e.nanos) } }
             // One without files has these two instead.
             if name == b".git" || (name == b"HEAD" && kind(under(here, b"objects")) == FOLDER) { c.no("${quoted(around(short))} is a git project of its own") }
             let next = at
@@ -300,7 +313,7 @@ priv fn Case.look(mut c: Case, m: Machine, project: [u8], folder: [u8], mut u: U
                     else if !e.is_folder || name[0] != '@' {
                         if npm_doubt(installed, recipe, short, if e.is_folder { FOLDER } else { kind(path) }) is .Some(why) { c.no(why) }
                         next = .In(packages.len(), true)
-                        if e.is_folder { packages.push(Dates { path: path.clone(), first: e.changed, written: e.written, changed: e.changed, npm: since }) }
+                        if e.is_folder { packages.push(Dates { path: path.clone(), first: e.changed, written: e.written, changed: e.changed, npm: since, folder: e.nanos }) }
                     },
                 .In(i, is_top) => {
                     next = .In(i, false)
@@ -317,7 +330,7 @@ priv fn Case.look(mut c: Case, m: Machine, project: [u8], folder: [u8], mut u: U
     if oldest < born { c.no("came with this container's image, and deleting that frees nothing") }
     // Without the project's parts, because a copy or a `chmod -R` may have left them out.
     for p in packages { if inside(p.path, folder).is_some() { changed = std.num.min(changed, p.first) } }
-    for p in packages { if is_changed(p, list.written, written, changed) { c.no("${quoted(p.path.view_range(beside(folder).len, p.path.len()))} was changed after npm put it there") } }
+    for p in packages { if is_newer(p, list.nanos, folders) || is_changed(p, list.written, written, changed) { c.no("${quoted(p.path.view_range(beside(folder).len, p.path.len()))} was changed after npm put it there") } }
     // With `sudo`, that's the cache of somebody else.
     let has_all = (try folder_at(m.npm_cache)) is .Ok((_, cache)) && cache.owner == owner && is_in_npm_cache(m.npm_cache, recipe, around(folder))
     if !has_all { c.reasons.push("needs the internet to come back") }
