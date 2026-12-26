@@ -62,7 +62,7 @@ priv fn try_all(words: Vec<str>) -> bool needs { std.sys.Clock, std.sys.Env, std
         let name = address.split("/")[1].clone()
         if !words[1..].any({ word => word == name }) { continue }
         std.sys.Stdio.eprintln("\n== $address")
-        for fault in w.try_one(name, address, commit, folders.split(" "), mut table)? { std.sys.Stdio.eprintln("WRONG: $name: $fault"); is_good = false }
+        if !w.try_one(name, address, commit, folders.split(" "), mut table)?.is_empty() { is_good = false }
         for place in [name.clone(), "$name-tree"] { std.sys.Fs.remove_tree("${w.all}/$place")? }
     }
     std.sys.Stdio.eprintln(table)
@@ -101,7 +101,7 @@ priv fn World.try_one(w: World, name: str, address: str, commit: str, folders: V
         let place = places[i].clone()
         let was: Map<str, str> = Map.new()
         for path in before[i].keys_view() { if !tops.any({ top => !stays.contains(top) && ("$place/$path" == top || "$place/$path".starts_with("$top/")) }) { was.insert(path.clone(), before[i].get_cloned(path) ?? "") } }
-        for fault in differences(was, state(place)?) { faults.push("after the cleaning, $fault") }
+        for fault in differences(was, state(place)?) { wrong(mut faults, "after the cleaning, $fault") }
         again += w.install_again(place, folders)?
         for other in differences(before[i], state(place)?) { others += 1; std.sys.Stdio.eprintln("$name: after the second install, $other") }
     }
@@ -131,7 +131,7 @@ priv fn World.change_things(w: World, at: str, before: Map<str, str>, tops: Vec<
         let says = note(w.later(8, at)?.stdout, "$around/node_modules")
         match i % 3 { 0 => std.sys.Fs.write(file, text)?, 1 => std.sys.Fs.remove(mine)?, _ => std.sys.Fs.rename(aside, file)? }
         all += 1
-        if says.ends_with(CHANGED) && file.starts_with("$around/${says.split(CHANGED)[0]}/") { noticed += 1 } else { faults.push("$file $what, and Hound says: $says") }
+        if says.ends_with(CHANGED) && file.starts_with("$around/${says.split(CHANGED)[0]}/") { noticed += 1 } else { wrong(mut faults, "$file $what, and Hound says: $says") }
     }
     // Then a package of somebody's own.
     std.sys.Fs.make_dir_all("${tops[0]}/mine")?
@@ -139,7 +139,7 @@ priv fn World.change_things(w: World, at: str, before: Map<str, str>, tops: Vec<
     let own = note(w.later(8, at)?.stdout, tops[0])
     std.sys.Fs.remove_tree("${tops[0]}/mine")?
     all += 1
-    if own == "Yarn didn't put node_modules/mine there. A person decides." { noticed += 1 } else { faults.push("a new package came, and Hound says: $own") }
+    if own == "Yarn didn't put node_modules/mine there. A person decides." { noticed += 1 } else { wrong(mut faults, "a new package came, and Hound says: $own") }
     // And at last, Yarn's cache lacks one.
     let archive = ""
     while archive.is_empty() {
@@ -156,10 +156,10 @@ priv fn World.change_things(w: World, at: str, before: Map<str, str>, tops: Vec<
     let (alone, named) = (note(w.later(8, w.all)?.stdout, tops[0]), note(w.later(8, at)?.stdout, tops[0]))
     std.sys.Fs.rename(aside, archive)?
     all += 1
-    if alone == "needs the internet to come back. A person decides." && named.ends_with("(needs the internet to come back)") { noticed += 1 } else { faults.push("$archive is missing, and Hound says: $alone, and if somebody names it: $named") }
+    if alone == "needs the internet to come back. A person decides." && named.ends_with("(needs the internet to come back)") { noticed += 1 } else { wrong(mut faults, "$archive is missing, and Hound says: $alone, and if somebody names it: $named") }
     // Nothing of that is left.
     let page = w.later(8, w.all)?.stdout
-    for top in tops { if note(page, top) != GOES { faults.push("everything is as it was, and Hound says about $top: ${note(page, top)}") } }
+    for top in tops { if note(page, top) != GOES { wrong(mut faults, "everything is as it was, and Hound says about $top: ${note(page, top)}") } }
     std.sys.Stdio.eprintln("$noticed of $all changes noticed. The last one was that $archive was missing")
     "$noticed of $all"
 }
@@ -179,7 +179,7 @@ priv fn World.get_in_the_way(w: World, at: str, folders: Vec<str>, before: Map<s
         let met: Result<(str, str), std.sys.IoError> = if i < 2 { try w.meddle(at, i == 0) } else { .Ok(("", "")) }
         let page = hound.close()?.stdout
         let (moved, package) = met?
-        if i < 2 && moved.is_empty() { faults.push("$what: Yarn's list never went"); w.turn_clock(-16)?; continue }
+        if i < 2 && moved.is_empty() { wrong(mut faults, "$what: Yarn's list never went"); w.turn_clock(-16)?; continue }
         let left = state(at)?
         let gone = 0u64
         for path in all { if !left.contains_str(path) { gone += 1 } }
@@ -187,13 +187,13 @@ priv fn World.get_in_the_way(w: World, at: str, folders: Vec<str>, before: Map<s
         if i == 0 {
             let there = state(moved)?.len()
             std.sys.Stdio.eprintln("   ${there} things are in $moved. The next one says: ${w.run("/", "${w.hound} clean $at")?.stdout}")
-            for e in std.sys.Fs.list("$at/.git")? { if e.name.starts_with("hound-") { faults.push("$what: ${e.name} is still there") } }
+            for e in std.sys.Fs.list("$at/.git")? { if e.name.starts_with("hound-") { wrong(mut faults, "$what: ${e.name} is still there") } }
         } else if i == 1 {
             std.sys.Stdio.eprintln(page)
-            if !page.contains(PARTLY) || !page.contains("  $top    $PARTLY") && folders.len() == 1 { faults.push("$what, and the page doesn't say that parts are gone") }
-            if !left.keys_view().any({ path => path.ends_with("/$package/mine.txt") }) { faults.push("$what: it's lost") }
+            if !page.contains(PARTLY) || !page.contains("  $top    $PARTLY") && folders.len() == 1 { wrong(mut faults, "$what, and the page doesn't say that parts are gone") }
+            if !left.keys_view().any({ path => path.ends_with("/$package/mine.txt") }) { wrong(mut faults, "$what: it's lost") }
         }
-        for folder in folders { if std.sys.Fs.exists("$at/$folder/node_modules/.yarn-state.yml")? && !std.sys.Fs.exists("$at/$folder/node_modules/.bin")? { faults.push("$what: parts are gone, and Yarn's list isn't") } }
+        if folders.len() == 1 && std.sys.Fs.exists("$top/.yarn-state.yml")? { wrong(mut faults, "$what: parts are gone, and Yarn won't notice, because its list is still there") }
         w.turn_clock(-16)?
         let _ = w.install_again(at, folders)?
         let others = differences(before, state(at)?)
@@ -213,7 +213,7 @@ priv fn World.meddle(w: World, at: str, is_kill: bool) -> (str, str) needs { std
     let (moved, package) = ("", "")
     let end = std.sys.Clock.now() + 60000000000
     while moved.is_empty() && std.sys.Clock.now() < end {
-        for e in std.sys.Fs.list("$at/.git")? { if e.name.starts_with("hound-") && !std.sys.Fs.exists("$at/.git/${e.name}/.yarn-state.yml")? { moved = "$at/.git/${e.name}" } }
+        for e in std.sys.Fs.list("$at/.git")? { if e.name.starts_with("hound-") && !e.name.starts_with("hound-look-") && !std.sys.Fs.exists("$at/.git/${e.name}/.yarn-state.yml")? { moved = "$at/.git/${e.name}" } }
     }
     if is_kill { let _ = w.run("/", "pkill -KILL -x hound")? }
     if is_kill || moved.is_empty() { return (moved, package) }
@@ -263,6 +263,11 @@ priv fn World.typed(w: World, at: str, line: str) -> std.sys.Command {
     // Nothing here takes that long, so whatever still runs by then hangs.
     command.timeout_ns = 900000000000
     command
+}
+
+priv fn wrong(mut faults: Vec<str>, fault: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("WRONG: $fault")
+    faults.push(fault.clone())
 }
 
 /// What the page says about a folder.
