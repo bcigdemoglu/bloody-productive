@@ -22,38 +22,33 @@ pub fn disks() -> Vec<Disk> needs { std.os.Libc, Sys } {
 
 priv fn disks_in(list: str) -> Vec<Disk> needs { std.os.Libc, Sys } {
     let mounts: Vec<Mount> = []
-    let upper: Vec<str> = []
+    let upper = std.bytes.Bytes.new()
     for line in list.lines() {
         let .Some(m) = mount_in(line, mounts) else { continue }
-        if m.path == b"/" { upper = match (try std.text.split_once(line, ",upperdir=")) { .Ok(it) => "/${it.after.split(",")[0].trim_matches("/")}".split("/"), .Err(_) => [] } }
+        if m.path == b"/" { let words = line.split(",upperdir="); upper = unescape(words[words.len() - 1].split(",")[0].trim_matches("/")) }
         // Only the last one at a place can be seen. If a folder is mounted at several places, Hound shows the first one, unless
         // it's in `/sysroot`: systems built on ostree, such as Fedora CoreOS, show `/var` there first.
         mounts.retain { x => x.path != m.path.view_of() && (x.entry.id != m.entry.id || inside(x.path, b"/sysroot").is_none()) }
-        if !mounts.any({ x => x.entry.id == m.entry.id }) { let _ = (try mounts.insert(if m.path == b"/" { 0 } else { mounts.len() }, m)).is_ok() }
+        if !mounts.any({ x => x.entry.id == m.entry.id }) { mounts.push(m) }
     }
-    // If `/` is an overlay, a folder on another disk keeps what changes in there. In machines of Fly, Google's Jules or OpenWrt, one can
-    // see that, too. Linux tells its name from before the start, so maybe only the end still fits. But it has the same dates as `/`.
-    // On Fly's Sprites, that folder itself is mounted.
-    let layer: Vec<(std.bytes.Bytes, FileId)> = []
-    for m in mounts { for i in 0..upper.len() {
-        let name = under(m.path, unescape(std.text.join(upper.slice(i + 1, upper.len()), "/")))
-        if m.disk != mounts[0].disk && (i + 1 < upper.len() || m.part.ends_with("/${upper[i]}")) && (try folder_at(name)) is .Ok((path, e)) && (try folder_at(b"/")) is .Ok((_, top)) && (e.born, e.nanos, e.changed) == (top.born, top.nanos, top.changed) { layer.push((path, e.id)) }
-    } }
-    let below = [m.disk.clone() for m in mounts if layer.any({ it => it.1.dev == m.entry.id.dev })]
+    // If `/` is an overlay, another disk keeps what changes in there. Some machines show it, too, such as Fly's and those of Google's
+    // Jules, or only that folder, such as Fly's Sprites. That's all of `/` again, with the same dates and the same end of its name.
+    mounts.retain { m => !((try folder_at(if name_of(m.part) == name_of(upper) { m.path } else { under(m.path, name_of(upper)) })) is .Ok((_, e)) && (try folder_at(b"/")) is .Ok((_, top)) && e.id.dev == m.entry.id.dev && e.id.dev != top.id.dev && (e.born, e.nanos, e.changed) == (top.born, top.nanos, top.changed)) }
     let found: Vec<Disk> = []
     let done: Vec<str> = []
     for m in mounts {
         if !m.can_write || done.contains(m.disk) { continue }
+        done.push(m.disk.clone())
         let folders: Vec<(std.bytes.Bytes, Entry)> = []
-        for part in mounts { if part.disk == m.disk || (m.path == b"/" && below.contains(part.disk)) { done.push(part.disk.clone()); folders.push((part.path.clone(), part.entry)) } }
+        for part in mounts { if part.disk == m.disk { folders.push((part.path.clone(), part.entry)) } }
         let room = room_at(m.path)
-        found.push(Disk { path: m.path.clone(), room, is_minor: m.path != b"/" && (m.is_memory || room.usable.saturating_add(room.used) < 2 << 30), folders, left_out: layer.clone() })
+        found.push(Disk { path: m.path.clone(), room, is_minor: m.path != b"/" && (m.is_memory || room.usable.saturating_add(room.used) < 2 << 30), folders })
     }
     found
 }
 
 /// A folder where programs find a disk, or a part of one.
-priv struct Mount { priv disk: str, priv part: str, priv path: std.bytes.Bytes, priv entry: Entry, priv is_memory: bool, priv can_write: bool }
+priv struct Mount { priv disk: str, priv part: std.bytes.Bytes, priv path: std.bytes.Bytes, priv entry: Entry, priv is_memory: bool, priv can_write: bool }
 
 /// Makes sense of a line in `/proc/self/mountinfo`, such as this one:
 /// `36 35 98:0 /root /path rw,noatime shared:1 - ext4 /dev/sda1 rw`
@@ -76,7 +71,7 @@ priv fn mount_in(line: str, others: Vec<Mount>) -> Option<Mount> needs { std.os.
     let entry = Entry { is_folder: true, is_elsewhere: false, bytes: std.sys.stat_blocks(s).to_u64() * 512, links: std.sys.stat_nlink(s), id, room: id.ino }
     // All parts of a ZFS pool share the same room.
     let disk = if kind == "zfs" { source.split("/")[0].clone() } else { words[2].clone() }
-    .Some(Mount { disk, part: words[3].clone(), path, entry, is_memory, can_write: words[5].starts_with("rw") && words[dash + 3].starts_with("rw") })
+    .Some(Mount { disk, part: unescape(words[3]), path, entry, is_memory, can_write: words[5].starts_with("rw") && words[dash + 3].starts_with("rw") })
 }
 
 /// That file writes a space as `\040`, and some others the same way.
