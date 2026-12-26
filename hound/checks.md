@@ -76,6 +76,8 @@ The last line says how much room there is right then ([measured with real npm pa
 
 If the move fails, the folder stays, and Hound says why. That happens when `.git` can’t be written, is on another disk, or is mounted on its own, as in some containers. Linux before 5.8 doesn’t tell Hound about the last one, so there, only `hound clean` finds out. Only if there’s no room even for a new name, which can happen on btrfs and on Macs, Hound first deletes packages in their place, one at a time, until it works. In a small project, that can be all of them. If it’s stopped right then, `npm ci` brings back what’s missing.
 
+Some servers mount the same folder at two places, such as Fedora CoreOS with `/var`. Hound goes by the first one there, `/sysroot/ostree/…/var`. So its names are long, and the packages of worktrees stay, as if git’s folder were on another disk. We tried that in a box laid out like [a real list from Kinoite](https://discussion.fedoraproject.org/t/btrfs-x-kinoite/144719), where home folders aren’t affected.
+
 On such a completely full disk, two more things can be lost:
 - Everybody can still get into the packages while they go one by one, which can take a second or two. Hound doesn’t notice who starts to use them right then, and they lose their packages.
 - If two packages share a file, such as esbuild’s program, deleting one of them gives the file a new date. So after that, Hound only goes by the date of what’s in a file. What somebody overwrites with something older right then, such as with `cp -p`, is gone.
