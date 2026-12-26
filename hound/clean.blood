@@ -27,6 +27,8 @@ pub struct Cleaning {
     pub can_tell: bool,
     /// What the checks saw in the projects that it's working on.
     priv seen: Vec<Map<FileId, i64>> = [],
+    /// Where build scripts ran, and in which of these projects.
+    priv scripts: Vec<(std.bytes.Bytes, u64)> = [],
     /// Cargo's locks there, by their paths, until all of it is gone. Otherwise a build could start before that, and then the
     /// old folders couldn't go back.
     priv locks: Vec<(std.bytes.Bytes, i32)> = [],
@@ -90,6 +92,7 @@ pub fn Cleaning.run(mut c: Cleaning, known: Machine, asked: FileId, leftovers: V
             if held.is_empty() {
                 c.unlock()
                 c.seen.clear()
+                c.scripts.clear()
                 // Asking takes longer than checking a little project. And as Hound asks again before anything moves,
                 // the answer may get a second old here.
                 while c.can_tell && n < jobs.len() && held.len() + jobs[n].1.len() <= AT_ONCE && std.sys.Clock.now() - start < 1000000000 {
@@ -118,7 +121,8 @@ pub fn Cleaning.check(mut c: Cleaning, m: Machine, project: [u8], folders: Vec<(
     let paths = folders.map { f => f.0.clone() }
     // The numbers come first. So if somebody puts another folder there from now on, it stays.
     let ids = paths.map { p => number_at(p) }
-    let (verdicts, seen) = m.check(project, paths)
+    let (verdicts, seen, scripts) = m.check(project, paths)
+    for s in scripts { c.scripts.push((s.clone(), c.seen.len())) }
     c.seen.push(move seen)
     let into = git_folder(project) ?? std.bytes.Bytes.new()
     for i in 0..ids.len() {
@@ -199,7 +203,9 @@ pub fn Cleaning.go_on(mut c: Cleaning, m: Machine, move held: Vec<Held>) -> Vec<
     let _ = std.sync.Latch.new(1).wait_timeout(std.time.millis(50))
     let fine = Vec.new_linear<Held>()
     for it in move quiet { let doubt = m.last_doubt(mut it, c.seen[it.project]); c.pass(move it, doubt, false, mut fine) }
-    for it in move fine { c.delete(m, move it) }
+    // Without what Cargo made, its build scripts run again, and write over what somebody has just changed in their folders.
+    let changed = [s.1 for s in c.scripts if has_newer(s.0)]
+    for it in move fine { if changed.contains(it.project) { c.stay(mut it, USED, false); close(move it) } else { c.delete(m, move it) } }
     Vec.new_linear<Held>()
 }
 
