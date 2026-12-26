@@ -59,8 +59,8 @@ priv fn get_gvisor(dir: str) -> bool needs { std.sys.Fs, std.sys.Process } fails
 
 /// Tries the quick Hound in `dir` on one kind of disk, or in gVisor. There, this machine's disk can only be read,
 /// except for the volume.
-priv fn on(dir: str, seed: u64, kind: str) -> u8 needs { std.sys.Process } fails { std.sys.IoError } {
-    let line = "${std.sys.Process.self_path()?} rounds $dir $seed $kind"
+priv fn on(dir: str, seed: u64, kind: str, is_late: bool = false) -> u8 needs { std.sys.Process } fails { std.sys.IoError } {
+    let line = "${std.sys.Process.self_path()?} rounds $dir $seed $kind${if is_late { " late" } else { "" }}"
     if is_mac() { return again(line)? }
     again(if kind == "gvisor" { "sudo $dir/runsc --network=none do -volume $dir/volume $line" } else { "sudo unshare --mount --pid --fork --kill-child --mount-proc $line" })?
 }
@@ -77,8 +77,9 @@ pub fn stops(source: str, seed: u64) -> u8 needs { std.sys.Env, std.sys.Fs, std.
 }
 
 /// The same for that many minutes, on all kinds of disks at once, and each time with the next seed. It ends as soon
-/// as something is lost, because GitHub only shows at the end what a job has said.
-pub fn stops_for(source: str, seed: u64, minutes: u64) -> u8 needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Broken, std.sys.IoError, std.sys.Nonzero } {
+/// as something is lost, because GitHub only shows at the end what a job has said. But if `is_late`, it tries what's in
+/// late.blood instead, and only counts.
+pub fn stops_for(source: str, seed: u64, minutes: u64, is_late: bool) -> u8 needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Broken, std.sys.IoError, std.sys.Nonzero } {
     let dir = make_quick(source)?
     let kinds = ["ext4", "btrfs", "xfs", if get_gvisor(dir)? { "gvisor" } else { "ext4" }]
     let end = std.sys.Clock.now() + minutes * 60000000000
@@ -88,11 +89,11 @@ pub fn stops_for(source: str, seed: u64, minutes: u64) -> u8 needs { std.sys.Clo
         let next = mine
         while std.sys.Clock.now() < end && !is_over.with({ o => o }) && broken < 5 {
             // A machine that can't be built says nothing about Hound.
-            match (try on(dir, next, kind)) {
+            match (try on(dir, next, kind, is_late)) {
                 .Ok(0) => {},
                 .Ok(1) => { worst = std.num.max(worst, 1); std.sys.Stdio.eprintln("NOTHING LOST, BUT: $kind, seed $next") },
                 .Ok(2) => { broken += 1; std.sys.Stdio.eprintln("NOT TRIED: $kind, seed $next") },
-                _ => { worst = 3; is_over.with { mut o => o = true }; std.sys.Stdio.eprintln("WRONG: $kind, seed $next. The same again: out/strange rounds $dir $next $kind") },
+                _ => { worst = 3; if !is_late { is_over.with { mut o => o = true } }; std.sys.Stdio.eprintln("WRONG: $kind, seed $next") },
             }
             next += 1
         }
@@ -114,7 +115,7 @@ priv fn verdict(about: str, faults: Vec<str>) -> u8 needs { std.sys.Stdio } fail
 }
 
 /// Everything that can be tried on one kind of machine.
-pub fn rounds(dir: str, seed: u64, kind: str) -> u8 needs { std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Broken, std.os.Errno, std.sys.IoError, std.sys.Nonzero } {
+pub fn rounds(dir: str, seed: u64, kind: str, is_late: bool) -> u8 needs { std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Broken, std.os.Errno, std.sys.IoError, std.sys.Nonzero } {
     let r = std.rand.seeded(seed)
     let bad = 0u8
     if kind == "gvisor" {
@@ -122,7 +123,7 @@ pub fn rounds(dir: str, seed: u64, kind: str) -> u8 needs { std.os.Libc, std.sys
         for (root, name) in [("$dir/volume", "a volume in gVisor"), ("$dir/layer", "a container's layer in gVisor")] {
             prepare(dir, root)?
             run("/", "mount -t proc proc $root/proc")?
-            bad = std.num.max(bad, in_folders(root, "$name, seed $seed", 2, mut r)?)
+            bad = std.num.max(bad, if is_late { std.num.max(late(root, "$name, seed $seed", 1, mut r)?, crowd(root, "$name, seed $seed", mut r)?) } else { in_folders(root, "$name, seed $seed", 2, mut r)? })
         }
         return bad
     }
@@ -133,8 +134,9 @@ pub fn rounds(dir: str, seed: u64, kind: str) -> u8 needs { std.os.Libc, std.sys
     std.sys.Fs.make_dir_all(root)?
     make_disk(dir, "$disks/many.dmg", kind)?
     attach("$disks/many.dmg", root)?
-    bad = in_folders(root, "$kind, seed $seed", 3, mut r)?
+    bad = if is_late { std.num.max(late(root, "$kind, seed $seed", 1, mut r)?, crowd(root, "$kind, seed $seed", mut r)?) } else { in_folders(root, "$kind, seed $seed", 3, mut r)? }
     detach(root)?
+    if is_late { return bad }
     bad = std.num.max(bad, on_copies(dir, kind, seed, 20, mut r)?)
     // When the others are full, there's still room for a new name.
     if kind == "ext4" { bad = std.num.max(bad, on_copies(dir, "full btrfs", seed, 20, mut r)?) }
