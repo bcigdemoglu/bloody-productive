@@ -56,13 +56,29 @@ priv fn turn_windows(days: i64) needs { std.sys.Clock, std.sys.Process, std.sys.
     note("Windows' clock was to move by $days days. Before that, Linux had $before. Now Windows has $said, and Linux ${std.sys.Clock.wall().ns / 1000000000}")?
 }
 
-/// Starts Hound nine days later. WSL sets its clock right again within seconds, so this has to be quick.
-priv fn nine_days_later(line: str) needs { std.sys.Clock, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero } {
+/// As root: keeps this Linux nine days ahead, until somebody has had enough. WSL sets its clock right all the time.
+pub fn ahead() -> u8 needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let (wall, begin) = (std.sys.Clock.wall().ns, std.sys.Clock.now())
+    while !std.sys.Fs.exists("/tmp/enough")? {
+        let now = wall + 9 * 86400 * 1000000000 + (std.sys.Clock.now() - begin).to_i64()
+        run("/", "date --set=@${now / 1000000000}.${"${now % 1000000000 + 1000000000}"[1..]}")?
+    }
+    0
+}
+
+/// Starts Hound nine days later.
+priv fn nine_days_later(line: str) needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero } {
     let begin = std.sys.Clock.wall().ns / 1000000000
-    run("/", "sudo date --set=@${begin + 9 * 86400}")?
-    show("/", line)?
+    run("/", "rm -f /tmp/enough")?
+    let c = std.sys.argv_command(["sudo", "strange", "ahead"])
+    let ahead = std.sys.spawn_io(c, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: true })?
+    defer { std.sys.IoChild.abort(move ahead) }
+    std.time.sleep(std.time.millis(300))
     let off = std.sys.Clock.wall().ns / 1000000000 - begin
-    note(if off > 8 * 86400 { "the clock was nine days ahead all the time" } else { "WSL has set the clock right in the middle of that, so it says little" })?
+    show("/", line)?
+    note("the clock was ${off / 86400} days ahead before, and ${(std.sys.Clock.wall().ns / 1000000000 - begin) / 86400} after")?
+    std.sys.write_text("/tmp/enough", "")?
+    std.time.sleep(std.time.millis(300))
     run("/", "sudo date --set=@${begin + 5}")?
 }
 
@@ -106,9 +122,9 @@ priv fn left(at: str) -> str needs { std.sys.Fs, std.sys.Process } fails { std.s
 }
 
 /// Cleans a folder, and says what's left.
-priv fn clean_and_look(at: str) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+priv fn clean_and_look(at: str) needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero } {
     note("before: ${left(at)?}")?
-    show("/", "hound clean $at")?
+    nine_days_later("hound clean $at")?
     note("after: ${left(at)?}")?
 }
 
@@ -143,7 +159,7 @@ pub fn wsl_own() -> u8 needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.s
 /// Projects on Windows' drive C:, made by either side, with and without a program on the Windows side.
 pub fn wsl_on_c() -> u8 needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero } {
     show("/", "stat $ON_C/win $ON_C/win/node_modules/express/index.js $ON_C/patched/node_modules/express/index.js $ON_C/redated/node_modules/express/index.js $ON_C/added/node_modules/express $ON_C/added/node_modules/express/mine/letter")?
-    show("/", "hound $ON_C")?
+    nine_days_later("hound $ON_C")?
     show("$ON_C/win", "hound")?
     for name in ["patched", "redated", "added", "win", "linux"] { clean_and_look("$ON_C/$name")? }
     show("$ON_C/linux", "npm ci --offline --no-fund --no-audit")?
@@ -165,6 +181,7 @@ pub fn wsl_on_c() -> u8 needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.
         note("now it says: ${windows(ask)?}, and for something new: ${windows("${ask}late")?}")?
         note(windows("taskkill /F /PID $number")?)?
     }
+    show("/", "time -p timeout 100 hound /mnt/c")?
     0
 }
 
