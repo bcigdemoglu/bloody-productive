@@ -42,7 +42,7 @@ On December 26, 2026, we installed 33 known projects on Linux, deleted their pac
 
 ## What people lose if we get it wrong
 
-All of this happened in our tests:
+All this happened in our tests:
 
 - **Yarn 4:** changes and packages made by hand. `yarn install` didn’t notice any. If a package comes from a local file (`file:`) and that’s gone, nothing comes back at all, as with pnpm.
 - **Yarn 1:** the same changes, and `yarn check --integrity` says all is well. What somebody connected with `yarn link` comes back as the published version.
