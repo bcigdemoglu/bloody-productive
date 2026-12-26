@@ -17,7 +17,8 @@ pub enum Verdict {
 pub struct Machine {
     /// What programs use, and which program. The name is empty if it's only Hound and what started it.
     pub using: Map<FileId, str>,
-    pub mounts: Vec<std.bytes.Bytes>,
+    /// Which folder of which disk is mounted where.
+    pub mounts: Vec<(str, Vec<u8>, Vec<u8>)>,
     /// Where macOS may ask a person before Hound can look.
     pub guarded: Vec<std.bytes.Bytes>,
     pub npm_cache: std.bytes.Bytes,
@@ -133,8 +134,8 @@ pub fn Machine.check(m: Machine, project: [u8], folders: Vec<std.bytes.Bytes>) -
 /// What speaks against deleting `folder`, as far as that's quick to see. `list` is what git has.
 priv fn Machine.first_doubt(m: Machine, project: [u8], list: Option<std.bytes.Bytes>, folder: [u8]) -> Option<str> needs { std.os.Libc, Sys } {
     if !can_tell_use(folder) || !can_tell_use(project) { return .Some("on this kind of disk or in this sandbox, Hound can't tell who uses it") }
-    if is_in_container(folder) { return .Some("belongs to a container") }
-    if m.mounts.any({ at => inside(at, folder).is_some() }) { return .Some("something is mounted in it") }
+    if also_in(folder, m.mounts, { name => is_in_container(name) }) is .Some(at) { return .Some(if at.is_empty() { "belongs to a container" } else { "also in $at, which belongs to a container" }) }
+    if m.mounts.any({ at => inside(at.2, folder).is_some() }) { return .Some("something is mounted in it") }
     if kind(under(folder, LIST)) != PLAIN { return .Some("npm's own list isn't in it") }
     let .Some(names) = list else { return .Some("Hound can't read what git has") }
     git_doubt(names, inside(folder, project) ?? folder, ["package.json", "package-lock.json"])
@@ -358,7 +359,7 @@ priv fn Case.look(mut c: Case, m: Machine, project: [u8], folder: [u8], mut u: U
     // npm writes that file anew with every install. Whatever git doesn't have of it would be lost.
     if !is_missing(under(around(folder), b"yarn.lock")) { c.reasons.push("\"npm ci\" would also rewrite its yarn.lock") }
     // Also that of a system that's somewhere else here, such as in `/sysroot`, `/host` or `/mnt/stateful_partition`.
-    if std.bytes.find(folder, 0, folder.len, b"/var/lib/") < folder.len { c.reasons.push("in /var/lib, where services keep their things") }
+    if also_in(folder, m.mounts, { name => std.bytes.find(name, 0, name.len, b"/var/lib/") < name.len }) is .Some(at) { c.reasons.push("${if at.is_empty() { "in /var/lib" } else { "also in $at" }}, where services keep their things") }
 }
 
 /// Whether there's surely nothing at `path`. If it can't be seen, that doesn't count.
