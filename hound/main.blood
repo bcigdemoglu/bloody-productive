@@ -3,10 +3,11 @@ namespace hound
 
 priv const HELP: str = "Hound 0.1.0 makes room on a full disk.
 
-hound          shows what fills the disk, and changes nothing
-hound clean    deletes what this machine can make again, unless it's in use
+hound             shows what fills the disk, and changes nothing
+hound clean       deletes what this machine can make again, unless it's in use
+hound feedback    says where to report a problem with Hound
 
-A folder after either one means \"only in there\", such as: hound ~/projects
+A folder after the first two means \"only in there\", such as: hound ~/projects
 A wrong guess can't hurt: any other word deletes nothing, and shows what hound shows.
 
 Next: hound
@@ -25,13 +26,20 @@ pub fn main() -> u8 {
 /// Does what `words` ask for. Answers with the exit code.
 priv fn answer(words: Vec<std.bytes.Bytes>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Clock, std.os.Libc, Sys, std.tasks.Tasks } {
     let out = Out {}
+    // Everything after it is text, even if it looks like a folder.
+    if words.len() > 0 && words[0].clone().into_str_lossy().trim_matches("-") == "feedback" {
+        let system = if std.os.target() is .MacOs { "macOS arm64" } else if std.os.host_arch_raw() is .Some(.Aarch64) { "Linux aarch64" } else { "Linux x86_64" }
+        out.say("Nothing was sent. Ask a person first, then open an issue about Hound 0.1.0 ($system) without private names:\nhttps://github.com/bcigdemoglu/bloody-productive/issues\n")
+        // There's no command in it, so it doesn't need the line for npx.
+        return if out.unsaid.is_empty() { 0 } else { 1 }
+    }
     let typed = understand(words) { word => kind(word) != 0 || gone_packages(word).is_some() }
-    if typed.wants_help { out.say(HELP); return out.code(0) }
+    if typed.wants_help { out.say(HELP); return out.end(0) }
     let asked = if typed.folders.is_empty() { std.bytes.Bytes.from_vec(std.bytes.of_str("/")) } else { typed.folders[0].clone() }
-    let wrong = if typed.unknown is .Some(word) { "Hound has no \"${quoted(word)}\". " } else { "" }
+    let wrong = if typed.unknown is .Some(word) { "Hound has no \"${quoted(word)}\", see hound --help. " } else { "" }
     let start: Option<(std.bytes.Bytes, Entry)> = .None
     if typed.folders.len() > 1 { wrong.push("Hound takes one folder at a time. ") }
-    else { match (try folder_at(asked)) {
+    else { match typed_folder(asked) {
         .Ok(f) => start = .Some(f),
         .Err(e) => {
             start = if e.code == std.os.ENOENT { gone_packages(asked) } else { .None }
@@ -40,7 +48,7 @@ priv fn answer(words: Vec<std.bytes.Bytes>) -> u8 needs { std.sys.Stdio, std.sys
     } }
     if !wrong.is_empty() { out.say("${wrong}Nothing was deleted.\n\n") }
     // Some sandboxes and shared machines hide `/`, but nobody hides the folder that one stands in.
-    let .Some(start) = start else { out.say(if asked == b"/" { "Look closer: hound .\n" } else { EVERYWHERE }); return out.code(2) }
+    let .Some(start) = start else { out.say(if asked == b"/" { "Look closer: hound .\n" } else { EVERYWHERE }); return out.end(2) }
     let is_all = start.0 == b"/"
     let here = if is_all { try { folder_at(b".")? } catch { std.os.Errno { .. } => start.clone() } } else { start.clone() }
     let all = disks()
@@ -64,6 +72,36 @@ priv fn answer(words: Vec<std.bytes.Bytes>) -> u8 needs { std.sys.Stdio, std.sys
     // what was there before.
     let elsewhere = found.leftovers_elsewhere(start.0, guarded)
     with_programs { using => finish(mut found, elsewhere, using, typed, start, disks, guarded, home, if is_all { used } else { 0 }, mut out) }
+}
+
+/// Finds out what programs use, and hands it to `then`. It's `None` if the system doesn't tell.
+@inline
+pub fn with_programs(then: Option<Map<FileId, str>> -> u8) -> u8 needs { std.os.Libc, Sys, std.tasks.Tasks } {
+    let (is_back, steps, code) = (std.sync.WaitFlag.new(), std.sync.Atomic.new(0u64), 0u8)
+    scope {
+        let programs = fork { let using = in_use("self", steps); is_back.notify_all(); using }
+        // A network drive whose server is gone can hold up that question forever. A busy machine only makes it slow:
+        // 40 seconds with 50 programs waiting for each processor.
+        let is_stuck = !comes_back(is_back, steps, 10000000000)
+        let using: Option<Map<FileId, str>> = if is_stuck { std.tasks.Task.cancel(move programs); .None } else { std.tasks.Task.join_ok(move programs) }
+        code = then(using)
+        // At the end of this block, Hound would wait for that drive, too.
+        if is_stuck { std.os.exit(code) }
+    }
+    std.sync.WaitFlag.close(move is_back)
+    code
+}
+
+/// Waits until `is_back` is set, and answers whether that happened. It gives up once `steps` doesn't go up for a
+/// whole `period`, in nanoseconds.
+priv fn comes_back(is_back: std.sync.WaitFlag, steps: std.sync.Atomic<u64>, period: u64) -> bool {
+    let before = steps.load(.Relaxed)
+    while !is_back.wait_timeout(period) {
+        let now = steps.load(.Relaxed)
+        if now == before { return false }
+        before = now
+    }
+    true
 }
 
 /// The folders for which a Mac would ask a person first, unless `named` is one or lies in one. Even a
@@ -136,8 +174,10 @@ priv fn finish(mut found: Found, elsewhere: Vec<(std.bytes.Bytes, Row)>, using: 
     let big = found.biggest(small, home)
     let rows = found.rows(big, home)
     let extra = found.places[0].bytes - total(rows)
+    // If all its parts are small, it's on the list itself. The line above says what it is.
+    for i in 0..rows.len() { if rows[i].what == place { rows[i].note = DECIDES.clone() } }
     rows.append_move(move stays)
-    page.push(section(move rows, extra, "Hound leaves $rest alone", ", biggest first:"))
+    page.push(section(move rows, extra, "${warning(start.0, home)}Hound leaves $rest alone", ", biggest first:"))
     page.push("\n${found.unseen()}")
     let left_out = guarded.filter { g => inside(g, start.0).is_some() }
     if !left_out.is_empty() { page.push("Left out unless you name one, because macOS may ask a person first: ${std.text.join(left_out.map({ g => quoted(g) }), ", ")}\n") }
@@ -147,12 +187,12 @@ priv fn finish(mut found: Found, elsewhere: Vec<(std.bytes.Bytes, Row)>, using: 
     }
     page.push(if can_go { "Next: $command\n" }
         else if big.find_index({ p => found.places[p.to_u64()].is_folder && found.places[p.to_u64()].around != 0 }) is .Some(i) { "Look closer: hound ${quoted(found.path(big[i]))}\n" }
-        else { EVERYWHERE.clone() })
+        else if start.0 == b"/" { "" } else { EVERYWHERE.clone() })
     // Models do what the last line says. Before this one was there, one of them looked closer and closer, and
     // then deleted by hand what a person should have decided about.
     if !can_go && page.contains(DECIDES) { page.push("Next: ask a person which of these can go.\n") }
     out.say(page)
-    out.code(if typed.unknown.is_some() { 2 } else { 0 })
+    out.end(if typed.unknown.is_some() { 2 } else { 0 })
 }
 
 /// Which of all disks to look at to see all of the folder `start`, with only their folders in

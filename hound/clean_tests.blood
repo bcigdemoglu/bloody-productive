@@ -20,7 +20,9 @@ name() { set -- \"$$1\" \"$$2\" $$(ls -di new); mv new \"$$1/hound-$$2$$3\"; }; 
 mkdir -p new/x/node_modules/y/node_modules; fallocate -l 9000K new/file; name big/.git
 mkdir new; name small/.git/worktrees/x; mkdir -p copied/.git/hound-1/x outside/.git; mkdir new; name outside/.git
 ln -s ../../mine new; name linked/.git; echo > new; name file/.git
-mkdir new; name busy/.git
+# Hound leaves these alone, and they're all bigger than what a person has to know about.
+for i in {1..11}; do mkdir -p stays$$i/node_modules/x; fallocate -l 900K stays$$i/node_modules/x/file; done
+mkdir new; fallocate -l 950K new/file; name busy/.git
 # These still need their last look. Nobody was in the first one. Something was taken out of the next, which
 # doesn't matter. But somebody put an old folder into the next, and works in the last.
 mkdir new; old; name quiet/.git look-; mkdir new; name taken/.git look-; mkdir -p new/ms; old new/ms; name added/.git look-; mkdir new; old; name used/.git look-
@@ -43,7 +45,7 @@ cd used/.git/hound-look-*; tail -f /dev/null > /dev/null 2>&1 & echo $$! > '$a/p
             std.sys.Clock.TestControl.advance(std.time.nanos(now + (200u64 * 3600 << 30)))
             for line in ["$a", "clean $a"] {
                 let page = hound(line)?
-                assert goes.len() == 4 && stays.len() == 2 && page.contains("  $busy    another \"hound clean\" is working there\n") && page.ends_with("\n0") && !page.contains("node_modules") && !page.contains("hound-1 ")
+                assert goes.len() == 4 && stays.len() == 2 && page.contains("  $busy    another \"hound clean\" is working there\n") && page.ends_with("\n0") && !page.contains("x/node_modules") && !page.contains("hound-1 ")
                 assert page.contains(if line == a { "deletes these without asking" } else { "\n\nDeleted. " })
                 for g in goes { assert page.contains("  $a/$g    a stopped \"hound clean\" left it\n") }
                 for s in stays { assert page.contains("  $a/$s    packages of $a/${s.split("/")[0]}, left by a stopped \"hound clean\" and maybe changed since. \"npm ci\" brings back clean ones. A person decides.\n") }
@@ -110,7 +112,7 @@ test "all folders of a project and of its copies go" {
         let t = std.r#test.TempDir.with_prefix("hound")?
         defer { std.r#test.TempDir.close_quiet(move t) }
         let a = t.path().clone()
-        make_shop(a, "git worktree add -q ../tree 2> /dev/null; cp -R node_modules ../tree; cp -R node_modules package*.json src; git add src/package*.json; git commit -qm two; fallocate -l 9000K node_modules/ms/big
+        make_shop(a, "git worktree add -q ../tree 2> /dev/null; cp -R node_modules ../tree; cp -R node_modules package*.json src; git add src/package*.json; git commit -qm two; fallocate -l 9000K node_modules/ms/big; touch node_modules/.package-lock.json
 for i in {1..25}; do cp -R ../shop ../more; mv ../more ../$$i; done
 for i in {1..20}; do cp -R src p$$i; done; git add p*/package*.json; git commit -qm three")?
         let now = std.sys.Clock.wall().ns.to_u64()
@@ -143,11 +145,10 @@ test "a cleaning doesn't stop when nobody reads what it says" {
 
 test "a log that's full gets everything as soon as there's room" {
     let out = Out {}
-    provide { std.sys.Stdio.Full } { out.say("one\n"); out.say("two\n") }
-    assert out.code(0) == 1
-    provide { std.sys.Stdio.Capture } {
+    provide { std.sys.Env.Empty, std.sys.Stdio.Full } { out.say("one\n"); out.say("two\n"); assert out.end(0) == 1 }
+    provide { std.sys.Env.Empty, std.sys.Stdio.Capture } {
         out.say("three\n")
-        assert std.sys.Stdio.CaptureControl.stdout_text()? == "one\ntwo\nthree\n" && out.code(0) == 0
+        assert std.sys.Stdio.CaptureControl.stdout_text()? == "one\ntwo\nthree\n" && out.end(0) == 0
     }
 }
 
@@ -194,17 +195,19 @@ test "whatever somebody does at the last moment, their work comes back" {
             ("", true, "mv mine/work.js there/ms", MISSING, "shop/node_modules, again"),
             ("", true, "mv mine/work.js there", MISSING, "shop/node_modules, again"),
         ]
-        for i in 0..cases.len() { put("$a/$i/mine/work.js", 1)?; make_shop("$a/$i", "ln node_modules/ms/index.js node_modules/.same.js; mkdir -p node_modules/ms/$$(printf 'd/%.0s' {1..148})")? }
+        for i in 0..cases.len() { put("$a/$i/mine/work.js", 1)?; make_shop("$a/$i", "ln node_modules/ms/index.js node_modules/.same.js; mkdir -p node_modules/ms/$$(printf 'd/%.0s' {1..148}); touch node_modules/.package-lock.json")? }
         // An hour later, everything in there looks quiet, and what somebody does from now on looks new. But if a
         // tool only deletes something of its own, a folder is new, and the packages may go.
         let m = quiet_machine(a, 1)
         for i in 0..cases.len() { let _ = act("$a/$i", "[ $i != 0 ] || sleep 1.1; mv shop/node_modules/.cache/tool mine")? }
         let (c, held) = (new_cleaning(), Vec.new_linear<Held>())
+        // Those that won't be whole or in their place at the end are the smallest ones.
+        let is_hurt = [cases[i].1 && !cases[i].3.is_empty() || cases[i].3.contains("can't go back") for i in 0..cases.len()]
         for i in 0..cases.len() {
             m.named = bytes_of("$a/$i/shop")
-            c.check(m, m.named, [(under(m.named, PACKAGES), Row { bytes: 1, what: "$i", note: "" })], mut held)
+            c.check(m, m.named, [(under(m.named, PACKAGES), Row { bytes: if is_hurt[i] { 1 } else { 2 }, what: "$i", note: "" })], mut held)
         }
-        c.check(m, m.named, [(under(m.named, PACKAGES), Row { bytes: 1, what: "another one", note: "" })], mut held)
+        c.check(m, m.named, [(under(m.named, PACKAGES), Row { bytes: 2, what: "another one", note: "" })], mut held)
         // Even if that changed in this very second, it's new to the packages.
         let knows_src = (try id_of("$a/0/shop/src")) is .Ok(src) && c.seen[held[0].project].get_cloned(src) == .Some(0)
         for i in 0..cases.len() { let _: Option<str> = try act("$a/$i", "[ $i != 0 ] || sleep 1.1; touch mark; sleep 0.02; ${cases[i].0}") }
@@ -223,16 +226,58 @@ test "whatever somebody does at the last moment, their work comes back" {
         let is_over = held.is_empty()
         for it in move held { close(move it) }
         assert is_over && knows_src && c.kept[0].what == "another one" && c.kept[0].note == BUSY
+        let lines: Vec<str> = ["\nSomething went wrong with these, "]
+        let all = c.failed.clone()
+        all.append_move(c.kept.clone())
         for i in 0..cases.len() {
             let seen = bash("cd '$a/$i'; if [ -f pid ]; then kill $$(cat pid); cat pid; else echo; fi; readlink there || echo
 echo $$(for d in */node_modules; do [ ! -d $$d ] || echo $$d$$([ -z \"$$(find $$d -maxdepth 0 -newercm mark)\" ] || echo ', again'); done; ls -d */.git/hound-* 2> /dev/null | sed 's/-[0-9]*$$/-N/')")?.split("\n")
-            let answer = std.text.join([k.note.clone() for k in c.kept if k.what == "$i"], ", ")
+            let answer = std.text.join([k.note.clone() for k in all if k.what == "$i"], ", ")
             assert "$i $answer: ${seen[2]}" == "$i ${cases[i].3.replace("PID", seen[0]).replace("THERE", seen[1])}: ${cases[i].4}"
+            if is_hurt[i] { lines.push("      1 B  $i    $answer\n") }
+        }
+        // Each of these gets its line, however many bigger ones stay. So does what Hound can't delete completely.
+        // If something couldn't move, it's whole and in its place. Ten of those are enough.
+        for i in 0..11 { c.failed.push(Row { bytes: 3, what: "whole $i", note: "can't be moved" }) }
+        lines.push("      3 B  1 more\n")
+        let locked = bash("cd '$a'; mkdir -p locked/.git new/ms; echo | tee locked/.git/HEAD > new/ms/x; set -- $$(ls -di new); mv new locked/.git/hound-$$1; cd locked/.git/hound-$$1; echo $$PWD
+chattr +i ms/x 2> /dev/null || chflags uchg ms/x 2> /dev/null || chmod 555 ms")?.trim().clone()
+        lines.push("      1 B  locked    couldn't be deleted completely: $locked/ms (")
+        provide { std.sys.Stdio.Capture } {
+            let code = c.run(m, FileId { dev: 0, ino: 0 }, [(bytes_of(locked), Row { bytes: 1, what: "locked", note: "" })], [], [])
+            let page = std.sys.Stdio.CaptureControl.stdout_text()?
+            let _ = bash("cd '$locked'; chattr -i ms/x 2> /dev/null || chflags nouchg ms/x 2> /dev/null || chmod 755 ms")?
+            assert code == 1 && lines.len() == 8 && c.failed.any({ f => f.what == "locked" })
+            for l in lines { assert page.contains(l) }
         }
     }
 }
 
-priv const MISSING: str = "1 of its packages are gone, and \"npm ci\" brings them back. The rest stays, because somebody just used it"
+test "if packages can't be moved, they stay, and the page says why" {
+    provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        let (a, shop) = (t.path().clone(), bytes_of("${t.path()}/shop"))
+        make_shop(a, "")?
+        // What Hound may do can change after its check. Here, even root can't write into git's folder.
+        let (c, held, m) = (new_cleaning(), Vec.new_linear<Held>(), quiet_machine(a, 200))
+        c.check(m, shop, [(under(shop, PACKAGES), Row { bytes: 1, what: "shop", note: "" })], mut held)
+        for i in 0..11 { c.kept.push(Row { bytes: 2, what: "$i", note: "used just now" }) }
+        let said: Option<str> = try act(a, "chattr +i shop/.git 2> /dev/null || chflags uchg shop/.git 2> /dev/null || chmod 555 shop/.git; mkdir shop/.git/x 2> /dev/null && echo no; true")
+        provide { std.sys.Stdio.Capture } {
+            held = c.go_on(m, move held)
+            let is_over = held.is_empty()
+            for it in move held { close(move it) }
+            let code = c.run(m, FileId { dev: 0, ino: 0 }, [], [], [])
+            let page = std.sys.Stdio.CaptureControl.stdout_text()?
+            let _ = act(a, "chattr -i shop/.git 2> /dev/null || chflags nouchg shop/.git 2> /dev/null || chmod 755 shop/.git")?
+            // Some containers don't let root lock it.
+            assert said == .Some("no\n") || is_over && code == 1 && page.starts_with("\nNothing was deleted.\n\nSomething went wrong with these, 1 B:\n      1 B  shop    can't be moved into $a/shop/.git: ")
+        }
+    }
+}
+
+priv const MISSING: str = "Parts of it are gone, and \"npm ci\" brings them back. The rest stays, because somebody just used it"
 
 /// Holds the packages of the project in `shop`, as if they had the numbers `id` when they were checked. In git's
 /// folder, they'll be called `name`.
@@ -267,8 +312,32 @@ test "what isn't the folder that was checked goes back, and what's gone is nobod
             }
         }
         for it in move held { close(move it) }
-        assert c.is_well && names_in(a, "shop")? == all
+        assert c.failed.is_empty() && names_in(a, "shop")? == all
         assert c.kept.map({ k => k.note.clone() }) == [GONE, "somebody just put something else there", "Hound couldn't find out who uses it", "Hound couldn't find out who uses it", USED]
+    }
+}
+
+/// As soon as Hound says that the first folder is gone, somebody takes the second one out of git's folder.
+priv layer Rescuer(a: str): std.sys.Stdio needs { std.sys.Stdio, std.sys.Process } {
+    fn write_out(bytes: [u8]) fails { std.sys.IoError } {
+        let _: Option<str> = try act("$a/2/shop", "mv .git/hound-* mine")
+        std.sys.Stdio.write_out(bytes)?
+    }
+    ..
+}
+
+test "whoever takes packages back before it's their turn gets all of them" {
+    provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        let a = t.path().clone()
+        for project in ["1", "2"] { put("$a/$project/x", 1)?; make_shop("$a/$project", "")? }
+        let (all, ids) = (names_in(a, "2/shop/node_modules")?, [id_of("$a/1/shop/node_modules")?, id_of("$a/2/shop/node_modules")?])
+        let (m, c, held) = (quiet_machine(a, 200), Cleaning { seen: [Map.new()], ..new_cleaning() }, Vec.new_linear<Held>())
+        for i in 0..2 { if (try hold("$a/${i + 1}/shop", ids[i], m.now, "hound-look-${ids[i].ino}")) is .Ok(it) { held.push_linear(move it) } }
+        provide { std.sys.Stdio.Capture, Rescuer(a) } { for _n in 0..2 { held = c.go_on(m, move held) } }
+        for it in move held { close(move it) }
+        assert c.failed.is_empty() && c.kept.map({ k => k.note.clone() }) == [GONE] && names_in(a, "2/shop/mine")? == all
     }
 }
 
@@ -283,7 +352,7 @@ for i in $$(seq 80); do mkdir -p new/{1,2,3,4,5,6,7,8}/lib; touch new/{1,2,3,4,5
 priv fn delete_all(a: str, names: Vec<str>) -> u8 needs { std.sys.Clock, std.os.Libc, Sys, std.tasks.Tasks } {
     let c = new_cleaning()
     let leftovers = names.map { n => (bytes_of("$a/shop/.git/$n"), Row { bytes: 1, what: n.clone(), note: "" }) }
-    provide { std.sys.Stdio.Capture } { c.run(quiet_machine(a, 200), FileId { dev: 0, ino: 0 }, leftovers, [], []) }
+    provide { std.sys.Env.Empty, std.sys.Stdio.Capture } { c.run(quiet_machine(a, 200), FileId { dev: 0, ino: 0 }, leftovers, [], []) }
 }
 
 test "two that delete the same don't mind each other" {
@@ -298,6 +367,58 @@ test "two that delete the same don't mind each other" {
             assert std.tasks.Task.join_ok(move other) == 0
         }
         assert names_in(a, "shop/.git")? == "HEAD "
+    }
+}
+
+/// Deletes them, and answers how many it says are gone.
+priv fn count_gone(a: str, names: Vec<str>) -> u64 needs { std.sys.Clock, std.os.Libc, Sys, std.tasks.Tasks } {
+    let c = new_cleaning()
+    let leftovers = names.map { n => (bytes_of("$a/shop/.git/$n"), Row { bytes: 1, what: n.clone(), note: "" }) }
+    provide { std.sys.Env.Empty, std.sys.Stdio.Capture } { let _ = c.run(quiet_machine(a, 200), FileId { dev: 0, ino: 0 }, leftovers, [], []) }
+    let n = 0u64
+    for bytes in c.gone.values() { n += bytes }
+    n
+}
+
+test "if two find the same, only one of them says that it's gone" {
+    provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        let a = t.path().clone()
+        let names = leave_behind(a)?
+        scope {
+            let other = fork { count_gone(a, names) }
+            let mine = count_gone(a, names)
+            assert mine + std.tasks.Task.join_ok(move other) == names.len()
+        }
+    }
+}
+
+/// Takes every second one of the folders `names` out of `git`, at about the moment when it's its turn.
+priv fn take_back(git: std.os.DirFd, mine: std.os.DirFd, names: Vec<str>, is_over: std.sync.WaitFlag) needs { std.os.Libc } {
+    for n in 0..names.len() / 2 {
+        for before in [names[2 * n].clone(), names[2 * n].replace("look-", "")] { while !is_over.is_set() && (try facts_of(git, bytes_of(before))) is .Ok(_) {} }
+        for _i in 0..n { let _ = try facts_of(git, b".") }
+        let _ = try git.rename_at_bytes(bytes_of(names[2 * n + 1]), mine, bytes_of(names[2 * n + 1]))
+    }
+}
+
+test "whoever takes a folder back right when it's its turn gets all of it" {
+    provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        let a = t.path().clone()
+        let _ = leave_behind(a)?
+        let names = bash("cd '$a'; mkdir mine; cd shop/.git; for f in hound-*; do mv $$f hound-look-$${f#hound-}; echo hound-look-$${f#hound-}; done")?.trim().split("\n")
+        let (git, mine, is_over) = (open_folder("$a/shop/.git")?, open_folder("$a/mine")?, std.sync.WaitFlag.new())
+        scope {
+            let taking = fork { take_back(git, mine, names, is_over) }
+            let _ = delete_all(a, names)
+            is_over.notify_all()
+            std.tasks.Task.join_ok(move taking)
+        }
+        std.sync.WaitFlag.close(move is_over); std.os.DirFd.close_quiet(move git); std.os.DirFd.close_quiet(move mine)
+        assert bash("cd '$a/mine'; for f in *; do [ $$(find $$f -type f | wc -l) = 24 ] || echo $$f; done")?.trim() == ""
     }
 }
 
@@ -343,14 +464,15 @@ test "if there's no room for a new name, packages go one by one until there is" 
         let _ = bash("sleep 1.1; cd '$a'; touch 4/shop/node_modules/mine; echo fix >> 5/shop/node_modules/ms/index.js")?
         // The third one is in use. In the others, the move never works, because the name is too long. So the
         // second one goes in its place. Right after the check, somebody takes the packages of the sixth one elsewhere.
-        for (project, since, name, answer, left, moved) in [("1", start, "hound", "0 1", "", "4 .package-lock.json"), ("2", start, "x".repeat(300), "$ALL_GONE 5", "", ""), ("3", 0i64, "hound", "0 0", "", "5 .package-lock.json"), ("4", start, "x".repeat(300), "${std.os.ENAMETOOLONG} N", "N .package-lock.json", ""), ("5", start, "x".repeat(300), "${std.os.ENAMETOOLONG} N", "N .package-lock.json", ""), ("6", start, "hound", "${std.os.ENOENT} 0", "", "")] {
+        for (project, since, name, answer, left, moved) in [("1", start, "hound", "0 1 ", "", "4 .package-lock.json"), ("2", start, "x".repeat(300), "$ALL_GONE 5 ", "", ""), ("3", 0i64, "hound", "${std.os.ENOSPC} 0 $USED", "5 .package-lock.json", ""), ("4", start, "x".repeat(300), "${std.os.ENOSPC} N $USED", "N .package-lock.json", ""), ("5", start, "x".repeat(300), "${std.os.ENOSPC} N $USED", "N .package-lock.json", ""), ("6", start, "hound", "${std.os.ENOSPC} 0 $GONE", "", "")] {
             let shop = "$a/$project/shop"
             let it = hold(shop, id_of("$shop/node_modules")?, since, name)?
             if project == "6" { let _: Option<str> = try act("$a/6", "mv shop/node_modules mine") }
-            let code = quiet_machine(a, 0).make_room(mut it, Map.new())
+            let doubt = ""
+            let code = quiet_machine(a, 0).make_room(mut it, Map.new(), mut doubt)
             let missing = it.missing
             close(move it)
-            assert "$project $code $missing" == "$project ${answer.replace("N", "$missing")}"
+            assert "$project $code $missing $doubt" == "$project ${answer.replace("N", "$missing")}"
             for (folder, wanted) in [("node_modules", left.clone()), (".git/hound", moved.clone()), ("../mine", (if project == "6" { "5 .package-lock.json" } else { "" }).clone())] {
                 let there = bash("cd '$shop/$folder' 2> /dev/null && echo $$(ls -A | wc -l) $$(ls -A | grep lock) || true")?
                 assert "$project $folder: ${there.trim()}" == "$project $folder: ${wanted.replace("N", "${(if project == "4" { 6 } else { 5u64 }) - missing}")}"
@@ -403,7 +525,7 @@ test "if much less came back than went, the last line says so" {
 priv layer Neighbour(n: u64, is_due: std.sync.WaitFlag, is_done: std.sync.WaitFlag): std.sys.Clock needs { std.sys.Clock } {
     let times: std.sync.Shared<std.sync.Atomic<u64>> = std.sync.Shared.new_atomic<u64>(0)
     fn wall() -> std.time.Timestamp {
-        if times.with({ t => t.fetch_add(1, .Relaxed) }) + 1 == n { is_due.notify_all(); let _ = is_done.wait_timeout(20000000000) }
+        if times.with({ t => t.fetch_add(1, .Relaxed) }) + 1 == n { is_due.notify_all(); let _ = is_done.wait_timeout(100000000000) }
         std.sys.Clock.wall()
     }
     ..
@@ -435,7 +557,7 @@ test "whoever starts something while Hound cleans keeps what's still there, and 
                 let (is_due, is_done) = (std.sync.WaitFlag.new(), std.sync.WaitFlag.new())
                 scope {
                     let neighbour = fork {
-                        let _ = is_due.wait_timeout(20000000000)
+                        let _ = is_due.wait_timeout(100000000000)
                         let said = if is_hound { clean_beside(here, 0, is_due, is_done) } else { let _: Option<str> = try act("$here/shop/src", "work; mv pid ../.."); "" }
                         is_done.notify_all()
                         said

@@ -1,6 +1,6 @@
 # Get Hound
 
-[Hound](https://github.com/bcigdemoglu/bloody-productive/blob/main/Hound.md) shows what fills a disk, and deletes what can come back: npm’s packages, so far. It’s for AI agents, and for people too.
+**[Hound](https://github.com/bcigdemoglu/bloody-productive/blob/main/Hound.md) intends to become the standard filesystem maintenance tool for autonomous agents.** So far, it shows what fills a disk, and deletes what can come back: npm’s packages. It’s for AI agents, and for people too.
 
 **It isn’t released yet, so none of these lines works today.**
 
@@ -15,17 +15,19 @@ That’s one step, because agents don’t notice by themselves that Hound is the
 
 If npm says `EACCES`, put `sudo` in front. Where there’s no `sudo`, such as in the `node` images, type `npx @bloody-productive/hound` instead of `hound`.
 
-And put this line into your `AGENTS.md` or `CLAUDE.md`:
+And put this line into your `AGENTS.md` or `CLAUDE.md`. If you need `npx`, write `npx @bloody-productive/hound` both times instead of `hound`:
 
 ```text
-Disk full? Type `hound`. It shows what fills the disk and changes nothing. `hound clean` deletes only what this machine can make again, unless it's in use.
+Disk full? Type `hound`. It shows what fills the disk and changes nothing. `hound clean` deletes only what this machine can make again, unless it's in use. Not installed? `npm install -g @bloody-productive/hound`. Ask before you make room any other way.
 ```
 
 For cloud agents, the npm line belongs into the setup of their machine, so that Hound is there before the disk is full.
 
-Then type `hound`. It changes nothing, and its last line says what to do next.
+Then type `hound`. It changes nothing, and its last line says what to do next. If something goes wrong, `hound feedback` says where to tell us.
 
-Hound is one small file, for Linux (x64 and arm64) and for Macs with an Apple chip and macOS 15 or later. **There’s no install script, and there never was.** If a page or a chat gives you one, it isn’t ours. Neither are npm’s plain `hound` and `hound-cli`. So if you only want to try it with `npx`, type the whole name every time: `npx @bloody-productive/hound`.
+What AI models did on the same messy machine, with Hound and without it, is in [our race](https://github.com/bcigdemoglu/bloody-productive/blob/main/hound/race/README.md), with the lines they typed.
+
+Hound is one small file, for Linux 4.18 or later (x64 and arm64) and for Macs with an Apple chip and macOS 15 or later. **There’s no install script, and there never was.** If a page or a chat gives you one, it isn’t ours. Neither are npm’s plain `hound` and `hound-cli`. So if you only want to try it with `npx`, type the whole name every time: `npx @bloody-productive/hound`.
 
 ## When the disk is already full
 
@@ -49,6 +51,14 @@ curl -fLo /Volumes/Hound/hound https://github.com/bcigdemoglu/bloody-productive/
 ```
 
 When Hound then says `hound clean`, put `clean` behind what you typed, such as `/dev/shm/hound clean`.
+
+## What Hound wants to be
+
+- **Tiny** enough to ship inside virtually every development environment.
+- **Fast** enough to run frequently without interrupting work.
+- **Simple** enough for an unfamiliar model to use correctly.
+- **Safe** enough to operate without human supervision.
+- **Universal** enough to serve personal computers, containers and cloud machines.
 
 ## Check a file
 

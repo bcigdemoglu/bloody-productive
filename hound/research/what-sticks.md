@@ -33,7 +33,7 @@ These all happened. Mole comes up most, partly because it [publishes its mistake
 - **Deleting what’s in use.** Mole [removed a running program’s files](https://github.com/tw93/Mole/issues/1390), and the program then filled the disk. Hound checks right before deleting.
 - **Deleting by surprise.** uv’s command for making a folder [used to delete the one already there](https://github.com/astral-sh/uv/issues/1472). Only `hound clean` deletes.
 - **Hiding something.** Mole’s preview [missed about 48 GB](https://github.com/tw93/Mole/issues/2039) that it then deleted. rtk [turned a failed run into “No tests collected”](https://github.com/rtk-ai/rtk/issues/2317). Hound names what it skipped and what failed.
-- **Growing.** One user wrote a rival to Beads because [“every release made it slower and more frustrating to use”](https://news.ycombinator.com/item?id=46487580). Hound has two commands and no settings.
+- **Growing.** One user wrote a rival to Beads because [“every release made it slower and more frustrating to use”](https://news.ycombinator.com/item?id=46487580). Hound has three commands and no settings.
 
 ## How the fast ones get fast
 

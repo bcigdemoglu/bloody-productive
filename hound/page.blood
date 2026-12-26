@@ -11,11 +11,18 @@ pub fn Out.say(mut out: Out, text: str) needs { std.sys.Stdio } {
     if (try std.sys.Stdio.write_out(std.bytes.of_str(out.unsaid))) is .Ok(_) { out.unsaid = "" }
 }
 
-/// The exit code: `code`, or 1 if nobody could read everything.
-pub fn Out.code(out: Out, code: u8) -> u8 { if out.unsaid.is_empty() { code } else { 1 } }
+/// Ends a page, and answers with the exit code: `code`, or 1 if nobody could read everything.
+pub fn Out.end(mut out: Out, code: u8) -> u8 needs { std.sys.Stdio, std.sys.Env } {
+    // npx leaves no command called "hound" behind, and npm's own package of that name is a stranger's.
+    if std.sys.Env.arg0_bytes() is .Some(name) && std.bytes.rfind(name, b"/_npx/").is_some() {
+        out.say("Where this says \"hound\", type \"npx @bloody-productive/hound\".\n")
+    }
+    if out.unsaid.is_empty() { code } else { 1 }
+}
 
-/// A line in a list: how much something takes, what it is, and what to say about it.
-pub struct Row { pub bytes: u64, pub what: str, pub note: str }
+/// A line in a list: how much something takes, what it is, and what to say about it. Whatever isn't in its
+/// place or isn't whole any more `needs_line`, so that somebody finds it however small it is.
+pub struct Row { pub bytes: u64, pub what: str, pub note: str, pub needs_line: bool = false }
 
 /// What several of them take together.
 pub fn total(rows: Vec<Row>) -> u64 {
@@ -29,19 +36,21 @@ priv fn line(r: Row) -> str {
     "${" ".repeat(9 - amount.len())}$amount  ${r.what}${if r.note.is_empty() { "" } else { "    ${r.note}" }}\n"
 }
 
-/// A list, biggest first and with ten lines at most. The last one says how much more there is, so the
-/// numbers always add up. The heading has them all between `before` and `after`. `extra` is what takes
-/// room without being in `rows`.
+/// A list, biggest first and with ten lines at most, plus those that need one. The last one says how much
+/// more there is, so the numbers always add up. The heading has them all between `before` and `after`.
+/// `extra` is what takes room without being in `rows`.
 pub fn section(move rows: Vec<Row>, extra: u64, before: str, after: str) -> str {
     let left = total(rows) + extra
     if left == 0 && rows.is_empty() { return "" }
     let text = "\n$before, ${size(left)}$after\n"
     rows.sort_by { a, b => match b.bytes.cmp(a.bytes) { .Equal => a.what.cmp(b.what), other => other } }
-    for i in 0..std.num.min(rows.len(), 10) {
+    let more = 0u64
+    for i in 0..rows.len() {
+        if i >= 10 && !rows[i].needs_line { more += 1; continue }
         text.push(line(rows[i]))
         left -= rows[i].bytes
     }
-    if left > 0 { text.push(line(if extra == 0 { Row { bytes: left, what: "${rows.len() - 10} more", note: "" } } else { Row { bytes: left, what: "everything else", note: DECIDES.clone() } })) }
+    if left > 0 || more > 0 { text.push(line(if extra == 0 { Row { bytes: left, what: "$more more", note: "" } } else { Row { bytes: left, what: "everything else", note: DECIDES.clone() } })) }
     text
 }
 
@@ -79,20 +88,35 @@ pub fn Found.take(mut f: Found, place: u32, note: str) -> Row {
 
 /// Which folders Hound couldn't see, if there are any.
 pub fn Found.unseen(f: Found) -> str {
-    let paths: Vec<std.bytes.Bytes> = []
-    for p in f.closed { paths.push(f.path(p)) }
-    // Always the same one first, whichever worker was quicker.
+    if f.closed.is_empty() { "" } else { "Hound couldn't see everything in ${one_of(f.closed.map({ p => f.path(p) }))}.\n" }
+}
+
+/// One of `paths`, and how many more there are. It's always the same one, whichever worker was quicker.
+pub fn one_of(move paths: Vec<std.bytes.Bytes>) -> str {
     paths.sort_by { a, b => match a.len().cmp(b.len()) { .Equal => std.bytes.cmp(a, b), other => other } }
-    if paths.is_empty() { "" } else { "Hound couldn't see everything in ${quoted(paths[0])}${if paths.len() > 1 { ", and ${paths.len() - 1} more" } else { "" }}.\n" }
+    "${quoted(paths[0])}${if paths.len() > 1 { ", and ${paths.len() - 1} more" } else { "" }}"
 }
 
 /// Says what Hound has found by now. It goes to standard error, so that the answer itself is always
 /// whole. If nobody listens there, that's fine.
 pub fn tell(found: Found, of_all: str, home: [u8]) needs { std.sys.Stdio } {
-    let rows = found.rows(found.biggest(found.places[0].bytes / 50, home), home)
-    let extra = found.places[0].bytes - total(rows)
-    let text = "${section(move rows, extra, "Found so far", "$of_all, biggest first:")}\nStill looking, and nothing was deleted yet. The first time can take two minutes.\n"
+    let text = "${found.so_far(of_all, home)}Still looking, and nothing was deleted yet. The first time can take two minutes.\n"
     let _ = (try std.sys.Stdio.write_err_bytes(std.bytes.of_str(text))).is_ok()
+}
+
+pub fn Found.so_far(f: Found, of_all: str, home: [u8]) -> str {
+    let rows = f.rows(f.biggest(f.places[0].bytes / 50, home), home)
+    let extra = f.places[0].bytes - total(rows)
+    "${section(move rows, extra, "Found so far", "$of_all, biggest first:")}\n"
+}
+
+/// Ends Hound, because `what` never opened. `so_far` is what it has found by then.
+pub fn give_up(so_far: str, what: str) needs { std.sys.Stdio, std.os.Libc } {
+    let (why, next) = if std.os.target() is .MacOs { ("This Mac may be asking on its screen whether that's allowed, or a network drive's server is gone.", "\nNext: ask a person to look at the screen, and then try again.") }
+        else { ("Maybe a network drive's server is gone.", "") }
+    let out = Out {}
+    out.say("${so_far}Hound gave up, because $what didn't open. $why Nothing was deleted.$next\n")
+    std.os.exit(2)
 }
 
 /// What's left on a disk. The numbers are those of `df`, so that nobody has to wonder. At the start, a

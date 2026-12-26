@@ -14,6 +14,7 @@ This page belongs to [Hound](../Hound.md), which clears npm’s `node_modules` s
 | That list names every package folder, also those that npm put into another package, and nothing else lies beside them. Only names that start with a dot may, because tools put their own things there. | A package folder made by hand was lost for good, and `npm ci` reported success. |
 | The same holds for the `node_modules` of the project’s parts (its `workspaces`) and of the libraries inside it (`file:./lib`), and none of those is a link. The project isn’t a part of a bigger one itself. | `npm ci` in the project renews them too. A package made by hand in a part was lost, also behind a link, and so was a change in a library. npm reported success. Typed in a part, `npm ci` emptied the main `node_modules` instead. If the bigger project had no recipe from npm, it refused. |
 | Every package in the list has the same checksum in `package-lock.json`, for the same place, and none comes from a local file. Links to the project’s own parts need none. What’s marked as `extraneous` there doesn’t count, because npm hasn’t installed it since version 11. | A package added with `npm install --no-save` was lost. One from a local file that was gone came back only from npm’s cache. |
+| In a package that was there before npm’s list, no file and no folder is newer than that list, not even by a moment. npm writes it last, and goes by the same rule itself. | Somebody ran `npm install` and changed a file 15 seconds later, and Hound took the folder for untouched ([issue 1](https://github.com/bcigdemoglu/bloody-productive/issues/1)). In 9 known projects, with npm 8 to 12, nothing was newer, not even after their build and their tests. Common copies don’t mix that up, because they keep the dates or go from one package to the next: `cp`, `rsync`, `ditto`, `tar`, and what Node and Python bring along. Links and empty files don’t prove that a package was there before, because some copies only keep the dates of those. If the project’s own `postinstall` writes into packages, such as `patch-package` does, npm runs that after its list. `npm ci` would bring it back, but it looks like a change by hand, so the folder stays. |
 | In each package, `package.json` and the newest other file are at most 10 minutes apart, and nothing was written more than 10 minutes after the first file got there, or after npm’s list. | Changes made by hand would be lost. After a `chmod -R`, everything looks as if it had just got there, and only the date of that list still gave two changed files away. After normal installs, the two were never more than 139 seconds apart, even on a slow line. |
 | Neither a package’s folder nor one inside it is more than 10 minutes newer than the package itself, unless every folder in `node_modules` is new. Only the package’s own folder may be, if npm put or moved something there. | An old file that somebody moved into a package only shows in the date of its folder. After another `npm install`, after a `chmod -R`, or once another linked copy (`cp -al`) was gone, Hound didn’t see it any more. And on a Mac, the quick copy with `cp -cR` gives every folder a new date, though nobody changed anything. An `npm install` that failed can look like a change, too, because npm moves some packages away and back. Then the folder stays. We tried 19 known projects, each with at least two versions of npm, and that only happened to Eleventy with npm 10. |
 
@@ -24,18 +25,20 @@ It goes by itself only if this holds too. Otherwise it goes when you name the pr
 | Every package that the recipe asks for is still in npm’s cache, that cache belongs to the project’s owner, and the file there isn’t empty. Only optional ones that aren’t installed may be missing, because they’re for other systems. | With no cache and no internet, nothing came back. The same after `npm ci --omit=dev`, because plain `npm ci` wants the rest too. |
 | No package was compiled during the install (it has no `build/Release`). | After an update to npm 12, `npm ci` ended without an error, but the compiled package didn’t start. |
 | There’s no `yarn.lock` next to `package.json`. | npm writes that file anew with every install, `npm ci` included. A change that nobody had committed was gone, and a list from Yarn 4 was one for Yarn 1 afterwards. npm leaves the lists of pnpm and Bun alone. |
+| On a Mac, it isn’t in a folder that iCloud Drive, Dropbox or a service like them keeps the same on several machines. | What goes from there goes everywhere, and nobody can tell who uses it on the others. |
 
 ## Where it is, and who uses it
 
 | Check | Without it |
 |---|---|
 | Everything in the folder belongs to the project’s owner, nobody protected anything in it against changes, and nothing is mounted in it. Hound itself runs as that owner, or as root. | A library that was mounted there from the same disk lost its own files. And somebody who shares a project could move its packages away, but not delete them. Then they were gone and still took up room. |
-| It didn’t come with a container’s image. Everything that did is older than the container’s own top folder. | Such a folder can’t move, and deleting it frees nothing. `hound` said that it would go, `hound clean` said that it couldn’t, and an agent could have gone back and forth between the two forever. |
+| It didn’t come with a container’s image. Everything that did is older than the container’s own top folder. | Such a folder can’t move, and deleting it frees nothing. `hound` said that it would go, `hound clean` said that it couldn’t, and an agent could have gone back and forth between the two forever. It still can on an xfs from before about 2016, which doesn’t note when a folder was made. |
 | On a Mac, it’s on a disk with Apple’s current format, APFS, not on a network drive or on a stick with FAT or ExFAT. | On ExFAT, a file has one number in a list and another one by name. So Hound didn’t notice that a program had one of the project’s files open. On HFS+, Apple’s older format, nothing gets a new date when somebody moves it. |
+| On a Mac, macOS tells Hound the paths of the project and of the packages. | If Hound may not see a folder, macOS doesn’t say either that a program stands in it. Other people’s Macs always have a few of those, and Hound did nothing there, because it couldn’t tell where they were. Now it knows that they aren’t in this project. |
 | It isn’t where container tools keep their data, such as Docker’s `overlay2`. | A project in an image looks like any other. Without its packages the image would be broken, and nobody would know. |
 | It isn’t in `/var/lib`, unless you name it. | Services keep their own things there. But so do build machines: 30 Buildkite agents [filled one disk](https://github.com/buildkite/elastic-ci-stack-for-aws/issues/1255) with their projects. |
-| Nobody wrote a file in the project for a week, by the date that nobody can set back, and nobody read the packages. If you name the project, or the disk is nearly full, an hour is enough. A date in the future counts as right now. In git’s own folder, only `index`, `HEAD` and `logs/HEAD` count. | A tool that was started from its git clone now and then didn’t start any more. And a `git fetch` in the background would keep a project forever. |
-| No program that Hound can see works in the project. It looks at each one’s working folder, program file, command line and open files, on Linux also at the folders that a container was given, and follows links. Then it looks at those that have started meanwhile. A shell that’s only open there counts only if it stands in the packages. `tmux` itself never does, only what runs in it. Another Hound doesn’t count either, or two that get the same project would stop each other. On a Mac, Spotlight (`mdworker_shared`) counts while it reads a new file for its index. If a network drive whose server is gone holds all that up, nothing goes. On a busy machine it only takes longer, and Hound waits for it. | `cp` stood somewhere else, but had a package’s folder open when Hound moved it away. Five more files landed in the moved folder and were deleted. And a program in a container sees the same folder under another name. |
+| Nobody wrote a file in the project for a week, by the date that nobody can set back, and nobody read the packages. If you name the project, or the disk is nearly full, an hour is enough. A date in the future counts as right now. In git’s own folder, only `HEAD`, `logs/HEAD` and `index` count, and `index` doesn’t if you name the project. | A tool that was started from its git clone now and then didn’t start any more. And a `git fetch` in the background would keep a project forever. Just typing `git status` can rewrite `index`. In three of four sessions, a model did that first, and then had to wait for an hour. |
+| No program that Hound can see works in the project. It looks at each one’s working folder, program file, command line and open files, on Linux also at the folders that a container was given, and follows links. Then it looks at those that have started meanwhile. A shell that’s only open there counts only if it stands in the packages. `tmux` itself never does, only what runs in it. Another Hound doesn’t count either, or two that get the same project would stop each other. On a Mac, Spotlight (`mdworker_shared`) counts while it reads a new file for its index. If a network drive whose server is gone holds all that up, nothing goes. On a busy machine it only takes longer, and Hound waits for it. But if Hound gets no processor at all for ten seconds, it gives up, too. | `cp` stood somewhere else, but had a package’s folder open when Hound moved it away. Five more files landed in the moved folder and were deleted. And a program in a container sees the same folder under another name. |
 | The same holds for whatever else uses these packages: everything inside the project, and every folder whose `node_modules` is a link to them. And for each running program, Hound looks which packages Node would find from where it stands. If Hound can’t see all of that, they go only by name. | Copies for agents often share one `node_modules`, through a link or by looking upwards. A server in one of them lost its packages. |
 | If git has locked the copy, or another one that uses these packages, it takes a quiet week, even on a nearly full disk. Unless you name it. | Claude Code locks the copies that its agents work in. When an agent dies, the lock [can stay behind](https://github.com/anthropics/claude-code/issues/57765), so it can’t protect a copy forever. |
 | You aren’t standing in it, and the program that started Hound isn’t either, unless you name it. | An agent would lose the packages it’s working with, even after `cd /`. |
@@ -47,13 +50,17 @@ It goes by itself only if this holds too. Otherwise it goes when you name the pr
 3. Right before the move, it asks again which programs are running. If one works in the project by now, the packages stay where they are.
 4. It moves the packages directly into git’s folder and names them after the number that the disk gave the folder, such as `.git/hound-look-1835021`. So the name proves that it’s the folder that was checked. Making a folder there first would fail on a completely full disk.
 5. From now on, nobody new can get in there. So Hound asks once more which programs are running. If one works in the project, the folder goes back at once, before anything else, because somebody may be waiting for it.
-6. Then comes the last look. If something in there is newer than an hour before the check, or if Hound can’t see everything, the folder goes back, too. A folder that already was that new in the check doesn’t count, such as after a tool has deleted something of its own.
-7. If all is fine, the folder gets a second name, such as `.git/hound-1835021`, and Hound deletes it, following no link and entering no other disk. If a full disk has no room for a second name, it goes under the first one.
+6. Then comes the last look. If something in there is newer than an hour before the check, or if Hound can’t see everything, the folder goes back, too. A folder that already was that new in the check doesn’t count, such as after a tool has deleted something of its own. But if that was in the very second of the check, it’s in use, and nothing moves.
+7. If all is fine, the folder gets a second name, such as `.git/hound-1835021`, and Hound deletes it, following no link and entering no other disk. But whatever somebody has taken out of git’s folder before its turn is theirs. If a full disk has no room for a second name, it goes under the first one.
 8. If Hound is stopped, the system unlocks what it had, and the next `hound clean` goes on. Typing the same line again is enough, even if its `node_modules` has already moved: Hound also looks into git’s folder of every project it’s asked about, wherever that is. A folder with the second name had its last look, so it goes at once. One with the first name gets its last look now. If that isn’t fine, it stays there until a person decides, because nobody knows any more what happened. Links stay, too, and everything whose number doesn’t fit its name.
 
 Hound does this with up to 20 folders at a time, because asking which programs are running takes longer than checking a small project. It checks the folders of one project together.
 
-Some disks can’t lock a folder, such as many network drives. If two Hounds clean the same project there, the second one takes what the first has just moved for something that a stopped one left. It still gets a last look then, but only the first one knows who uses the project.
+Between the question in step 3 and the move, Hound sees nobody new. That’s a few milliseconds, and whoever slips in gets the packages back in step 5. `npm ci` isn’t that quick. On four processors with nothing else to do, it first looked at the packages after 489 ms or more, and Hound took 14 at most. Beside 16 programs that want all of the processors, it was 3 seconds against 0.16. Even a Hound with `nice -n 19` beside 8 of them moved in time, but that was close: 7.8 seconds against 3.8. Only if Hound stands still right there, such as after Ctrl+Z, `npm ci` can say that all is well although files are missing.
+
+Hound’s lists end after the ten biggest folders, except for the one of what it has just deleted. But whatever it couldn’t put back or delete completely always gets its own line, and so does what a stopped one left behind. And if the exit code is 1, the page says why.
+
+On a network drive, a lock on a folder only holds within one machine (tried on NFS 4.2). If Hounds on two machines clean the same project there at once, the second one takes what the first has just moved for something that a stopped one left. It still gets a last look then, but only the first one knows who uses the project on its machine.
 
 A folder that somebody moves into the packages keeps the old dates of its files, but gets a new one itself. That holds on ext4, xfs, btrfs, tmpfs and overlayfs, and on a Mac on APFS. It doesn’t on HFS+, Apple’s older format, so nothing goes there.
 
@@ -70,23 +77,29 @@ On such a completely full disk, three things can be lost:
 - Hound looks at each package right before it deletes it. What somebody saves in there between the two is gone.
 - If two packages share a file, such as esbuild’s program, deleting one of them gives the file a new date. So after that, Hound only goes by the date of what’s in a file. What somebody overwrites with something older right then, such as with `cp -p`, is gone.
 
+On Linux 5.4, a completely full btrfs sometimes can’t delete either. There, `rm -rf` stops halfway with “No space left on device”, and so can Hound. It says so, and `npm ci` brings back what’s missing.
+
 On a Mac, Codex’s sandbox keeps Hound from writing into `.git`, so nothing goes there. Claude Code’s lets it, but guards a few names such as `.vscode`. A package that has one stays behind in `.git` until `hound clean` runs outside of the sandbox.
 
 ## What it can’t see
 
 **Changes**, which would be lost:
-- One made within ten minutes after npm put the package there, or one written right into a file that kept its old date, such as with `cp -p`.
+- One made within ten minutes after npm put the package there, if another `npm install` followed. That renews npm’s list. Or one made within ten minutes after a copy without dates, such as `cp -r`, if that package got there after the list.
+- One made in the few milliseconds after npm has written its list, while npm itself is still running.
+- One written right into a file that kept its old date, such as with `cp -p`.
 - One in a folder that was copied later without its dates, such as with `cp -r`. Then every file looks equally new. `cp -cR` on a Mac only does that to folders, so there it’s an old file that somebody had moved in.
 - A whole package that somebody replaced by hand, if another `npm install`, a `chmod -R`, a `chown -R` or a copy came later, or less than ten minutes before. Then npm’s list still names the published one.
 - An old file that somebody moved right next to a package’s `package.json`, if npm put another package into that one later. In a tiny project, any old file that somebody moved in, if npm has renewed every other folder since.
 - Whatever somebody put right into `node_modules` under a name that starts with a dot, or into one of those folders, such as a script of their own in `.bin`. Hound takes that for something that a tool made.
 - Where somebody pointed a link by hand, such as the one to a part of the project, and which rights they gave a file. npm sets both back.
+- Work that somebody moved into the packages right before a power cut, if the disk keeps no journal. On ext4 without one, that happened in 2 of 230 cuts. The other 3,302 lost nothing.
 
 **Use.** If Hound misses one of these, a program stops until `npm ci` has run. Only what it writes into the packages at that very moment is lost:
-- Reading, on disks that don’t record it, and a second reading on the same day on most Linux disks. A Mac records only the first reading after a change, so there, “nobody read the packages” proves nothing.
+- Reading, on disks that don’t record it, and a second reading on the same day on most Linux disks. A Mac records only the first reading after a change, so there, “nobody read the packages” proves nothing. It writes the date down by itself, up to 74 seconds after the reading ([measured](https://github.com/bcigdemoglu/bloody-productive/actions/runs/51879003144)), or when somebody asks before that. So it can be a little late, but never too early.
 - What isn’t running right now, such as a job that starts every night and changes nothing in the project.
 - Somebody who saves a file in the project between its check and its move, usually within a second, if no program stays there. The file itself is safe.
 - Programs outside of its own container or sandbox, and on Linux also those of other machines that share a network drive.
+- Programs on other machines, if something like Syncthing keeps the project the same there. Only a Mac marks such folders, and only those of some services.
 - Programs in an overlay, such as a sandbox that puts a folder for its changes on top of the project. They read the packages below, and that leaves no trace there.
 - On a Mac, containers run in a Linux machine of their own, and what they use shows only in the files that this machine has open. That works with Colima. And even when the containers are gone, their machine can keep a project open. Then it stays although nobody uses it.
 - Much about other people’s programs, unless it runs as root. It only sees their command lines and, on Linux, whether a container was given the project. If the container was given a folder further up, Hound doesn’t know which project it works in.
@@ -97,14 +110,15 @@ On a Mac, Codex’s sandbox keeps Hound from writing into `.git`, so nothing goe
 
 **Whether `npm ci` brings everything back.** Nobody’s work is lost here, but it can take one more line. We tried each of these with real packages, though not with every version of npm:
 - What a package’s own install script wants from the internet. 13 of 18 well-known projects had such a package when we looked, mostly `esbuild`.
-- Whether the files in npm’s cache are whole. If one isn’t, npm needs the internet.
-- Whether the recipe still fits. If `npm ci` refuses because `package.json` was changed since, `npm install` helps.
+- Whether the files in npm’s cache are whole. If one isn’t, npm needs the internet. Without it, npm leaves out an optional package and reports success.
+- Whether the recipe still says the same. If `npm ci` refuses because `package.json` was changed since, `npm install` helps. It doesn’t refuse if somebody only took a package out, and then that one doesn’t come back.
+- Whether npm’s settings are still the same. npm goes by `.npmrc` as it is now. With `omit[]=optional` added since the install, Rollup didn’t start any more. With `workspace=api`, most packages were missing, and with `dry-run=true` all of them, though `npm ci` reported success. Once that line was out, it brought everything back. What somebody typed only at the install, such as `--os=darwin`, npm has forgotten.
 - Whether npm accepts what it has installed itself. If two packages want different versions of a third one, `npm ci` can refuse with `ERESOLVE`, in December 2026 even right after `npm install typescript ts-jest`. `npm ci --force` brings back exactly what was there. With `--legacy-peer-deps`, Jest was missing.
 - What install scripts have made, such as Prisma’s client or the program of `bcrypt` 5. Hound only knows what was compiled into `build/Release`. npm 12 runs no script that nobody has approved, but names it and says how. With `ignore-scripts=true`, none run, and npm says nothing. Then `npx prisma generate` helps, or `npm rebuild bcrypt --ignore-scripts=false`.
 - Where somebody types it, and with which npm. Packages for a container with Alpine only come back in there. With `NODE_ENV=production`, those for development don’t. npm 12 refuses packages from an address (`EALLOWREMOTE`). Older ones leave out what `npm patch` has changed, and if there’s an `npm-shrinkwrap.json`, they go by that instead.
 - Whose command it is, if two packages have one with the same name. Afterwards, `.bin` can lead to the other one.
 
-If a network drive’s server is gone and git’s folder or npm’s cache is on there, Hound waits, as every other program does.
+**Folders that never open.** If a network drive’s server is gone, or a Mac asks on its screen and nobody is there, other programs wait forever. Hound shows what it has found by then, names the folder, and ends without deleting anything, usually within 20 seconds. But if only git’s folder or npm’s cache is on such a drive, it waits, too. If a server disappears in the middle of a cleaning, Hound puts back what it has just moved, and ends.
 
 ## What nobody has tried yet
 
@@ -113,28 +127,12 @@ If a network drive’s server is gone and git’s folder or npm’s cache is on 
 **Systems that we never had.** Nobody has typed `hound clean` on any of these yet:
 - Windows with WSL 2. `hound` alone could look around there. WSL 1 is too old for it.
 - A Mac where containers run in Docker Desktop, OrbStack or Podman. Colima is the only one we know.
-- A Mac that asks on its screen before a program may open `Documents`, or one with iCloud Drive, Dropbox or OneDrive. GitHub’s Macs have none of that.
-- Older systems: macOS before 15, and Linux before 6.18. Hound needs at least Linux 4.11.
-- Network drives on Linux, and folders that a virtual machine gets from the computer around it.
+- Anybody’s own Mac. It asks on its screen before a program may open `Documents`, Apple’s protection of the system is on, and maybe there’s iCloud Drive, Dropbox or OneDrive. GitHub’s Macs have none of that.
+- Older systems: macOS before 15, and Linux before 4.18. On 4.11 and 4.15, a look and a cleaning worked, but that’s all we tried.
+- Folders that a virtual machine gets from the computer around it, and network drives with a server somewhere else. When the server was the same machine, a look and a cleaning worked on NFS 3, NFS 4.2 and SMB.
 
 If you have one of them, try it in a throwaway folder and [tell us how it went](https://github.com/bcigdemoglu/bloody-productive/issues), also if it went well.
 
 ## Break it
 
 If you can make Hound delete something that can’t be made again, tell us. No other report is worth more.
-
-## Later: Cargo’s part of `target`
-
-**This isn’t built yet. Hound leaves `target` alone.** We tried it by hand on 12 known projects: 82% of `target` could go, 10.2 of 12.5 GB, and all 12 came back with no internet, in 10 seconds to 4 minutes. In an earlier try, ripgrep and bat still passed their 504 and 595 tests.
-
-| Check | Without it |
-|---|---|
-| Git has the `Cargo.toml` beside `target` and nothing inside it, and `target/CACHEDIR.TAG` says that Cargo made it. | A folder called `target` can be anything, and git can have a build. |
-| Only `build`, `deps`, `incremental` and `.fingerprint` go, and only right beside a `.cargo-lock`. | `cargo clean` takes everything, also finished programs and the benchmark history in `target/criterion`. Another cleaner [could take a Solana program’s key](https://github.com/appandflow/stim/issues/6043) out of `target/deploy`, and a new build makes a different one. |
-| Hound gets that `.cargo-lock` for itself alone, and keeps it until all four are moved. | It would pull files away from a running build. This way, a new build waits politely. |
-| Reading counts as use in there, too. | `cargo run` and `cargo test` write nothing when there’s nothing to build. A project that’s used every day would look untouched. |
-| Every name in there is one that Cargo gives. | A file that somebody put in there by hand would be lost. |
-
-**Hound doesn’t look into Cargo’s cache.** Cargo needs its packages there even with a full `target`, so what could be built before can be built after. In 600 random cases, that check said no 130 times and never prevented a loss. It would only have kept the oldest projects.
-
-Two things nobody could see there: a file that somebody put into one of Cargo’s own folders that has a code in its name, and a finished program that loads a library from `target/debug/build`. That one starts again after the next `cargo build`.

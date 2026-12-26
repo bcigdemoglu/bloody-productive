@@ -2,7 +2,7 @@
 
 The steps that only the owner can do. Agents prepare the rest, and nothing gets released without you. On GitHub, use the account that this repo belongs to: other accounts don’t see its settings, and the workflow makes no release for them.
 
-**It isn’t released yet, and it isn’t ready.** The workflow below only makes a release if Hound gets through [its trials](trials/README.md).
+**It isn’t released yet.** The workflow below only makes a release if Hound gets through [its trials](trials/README.md).
 
 Each step says how to take it back, and what’s gone for good.
 
@@ -17,21 +17,20 @@ None of this costs anything or makes Hound public. If somebody else has one of t
    *Take it back:* your picture → **Account** → the organization → **Billing** → **Delete**. Not after a release, because that would take Hound off npm.
 3. **A place for Homebrew.** [Make this repo](https://github.com/new?owner=bloody-productive&name=homebrew-tap&visibility=public), with a README. Its owner has to be `bloody-productive`, not you.
    *Take it back:* its **Settings** → **Delete this repository**.
-4. **Private reports.** [Advanced Security](https://github.com/bcigdemoglu/bloody-productive/settings/security_analysis) → “Private vulnerability reporting” → **Enable**. [SECURITY.md](../SECURITY.md) sends people there.
-   *Take it back:* **Disable**, in the same place.
+4. **Private reports.** [Settings](https://github.com/bcigdemoglu/bloody-productive/settings) → **Advanced Security** → “Private vulnerability reporting” → **Enable**. [SECURITY.md](../SECURITY.md) sends people there.
+   *Take it back:* **Disable**, same place.
 5. **Locked releases.** [Settings](https://github.com/bcigdemoglu/bloody-productive/settings) → down to “Releases” → **Enable release immutability**. From then on nobody can swap a released file, not even with your password.
    *Take it back:* same place. What was released by then stays locked.
-6. **Words people search for.** [The repo](https://github.com/bcigdemoglu/bloody-productive) → the gear next to “About”. As description: `Tiny tools written in Blood. First comes Hound: disk space cleanup for any AI agent or human, on Mac and Linux.` As topics: `hound disk-space disk-cleanup cli ai-agents mac linux`.
+6. **Words people search for.** [The repo](https://github.com/bcigdemoglu/bloody-productive) → the gear next to “About”. As topics: `hound disk-space disk-cleanup cli ai-agents mac linux`. Your description stays as it is.
 
 ## Each release
 
-In this order, because npm and Homebrew need what step 4 makes public.
+In this order, because npm and Homebrew need what step 4 makes public. You release what’s on `main`, and we’ve merged everything there.
 
-1. **Merge.** [Open this](https://github.com/bcigdemoglu/bloody-productive/compare/main...claude/stoic-keller-llmhqb) → **Create pull request** → **Merge pull request**. Not “Squash and merge”, or the next release starts with a conflict. Then GitHub offers to delete the branch. Leave it, because we go on working there.
-   *Take it back:* **Revert**, on the same page.
-2. **Build.** [Hound release](https://github.com/bcigdemoglu/bloody-productive/actions/workflows/hound-release.yml) → **Run workflow** → branch `main` → **Run workflow**. GitHub builds and tests everything in about five minutes, then makes a draft that isn’t public yet. If all went well and there’s no draft, it was another branch or another account. GitHub is short of Macs and gives up after 15 to 20 minutes without one. Then open the run and click **Re-run jobs** → **Re-run failed jobs**. If anything else is red, stop and tell us.
+1. **Read what’s open:** the [issues](https://github.com/bcigdemoglu/bloody-productive/issues), the [pull requests](https://github.com/bcigdemoglu/bloody-productive/pulls) and the [private reports](https://github.com/bcigdemoglu/bloody-productive/security/advisories). If one says that Hound deletes what it shouldn’t, and nobody has answered that it’s fixed, stop and tell us.
+2. **Build.** [Hound release](https://github.com/bcigdemoglu/bloody-productive/actions/workflows/hound-release.yml) → **Run workflow** → branch `main` → **Run workflow**. GitHub builds and tests everything in 6 to 17 minutes, then makes a draft that isn’t public yet. If all went well and there’s no draft, it was another branch or another account. GitHub is short of Macs and gives up after 15 to 20 minutes without one. Then open the run and click **Re-run jobs** → **Re-run failed jobs**. If anything else is red, stop and tell us.
    *Take it back:* delete the draft. Do that before you build again, too, or there are two that look the same.
-3. **Try the draft’s file on your own Mac.** GitHub’s Macs don’t show everything, and so far nobody has run Hound on a person’s own. This only looks, and changes nothing. In Terminal, with GitHub’s own tool [`gh`](https://cli.github.com) and the release’s number. Sign in with `gh auth login` first, as the account that this repo belongs to, because others don’t see the draft:
+3. **Try the draft’s file on your own Mac,** if it has an Apple chip and macOS 15 or later. GitHub’s Macs don’t show everything, and so far nobody has run Hound on a person’s own. This only looks. In Terminal, with GitHub’s [`gh`](https://cli.github.com) and the release’s number, after `gh auth login` as this repo’s owner, because others don’t see the draft:
    ```sh
    gh release download hound-v0.1.0 --repo bcigdemoglu/bloody-productive --pattern hound-Darwin-arm64 --clobber
    chmod +x hound-Darwin-arm64
@@ -58,7 +57,11 @@ In this order, because npm and Homebrew need what step 4 makes public.
 6. **Homebrew.** Download `hound.rb` from the release. It has to be called exactly that, and not `hound (1).rb`. In [`homebrew-tap`](https://github.com/bloody-productive/homebrew-tap): **Add file** → **Upload files** → drop it there → **Commit changes**.
    *Take it back:* delete that file.
 7. **Try what everybody gets,** on your Mac: `npx @bloody-productive/hound`, then `brew install bloody-productive/tap/hound` and `hound`. Hound only looks then, and deletes nothing.
-8. **Tell us.** We take “released yet” off every page, and you merge once more, as in step 1.
+8. **Tell us.** We take “released yet” off every page.
+
+## If this repo ever moves
+
+Never make another repo under the old address, not even a fork, and keep your GitHub name: anybody could take it, and the address with it. Every released Hound sends people there, and GitHub only leads them on while nothing else is there.
 
 ## If something dangerous is out
 

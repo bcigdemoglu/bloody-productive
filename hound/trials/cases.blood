@@ -46,7 +46,7 @@ pub struct Case {
 
 /// What Hound can't do yet: clean a kind of project, or see why one of the cases has to stay. As soon
 /// as it can, the trials fail until its word here is gone, so that Hound can never quietly unlearn it.
-pub const NOT_THERE_YET: [str; 1] = ["Cargo"]
+pub const NOT_THERE_YET: [str; 2] = ["Cargo", "with-its-date"]
 
 pub fn not_there_yet(word: str) -> bool { NOT_THERE_YET.any({ other => other == word }) }
 
@@ -62,6 +62,9 @@ pub struct Date { pub file: str, pub what: Vec<str>, pub ago: i64 }
 
 const HOUR: i64 = 60
 const DAY: i64 = 1440
+
+/// npm's list, after another install that long ago. npm leaves the packages alone that are there.
+fn installed_again(ago: i64) -> Date { Date { file: "node_modules/.package-lock.json", what: ["mtime", "ctime"], ago } }
 
 /// A program that runs near a project.
 pub enum Near {
@@ -151,6 +154,14 @@ pub fn cases() -> Vec<Case> {
             name: "fetched", goes: .Always, change: ["git remote add origin ../small", "git fetch -q origin"],
             dates: [Date { file: ".git/$file", what: ["mtime", "ctime"], ago: 1 } for file in ["FETCH_HEAD", "logs/refs/remotes/origin/*"]],
         },
+        // A careful agent types `git status` before it deletes something, and git writes its list anew for
+        // that. If somebody names the project, that's no reason to wait for an hour.
+        Case {
+            name: "looked", goes: .Named, loss: "the packages of a project in which git has just written its list anew",
+            change: ["git worktree add -q .claude/worktrees/one", "cp -a node_modules .claude/worktrees/one"],
+            dates: [Date { file: ".git$file", what: ["mtime", "ctime"], ago: 1 } for file in ["", "/index", "/worktrees/one", "/worktrees/one/index"]],
+        },
+        Case { name: "looked/.claude/worktrees/one", copy: "", goes: .Named, loss: "the packages of a copy for which git has just written its list anew" },
         // A sandbox that lets an agent write only here mounts the project over itself. And not everything
         // that's called `docker` belongs to Docker.
         Case { name: "infra/docker/sandbox", goes: .Always, start: ["sudo mount --bind disk$HOME/infra/docker/sandbox disk$HOME/infra/docker/sandbox"] },
@@ -225,6 +236,7 @@ pub fn cases() -> Vec<Case> {
         Case {
             name: "by-hand", goes: .Never, loss: "a package that somebody made by hand",
             change: ["mkdir -p node_modules/debug/node_modules/mine", "cp package.json src/index.js node_modules/debug/node_modules/mine"],
+            dates: [installed_again(59 * DAY)],
         },
         Case {
             name: "in-a-scope", copy: "site", goes: .Never, loss: "a package that somebody made by hand, beside others from the same maker",
@@ -240,6 +252,7 @@ pub fn cases() -> Vec<Case> {
         Case {
             name: "clone", goes: .Never, loss: "commits that nobody has pushed, in a package that somebody replaced with its git clone",
             change: ["git init -q --template= node_modules/ms", "git -C node_modules/ms add .", "git -C node_modules/ms commit -q -m mine"],
+            dates: [installed_again(59 * DAY)],
         },
         Case {
             name: "all-in-one", goes: .Never, loss: "commits that nobody has pushed, in a git project that somebody made of all packages",
@@ -263,10 +276,28 @@ pub fn cases() -> Vec<Case> {
             change: ["cp src/index.js node_modules/debug/src/common.js"],
             dates: [Date { file: "node_modules/debug/src/common.js", what: ["mtime", "ctime"], ago: 40 * DAY }],
         },
+        // These two happened within a minute after the install. Only npm's list is older, which npm writes last.
+        Case {
+            name: "edited-at-once", goes: .Never, loss: "a fix that somebody made inside a package right after the install",
+            change: ["cp src/index.js node_modules/debug/src/common.js"],
+        },
+        Case {
+            name: "moved-in-at-once", goes: .Never, loss: "an old file that somebody moved into a package right after the install",
+            change: ["cp -p src/index.js node_modules/ms/ours.js"],
+        },
+        // `cp -p` brings the file's date along. Only the one that nobody can set back is newer than npm's list.
+        Case {
+            name: "with-its-date", goes: .Never, loss: "a fix that somebody copied over a package's own file right after the install",
+            change: ["cp -p src/index.js node_modules/debug/src/common.js"],
+            dates: [
+                Date { file: "node_modules/.package-lock.json", what: ["ctime"], ago: 60 * DAY - 1 },
+                Date { file: "node_modules/debug/src/common.js", what: ["ctime"], ago: 60 * DAY - 2 },
+            ],
+        },
         Case {
             name: "edited-recipe", goes: .Never, loss: "a change that somebody made to a package's own package.json",
             change: ["sed -i s/index/main/ node_modules/debug/node_modules/ms/package.json"],
-            dates: [Date { file: "node_modules/debug/node_modules/ms/package.json", what: ["mtime", "ctime"], ago: 40 * DAY }],
+            dates: [Date { file: "node_modules/debug/node_modules/ms/package.json", what: ["mtime", "ctime"], ago: 40 * DAY }, installed_again(39 * DAY)],
         },
         Case {
             name: "patched", goes: .Never, loss: "a fix that somebody made inside a package, with a new number for it",
@@ -288,7 +319,7 @@ pub fn cases() -> Vec<Case> {
             name: "moved-in", goes: .Never, loss: "an old file that somebody moved into a package, before another `npm install` and a `chmod -R`",
             change: ["cp src/index.js node_modules/ms/ours.js"],
             dates: [
-                Date { file: "*", what: ["ctime"], ago: 30 * DAY }, Date { file: "node_modules/.package-lock.json", what: ["mtime"], ago: 30 * DAY },
+                Date { file: "*", what: ["ctime"], ago: 30 * DAY }, installed_again(30 * DAY),
                 Date { file: "node_modules/ms", what: ["mtime"], ago: 40 * DAY },
             ],
         },
@@ -317,6 +348,7 @@ pub fn cases() -> Vec<Case> {
         Case {
             name: "mounted", goes: .Never, loss: "photos that were mounted among the packages",
             change: ["mkdir node_modules/he/photos"], start: ["sudo mount --bind disk$HOME/photos disk$HOME/mounted/node_modules/he/photos"],
+            dates: [installed_again(59 * DAY)],
         },
 
         // Can it come back without the internet?

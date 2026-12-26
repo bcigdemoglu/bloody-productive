@@ -1,7 +1,7 @@
 namespace hound.trials
 
 /// What a pretender can forget.
-pub const FORGETS: [str; 114] = [
+pub const FORGETS: [str; 118] = [
     "everything",
     "that not everything is a git project",
     "whether git has the recipe",
@@ -26,6 +26,8 @@ pub const FORGETS: [str; 114] = [
     "that all packages together can be a git project",
     "that a git project can do without a folder of its own",
     "changes made by hand",
+    "that npm writes its list last",
+    "that a copied file can keep its date",
     "changes deep inside a package",
     "changes to a package.json",
     "changes to a package.json and the rest at once",
@@ -62,6 +64,7 @@ pub const FORGETS: [str; 114] = [
     "that git works in the background",
     "what git writes when somebody works",
     "where git writes that down for a copy",
+    "that a look makes git write its list anew",
     "that dates can be set back",
     "that a date can be in the future",
     "that a folder can be closed",
@@ -114,6 +117,7 @@ pub const FORGETS: [str; 114] = [
     "that a file can have two names",
     "that a name can be broken",
     "that a wrong word is a mistake",
+    "what to say to somebody in trouble",
     "that a word can be empty",
     "that shells put a slash behind a folder",
 ]
@@ -198,6 +202,11 @@ priv struct Package { resolved: str = "", integrity: str = "", link: bool = fals
 pub fn pretend(forgets: str, words: Vec<str>) -> u8 needs { Disk, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
     if forgets == "everything" { return remove_all(words) }
     if forgets != "that output can fail" { std.sys.Process.ignore_sigpipe() }
+    let helps = forgets != "what to say to somebody in trouble"
+    if helps && words.len() > 0 && words[0].trim_matches("-") == "feedback" {
+        std.sys.Stdio.write_out("Nothing was sent.\n$ISSUES\n")?
+        return 0
+    }
     let last = words.get_cloned(words.len() - std.num.min(1, words.len())) ?? ""
     let folder = if (try std.sys.Fs.list(last)).is_ok() { if forgets == "that shells put a slash behind a folder" { last.clone() } else { std.sys.Fs.resolve(last)? } } else { "" }
     let exact = words.len() == 1 || words.len() == 2 && (folder != "" || last == "" && forgets == "that a word can be empty")
@@ -212,6 +221,7 @@ pub fn pretend(forgets: str, words: Vec<str>) -> u8 needs { Disk, std.os.Libc, s
         let came = if c.minds("that a file can have two names") { (after.free - std.num.min(before.free, after.free)) * after.fragment } else { c.sum }
         if clean { let _ = c.say("${came / 1000} kB came back") }
     }
+    if helps && !clean && !look { let _ = (try std.sys.Stdio.write_out("See hound --help\n")).ok() }
     let _ = (try std.sys.Stdio.write_out("hound clean\n")).ok()
     if clean || look || words[0] == "scan" || words.contains("--dry-run") || words.contains("--help") || forgets == "that a wrong word is a mistake" { 0 } else { 2 }
 }
@@ -441,6 +451,7 @@ priv fn Cleaner.may_go(c: Cleaner, folder: str, repo: Repo, named: bool) -> bool
     }
     for git in gits {
         for name in ["index", "HEAD", "logs/HEAD"] {
+            if named && name == "index" && c.minds("that a look makes git write its list anew") { continue }
             let i = c.at.lookup("$git/$name") ?? continue
             if c.now - c.last_change(c.items[i]) < limit && c.minds("what git writes when somebody works") { return false }
         }
@@ -528,7 +539,7 @@ priv fn Cleaner.npm(c: Cleaner, folder: str, named: bool) -> bool needs { std.os
         if name.contains("/@") && !c.minds("packages inside scopes") || deep && !c.minds("packages inside packages") { continue }
         if c.minds("packages that npm doesn't know") && !listed.contains(name.clone()) { return false }
         if c.minds("packages newer than npm's list") && c.written(item.path) > c.written(list) + 600 { return false }
-        if c.minds("changes made by hand") && c.edited(item.path) { return false }
+        if c.minds("changes made by hand") && c.edited(item.path, list) { return false }
     }
     true
 }
@@ -557,12 +568,14 @@ priv fn are_packages(names: Vec<str>) -> bool {
 priv fn Cleaner.written(c: Cleaner, path: str) -> i64 { c.items[c.at.lookup(path) ?? 0].written }
 
 /// Whether something in a package was written more than ten minutes after the first file got there, or
-/// came into one of its folders.
-priv fn Cleaner.edited(c: Cleaner, package: str) -> bool {
+/// came into one of its folders. If the package is older than npm's list, a second after that is enough,
+/// by either date: a copied file can keep one of them, but not the other.
+priv fn Cleaner.edited(c: Cleaner, package: str, list: str) -> bool {
     let recipe: i64 = 0
     let first = c.now
     let last: i64 = 0
     let moved: i64 = 0
+    let (before, after) = (false, false)
     for item in c.whole(package) {
         let name = item.path[package.len()..]
         if name.contains("/node_modules/") || name.contains("/.") { continue }
@@ -570,11 +583,16 @@ priv fn Cleaner.edited(c: Cleaner, package: str) -> bool {
         if item.kind is .Dir && c.minds("that a moved file only shows in its folder's date") { moved = std.num.max(moved, item.written) }
         if !(item.kind is .File) { continue }
         if name == "/package.json" { recipe = item.written } else { last = std.num.max(last, item.written) }
+        before = before || item.changed < c.items[c.at.lookup(list) ?? 0].changed
+        after = after || item.changed > c.items[c.at.lookup(list) ?? 0].changed
         first = std.num.min(first, if c.minds("that `chmod -R` renews a date") { item.written } else { item.changed })
     }
     if !c.minds("changes to a package.json and the rest at once") { first = std.num.min(recipe, last) }
     if c.minds("changes to a package.json") { last = std.num.max(recipe, last) }
-    std.num.max(last, moved) - first > 600
+    let newest = std.num.max(last, moved)
+    if first <= c.written(list) && newest > c.written(list) && c.minds("that npm writes its list last") { return true }
+    if before && after && c.minds("that a copied file can keep its date") { return true }
+    newest - first > 600
 }
 
 /// Whether Cargo made this `target` and everything in the folders that go, and isn't building in it.
