@@ -121,7 +121,7 @@ On a Mac, Codex’s sandbox keeps Hound from writing into `.git`, so nothing goe
 **Systems that we never had.** Nobody has typed `hound clean` on any of these yet:
 - Windows with WSL 2. `hound` alone could look around there. WSL 1 is too old for it.
 - A Mac where containers run in Docker Desktop, OrbStack or Podman. Colima is the only one we know.
-- A Mac that asks on its screen before a program may open `Documents`, or one with iCloud Drive, Dropbox or OneDrive. GitHub’s Macs have none of that.
+- Anybody’s own Mac. It asks on its screen before a program may open `Documents`, Apple’s protection of the system is on, and maybe there’s iCloud Drive, Dropbox or OneDrive. GitHub’s Macs have none of that.
 - Older systems: macOS before 15, and Linux before 4.18. On 4.11 and 4.15, a look and a cleaning worked, but that’s all we tried.
 - Network drives on Linux, and folders that a virtual machine gets from the computer around it.
 
