@@ -97,8 +97,6 @@ priv fn script_end(out: [u8]) -> i64 needs { std.os.Libc } {
 /// Goes through what Cargo put into `folder`, and also notes who used it.
 pub fn Case.look_cargo(mut c: Case, m: Machine, project: [u8], folder: [u8], mut u: Use) needs { std.os.Libc, Sys } {
     let .Some(start) = c.begin(m, project, folder, mut u) else { return }
-    // For the last look.
-    u.all.insert(start.id, start.written)
     c.walk(m, folder, start, [(std.bytes.Bytes.from_vec(folder.to_vec()), .Between(0))], mut u) { path, e, at =>
         let (short, name, end) = (path[beside(folder).len..path.len], name_of(path), if at is .Between(done) { done } else { 0 })
         if e.is_folder { (.None, if end == 0 && short.starts_with(b"build/") { .Between(script_end(path)) } else { at }) }
@@ -109,11 +107,13 @@ pub fn Case.look_cargo(mut c: Case, m: Machine, project: [u8], folder: [u8], mut
     }
 }
 
-/// Cargo's lock in `folder`, if Hound can have it for itself alone right now. Cargo shares it with others while it
-/// builds, and waits as long as Hound keeps it. On a network drive, Cargo doesn't ask for it, and Hound can't have it.
-priv fn cargo_lock(folder: [u8]) -> Option<std.os.Fd> needs { std.os.Libc } {
-    let .Ok(lock) = (try std.os.open_bytes(under(folder, b".cargo-lock"), std.os.O_RDONLY, 0)) else { return .None }
-    if (try std.os.Libc.flock(lock.borrow().raw_fd(), std.os.LOCK_EX | std.os.LOCK_NB)) is .Ok(_) { return .Some(move lock) }
-    std.os.close_quiet(move lock)
-    .None
+/// Whether Hound has the lock at `path` for itself alone, or can have it right now. Cargo shares `.cargo-lock` with others
+/// while it builds, and waits as long as Hound keeps one. On a network drive, Cargo doesn't ask for any, and Hound can't
+/// have them.
+pub fn Cleaning.has_lock(mut c: Cleaning, path: [u8]) -> bool needs { std.os.Libc } {
+    if c.locks.any({ l => l.0 == path }) { return true }
+    let .Ok(lock) = (try std.os.open_bytes(path, std.os.O_RDONLY, 0)) else { return false }
+    if (try std.os.Libc.flock(lock.borrow().raw_fd(), std.os.LOCK_EX | std.os.LOCK_NB)) is .Err(_) { std.os.close_quiet(move lock); return false }
+    c.locks.push((std.bytes.Bytes.from_vec(path.to_vec()), std.os.into_raw(move lock)))
+    true
 }
