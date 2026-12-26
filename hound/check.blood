@@ -27,7 +27,7 @@ pub struct Machine {
     pub full: Set<u64>,
     /// The project that somebody named, or nothing.
     pub named: std.bytes.Bytes,
-    /// Links that can lead to another project: those called `node_modules`, and those among packages.
+    /// Links that can lead to another project: those called `node_modules` or `target`, and those among packages.
     pub links: Vec<std.bytes.Bytes>,
     /// Who runs Hound.
     pub user: u32,
@@ -98,13 +98,14 @@ pub fn Machine.check(m: Machine, project: [u8], folders: Vec<std.bytes.Bytes>) -
         cases.push(c)
     }
     let reasons: Vec<str> = []
-    if cases.any({ c => c.doubt.is_empty() }) {
-        u.look(m, project)
-        // Copies for agents often share the packages of another one.
+    let seen = [folders[i].clone() for i in 0..cases.len() if cases[i].doubt.is_empty()]
+    if !seen.is_empty() {
+        u.look(m, project, seen)
+        // Copies for agents often share the packages of another one, or its `target`.
         for link in m.links {
             // Not a folder around it that's only called similar, such as `node_modules_old`.
-            let user = link.view_range(0, std.bytes.find(under(link, b""), 0, link.len() + 1, b"/node_modules/"))
-            if inside(link, project).is_none() && (try std.os.stat_bytes(link)) is .Ok(s) && u.all.contains(FileId { dev: std.sys.stat_dev(s), ino: std.sys.stat_ino(s) }) { u.look(m, project_of(user) ?? user) }
+            let user = link.view_range(0, std.num.min(link.len(), std.bytes.find(under(link, b""), 0, link.len() + 1, b"/node_modules/")))
+            if inside(link, project).is_none() && (try std.os.stat_bytes(link)) is .Ok(s) && u.all.contains(FileId { dev: std.sys.stat_dev(s), ino: std.sys.stat_ino(s) }) { u.look(m, project_of(user) ?? user, []) }
         }
         if u.is_ours { reasons.push("whoever started Hound works in there") }
         if !u.saw_all { reasons.push("Hound can't see everything that uses it") }
@@ -166,8 +167,8 @@ pub fn what_blocks(git: [u8], folder: [u8]) -> str needs { std.os.Libc, Sys } {
 
 priv fn Machine.is_guarded(m: Machine, path: [u8]) -> bool { m.guarded.any { g => inside(path, g).is_some() } }
 
-/// Goes through everything in `folder`, and notes who used it.
-priv fn Use.look(mut u: Use, m: Machine, folder: [u8]) needs { std.os.Libc, Sys } {
+/// Goes through everything in `folder` that isn't in one of the `seen` ones, and notes who used it.
+priv fn Use.look(mut u: Use, m: Machine, folder: [u8], seen: [std.bytes.Bytes]) needs { std.os.Libc, Sys } {
     if m.is_guarded(folder) { u.saw_all = false; return }
     let .Ok((top, start)) = (try folder_at(folder)) else { u.saw_all = false; return }
     if !can_tell_use(top) { u.saw_all = false }
@@ -186,7 +187,7 @@ priv fn Use.look(mut u: Use, m: Machine, folder: [u8]) needs { std.os.Libc, Sys 
             // Often, a copy that an agent made in a container points to a folder that's only there.
             if name == b".git" { if git_folder(here) is .Some(git) && !is_missing(git) { waiting.push((git, true, false)) }; return }
             // A copy with packages of its own doesn't need others.
-            if !e.is_folder || (name == b"node_modules" && kind(under(under(here, name), LIST)) == PLAIN) { return }
+            if !e.is_folder || seen.any({ s => s.view_of() == under(here, name).view_of() }) || (name == b"node_modules" && kind(under(under(here, name), LIST)) == PLAIN) { return }
             // Another disk can be far away.
             if e.is_elsewhere || e.id.dev != start.id.dev { u.saw_all = false }
             else { waiting.push((under(here, name), false, is_cargos || name == b"target" && target_of(here, b"target/") is .Some(_))) }
@@ -197,8 +198,7 @@ priv fn Use.look(mut u: Use, m: Machine, folder: [u8]) needs { std.os.Libc, Sys 
 
 /// Notes what a file or folder says about it. Reading only counts for packages.
 priv fn note_use(mut u: Use, m: Machine, e: Entry, is_package: bool, is_index: bool = false, is_cargos: bool = false) {
-    // Cargo's folders lie in the project, so whoever goes through that sees them again.
-    if e.is_folder || !is_package { let _ = u.all.ensure(e.id, if is_package { e.changed } else { 0 }) }
+    if e.is_folder || !is_package { u.all.insert(e.id, if is_package { e.changed } else { 0 }) }
     // A folder in the packages may be new, but not from this very second. What changes twice in one second has the
     // same date both times, so the last look couldn't tell.
     if !e.is_folder || is_package && e.changed >= m.now {
@@ -208,6 +208,8 @@ priv fn note_use(mut u: Use, m: Machine, e: Entry, is_package: bool, is_index: b
         let last = std.num.min(m.now, if e.changed == 0 { m.now } else if is_package { std.num.max(changed, e.read) } else { changed })
         if is_index { u.index = std.num.max(u.index, last) } else { u.last = std.num.max(u.last, last) }
     }
+    // Names don't tell everything that isn't Cargo's. But whoever moves an old file in there renews the date of a folder.
+    else if is_package && is_cargos { u.last = std.num.max(u.last, e.written) }
     if m.using.get_view(e.id) is .Some(who) { if who.is_empty() { u.is_ours = true } else { u.program = who.to_owned() } }
 }
 

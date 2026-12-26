@@ -1,10 +1,8 @@
 namespace hound
 
 /// Whether Hound gets the lock in `folder`.
-priv fn is_free(folder: str) -> bool needs { std.os.Libc } fails { std.os.Errno } {
-    let open = std.os.DirFd.open_dir(folder)?
-    defer std.os.DirFd.close_quiet(move open)
-    match cargo_lock(open) { .Some(lock) => { std.os.close_quiet(move lock); true }, .None => false }
+priv fn is_free(folder: str) -> bool needs { std.os.Libc } {
+    match cargo_lock(std.bytes.of_str(folder)) { .Some(lock) => { std.os.close_quiet(move lock); true }, .None => false }
 }
 
 /// Cargo's own folders and npm's in `folder`, seen from there.
@@ -27,10 +25,10 @@ printf '[package]\\nname = \"our-part\"\\nversion = \"0.1.0\"\\n' > our-part/Car
 printf '[package]\\nname = \"shop\"\\nversion = \"0.1.0\"\\n[dependencies]\\nour-part.path = \"our-part\"\\n' > Cargo.toml; echo 'fn main() { our_part::hi() }' > src/main.rs
 echo 'fn main() { std::fs::write(\"waits\", \"\").unwrap(); while std::fs::metadata(\"go\").is_err() && std::fs::metadata(\"waits\").is_ok() { std::thread::yield_now() } }' > build.rs
 (CARGO_INCREMENTAL=1 cargo test --no-run > log 2>&1 < /dev/null; touch done) & for i in {1..600}; do [ -e waits -o -e done ] && break; sleep 0.1; done")?
-        assert !is_free("$a/target/debug")?
+        assert !is_free("$a/target/debug")
         let system = bash("rustc --print host-tuple")?.trim().clone()
         let _ = bash("cd '$a'; touch go; for i in {1..600}; do [ -e done ] && break; sleep 0.1; done; export CARGO_INCREMENTAL=1; cargo build -q && cargo build -q --target $system")?
-        assert is_free("$a/target/debug")?
+        assert is_free("$a/target/debug")
         assert target_of(std.bytes.of_str(a), std.bytes.of_str("target/$system/debug/build")) == .Some(b"target")
 
         for place in ["debug", "$system/debug"] {
@@ -39,24 +37,39 @@ echo 'fn main() { std::fs::write(\"waits\", \"\").unwrap(); while std::fs::metad
             assert parts == "build incremental" || parts == ".fingerprint build deps incremental"
             let files = bash("cd '$a/target/$place' && find $parts ! -type d")?
             assert files.lines().len() > 10
-            for file in files.lines() { assert (cargo_doubt(std.bytes.of_str(file)) ?? "") == "" }
+            for file in files.lines() {
+                let path = "$a/target/$place/$file"
+                assert (cargo_doubt(std.bytes.of_str(file), { other => kind(under(around(std.bytes.of_str(path)), other)) == PLAIN }) ?? "") == ""
+            }
         }
     }
 }
 
+/// What speaks against the file if these two lie beside it.
+priv fn doubt_about(file: str) -> str { cargo_doubt(std.bytes.of_str(file), { other => other == b"app.d" || other == b"c_lib.d" }) ?? "" }
+
 test "every file that isn't Cargo's shows by its name" {
     for file in [
         // Up to version 1.99.
-        "deps/app-4b46ee53813a05a7", "deps/libour_part-4b46ee53813a05a7.rlib", "deps/my.app-4b46ee53813a05a7.d", "deps/app-4b46ee53813a05a7.2v1i2l1lyq0tdbbi.rcgu.o",
-        "deps/rustcIjCuKx/lib.rmeta", "deps/rmetaon4SJ0/full.rmeta", "build/app-4b46ee53813a05a7/out/notes", ".fingerprint/app-4b46ee53813a05a7/lib-app",
+        "deps/app-4b46ee53813a05a7", "deps/libour_part-4b46ee53813a05a7.rlib", "deps/my.app-4b46ee53813a05a7.d", "deps/app-4b46ee53813a05a7.2v1i2l1lyq0tdbbi.0iuyx8a.rcgu.o",
+        "deps/c_lib.d", "deps/libc_lib.so", "deps/libc_lib.a", "deps/c_lib.2v1i2l1lyq0tdbbi.0iuyx8a.rcgu.dwo", "deps/app-4b46ee53813a05a7.long-type-4745631952144733370.txt",
+        ".fingerprint/app-4b46ee53813a05a7/lib-app", ".fingerprint/app-4b46ee53813a05a7/dep-test-integration-test-it", ".fingerprint/app-4b46ee53813a05a7/bin-app.json", ".fingerprint/app-4b46ee53813a05a7/invoked.timestamp",
+        "build/app-4b46ee53813a05a7/build-script-build", "build/app-4b46ee53813a05a7/build_script_build-4b46ee53813a05a7", "build/app-4b46ee53813a05a7/output",
         // Since then.
-        "build/app/4b46ee53813a05a7/out/notes", "incremental/app-3ogfon4jvr4mw/s-hpevryk0tc-06ttjpx.lock", "incremental/app-3ogfon4jvr4mw/s-hpevryk0tc-06ttjpx-1uwr8a30nkp3rvt9ypgc3bx15/notes",
-    ] { assert (cargo_doubt(std.bytes.of_str(file)) ?? "") == "" }
+        "build/app/4b46ee53813a05a7/out/app", "build/app/4b46ee53813a05a7/out/app.d", "build/app/4b46ee53813a05a7/out/libapp.so.dwp", "build/app/4b46ee53813a05a7/out/libapp-4b46ee53813a05a7.rmeta",
+        "build/app/4b46ee53813a05a7/fingerprint/run-build-script-build-script-build", "build/app/4b46ee53813a05a7/run/stdout",
+        "incremental/app-3ogfon4jvr4mw/s-hpevryk0tc-06ttjpx.lock", "incremental/app-3ogfon4jvr4mw/s-hpevryk0tc-06ttjpx-1uwr8a30nkp3rvt9ypgc3bx15/dep-graph.bin", "incremental/app-3ogfon4jvr4mw/s-hpevryk0tc-06ttjpx-working/2v1i2l1lyq0tdbbi.o",
+        // What stays when somebody stops the compiler or its linker.
+        "deps/rustcIjCuKx/list", "deps/rustcIjCuKx/lib.rmeta-link", "deps/rmetaon4SJ0/full.rmeta", "deps/.tmphiCYAn.temp-archive/tmp.a", "deps/libapp-4b46ee53813a05a7.so.tmpa9c3a05", "build/app/4b46ee53813a05a7/out/app.tmp9248180",
+    ] { assert "$file: ${doubt_about(file)}" == "$file: " }
     for file in [
-        "deps/notes", "deps/libonnxruntime.so", "deps/old/notes", "deps/rustc", "deps/rustc/notes", "deps/app_4b46ee53813a05a7", "deps/app-4b46ee53813a05a", "deps/app-4b46ee53813a05a70", "deps/app-4b46ee53813a05ax",
-        "build/notes", "build/app/notes", ".fingerprint/notes", "incremental/notes", "incremental/app-3ogfon4jvr4mw/notes",
-    ] { assert cargo_doubt(std.bytes.of_str(file)) == .Some("Cargo may not have made $file") }
-    assert cargo_doubt(b"deps/caf\xe9 notes") == .Some("Cargo may not have made $$'deps/caf\\351 notes'")
+        "deps/notes", "deps/libonnxruntime.so", "deps/old/notes", "deps/rustc", "deps/rustc/notes", "deps/rustcIjCuKx/notes", "deps/app_4b46ee53813a05a7", "deps/app-4b46ee53813a05a", "deps/app-4b46ee53813a05a70", "deps/app-4b46ee53813a05ax",
+        "deps/app-4b46ee53813a05a7.old", "deps/app-4b46ee53813a05a7.db", "deps/app-4b46ee53813a05a7.perf.data", "deps/app-4b46ee53813a05a7.tmp", "deps/app-4b46ee53813a05a7.d.bak", "deps/lib-app", "deps/output", "deps/dep-graph.bin", "deps/app.db",
+        "build/notes", "build/app/notes", "build/app-4b46ee53813a05a7/notes.md", "build/app/4b46ee53813a05a7/out/data.db", "build/app/4b46ee53813a05a7/out/test-results", "build/app/4b46ee53813a05a7/out/output", "build/mine/4b46ee53813a05a7/thesis.md", "build/mine/4b46ee53813a05a7/thesis",
+        ".fingerprint/notes", ".fingerprint/app-4b46ee53813a05a7/notes.md", ".fingerprint/app-4b46ee53813a05a7/lib-notes.md", "incremental/notes", "incremental/app-3ogfon4jvr4mw/notes.o", "incremental/app-3ogfon4jvr4mw/s-notes.md",
+        "incremental/app-3ogfon4jvr4mw/s-hpevryk0tc-06ttjpx-working/notes.md",
+    ] { assert doubt_about(file) == "Cargo may not have made $file" }
+    assert cargo_doubt(b"deps/caf\xe9 notes", { _ => false }) == .Some("Cargo may not have made $$'deps/caf\\351 notes'")
 }
 
 test "Cargo's folders are only those right beside its lock, and none lies in another one" {
@@ -66,9 +79,10 @@ test "Cargo's folders are only those right beside its lock, and none lies in ano
         let a = t.path().clone()
         let _ = bash("set -e; cd '$a'
 for i in debug tests/target/system/release debug/build/x/out/target/debug node_modules/x/target/debug no-lock lock-is-a-link lock-is-a-folder; do mkdir -p target/$$i/{build,deps,examples}/x; touch target/$$i/.cargo-lock; done
-cd target; rm {no-lock,lock-is-a-link,lock-is-a-folder}/.cargo-lock; ln -s ../debug/.cargo-lock lock-is-a-link; mkdir lock-is-a-folder/.cargo-lock; yes | head -c 2000000 > debug/incremental; mkdir -p debug/build/x/out/node_modules/y
+cd target; rm {no-lock,lock-is-a-link,lock-is-a-folder}/.cargo-lock; ln -s ../debug/.cargo-lock lock-is-a-link; mkdir lock-is-a-folder/.cargo-lock; yes | head -c 2000000 > debug/incremental; mkdir -p debug/build/x/out/node_modules/y debug/.fingerprint
 echo '# This file is a cache directory tag created by cargo.' > CACHEDIR.TAG; echo made by pytest > tests/target/CACHEDIR.TAG")?
-        assert parts_in(a)? == "target/debug/build target/debug/deps target/node_modules target/tests/target/system/release/build target/tests/target/system/release/deps"
+        // Whoever builds for others always finds an empty `incremental` there, and that goes, too.
+        assert parts_in(a)? == "target/debug/.fingerprint target/debug/build target/debug/deps target/node_modules target/tests/target/system/release/build target/tests/target/system/release/deps"
         // Somebody can also name one of them.
         assert with_cargos(look_in("$a/target/debug/deps")?, []).len() == 1 && with_cargos(look_in("$a/target/no-lock/deps")?, []).is_empty()
         // What's in something that a stopped Hound left goes with it.
@@ -95,6 +109,8 @@ test "one of Cargo's folders goes if nothing speaks against it, and one thing is
             // `cargo test` only reads if there's nothing to build. Whoever runs a finished program doesn't need the rest.
             ("touch -a -t 203001010000 target/debug/deps/*", "used just now, needs an hour without use"), ("touch -a -t 203001010000 target/debug/app", "\"cargo build\" makes it again"),
             ("touch -t 203001010000 target/debug/app", "used just now, needs an hour without use"),
+            // Somebody moved something old in there, where names don't tell. Nothing but the folder's date says so.
+            ("touch -t 203001010000 target/debug/deps/x", "used just now, needs an hour without use"), ("touch -t 203001010000 target/debug", "\"cargo build\" makes it again"),
         ] {
             let t = std.r#test.TempDir.with_prefix("hound")?
             defer { std.r#test.TempDir.close_quiet(move t) }
@@ -105,8 +121,39 @@ echo | tee Cargo.toml src/main.rs > target/debug/deps/app-4b46ee53813a05a7; echo
             let (verdicts, seen) = quiet_machine(a, 200).check(std.bytes.of_str(a), [folder])
             let says = match verdicts[0] { .Goes(why) => why.clone(), .ByName(why) => "by name: $why", .InUse(why) | .Stays(why) => why.clone() }
             assert "$change: $says" == "$change: $answer"
-            // The last look needs the folders' dates, and whoever goes through the project sees them again.
+            // The last look needs the dates of the folders in there.
             if says.starts_with("\"") { assert seen.get_cloned(id_of("$a/target/debug/deps/x")?) is .Some(date) && date != 0 }
+        }
+    }
+}
+
+priv const AGAIN: str = "\"cargo build\" makes it again"
+priv const JUST_NOW: str = "used just now, needs an hour without use"
+
+test "a build script may give any name in its own folder, and use counts wherever it is" {
+    provide { std.sys.Host, std.os.Libc, Sys } {
+        let code = "4b46ee53813a05a7"
+        // What somebody did, and what Hound says about `deps` and `build`.
+        for (change, deps, build) in [
+            // Up to version 1.99, and since then.
+            ("put build/app-$code/{out/deep/notes.md,invoked.timestamp}", AGAIN, AGAIN), ("put build/app/$code/{out/deep/notes.md,run/stdout}", AGAIN, AGAIN),
+            ("put build/app-$code/out/notes.md", AGAIN, "Cargo may not have made build/app-$code/out/notes.md"), ("put build/app/$code/{out/{app.d,data.db},fingerprint/invoked.timestamp}", AGAIN, "Cargo may not have made build/app/$code/out/data.db"),
+            ("mkdir target/debug/build/{app,app/run}; put build/app/out/notes.md", AGAIN, "Cargo may not have made build/app/out/notes.md"),
+            // What Hound can't explain still says that somebody is at work.
+            ("put deps/new.md; touch -t 203001010000 target/debug/deps/new.md", "Cargo may not have made deps/new.md", JUST_NOW),
+            // Somebody works in another project that shares the folder.
+            ("ln -s ../tool/target ../other", "node is running in there. A person decides.", "node is running in there. A person decides."),
+        ] {
+            let t = std.r#test.TempDir.with_prefix("hound")?
+            defer { std.r#test.TempDir.close_quiet(move t) }
+            let a = t.path().clone()
+            let _ = bash("set -e; cd '$a'; export HOME='$a' GIT_CONFIG_NOSYSTEM=1; mkdir -p tool/target/debug/{build,deps} other; git init -q other; cd tool; echo created by cargo > target/CACHEDIR.TAG; echo > Cargo.toml; echo target > .gitignore; git init -q; git add .
+put() { for file in \"$$@\"; do mkdir -p \"$$(dirname target/debug/$$file)\"; echo > target/debug/$$file; done; }; $change")?
+            let m = quiet_machine(a, 200)
+            m.links = [bytes_of("$a/other/target")]
+            m.using.insert(id_of("$a/other")?, "node")
+            let says = m.check(bytes_of("$a/tool"), [bytes_of("$a/tool/target/debug/$part") for part in ["deps", "build"]]).0.map { v => match v { .Goes(why) => why.clone(), .ByName(why) => "by name: $why", .InUse(why) | .Stays(why) => why.clone() } }
+            assert "$change: ${says[0]}, ${says[1]}" == "$change: $deps, $build"
         }
     }
 }
@@ -116,12 +163,148 @@ test "only the date of writing counts for a finished program, because Hound chan
         let m = quiet_machine("", 0)
         for (is_cargos, is_folder, is_package, changed, last) in [
             (true, false, false, m.now, 100i64), (true, false, true, m.now, 200), (false, false, false, m.now, m.now),
-            // If the disk doesn't say when it was, that can be right now. And a folder in there that's brand new says so.
-            (true, false, false, 0, m.now), (true, true, true, m.now, m.now), (true, true, true, m.now - 1, 0),
+            // If the disk doesn't say when it was, that can be right now. So can a folder in there that has changed in this very
+            // second. Otherwise it only says when something came into it or left it, and not when somebody moved it.
+            (true, false, false, 0, m.now), (true, true, true, m.now, m.now), (true, true, true, m.now - 1, 100), (true, true, false, m.now, 0), (false, true, true, m.now - 1, 0),
         ] {
             let u = Use {}
             note_use(mut u, m, Entry { is_folder, is_elsewhere: false, bytes: 1, links: 1, id: FileId { dev: 1, ino: 1 }, room: 1, owner: 0, written: 100, read: 200, changed }, is_package, false, is_cargos)
             assert u.last == last
         }
+    }
+}
+
+/// Makes a project in `$a/tool` that Cargo has built, both the way it did before version 1.100 and the way it has since
+/// then. The finished program is the same file as one in `deps`.
+priv fn make_tool(a: str) needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let _ = bash("set -e; mkdir -p '$a/tool'; cd '$a/tool'; export HOME='$a' GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@b GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@b
+code=4b46ee53813a05a7; mkdir -p src target/debug/{build/{x-$$code/out,{y,z}/$$code/{fingerprint,out}},deps,incremental/x-3ogfon4jvr4mw/$SESSION,.fingerprint/x-$$code}
+echo | tee Cargo.toml src/main.rs target/debug/{.cargo-lock,build/{x-$$code/{out/any-name,invoked.timestamp},{y,z}/$$code/{fingerprint/lib-y,out/liby-$$code.rlib}},deps/tool-$$code,incremental/x-3ogfon4jvr4mw/$SESSION/dep-graph.bin,.fingerprint/x-$$code/lib-x} > /dev/null
+ln target/debug/deps/tool-$$code target/debug/tool; echo created by cargo > target/CACHEDIR.TAG; echo target > .gitignore; git init -q; git add .; git commit -qm one")?
+}
+
+priv const SESSION: str = "s-hpevryk0tc-06ttjpx-1uwr8a30nkp3rvt9ypgc3bx15"
+priv const ALL_FOUR: str = ".fingerprint build deps incremental "
+
+/// Cargo's folders in there, for a cleaning.
+priv fn parts_of(a: str, what: str) -> Vec<(std.bytes.Bytes, Row)> {
+    [(bytes_of("$a/tool/target/debug/$part"), Row { bytes: 1, what: "$what $part", note: "" }) for part in ["build", "deps", "incremental", ".fingerprint"]]
+}
+
+test "whatever somebody does to a build at the last moment, it comes back" {
+    provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        let a = t.path().clone()
+        // What somebody does before the folders move, and after that, what Hound says then, and which of them stay.
+        let cases = [
+            ("", "", "", ""),
+            // A `cargo build` that waits for the lock has it open.
+            ("work tool/target/debug/.cargo-lock", "", "tail (process PID) just started in there", ALL_FOUR), ("", "work tool/target/debug/.cargo-lock", "tail (process PID) just started in there", ALL_FOUR),
+            ("echo new > tool/target/debug/deps/tool-4b46ee53813a05a7.d", "", USED, "deps "), ("", "echo new >> tool/target/debug/hound-look-*/tool-4b46ee53813a05a7", USED, "deps "),
+            // Old files of somebody's own, in there and further down.
+            ("mv mine/lib.so tool/target/debug/deps", "", USED, "deps "), ("", "mv mine tool/target/debug/hound-look-*/x-4b46ee53813a05a7/out", USED, "build "),
+            // Whoever gives the finished program another name also gives the one in `deps` a new date of change.
+            ("ln tool/target/debug/tool mine/tool", "", "", ""),
+            // Somebody else takes them, or all of the build. That one has another name then, but it's still the same.
+            ("mv tool/target/debug/{build,deps,incremental,.fingerprint} mine", "", GONE, ""), ("", "mv tool/target/debug/hound-look-* mine", GONE, ""),
+            ("mv tool/target mine; mkdir -p tool/target/debug", "", "", ""),
+        ]
+        for i in 0..cases.len() { put("$a/$i/mine/lib.so", 1)?; make_tool("$a/$i")? }
+        let m = quiet_machine(a, 1)
+        let _ = bash("sleep 1.1")?
+        let (c, held) = (new_cleaning(), Vec.new_linear<Held>())
+        for i in 0..cases.len() { m.named = bytes_of("$a/$i/tool"); c.check(m, m.named, parts_of("$a/$i", "$i"), mut held) }
+        // From now on, nobody else gets the lock, not even this Hound.
+        let is_locked = !is_free("$a/0/tool/target/debug") && c.locks.len() == cases.len()
+        for i in 0..cases.len() { let _: Option<str> = try act("$a/$i", cases[i].0) }
+        m = Machine { using: in_use("self") ?? Map.new(), ..m }
+        provide { std.sys.Stdio.Capture } { held = c.go_on(m, move held) }
+        let is_still_locked = !is_free("$a/0/tool/target/debug")
+        for i in 0..cases.len() { let _: Option<str> = try act("$a/$i", cases[i].1) }
+        m = Machine { using: in_use("self") ?? Map.new(), ..m }
+        provide { std.sys.Stdio.Capture } { held = c.go_on(m, move held) }
+        let is_over = held.is_empty()
+        for it in move held { close(move it) }
+        assert is_over && is_locked && is_still_locked && is_free("$a/0/tool/target/debug") && c.failed.is_empty()
+        for i in 0..cases.len() {
+            let seen = bash("cd '$a/$i'; if [ -f pid ]; then kill $$(cat pid); cat pid; else echo; fi; cd tool/target/debug; ls -A | grep -v '^tool$$\\|^.cargo-lock$$' | tr '\\n' ' '")?.split("\n")
+            let says: Vec<str> = []
+            for k in c.kept { if k.what.starts_with("$i ") && !says.contains(k.note) { says.push(k.note.clone()) } }
+            assert "$i ${std.text.join(says, ", ")}: ${seen[1]}" == "$i ${cases[i].2.replace("PID", seen[0])}: ${cases[i].3}"
+        }
+    }
+}
+
+test "whatever lands in a build while Hound deletes it isn't lost, and Cargo never gets half of its `build` back" {
+    provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        let a = t.path().clone()
+        // Somebody moves an old file into each of these but the first one, right after their last look. Then what Hound
+        // says, where the file is, and what's in `target/debug`.
+        let gone = "Parts of it are gone, and \"cargo build\" makes them again. The rest stays, because $USED"
+        let cases = [
+            ("deps", "", "", "mine", "build incremental tool "), ("deps", "mv mine/lib.so $$there", gone.clone(), "tool/target/debug/deps", "build deps incremental tool "),
+            ("incremental", "mv mine/lib.so $$there/x-3ogfon4jvr4mw/$SESSION", gone.clone(), "tool/target/debug/incremental/x-3ogfon4jvr4mw/$SESSION", "build deps incremental tool "),
+            ("build", "mv mine/lib.so $$there/y", "$gone, and it can't go back. It's in THERE now. A person decides.", "tool/target/debug/hound-look-N/y", "deps hound-look-N incremental tool "),
+        ]
+        for i in 0..cases.len() { put("$a/$i/mine/lib.so", 1)?; make_tool("$a/$i")? }
+        let m = quiet_machine(a, 1)
+        let _ = bash("sleep 1.1")?
+        let (c, held) = (new_cleaning(), Vec.new_linear<Held>())
+        for i in 0..cases.len() { m.named = bytes_of("$a/$i/tool"); c.check(m, m.named, parts_of("$a/$i", "$i").filter({ p => name_of(p.0) == std.bytes.of_str(cases[i].0) }), mut held) }
+        provide { std.sys.Stdio.Capture, Latecomer(a, [x.1.replace("$$there", "tool/target/debug/hound-look-*") for x in cases]) } { for _n in 0..2 { held = c.go_on(m, move held) } }
+        for it in move held { close(move it) }
+        assert c.kept.is_empty()
+        for i in 0..cases.len() {
+            let seen = bash("cd '$a/$i'; ls -d $$PWD/tool/target/debug/hound-* 2> /dev/null || echo; (find * -name lib.so -printf '%h\\n'; ls tool/target/debug | tr '\\n' ' ') | sed 's/look-[0-9]*/look-N/'")?.split("\n")
+            let says = std.text.join([f.note.clone() for f in c.failed if f.what.starts_with("$i ")], ", ")
+            assert "$i $says: ${seen[1]}: ${seen[2]}" == "$i ${cases[i].2.replace("THERE", seen[0])}: ${cases[i].3}: ${cases[i].4}"
+        }
+    }
+}
+
+test "without any room, the compiler's lists go last, because only they tell whose a library is" {
+    provide { std.sys.Host, std.os.Libc, Sys } {
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        let a = t.path().clone()
+        let _ = bash("mkdir '$a'/{.git,node_modules}; cd '$a/node_modules'; for i in {1..20}; do touch c$$i.d libc$$i.so; done")?
+        // The move never works, because the name is too long. So everything goes one by one.
+        let it = hold(a, id_of("$a/node_modules")?, std.sys.Clock.wall().ns / 1000000000, "x".repeat(300))?
+        it.is_cargos = true
+        let doubt = ""
+        let code = quiet_machine(a, 0).make_room(mut it, Map.new(), mut doubt)
+        let missing = it.missing
+        close(move it)
+        assert "$code $missing $doubt" == "$ALL_GONE 40 "
+    }
+}
+
+test "what Cargo made goes, also what a stopped Hound left of it, and the finished program stays" {
+    provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        let a = t.path().clone()
+        for i in 1..=3 { make_tool("$a/$i")? }
+        // In the second project, Hound was stopped after the last look at `build` and before the one at `deps`. In the
+        // third one, that has an old file of somebody's own in it.
+        let left = bash("cd '$a'; one() { set -- \"$$1\" $$(ls -di \"$$2/$$3\") \"$$2\"; mv \"$$3\" \"$$4/hound-$$1$$2\"; echo \"$$4/hound-$$1$$2\"; }
+touch {2,3}/tool/target/debug/deps/libown.so; touch -t 202001010000 {2,3}/tool/target/debug/deps/*; mv 2/tool/target/debug/deps/libown.so .
+one '' '$a/2/tool/target/debug' build; one look- '$a/2/tool/target/debug' deps; one look- '$a/3/tool/target/debug' deps")?.trim().split("\n")
+        let now = std.sys.Clock.wall().ns.to_u64()
+        provide { std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Test } {
+            std.sys.Clock.TestControl.advance(std.time.nanos(now + (200u64 * 3600 << 30)))
+            for line in ["$a", "clean $a"] {
+                let page = hound(line)?
+                for part in ["1/tool/target/debug/build", "1/tool/target/debug/deps", "1/tool/target/debug/incremental", "1/tool/target/debug/.fingerprint", "2/tool/target/debug/.fingerprint"] { assert page.contains("  $a/$part    \"cargo build\" makes it again\n") }
+                for l in left[..2] { assert page.contains("  $l    a stopped \"hound clean\" left it\n") }
+                assert page.contains("  ${left[2]}    a part of a build, left by a stopped \"hound clean\" and maybe changed since. \"cargo build\" makes it again. A person decides.\n")
+                assert page.contains("\nFinished Rust programs stay. \"cargo build\" needs the internet only if it did before.\n") && page.ends_with("\n0")
+            }
+        }
+        for i in 1..=2 { assert names_in(a, "$i/tool/target")? == "CACHEDIR.TAG debug debug/.cargo-lock debug/tool " }
+        assert bash("ls -d '$a/3/tool/target/debug'/*")? == "${left[2]}\n$a/3/tool/target/debug/tool\n"
     }
 }
