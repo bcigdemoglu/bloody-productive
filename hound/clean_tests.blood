@@ -289,7 +289,7 @@ priv fn hold(shop: str, id: FileId, since: i64, name: str) -> Held needs { std.o
     let packages = open_folder("$shop/node_modules")?
     errdefer std.os.DirFd.close_quiet(move packages)
     let git = open_folder("$shop/.git")?
-    Held { name: bytes_of("node_modules"), from: move from, git: move git, packages: move packages, path: bytes_of("$shop/.git/$name"), id, since, row: Row { bytes: 1, what: "", note: "" } }
+    Held { name: bytes_of("node_modules"), is_yarns: is_yarns(std.bytes.of_str("$shop/node_modules")), from: move from, git: move git, packages: move packages, path: bytes_of("$shop/.git/$name"), id, since, row: Row { bytes: 1, what: "", note: "" } }
 }
 
 test "what isn't the folder that was checked goes back, and what's gone is nobody's fault" {
@@ -409,7 +409,9 @@ test "whatever lands in packages while Hound deletes them comes back" {
         let t = std.r#test.TempDir.with_prefix("hound")?
         defer { std.r#test.TempDir.close_quiet(move t) }
         let a = t.path().clone()
-        let _ = bash("cd '$a'; mkdir -p 0/mine 0/shop/.git 0/shop/node_modules/p{1..30}/lib; echo mine > 0/mine/work.js; for p in 0/shop/node_modules/p*/lib; do echo | tee $$p/{a,b,c,d}.js > $$p/e.js; done; for i in {1..59}; do cp -R 0 $$i; done")?
+        let _ = bash("cd '$a'; mkdir -p 0/mine 0/shop/.git 0/shop/node_modules/p{1..30}/lib; echo mine > 0/mine/work.js; for p in 0/shop/node_modules/p*/lib; do echo | tee $$p/{a,b,c,d}.js > $$p/e.js; done; for i in {1..59}; do cp -R 0 $$i; done
+# Half of them are Yarn's.
+for i in {0..59}; do [ $$((i / 4 % 2)) = 0 ] || touch $$i/shop/node_modules/.yarn-state.yml; done")?
         // From now on, everything is new.
         let since = std.sys.Clock.wall().ns / 1000000000
         let _ = bash("sleep 1.1")?
@@ -418,7 +420,7 @@ test "whatever lands in packages while Hound deletes them comes back" {
             let (project, is_over) = ("$a/$i", std.sync.WaitFlag.new())
             let id = id_of("$project/shop/node_modules")?
             let held = Vec.new_linear<Held>()
-            if (try hold("$project/shop", id, since, "hound-look-${id.ino}")) is .Ok(it) { held.push_linear(move it) }
+            if (try hold("$project/shop", id, since, "hound-look-${id.ino}")) is .Ok(it) { it.row.what = "$i"; held.push_linear(move it) }
             provide { std.sys.Stdio.Capture } {
                 held = c.go_on(m, move held)
                 scope {
@@ -432,7 +434,9 @@ test "whatever lands in packages while Hound deletes them comes back" {
             std.sync.WaitFlag.close(move is_over)
         }
         assert bash("cd '$a'; find */mine */shop/node_modules -name work.js | wc -l; ls -d */shop/.git/* 2> /dev/null || true")?.trim() == "60"
-        assert c.kept.is_empty() && c.failed.all({ k => k.note == MISSING })
+        assert c.kept.is_empty() && c.failed.all({ k => k.note == if (k.what.parse_u64() ?? 0) / 4 % 2 == 0 { MISSING } else { PARTLY } })
+        // Otherwise, Yarn wouldn't notice what's missing.
+        assert bash("cd '$a'; ls */shop/node_modules/.yarn-state.yml 2> /dev/null || true")? == ""
         // Both threads stop as soon as one of them has found it. So mostly, more than that one package is left.
         assert (bash("cd '$a'; for f in */shop/node_modules; do ls $$f | wc -l; done | sort -n | tail -1")?.trim().parse_u64() ?? 0) > 3
     }

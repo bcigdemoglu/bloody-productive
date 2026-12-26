@@ -14,8 +14,34 @@ build() { for v in 1.99.0 1.101.0; do cargo +$$v build -q --offline 2>&1 && targ
 /// What `build` prints if all is well.
 priv const MADE: str = "7\n7"
 
+/// Writes ten little packages the way Yarn installs them, with its lists beside them and in there. And in `home`, all
+/// that Hound asks for there: Yarn itself, and an archive of each package, or rather the list of files at its end.
+pub fn put_yarns(project: str, home: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let (list, lock) = ("__metadata:\n  version: 1\n  nmMode: classic\n", "__metadata:\n  version: 10\n  cacheKey: 10c0\n")
+    for i in 0..10 {
+        let files = std.bytes.Bytes.new()
+        for name in ["lib/", "lib/1.js", "lib/2.js", "index.js", "package.json"] {
+            let (path, text) = ("node_modules/p$i/$name", if name == "lib/" { "" } else { "{}\n" })
+            if !text.is_empty() { put("$project/$path", text)? }
+            let size = text.len().to_u32()
+            for n in [0x02014b50u32, 0, 0, 0, std.hash.crc32(std.bytes.of_str(text)), size, size, path.len().to_u32(), 0, 0, 0] { files.push_u32_le(n) }
+            files.push_u16_le(0)
+            files.push_str(path)
+        }
+        let len = files.len().to_u32()
+        for n in [0x06054b50u32, 0, 0, len, 0] { files.push_u32_le(n) }
+        files.push_u16_le(0)
+        put("$home/.yarn/berry/cache/p$i-npm-1.0.0-0123456789-10c0.zip", "")?
+        std.sys.Fs.write("$home/.yarn/berry/cache/p$i-npm-1.0.0-0123456789-10c0.zip", files.into_vec())?
+        list.push("\n\"p$i@npm:1.0.0\":\n  locations:\n    - \"node_modules/p$i\"\n")
+        lock.push("\n\"p$i@npm:1.0.0\":\n  resolution: \"p$i@npm:1.0.0\"\n")
+    }
+    put("$home/.cache/node/corepack/v1/yarn/4.18.1/yarn.js", "")?
+    for (name, text) in [("node_modules/.yarn-state.yml", list), ("yarn.lock", lock), (".yarnrc.yml", "nodeLinker: node-modules\n"), ("package.json", "{\"packageManager\": \"yarn@4.18.1\"}\n"), (".gitignore", "node_modules\n")] { put("$project/$name", text)? }
+}
+
 /// Makes `old.img`, a little disk with projects that nobody has used for two months. The folders of `goes()` may go,
-/// the packages of `native` may not.
+/// the packages of `native` may not. What `put_yarns` wrote is in `yarns`.
 priv const PROJECTS: str = "set -e; $RUST
 truncate -s 300M old.img; mkfs.ext4 -q -m 0 -N 20000 -O ^has_journal old.img; mkdir now; mount -o loop old.img now
 export GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@b GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@b
@@ -37,9 +63,10 @@ echo hound > root/.npm/_cacache/content-v2/sha1/32/b7/8f5244dd70591c2b10e5273f7e
 cd home/me/shop; install 20 30; (cd web; install 5 20); save; git worktree add -q ../tree 2> /dev/null
 echo 'gitdir: /home/me/shop/.git/worktrees/tree' > ../tree/.git; echo /home/me/tree/.git > .git/worktrees/tree/gitdir
 cd ../tree; install 10 30; cd ../other; install 10 30; save; cd ../native; install 5 10; mkdir -p node_modules/p2/build/Release; save
+cp -R $$yarns/yarn ..; cd ../yarn; save
 # Beside small projects, this one would make all the room. Another one shares what Cargo makes there.
 if [ -z \"$$big\" ]; then mkdir -p ../tool/src; ln -s ../tool/target ../other/target; cd ../tool; echo \"$CARGO_TOML\" > Cargo.toml; echo '$BUILD_RS' > build.rs; echo '$MAIN_RS' > src/main.rs; echo target > .gitignore; [ \"$$(build)\" = \"$MADE\" ]; save; fi
-cd ../../..; ago='60 days ago'; find . -xdev -exec touch -h -d \"$$ago\" {} +; find . -xdev -printf \"set_inode_field <%i> ctime $$(date -u -d \"$$ago\" +%Y%m%d%H%M%S)\\n\" > ../dates
+cd ../../..; cp -R $$yarns/home/. root; ago='60 days ago'; find . -xdev -exec touch -h -d \"$$ago\" {} +; find . -xdev -printf \"set_inode_field <%i> ctime $$(date -u -d \"$$ago\" +%Y%m%d%H%M%S)\\n\" > ../dates
 cd ..; umount now; debugfs -w -f dates old.img &> /dev/null"
 
 /// The same on a btrfs that's so full that nothing can be moved any more.
@@ -53,7 +80,7 @@ umount now"
 
 /// The folders that may go, and where each one moves before that.
 priv fn goes() -> Vec<(str, str)> {
-    let all = [("home/me/shop/node_modules", "home/me/shop/.git"), ("home/me/shop/web/node_modules", "home/me/shop/.git"), ("home/me/tree/node_modules", "home/me/shop/.git/worktrees/tree"), ("home/me/other/node_modules", "home/me/other/.git")]
+    let all = [("home/me/shop/node_modules", "home/me/shop/.git"), ("home/me/shop/web/node_modules", "home/me/shop/.git"), ("home/me/tree/node_modules", "home/me/shop/.git/worktrees/tree"), ("home/me/other/node_modules", "home/me/other/.git"), ("home/me/yarn/node_modules", "home/me/yarn/.git")]
     for name in ["deps", "incremental", ".fingerprint", "build"] { all.push(("home/me/tool/target/debug/$name", "home/me/tool/target/debug")) }
     all
 }
@@ -233,6 +260,7 @@ priv fn compare(before: Map<str, Fact>, after: Map<str, Fact>, is_full: bool, mu
         // It's all gone, or Hound moved it.
         let is_going = match after.get_view(folder) { .Some(f) => f.is_moved, .None => true }
         if is_going { continue }
+        if after.contains_str("$folder/.yarn-state.yml") { wrong.push("$path is gone, and Yarn won't notice, because its list is still there") }
         let short = path[folder.len() + 1..].clone()
         let package = "$folder/${short.split("/")[0]}"
         // Cargo can't work with half of that one.
