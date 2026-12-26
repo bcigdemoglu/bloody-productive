@@ -185,6 +185,31 @@ test "only root can take a file from somebody, so only root can test it" {
     }
 }
 
+test "whoever has just typed \"git status\" can still name the project" {
+    provide { std.sys.Host, std.os.Libc, Sys } {
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        let a = t.path().clone()
+        make_shop(a, "")?
+        // Only for this file, the hour isn't over yet.
+        for (file, without_name, with_name) in [
+            ("index", "by name: git was used there 59 minutes ago", "\"npm ci\" next to it brings it back (git was used there 59 minutes ago)"),
+            ("HEAD", "used 59 minutes ago, needs an hour without use", "used 59 minutes ago, needs an hour without use"),
+        ] {
+            let _ = bash("sleep 1.1; touch '$a/shop/.git/$file'")?
+            let now = 0i64
+            let _ = read_at(std.bytes.of_str("$a/shop/.git"), mut std.bytes.Bytes.new()) { name, e => if name == std.bytes.of_str(file) { now = e.changed + 3599 } }
+            for is_full in [false, true] {
+                let m = Machine { now, ..quiet_machine(a, 0) }
+                if is_full { let _ = m.full.insert(id_of(a)?.dev) }
+                assert "$file: ${m.says(a, "shop")}" == "$file: $without_name"
+                m.named.push_bytes(std.bytes.of_str("$a/shop"))
+                assert "$file: ${m.says(a, "shop")}" == "$file: $with_name"
+            }
+        }
+    }
+}
+
 test "dates tell whether somebody changed a package after npm put it there" {
     let day: i64 = 86400
     for (recipe, others, first, changed, written, npm, inner, listed, oldest_written, oldest_changed, answer) in [
