@@ -26,43 +26,36 @@ jobs:
     runs-on: ubuntu-24.04
     environment: evals
     timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: hound/eval
     steps:
       # The newest state of the branch, so that it has the answers of the run before.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.ref_name }}
           persist-credentials: false
-      - name: Install Blood
-        run: sh .github/install-blood.sh
+      - run: sh ../../.github/install-blood.sh
+      - run: blood pkg fetch
       # Tests the caps before anything gets asked.
-      - name: Test and build
-        id: build
-        working-directory: hound/eval
-        run: |
-          blood pkg fetch
-          blood test
-          blood build -o "$RUNNER_TEMP/hound-eval"
-          echo "round=$(jq '.round | numbers' run.json)" >> "$GITHUB_OUTPUT"
-      - name: Ask the models
-        id: ask
-        working-directory: hound/eval
+      - run: blood test
+      - run: blood build -o ../../out/hound-eval
+      # The only step with the key. It runs what the steps before have built.
+      - id: ask
+        run: ../../out/hound-eval ask
         timeout-minutes: 45
         env:
           NEON_AI_GATEWAY_BASE_URL: ${{ secrets.NEON_AI_GATEWAY_BASE_URL }}
           NEON_AI_GATEWAY_TOKEN: ${{ secrets.NEON_AI_GATEWAY_TOKEN }}
-        run: '"$RUNNER_TEMP/hound-eval" ask'
       # What we've paid for is kept, however the run ends.
-      - name: Write the results pages
+      - run: ../../out/hound-eval tally
         if: always() && steps.ask.outcome != 'skipped'
-        working-directory: hound/eval
-        run: '"$RUNNER_TEMP/hound-eval" tally'
-      - name: Hand over the answers
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always() && steps.ask.outcome != 'skipped'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: answers
           path: |
-            hound/eval/results/round-${{ steps.build.outputs.round }}.*
+            hound/eval/results/round-${{ steps.ask.outputs.round }}.*
             hound/eval/results/all-rounds.md
 
   # Can write to the repo, and has no key.
@@ -81,22 +74,7 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: answers
-          path: ${{ runner.temp }}/answers
-      - name: Commit and push
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          round=$(basename "$RUNNER_TEMP"/answers/round-*.jsonl .jsonl)
-          for wait in 1 5 15 30; do
-            mkdir -p hound/eval/results
-            cp "$RUNNER_TEMP"/answers/* hound/eval/results/
-            git add hound/eval/results
-            git diff --cached --quiet && exit 0
-            git commit -q -m "Save the answers of ${round/-/ }" -m "From https://github.com/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
-            git push origin "HEAD:$GITHUB_REF_NAME" && exit 0
-            # Someone else pushed in the meantime, so start again from there.
-            sleep "$wait"
-            git fetch -q --depth 1 origin "$GITHUB_REF_NAME"
-            git reset -q --hard FETCH_HEAD
-          done
-          exit 1
+          path: out/answers
+      - run: sh .github/install-blood.sh
+      - run: blood run save.blood -- ../../out/answers ${{ github.repository }}/actions/runs/${{ github.run_id }}
+        working-directory: hound/eval
