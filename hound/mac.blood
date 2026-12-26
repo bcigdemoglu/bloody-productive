@@ -188,9 +188,9 @@ priv fn entry_in(raw: [u8], at: u64) -> ([u8], Entry, i32) from { raw } {
     let dev = next(raw, mut here, common & 2, 4)
     let kind = next(raw, mut here, common & 8, 4)
     let is_folder = kind == 2
-    let written = date(raw, mut here, common & 0x400)
-    let changed = date(raw, mut here, common & 0x800)
-    let read = date(raw, mut here, common & 0x1000)
+    let (written, nanos) = date(raw, mut here, common & 0x400)
+    let (changed, _) = date(raw, mut here, common & 0x800)
+    let (read, _) = date(raw, mut here, common & 0x1000)
     let owner = next(raw, mut here, common & 0x8000, 4).to_u32()
     let mode = next(raw, mut here, common & 0x20000, 4)
     let flags = next(raw, mut here, common & 0x40000, 4)
@@ -212,7 +212,7 @@ priv fn entry_in(raw: [u8], at: u64) -> ([u8], Entry, i32) from { raw } {
     let is_elsewhere = mounted != 0 || (is_folder && ((flags & 0x40000000) != 0 || original == 2))
     if code == 0 && !is_folder && (file & 4) == 0 { code = std.os.ENOTSUP }
     // No file takes more than 512 TB, but a broken disk can say anything.
-    (text_at(raw, name), Entry { is_folder, is_elsewhere, is_protected: (is_folder && (mode & 0o200) == 0) || (flags & 0x60006) != 0, bytes: std.num.min(bytes, 1 << 49), links, id: FileId { dev, ino }, room, owner, written, changed, read: if kind == 5 { 0 } else { read } }, code)
+    (text_at(raw, name), Entry { is_folder, is_elsewhere, is_protected: (is_folder && (mode & 0o200) == 0) || (flags & 0x60006) != 0, bytes: std.num.min(bytes, 1 << 49), links, id: FileId { dev, ino }, room, owner, written, nanos, changed, read: if kind == 5 { 0 } else { read } }, code)
 }
 
 /// The next number in an answer, or 0 if it isn't there.
@@ -222,11 +222,10 @@ priv fn next(raw: [u8], mut at: u64, is_there: u32, size: u64) -> u64 {
     if size == 4 { std.bytes.load_u32_le(raw, at - 4).to_u64() } else { std.bytes.load_u64_le(raw, at - 8) }
 }
 
-/// The next date in an answer. After the seconds come the parts of one.
-priv fn date(raw: [u8], mut at: u64, is_there: u32) -> i64 {
-    let seconds = next(raw, mut at, is_there, 8)
-    let _ = next(raw, mut at, is_there, 8)
-    std.num.min(seconds, 1 << 40).to_i64()
+/// The next date in an answer, in seconds and in nanoseconds.
+priv fn date(raw: [u8], mut at: u64, is_there: u32) -> (i64, i64) {
+    let seconds = std.num.min(next(raw, mut at, is_there, 8), 1 << 40).to_i64()
+    (seconds, in_nanos(seconds, std.num.min(next(raw, mut at, is_there, 8), 1 << 40).to_i64()))
 }
 
 /// What's there up to the next zero.
