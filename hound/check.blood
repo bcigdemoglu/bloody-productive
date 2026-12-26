@@ -134,7 +134,8 @@ pub fn Machine.check(m: Machine, project: [u8], folders: Vec<std.bytes.Bytes>) -
 /// What speaks against deleting `folder`, as far as that's quick to see. `list` is what git has.
 priv fn Machine.first_doubt(m: Machine, project: [u8], list: Option<std.bytes.Bytes>, folder: [u8]) -> Option<str> needs { std.os.Libc, Sys } {
     if !can_tell_use(folder) || !can_tell_use(project) { return .Some("on this kind of disk or in this sandbox, Hound can't tell who uses it") }
-    if also_in(folder, m.mounts, { name => is_in_container(name) }) is .Some(at) { return .Some(if at.is_empty() { "belongs to a container" } else { "also in $at, which belongs to a container" }) }
+    // A container that has the whole machine at `/host` finds its own folders in there, too, among those of all containers.
+    if also_in(folder, m.mounts, { name => is_in_container(name) && (name == folder || other_system(name).is_none()) }) is .Some(at) { return .Some(if at.is_empty() { "belongs to a container" } else { "also in $at, which belongs to a container" }) }
     if m.mounts.any({ at => inside(at.2, folder).is_some() }) { return .Some("something is mounted in it") }
     if kind(under(folder, LIST)) != PLAIN { return .Some("npm's own list isn't in it") }
     let .Some(names) = list else { return .Some("Hound can't read what git has") }
@@ -360,6 +361,8 @@ priv fn Case.look(mut c: Case, m: Machine, project: [u8], folder: [u8], mut u: U
     if !is_missing(under(around(folder), b"yarn.lock")) { c.reasons.push("\"npm ci\" would also rewrite its yarn.lock") }
     // Also that of a system that's somewhere else here, such as in `/sysroot`, `/host` or `/mnt/stateful_partition`.
     if also_in(folder, m.mounts, { name => std.bytes.find(name, 0, name.len, b"/var/lib/") < name.len }) is .Some(at) { c.reasons.push("${if at.is_empty() { "in /var/lib" } else { "also in $at" }}, where services keep their things") }
+    // One name in this system is enough: Toolbox shows the same home folder at `/run/host`, too, and WSL all of `/`.
+    if other_system(folder) is .Some(at) && also_in(folder, m.mounts, { name => other_system(name).is_none() }).is_none() { c.reasons.push("in ${quoted(at)}, another system whose programs Hound can't see") }
 }
 
 /// Whether there's surely nothing at `path`. If it can't be seen, that doesn't count.
