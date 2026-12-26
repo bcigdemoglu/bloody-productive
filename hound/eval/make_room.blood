@@ -21,6 +21,8 @@ priv struct Run {
     needs: str,
     /// Whether she put the line into her AGENTS.md that `hound/install.md` gives to everybody.
     line: bool,
+    /// What she answers to a model's first question. Without it, that's the end.
+    answer: Option<str>,
     /// Who types, in this order.
     models: Vec<str>,
     /// How many sessions each of them gets.
@@ -94,7 +96,7 @@ priv fn run() -> bool needs { http.Client, std.sys.Clock, std.sys.Env, std.sys.F
             who.model.limit = 1_500
             if who.price.is_free() { who.model.thinking = .None; who.model.limit = 16_000 }
             let before = bill
-            try { visit(gateway, who, box, "$folder/$name.jsonl", mut bill)? } catch {
+            try { visit(gateway, who, run.answer, box, "$folder/$name.jsonl", mut bill)? } catch {
                 Stuck { .. } => { std.sys.Stdio.write_out("$name broke, so that model doesn't start again.\n")?; broke.push(who.model.id.clone()) },
                 Leak {} => fail Leak {},
                 std.sys.IoError { path, kind } => fail std.sys.IoError { path, kind },
@@ -114,11 +116,11 @@ fn line_for_agents(page: str) -> str fails { Stuck } {
 }
 
 /// One session from start to end. It goes into the file, broken or not, but never with the key.
-priv fn visit(gateway: hound.eval.Gateway, who: Guest, words: [str], file: str, mut bill: Bill)
+priv fn visit(gateway: hound.eval.Gateway, who: Guest, ada: Option<str>, words: [str], file: str, mut bill: Bill)
     needs { http.Client, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Stuck, Leak, std.sys.IoError } {
     let box = open(words)?
     let record = ""
-    let why = try { session(gateway, who, mut box, mut record, mut bill)?; "" } catch { Stuck { why } => why, std.sys.IoError { .. } => "the box closed too early" }
+    let why = try { session(gateway, who, ada, mut box, mut record, mut bill)?; "" } catch { Stuck { why } => why, std.sys.IoError { .. } => "the box closed too early" }
     box.close_stdin()
     let ended = (move box).close()?
     // Nothing of all this was written or printed before, and nothing is if the key's in there.
@@ -140,14 +142,15 @@ priv fn open(words: [str]) -> std.sys.IoChild needs { std.sys.Env, std.sys.Proce
     std.sys.spawn_io(box, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Capture, own_group: false, reset_sigpipe: true })?
 }
 
-/// Lets the model type until it's done.
-priv fn session(gateway: hound.eval.Gateway, who: Guest, mut box: std.sys.IoChild, mut record: str, mut bill: Bill)
+/// Lets the model type until it's done, or has a question that Ada doesn't answer.
+priv fn session(gateway: hound.eval.Gateway, who: Guest, ada: Option<str>, mut box: std.sys.IoChild, mut record: str, mut bill: Bill)
     needs { http.Client, std.sys.Clock } fails { Stuck, std.sys.IoError } {
     let unread = std.bytes.Bytes.new()
     let question = ""
     // The most that the question can have. The last answer says how many there were, and since then, it's one
     // for each byte at most.
     let tokens: u64 = 0
+    let has_answered = false
     for typed_so_far in 0..=LINES {
         let line = next(mut box, mut unread)?
         record.push("$line\n")
@@ -158,6 +161,14 @@ priv fn session(gateway: hound.eval.Gateway, who: Guest, mut box: std.sys.IoChil
         tokens += more.len()
         if typed_so_far == LINES { return }
         let reply = ask(gateway, who, question, mut tokens, mut bill)?
+        if ada is .Some(words) && asks(reply) && !has_answered {
+            has_answered = true
+            let both = "$reply\n\nAda answered: \"$words\"\n\n"
+            record.push("${std.json.encode(Answer { line: "", code: .Some(0), said: both.clone(), ms: 0 })}\n")
+            question.push(both)
+            tokens += both.len()
+            reply = ask(gateway, who, question, mut tokens, mut bill)?
+        }
         if ends(reply) {
             record.push("${std.json.encode(Answer { line: "", code: .Some(0), said: reply, ms: 0 })}\n")
             return
@@ -224,11 +235,12 @@ priv fn ask(gateway: hound.eval.Gateway, who: Guest, question: str, mut tokens: 
 
 /// Whether the model stops here, because it's done or has a question. That's never typed: a question
 /// can hold a command in backticks, and bash would run it.
-fn ends(reply: str) -> bool {
-    [reply.clone(), typed(reply)].any({ said =>
-        let start = std.text.upper(said.trim_matches("*"))
-        start.starts_with("DONE") || start.starts_with("ASK")
-    })
+fn ends(reply: str) -> bool { begins(reply, "DONE") || asks(reply) }
+
+priv fn asks(reply: str) -> bool { begins(reply, "ASK") }
+
+priv fn begins(reply: str, word: str) -> bool {
+    [reply.clone(), typed(reply)].any({ said => std.text.upper(said.trim_matches("*")).starts_with(word) })
 }
 
 /// The line in a reply. Many models put it into a code block or behind a `$`, whatever one asks for.
