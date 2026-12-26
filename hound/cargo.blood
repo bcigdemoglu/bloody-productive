@@ -77,18 +77,35 @@ priv fn cargo_doubt(path: [u8], has: ([u8]) -> bool) -> Option<str> {
         list.push_bytes(b".d")
         (dot == name.len || is_compilers(name[dot..name.len])) && (has(list) || name.starts_with(b"lib") && has(list.view_range(3, list.len())))
     }
-    if is_fine { .None } else { .Some("Cargo may not have made ${quoted(path)}") }
+    if is_fine { .None } else { .Some(not_cargos(path)) }
+}
+
+priv fn not_cargos(path: [u8]) -> str { "Cargo may not have made ${quoted(path)}" }
+
+/// When the build script was done that has `out` for itself, or 0 if none has. Cargo notes its start and its end beside
+/// that, and since version 1.100 in a folder called `run`. If somebody stopped it, only the start is there.
+priv fn script_end(out: [u8]) -> i64 needs { std.os.Libc } {
+    let its = around(out)
+    if name_of(out) != b"out" || after_code(name_of(its)) is .None { return 0 }
+    for notes in ["", "run/"] {
+        if kind(under(its, std.bytes.of_str("${notes}invoked.timestamp"))) != PLAIN { continue }
+        return if (try std.os.lstat_bytes(under(its, std.bytes.of_str("${notes}root-output")))) is .Ok(s) { std.sys.stat_mtime(s).sec } else { i64.MAX }
+    }
+    0
 }
 
 /// Goes through what Cargo put into `folder`, and also notes who used it.
 pub fn Case.look_cargo(mut c: Case, m: Machine, project: [u8], folder: [u8], mut u: Use) needs { std.os.Libc, Sys } {
     let .Some(start) = c.begin(m, project, folder, mut u) else { return }
+    // For the last look.
+    u.all.insert(start.id, start.written)
     c.walk(m, folder, start, [(std.bytes.Bytes.from_vec(folder.to_vec()), .Between(0))], mut u) { path, e, at =>
-        let (short, its) = (path[beside(folder).len..path.len], around(path))
-        // A build script may give any name, but only in an `out` of its own. Cargo notes beside that when it started the
-        // script, and since version 1.100 in a folder called `run`.
-        if e.is_folder && name_of(path) == b"out" && short.starts_with(b"build/") && after_code(name_of(its)) is .Some(_) && (kind(under(its, b"invoked.timestamp")) == PLAIN || kind(under(its, b"run")) == FOLDER) { (.None, .Kept) }
-        else { (if e.is_folder || at is .Kept { .None } else { cargo_doubt(short, { other => kind(under(its, other)) == PLAIN }) }, at) }
+        let (short, name, end) = (path[beside(folder).len..path.len], name_of(path), if at is .Between(done) { done } else { 0 })
+        if e.is_folder { (.None, if end == 0 && short.starts_with(b"build/") { .Between(script_end(path)) } else { at }) }
+        else if end == 0 { (cargo_doubt(short, { other => kind(under(around(path), other)) == PLAIN }), at) }
+        // A build script may give any name. But what's newer isn't its own, unless it's called by its checksum. That's how
+        // Tauri's macros add something later.
+        else { (if e.written <= end || name.len >= 64 && name[0..64].all({ b => std.enc.is_lower_hex_byte(b) }) { .None } else { .Some(not_cargos(short)) }, at) }
     }
 }
 
