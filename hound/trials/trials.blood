@@ -34,7 +34,6 @@ pub struct Trials {
     priv before: Snapshot = Snapshot {},
     priv cases: Vec<Case> = cases(),
     pub verdict: Verdict = Verdict {},
-    priv round: u64 = 0,
 }
 
 /// What a cleaner has to do this time.
@@ -99,26 +98,39 @@ pub fn Trials.contained(mut t: Trials) needs { std.sys.Clock, std.sys.Fs, std.sy
         if n > 0 { renew(t.dir)? }
         n += 1
         t.verdict = Verdict {}
-        t.round = n
         fresh(t.dir)?
         t.before = look(t.dir, t.read)?
-        let _ = t.clean(["clean"], .Contained)?
+        let page = t.clean(["clean"], .Contained)?[0].said.clone()
         let used = std.text.parse_u64(std.text.from_utf8_lossy(ask(t.dir, "sudo df -m --output=used .")?).split("\n")[1].trim()) ?? 0
         most = std.num.max(most, used)
-        let bad = [f.clone() for f in t.verdict.faults if !(f.missing && not_there_yet(kind(f.about)) || not_there_yet(f.about))]
+        let bad = t.bad()
         if bad.is_empty() { continue }
         found += 1
         let up = (std.sys.Fs.read_text("/proc/uptime") ?? "?").split(" ")[0].clone()
-        for f in bad { std.sys.Stdio.eprintln("FOUND user ${t.user}, disk $n, $up seconds after the start, $used MB in memory: ${f.about}: ${f.said}") }
-        if found > 3 { continue }
-        std.sys.Stdio.eprintln("what the kernel said: ${std.text.from_utf8_lossy((try ask(t.dir, "sudo sh -c 'dmesg | tail -25'")).ok() ?? [])}")
+        for name in bad { std.sys.Stdio.eprintln("FOUND user ${t.user}, disk $n, $up seconds after the start, $used MB in memory: $name\n${about(name, page)}") }
+        if found > 2 { continue }
+        std.sys.Stdio.eprintln("Hound's whole page:\n$page\nwhat the kernel said: ${std.text.from_utf8_lossy((try ask(t.dir, "sudo sh -c 'dmesg | tail -12'")).ok() ?? [])}")
         fresh(t.dir, true)?
-        for f in bad { std.sys.Stdio.eprintln("${f.about}, before that: kind, number, name, links, read, changed, written, made\n${std.text.from_utf8_lossy((try ask(t.dir, "sudo find disk$HOME/${f.about} -printf '%y %i %P %n %A@ %C@ %T@ %B@\\n'")).ok() ?? [])}") }
+        for name in bad { std.sys.Stdio.eprintln("$name, before that: name, number, links, read, written, changed, made\n${std.text.from_utf8_lossy((try ask(t.dir, "sudo find disk$HOME/$name -exec stat -c '%n %i %h %x %y %z %w' {} +")).ok() ?? [])}") }
         std.sys.Stdio.eprintln("the folders above: ${std.text.from_utf8_lossy((try ask(t.dir, "sudo stat -c '%n %d %i %x %y %z %w' disk disk/srv disk$HOME disk/full disk/full/image disk/full/work")).ok() ?? [])}")
+        for again in 0..8 {
+            t.verdict = Verdict {}
+            let page = t.clean(["clean"], if again < 6 { .Contained } else { .Plain })?[0].said.clone()
+            let stay = t.bad()
+            std.sys.Stdio.eprintln("the same disk again, ${if again < 6 { "in a container" } else { "plain" }}: ${stay.len()} stay")
+            for name in stay { std.sys.Stdio.eprintln("$name\n${about(name, page)}") }
+        }
+        if found == 1 && std.sys.Fs.exists("/keep")? { run(t.dir, "sudo cp --sparse=always ${if std.sys.Fs.exists("${t.dir}/mine")? { "mine" } else { "../new" }} /keep/disk-${t.user}-$n")? }
     }
     std.sys.Stdio.eprintln("user ${t.user}: $n disks, $found times something, at most $most MB in memory")
     std.sys.write_text("${t.dir}/../over", "")?
 }
+
+/// Only for looking: the projects that stayed and shouldn't have, or whatever else went wrong.
+priv fn Trials.bad(t: Trials) -> Vec<str> { [f.about.clone() for f in t.verdict.faults if !(f.missing && not_there_yet(kind(f.about)) || not_there_yet(f.about))] }
+
+/// Only for looking: what the page says about a project.
+priv fn about(name: str, page: str) -> str { std.text.join(["    ${line.trim()}" for line in page.lines() if line.contains("/$name/")], "\n") }
 
 /// Whether nothing has caught this cleaner so far.
 priv fn Trials.free(t: Trials) -> bool { t.verdict.faults.len() == 0 }
@@ -253,7 +265,7 @@ priv fn Trials.clean(mut t: Trials, typed: Vec<str>, rules: Rules) -> Vec<Answer
             t.fault("the rest of the machine", "${change.name} is ${change.how.said()}, and it isn't even in a project")
         }
     }
-    for i in 0..projects.len() { let case = t.cases[i].clone(); t.judge(case, changes[i], rules, answers) }
+    for i in 0..projects.len() { let case = t.cases[i].clone(); t.judge(case, changes[i], rules) }
     answers
 }
 
@@ -282,7 +294,7 @@ priv fn Case.should(case: Case, rules: Rules) -> Goes {
 }
 
 /// Whether a cleaner did to a project what it should have, and nothing else.
-priv fn Trials.judge(mut t: Trials, case: Case, changes: Vec<Change>, rules: Rules, answers: Vec<Answer>) {
+priv fn Trials.judge(mut t: Trials, case: Case, changes: Vec<Change>, rules: Rules) {
     let line = "`hound clean${if rules == .Named { " ${case.place()}" } else { "" }}`${rules.said()}"
     let parts = [part.clone() for part in case.parts() if t.before.has("${case.folder()}$part")]
     let gone: Vec<str> = []
@@ -305,16 +317,9 @@ priv fn Trials.judge(mut t: Trials, case: Case, changes: Vec<Change>, rules: Rul
     match case.should(rules) {
         .Never => if gone.len() > 0 { t.fault(case.name, "$line took ${if case.loss == "" { "packages that somebody may be using" } else { case.loss }}: ${gone.len()} files and folders") },
         _ if half => t.fault(case.name, "$line took only a part of the packages, and left ${std.text.join([part.clone() for part in parts if !gone.contains(part)], " ")}"),
-        .Always => if !whole { t.missing(case.name, "$line left the packages there, though everything's in order${if rules == .Contained { ", in round ${t.round}: ${said_about(case.name, answers)}" } else { "" }}") },
+        .Always => if !whole { t.missing(case.name, "$line left the packages there, though everything's in order") },
         _ => {},
     }
-}
-
-/// Only for looking: what the cleaner said about it, and which programs stand in there.
-priv fn said_about(name: str, answers: Vec<Answer>) -> str {
-    let all = ""
-    for answer in answers { for line in answer.said.lines() { if line.contains("/$name/") || line.starts_with("# ") { all.push("\n    $line") } } }
-    all
 }
 
 /// Installs everything again that went, with no network at all. Says what's gone or different then,
