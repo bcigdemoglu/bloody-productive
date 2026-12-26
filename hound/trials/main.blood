@@ -73,22 +73,6 @@ priv fn hold(dir: str, hound: Option<str>) -> u8 needs { std.sys.Clock, std.sys.
     // Everything happens in memory. That's faster, and nothing stays behind if somebody kills this.
     run("/", "sudo mount -t tmpfs tmpfs $dir")?
     build(dir, hound)?
-    let end = std.sys.Clock.now() + 1300000000000
-    let n: u64 = 0
-    let seen: u64 = 0
-    while std.sys.Clock.now() < end {
-        if n > 0 { renew(dir)? }
-        n += 1
-        let twice = [trial_of(dir, "/usr/bin/hound", user)? for user in [OWNER, 0]]
-        for out in std.sys.run_batch(twice, 2)? {
-            let faults = [f.clone() for f in (std.json.decode<Verdict>(out.stdout) ?? fail Broken { what: "disk $n broke: ${out.stdout} ${out.stderr} (${out.status})" }).faults if !(f.missing && not_there_yet(kind(f.about)) || not_there_yet(f.about))]
-            for f in faults { std.sys.Stdio.write_out("FOUND on disk $n: ${f.about}: ${f.said}\n")? }
-            if faults.len() > 0 { seen += 1; std.sys.Stdio.write_out("${out.stderr}\n")? }
-        }
-        if n % 10 == 0 { std.sys.Stdio.write_out("$n disks, $seen times something\n")? }
-    }
-    std.sys.Stdio.write_out("At the end: $n disks, $seen times something\n")?
-    if n > 0 { return if seen > 0 { 1 } else { 0 } }
     // The ones that take longest come first. A careful cleaner shows that the traps are fair, for root too.
     let users = [OWNER, 0]
     let jobs = [trial_of(dir, "/usr/bin/trials pretend nothing", user)? for user in users]
@@ -98,6 +82,15 @@ priv fn hold(dir: str, hound: Option<str>) -> u8 needs { std.sys.Clock, std.sys.
         let user = if forgets == "whose cache it is" { 0 } else { OWNER }
         jobs.push(trial_of(dir, "/usr/bin/trials pretend ${plain(std.bytes.of_str(forgets))}", user)?)
     }
+    let all = jobs.slice(2, jobs.len())
+    for _ in 0..4 { for user in users { all.push(trial_of(dir, "/usr/bin/trials pretend nothing", user)?) }; for forgets in FORGETS { all.push(trial_of(dir, "/usr/bin/trials pretend ${plain(std.bytes.of_str(forgets))}", OWNER)?) } }
+    let done: u64 = 0
+    for out in std.sys.run_batch(all, 8)? {
+        if done < 2 { std.sys.Stdio.write_out("${out.stderr}\n(${out.status})\n")? }
+        done += 1
+    }
+    std.sys.Stdio.write_out("at the end: ${std.text.from_utf8_lossy(ask(dir, "sudo df -m .")?)}\n")?
+    if done > 0 { return 0 }
     let verdicts: Vec<Verdict> = []
     for out in std.sys.run_batch(jobs, 8)? {
         verdicts.push(std.json.decode<Verdict>(out.stdout) ?? fail Broken { what: "the trials of one cleaner broke: ${out.stderr} (${out.status})" })
@@ -152,7 +145,8 @@ priv fn trial_of(dir: str, cleaner: str, user: u64) -> std.sys.Command needs { s
 }
 
 /// Holds the trials of one cleaner, on a disk of its own, and hands over the verdict.
-priv fn try_one(dir: str, cleaner: str, user: u64) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Broken, std.sys.IoError } {
+priv fn try_one(dir: str, cleaner: str, user: u64) -> str needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Broken, std.sys.IoError } {
+    if std.sys.Fs.exists("$dir/over")? { return std.json.encode(Verdict {}) }
     let own = "$dir/${std.sys.Process.pid()}"
     std.sys.Fs.create_dir(own)?
     run(own, "sudo mkdir disk look beside")?

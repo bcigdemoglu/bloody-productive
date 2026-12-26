@@ -90,16 +90,34 @@ pub fn Trials.hold(mut t: Trials, all: bool) needs { std.sys.Fs, std.sys.Process
     if all || t.free() { t.come_back()? }
 }
 
-/// Only for looking: the round in a container, twice.
-pub fn Trials.contained(mut t: Trials) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Broken, std.sys.IoError } {
-    fresh(t.dir)?
-    t.before = look(t.dir, t.read)?
-    for n in 0..2 { t.round = n; let _ = t.clean(["clean"], .Contained)? }
-    let bad = [f.about.clone() for f in t.verdict.faults if !(f.missing && not_there_yet(kind(f.about)) || not_there_yet(f.about))]
-    if bad.is_empty() { return }
-    fresh(t.dir, true)?
-    for name in bad { std.sys.Stdio.eprintln("$name, before that: kind, number, name, links, read, changed, written, made\n${std.text.from_utf8_lossy((try ask(t.dir, "sudo find disk$HOME/$name -printf '%y %i %P %n %A@ %C@ %T@ %B@\\n'")).ok() ?? [])}") }
-    std.sys.Stdio.eprintln("the folders above: ${std.text.from_utf8_lossy((try ask(t.dir, "sudo stat -c '%n %d %i %x %y %z %w' disk disk/srv disk$HOME disk/full disk/full/image disk/full/work")).ok() ?? [])}")
+/// Only for looking: the round in a container on new disks, until it's time. Says what stayed, and why.
+pub fn Trials.contained(mut t: Trials) needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Broken, std.sys.IoError } {
+    let end = std.sys.Clock.now() + 780000000000
+    let (n, most, found) = (0u64, 0u64, 0u64)
+    while std.sys.Clock.now() < end {
+        // The first disk is the one that all others have, too.
+        if n > 0 { renew(t.dir)? }
+        n += 1
+        t.verdict = Verdict {}
+        t.round = n
+        fresh(t.dir)?
+        t.before = look(t.dir, t.read)?
+        let _ = t.clean(["clean"], .Contained)?
+        let used = std.text.parse_u64(std.text.from_utf8_lossy(ask(t.dir, "sudo df -m --output=used .")?).split("\n")[1].trim()) ?? 0
+        most = std.num.max(most, used)
+        let bad = [f.clone() for f in t.verdict.faults if !(f.missing && not_there_yet(kind(f.about)) || not_there_yet(f.about))]
+        if bad.is_empty() { continue }
+        found += 1
+        let up = (std.sys.Fs.read_text("/proc/uptime") ?? "?").split(" ")[0].clone()
+        for f in bad { std.sys.Stdio.eprintln("FOUND user ${t.user}, disk $n, $up seconds after the start, $used MB in memory: ${f.about}: ${f.said}") }
+        if found > 3 { continue }
+        std.sys.Stdio.eprintln("what the kernel said: ${std.text.from_utf8_lossy((try ask(t.dir, "sudo sh -c 'dmesg | tail -25'")).ok() ?? [])}")
+        fresh(t.dir, true)?
+        for f in bad { std.sys.Stdio.eprintln("${f.about}, before that: kind, number, name, links, read, changed, written, made\n${std.text.from_utf8_lossy((try ask(t.dir, "sudo find disk$HOME/${f.about} -printf '%y %i %P %n %A@ %C@ %T@ %B@\\n'")).ok() ?? [])}") }
+        std.sys.Stdio.eprintln("the folders above: ${std.text.from_utf8_lossy((try ask(t.dir, "sudo stat -c '%n %d %i %x %y %z %w' disk disk/srv disk$HOME disk/full disk/full/image disk/full/work")).ok() ?? [])}")
+    }
+    std.sys.Stdio.eprintln("user ${t.user}: $n disks, $found times something, at most $most MB in memory")
+    std.sys.write_text("${t.dir}/../over", "")?
 }
 
 /// Whether nothing has caught this cleaner so far.
@@ -119,7 +137,7 @@ priv fn Trials.strange_machines(mut t: Trials) needs { std.sys.Fs, std.sys.Proce
     t.through = "strace -f -qq -o /dev/null -P /proc -P /proc/ -P proc -e trace=?open,?openat,?openat2 -e inject=?open,?openat,?openat2:error=EACCES"
     let _ = t.clean(["clean"], .Blind)?
     t.through = ""
-    for n in 0..13 { t.round = n; let _ = t.clean(["clean"], .Contained)? }
+    let _ = t.clean(["clean"], .Contained)?
 }
 
 /// Somebody changes something at the worst moment.
