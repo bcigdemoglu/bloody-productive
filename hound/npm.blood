@@ -52,9 +52,24 @@ priv fn NpmList.brings_along(list: NpmList, p: Package, path: str) -> bool {
     p.is_inside && p.resolved.is_empty() && around.contains("node_modules/") && !(list.packages.get_view(around) is .Some(it) && it.is_inside && !it.resolved.is_empty())
 }
 
-/// Whether npm can follow the recipe in `folder` without the internet, from its cache. That's usually
-/// `~/.npm`. It wants everything in there, even what nobody installed here.
+/// npm's cache in the home folder. It's nothing if somebody's `settings` or those of the whole computer name another
+/// place, because an old cache can still be there.
+pub fn npm_cache_in(home: [u8], settings: [u8]) -> std.bytes.Bytes needs { std.os.Libc } {
+    // The computer's, for npm from nodejs.org and in most containers, from NodeSource, from Alpine or Debian, and from Homebrew.
+    let files: [[u8]; 5] = [settings, b"/usr/local/etc/npmrc", b"/usr/etc/npmrc", b"/etc/npmrc", b"/opt/homebrew/etc/npmrc"]
+    if files.any({ f => names_cache(f) }) { std.bytes.Bytes.new() } else { under(home, b".npm") }
+}
+
+/// Whether npm's settings in the file at `path` say where its cache is. People keep their keys in there, too, so
+/// nothing but the answer leaves this function. It doesn't follow a link, because a Mac could ask a person about it.
+priv fn names_cache(path: [u8]) -> bool needs { std.os.Libc } {
+    (read_plain(path) ?? std.bytes.Bytes.new()).into_str_lossy().lines().any { l => l.split("=")[0].trim() == "cache" }
+}
+
+/// Whether npm can follow the recipe in `folder` without the internet, from its cache. It wants everything in
+/// there, even what nobody installed here. And the project's own settings can name another cache.
 pub fn is_in_npm_cache(cache: [u8], recipe: NpmList, folder: [u8]) -> bool needs { std.os.Libc } {
+    if names_cache(under(folder, b".npmrc")) { return false }
     for i in 0..recipe.packages.len() {
         let name = recipe.packages.keys_view()[i]
         let p = recipe.packages.values_view()[i]
