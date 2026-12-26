@@ -35,6 +35,21 @@ pub fn stops(source: str, seed: u64, is_late: bool) -> u8 needs { std.sys.Env, s
     if is_mac() && std.sys.Env.var("GITHUB_ACTIONS") is .None { fail Broken { what: "on a Mac, this only runs on GitHub" } }
     if is_mac() && is_late { fail Broken { what: "only Linux can ask somebody before a folder is read" } }
     std.sys.Stdio.write_out("The same again: out/strange ${if is_late { "late" } else { "stops" }} $source $seed\n")?
+    let dir = make_quick(source)?
+    let line = "${std.sys.Process.self_path()?} rounds $dir $seed"
+    if is_mac() { return again(line)? }
+    let bad = again("sudo unshare --mount --pid --fork --kill-child --mount-proc $line${if is_late { " late" } else { "" }}")?
+    if is_late || ask("/", "uname -m")?.trim() != "x86_64" { return bad }
+    run(dir, "curl -fsSL --retry 3 -o gvisor.tar.bz2 $GVISOR")?
+    if std.enc.hex_str(std.crypto.sha512(std.sys.Fs.read("$dir/gvisor.tar.bz2")?)) != GVISOR_HASH { fail Broken { what: "that's another gVisor" } }
+    run(dir, "tar -xjf gvisor.tar.bz2")?
+    std.sys.Fs.make_dir_all("$dir/volume")?
+    // In there, this machine's disk can only be read, except for the volume.
+    std.num.max(bad, again("sudo $dir/runsc --network=none do -volume $dir/volume $line gvisor")?)
+}
+
+/// Makes a quick Hound from `source`, and says in which folder.
+pub fn make_quick(source: str) -> str needs { std.sys.Fs, std.sys.Process } fails { Broken, std.sys.IoError, std.sys.Nonzero } {
     let here = std.sys.Fs.resolve(".")?
     let dir = "$here/out/stops"
     std.sys.Fs.remove_tree(dir)?
@@ -50,16 +65,7 @@ pub fn stops(source: str, seed: u64, is_late: bool) -> u8 needs { std.sys.Env, s
         std.sys.write_text("$dir/hound/${file.name}", text)?
     }
     run(here, "blood run .github/steps.blood -- build out/stops/hound out/stops/quick")?
-    let line = "${std.sys.Process.self_path()?} rounds $dir $seed"
-    if is_mac() { return again(line)? }
-    let bad = again("sudo unshare --mount --pid --fork --kill-child --mount-proc $line${if is_late { " late" } else { "" }}")?
-    if is_late || ask("/", "uname -m")?.trim() != "x86_64" { return bad }
-    run(dir, "curl -fsSL --retry 3 -o gvisor.tar.bz2 $GVISOR")?
-    if std.enc.hex_str(std.crypto.sha512(std.sys.Fs.read("$dir/gvisor.tar.bz2")?)) != GVISOR_HASH { fail Broken { what: "that's another gVisor" } }
-    run(dir, "tar -xjf gvisor.tar.bz2")?
-    std.sys.Fs.make_dir_all("$dir/volume")?
-    // In there, this machine's disk can only be read, except for the volume.
-    std.num.max(bad, again("sudo $dir/runsc --network=none do -volume $dir/volume $line gvisor")?)
+    dir
 }
 
 /// Everything that can be tried on one kind of machine. `what` can be "gvisor" or "late".
@@ -117,7 +123,7 @@ priv fn put(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError }
 }
 
 /// Where the disk under `root` is for Hound. On Linux, it's the whole machine.
-priv fn seen_as(root: str) -> str { if is_mac() { root.clone() } else { "" } }
+priv fn seen_as(root: str) -> str { if is_mac() || root.starts_with("/mnt/") { root.clone() } else { "" } }
 
 /// Makes the projects in `place`. For this Hound, ten minutes are two seconds. If the disk pauses for longer than that
 /// in the middle of a package, Hound rightly takes what comes then for a change. So that one is made again.
@@ -198,7 +204,7 @@ priv fn facts(at: str, moves: Vec<(str, str)>) -> Map<str, Fact> needs { std.sys
 /// Starts `hound clean` for the projects in `place`.
 priv fn start(root: str, place: str) -> std.sys.IoChild needs { std.sys.Process } fails { std.sys.IoError } {
     let seen = seen_as(root)
-    let words: Vec<str> = if is_mac() { [] } else { ["/usr/sbin/chroot", root.clone()] }
+    let words: Vec<str> = if is_mac() || root.starts_with("/mnt/") { [] } else { ["/usr/sbin/chroot", root.clone()] }
     words.append_move(["$seen/hound", "clean", "$seen/$place"])
     let c = std.sys.argv_command(words)
     c.env = .Some(["HOME=$seen/home"])
