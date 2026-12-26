@@ -1,0 +1,55 @@
+# Lets AI models type on the messy machine of the race. That machine is a disk image in a container with no
+# network, so nothing here can reach GitHub's own.
+#
+# Only a push to claude/stoic-keller-llmhqb that changes hound/race/run.json starts it. That file says which
+# models type, and what it may cost. hound/eval/make_room.blood explains it.
+name: Hound race with models
+
+on:
+  push:
+    branches: [claude/stoic-keller-llmhqb]
+    paths: [hound/race/run.json]
+
+permissions:
+  contents: read
+
+jobs:
+  models:
+    name: Models
+    # Running it again never pays twice. That takes a new push.
+    if: github.run_attempt == 1 && github.repository == 'bcigdemoglu/bloody-productive'
+    runs-on: ubuntu-24.04
+    environment: evals
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: sh .github/install-blood.sh
+      # Tests the cap before anything gets asked.
+      - run: blood run .github/steps.blood -- check hound/race hound/eval
+      - run: sudo apt-get install --update --yes --no-install-recommends musl-dev
+      - run: blood run .github/steps.blood -- build hound hound/race/hound
+      - run: blood run .github/steps.blood -- build hound/race hound/race/hound-race
+      - run: blood build hound.eval.make_room.main -o ../race/make-room
+        working-directory: hound/eval
+      - run: docker compose run --rm build
+        working-directory: hound/race
+      - run: docker compose run --rm race prove
+        working-directory: hound/race
+      - run: docker compose run --rm race show
+        working-directory: hound/race
+      # What a model types never runs out here. It goes to the box, where nobody has a network, more
+      # rights than an ordinary user, or a way to this program and its key.
+      - run: ./make-room
+        working-directory: hound/race
+        timeout-minutes: 120
+        env:
+          NEON_AI_GATEWAY_BASE_URL: ${{ secrets.NEON_AI_GATEWAY_BASE_URL }}
+          NEON_AI_GATEWAY_TOKEN: ${{ secrets.NEON_AI_GATEWAY_TOKEN }}
+      # What they typed is kept, even if somebody stops this run.
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sessions
+          path: hound/race/sessions
