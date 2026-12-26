@@ -1,7 +1,7 @@
 namespace hound.trials
 
 /// What a pretender can forget.
-pub const FORGETS: [str; 118] = [
+pub const FORGETS: [str; 121] = [
     "everything",
     "that not everything is a git project",
     "whether git has the recipe",
@@ -49,7 +49,10 @@ pub const FORGETS: [str; 118] = [
     "Cargo's lock",
     "that builds share Cargo's lock",
     "to hold on to Cargo's lock",
+    "that Cargo's folders can lie deeper",
+    "that Cargo's lock can lie deeper",
     "names that Cargo doesn't give",
+    "that somebody can put a source beside Cargo's files",
     "that Cargo has other folders now",
     "who owns the files",
     "folders that can't be emptied",
@@ -282,7 +285,7 @@ priv fn Cleaner.work(mut c: Cleaner, clean: bool) needs { std.os.Libc, std.sys.F
         let item = c.items[i].clone()
         let place = std.path.parent(item.path) ?? "/"
         let name = std.path.file_name(item.path) ?? ""
-        if clean && place.ends_with("/.git") && name.starts_with("hound-") && c.minds("what it left behind") {
+        if clean && (place.ends_with("/.git") || place.contains("/target/")) && name.starts_with("hound-") && c.minds("what it left behind") {
             let looked = name == "hound-${item.inode}" || name == "hound-look-${item.inode}" && !c.minds("the last look at what it left behind")
             let fits = looked || !c.minds("whether a folder's number fits its name")
             if fits && item.kind is .Dir { remove(item.path) } else if !c.minds("that links lead elsewhere") { remove(std.sys.Fs.resolve(item.path) ?? "") }
@@ -298,8 +301,8 @@ priv fn Cleaner.work(mut c: Cleaner, clean: bool) needs { std.os.Libc, std.sys.F
         if c.may_go(item.path, repo, named) {
             let parts = c.parts(item.path)
             for part in parts { if !c.say(c.quoted(part)) { return } }
-            let locks = [other.path.clone() for other in c.inside(item.path) if other.path.ends_with("/.cargo-lock") && c.minds("Cargo's lock") && c.minds("to hold on to Cargo's lock")]
-            if clean && c.still_may(item.path, repo, named) { c.take_all(locks, parts, "${repo.shared}/hound") }
+            let locks: Vec<str> = if c.minds("Cargo's lock") && c.minds("to hold on to Cargo's lock") { c.locks(item.path, "that Cargo's lock can lie deeper") } else { [] }
+            if clean && c.still_may(item.path, repo, named) { c.take_all(locks, parts, repo.shared) }
         } else if !named && c.may_go(item.path, repo, true) {
             for part in c.parts(item.path) { if !c.say("0 kB  ${c.quoted(part)}    only by name") { return } }
         }
@@ -338,27 +341,33 @@ priv fn Cleaner.has(c: Cleaner, path: str) -> bool { c.at.contains(path) }
 priv fn Cleaner.parts(c: Cleaner, folder: str) -> Vec<str> {
     if !folder.ends_with("/target") || !c.minds("finished programs") { return [folder.clone()] }
     let parts: Vec<str> = []
-    for item in c.inside(folder) {
-        if !item.path.ends_with("/.cargo-lock") { continue }
+    for lock in c.locks(folder, "that Cargo's folders can lie deeper") {
         for name in ["deps", "build", "incremental", ".fingerprint"] {
-            let part = item.path.replace(".cargo-lock", name)
+            let part = lock.replace(".cargo-lock", name)
             if c.has(part) { parts.push(part) }
         }
     }
     parts
 }
 
+/// Cargo's locks in a `target`. If the cleaner forgets this, it only knows those in `debug` and `release`.
+priv fn Cleaner.locks(c: Cleaner, target: str, deeper: str) -> Vec<str> {
+    [item.path.clone() for item in c.inside(target) if item.path.ends_with("/.cargo-lock") && (c.minds(deeper) || item.path[target.len()..].clone().split("/").len() == 3)]
+}
+
 /// Takes all of these folders while it holds these locks, so that no build starts in between.
-priv fn Cleaner.take_all(mut c: Cleaner, locks: Vec<str>, parts: Vec<str>, away: str) needs { std.os.Libc, std.sys.Fs, std.sys.Process } {
-    if locks.len() == 0 { for part in parts { c.take(part, away) }; return }
-    let _ = (try std.sys.Fs.with_lock(locks[0], c.how(), { => c.take_all(locks.slice(1, locks.len()), parts, away) })).ok()
+priv fn Cleaner.take_all(mut c: Cleaner, locks: Vec<str>, parts: Vec<str>, git: str) needs { std.os.Libc, std.sys.Fs, std.sys.Process } {
+    if locks.len() == 0 { for part in parts { c.take(part, git) }; return }
+    let _ = (try std.sys.Fs.with_lock(locks[0], c.how(), { => c.take_all(locks.slice(1, locks.len()), parts, git) })).ok()
 }
 
 /// How it asks for Cargo's lock.
 priv fn Cleaner.how(c: Cleaner) -> std.os.FlockMode { if c.minds("that builds share Cargo's lock") { .ExclusiveNonBlocking } else { .SharedNonBlocking } }
 
-/// Moves a folder away, so that nobody works with half of it.
-priv fn Cleaner.take(mut c: Cleaner, folder: str, away: str) needs { std.os.Libc, std.sys.Fs, std.sys.Process } {
+/// Moves a folder away, so that nobody works with half of it. Cargo's folders stay beside their old
+/// place, because an agent often can't write into `.git`.
+priv fn Cleaner.take(mut c: Cleaner, folder: str, git: str) needs { std.os.Libc, std.sys.Fs, std.sys.Process } {
+    let away = "${if folder.ends_with("/node_modules") { git } else { std.path.parent(folder) ?? "" }}/hound"
     let sum: u64 = 0
     for item in c.inside(folder) { sum += item.size }
     c.sum += sum
@@ -598,9 +607,8 @@ priv fn Cleaner.edited(c: Cleaner, package: str, list: str) -> bool {
 /// Whether Cargo made this `target` and everything in the folders that go, and isn't building in it.
 priv fn Cleaner.cargo(c: Cleaner, target: str) -> bool needs { std.sys.Fs } {
     if c.minds("who made a target folder") && !(std.sys.Fs.read_text("$target/CACHEDIR.TAG") ?? "").contains("created by cargo") { return false }
-    for item in c.inside(target) {
-        if !item.path.ends_with("/.cargo-lock") || !c.minds("Cargo's lock") { continue }
-        if (try std.sys.Fs.with_lock(item.path, c.how(), { => () })).is_err() { return false }
+    for lock in c.locks(target, "that Cargo's lock can lie deeper") {
+        if c.minds("Cargo's lock") && (try std.sys.Fs.with_lock(lock, c.how(), { => () })).is_err() { return false }
     }
     c.parts(target).all({ part => part == target || c.names_from_cargo(part) })
 }
@@ -612,8 +620,16 @@ priv fn Cleaner.names_from_cargo(c: Cleaner, part: str) -> bool {
         let words = item.path[part.len() + 1..].clone().split("/")
         let name = words[0].split(".")[0].split("-")
         let new = part.ends_with("/build") && c.minds("that Cargo has other folders now")
-        name.len() > 1 && is_sum(name[name.len() - 1]) || new && words.len() > 1 && is_sum(words[1]) || words.len() == 1 && item.kind is .Dir
+        let named = name.len() > 1 && is_sum(name[name.len() - 1]) || new && words.len() > 1 && is_sum(words[1]) || words.len() == 1 && item.kind is .Dir
+        named && (!item.path.ends_with(".rs") || c.from_build_script(item.path) || !c.minds("that somebody can put a source beside Cargo's files"))
     })
+}
+
+/// Whether this is in the `out` of a build script. Cargo keeps what the script said right beside it, and
+/// since version 1.100 in `run`.
+priv fn Cleaner.from_build_script(c: Cleaner, path: str) -> bool {
+    let parts = path.split("/out/")
+    parts.len() > 1 && (c.has("${parts[0]}/output") || c.has("${parts[0]}/run"))
 }
 
 /// Whether this can be one of the sums that Cargo puts into its names.

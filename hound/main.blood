@@ -126,13 +126,13 @@ priv fn finish(mut found: Found, elsewhere: Vec<(std.bytes.Bytes, Row)>, using: 
     let npm_cache = std.os.env_bytes("npm_config_cache") ?? std.os.env_bytes("NPM_CONFIG_CACHE") ?? under(home, b".npm")
     let named = std.bytes.Bytes.new()
     if !typed.folders.is_empty() && project_of(start.0) is .Some(p) { named.push_bytes(p) }
-    let links = [found.path(i.to_u32()) for i in 1..found.places.len() if !found.places[i].is_folder && found.places[i].name == b"node_modules"]
+    let links = [found.path(i.to_u32()) for i in 1..found.places.len() if !found.places[i].is_folder && (found.places[i].name == b"node_modules" || found.places[i].name == b"target")]
     let m = Machine { using: Map.new(), mounts: [], guarded: guarded.clone(), npm_cache, now: 0, full: Set.new(), named, links, user: std.os.current_euid() ?? ~0 }
     let can_tell = false
     if m.right_now(using, start.1.id) is .Some(now) {
         can_tell = true
         m = now.clone()
-        let folders = found.node_modules(leftovers)
+        let folders = with_cargos(found, found.node_modules(leftovers), leftovers)
         let verdicts = m.decide(folders.map({ p => found.path(p) }))
         for i in 0..folders.len() {
             let p = folders[i]
@@ -153,7 +153,8 @@ priv fn finish(mut found: Found, elsewhere: Vec<(std.bytes.Bytes, Row)>, using: 
         else if m.may_finish(path, can_tell) { may_finish.push((path, row)) }
         else if !is_missing(path) {
             let of = if project_with(around(path)) is .Some(p) { " of ${quoted(p)}" } else { "" }
-            stays.push(Row { note: "packages$of, left by a stopped \"hound clean\" and maybe changed since. \"npm ci\" brings back clean ones. $DECIDES", ..row })
+            let (what, back) = if kind(under(around(path), b".cargo-lock")) == PLAIN { ("a part of a build", "\"cargo build\" makes it again") } else { ("packages$of", "\"npm ci\" brings back clean ones") }
+            stays.push(Row { note: "$what, left by a stopped \"hound clean\" and maybe changed since. $back. $DECIDES", ..row })
         }
     }
     if typed.wants_clean && typed.unknown.is_none() {
@@ -168,6 +169,7 @@ priv fn finish(mut found: Found, elsewhere: Vec<(std.bytes.Bytes, Row)>, using: 
     let can_go = !goes.is_empty()
     let is_rest = can_go || !by_name.is_empty() || !busy.is_empty()
     page.push(section(goes.map({ g => g.1.clone() }), 0, "\"$command\" checks again and then deletes these without asking", ". Hound found nothing made by hand in them,\nno program running in these projects, and no change there for at least an hour:"))
+    if goes.any({ g => is_cargos(name_of(g.0)) }) { page.push(FINISHED) }
     page.push(section(move by_name, 0, "These stay", UNLESS))
     page.push(section(move busy, 0, "In use, so not now", ":"))
     let rest = if place.is_empty() { if is_rest { "the rest" } else { "everything" } } else { if is_rest { "the rest of $place" } else { "all of $place" } }

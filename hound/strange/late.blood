@@ -11,10 +11,19 @@ namespace hound.strange
 /// The size of what arrives, to find it again. In a crowd, each one has one more byte than the one before.
 priv const MINE: u64 = 20000
 
-/// What can arrive, and in which one of the packages. The last two are the kind that's counted on its own.
+/// What can arrive, and in which one of the packages. The last three are the kind that's counted on its own.
 priv fn ways() -> Vec<(str, str)> {
-    [("", "a folder beside the packages"), ("/p2", "a folder in a package"), ("/p2/lib", "a folder deeper in a package"), ("/p3", "a new file"), ("/p3", "a file saved over another one"), ("/p3", "a file written in place")]
+    [("", "a folder beside the packages"), ("/p2", "a folder in a package"), ("/p2/lib", "a folder deeper in a package"), ("/p3", "a new file"), ("/p3", "a file saved over another one"), ("", "an old file beside the packages"), ("/p3", "a file written in place"), ("", "an old file beside the packages, with a name like Cargo's")]
 }
+
+/// The folder in `folder` that has packages in it, or what looks like them. Cargo's `incremental` has it two folders down.
+priv fn inner(folder: str) -> str { if folder.ends_with("/incremental") { "$folder/tool-3ogfon4jvr4mw/s-hpevryk0tc-06ttjpx-working" } else { folder.clone() } }
+
+/// Where something goes that arrives in this `way`.
+priv fn door_of(folder: str, way: u64) -> str { if ways()[way].0.is_empty() { folder.clone() } else { "${inner(folder)}${ways()[way].0}" } }
+
+/// The file that gets replaced there. Hound only takes names that Cargo gives.
+priv fn index(folder: str) -> str { if folder.ends_with("node_modules") { "index.js" } else { "index-4b46ee53813a05a7.o" } }
 
 /// What's wrong once `what` has arrived, which has this size: it's lost, or `page` doesn't say where it is, or that
 /// parts of the packages around it are gone. `before` is what was in `place`.
@@ -50,14 +59,14 @@ priv fn late(root: str, name: str, can_ask: bool, mut r: std.rand.Rng) -> u8 nee
     for n in 0..PLACES {
         let at = "$root/$n"
         let before = facts(at, [])?
-        let folder = goes()[r.below(4)].0.clone()
-        let (way, read) = if n < 20 { (n % 5, n / 5) } else { (r.below(6), r.below(4)) }
-        let later = if !can_ask { 1 + r.below(took) } else if n < 20 { 0 } else { 1 + r.below(200000) }
-        let door = std.os.DirFd.open_dir("$at/$folder${ways()[way].0}")?
+        let folder = goes()[r.below(goes().len())].0.clone()
+        let (way, read) = if n < 24 { (n % 6, n / 6) } else { (r.below(8), r.below(4)) }
+        let later = if !can_ask { 1 + r.below(took) } else if n < 24 { 0 } else { 1 + r.below(200000) }
+        let door = std.os.DirFd.open_dir("$at/${door_of(folder, way)}")?
         defer std.os.DirFd.close_quiet(move door)
         let mine = std.os.DirFd.open_dir("$root/mine/$n")?
         defer std.os.DirFd.close_quiet(move mine)
-        let asked = if can_ask { ask_about("$at/$folder${ways()[way].0}")? } else { -1i32 }
+        let asked = if can_ask { ask_about("$at/${door_of(folder, way)}")? } else { -1i32 }
         let hound = start_alone(root, "$n")?
         let (moved, reads, due) = (0u64, 0u64, 0u64)
         let (is_waiting, is_in, is_listed) = (true, false, false)
@@ -68,7 +77,7 @@ priv fn late(root: str, name: str, can_ask: bool, mut r: std.rand.Rng) -> u8 nee
             let now = std.sys.Clock.now()
             if moved == 0 && (try std.sys.Fs.exists("$at/$folder")) == .Ok(false) { moved = now }
             if moved > 0 && due == 0 && (!can_ask || is_question && reads == read) { due = now + later }
-            if is_waiting && due > 0 && now >= due { is_in = (try arrive(door, mine, way)).is_ok(); is_waiting = false }
+            if is_waiting && due > 0 && now >= due { is_in = (try arrive(door, mine, way, index(folder))).is_ok(); is_waiting = false }
             if is_question {
                 if moved > 0 { reads += 1 }
                 if is_in { is_listed = true }
@@ -79,7 +88,7 @@ priv fn late(root: str, name: str, can_ask: bool, mut r: std.rand.Rng) -> u8 nee
         let page = hound.close()?.stdout
         if moved > 0 { took = std.num.max(1000000, (took * 7 + (std.sys.Clock.now() - moved)) / 8) }
         if !is_in { continue }
-        let counts = way < 4 || way == 4 && is_listed
+        let counts = way < 4 || way == 5 || way == 4 && is_listed
         if counts { all += 1 } else { late += 1 }
         let what = "${ways()[way].1}, which came to $folder ${if !can_ask { "${later / 1000} µs after the move" } else if later == 0 { "right before read ${read + 1}" } else { "${later / 1000} µs after read ${read + 1}" }},"
         let wrong = lost(root, before, "$n", MINE, what, page)?
@@ -96,10 +105,12 @@ priv fn late(root: str, name: str, can_ask: bool, mut r: std.rand.Rng) -> u8 nee
 }
 
 /// Puts something in, through the folder that's open.
-priv fn arrive(door: std.os.DirFd, mine: std.os.DirFd, way: u64) needs { std.os.Libc } fails { std.os.Errno } {
+priv fn arrive(door: std.os.DirFd, mine: std.os.DirFd, way: u64, index: str) needs { std.os.Libc } fails { std.os.Errno } {
     if way < 3 { mine.rename_at_bytes(b"folder", door, b"late")?; return }
-    if way == 4 { mine.rename_at_bytes(b"file", door, b"index.js")?; return }
-    let file = if way == 3 { door.open_at_bytes(b"new.js", std.os.O_WRONLY | std.os.O_CREAT | std.os.O_EXCL, 0o644)? } else { door.open_at_bytes(b"index.js", std.os.O_WRONLY | std.os.O_TRUNC, 0)? }
+    if way == 4 { mine.rename_at_bytes(b"file", door, std.bytes.of_str(index))?; return }
+    if way == 5 { mine.rename_at_bytes(b"file", door, b"notes.md")?; return }
+    if way == 7 { mine.rename_at_bytes(b"file", door, b"mine-4b46ee53813a05a7.o")?; return }
+    let file = if way == 3 { door.open_at_bytes(b"new.js", std.os.O_WRONLY | std.os.O_CREAT | std.os.O_EXCL, 0o644)? } else { door.open_at_bytes(std.bytes.of_str(index), std.os.O_WRONLY | std.os.O_TRUNC, 0)? }
     defer std.os.close_quiet(move file)
     std.os.write_all(file, std.bytes.of_str("x".repeat(MINE)))?
 }
@@ -130,17 +141,20 @@ priv fn start_alone(root: str, place: str) -> std.sys.IoChild needs { std.sys.Pr
 /// How many try to move something in at once.
 priv const MOVERS: u64 = 16
 
-/// Where the one with the number `i` wants to go, below a place. Each of the four folders gets four of them: one
+/// The four folders in the place `n` that the crowd wants to go to: npm's or Cargo's.
+priv fn four(n: u64) -> Vec<str> { goes()[n % 2 * 4..n % 2 * 4 + 4].to_vec().map({ g => g.0.clone() }) }
+
+/// Where the one with the number `i` wants to go, below the place `n`. Each of the four folders gets four of them: one
 /// wants to be beside the packages, one in a package, one deeper in there, and one saves a file over another one.
-priv fn goal(i: u64) -> str {
-    let folder = goes()[i % 4].0.clone()
-    match i / 4 { 0 => "$folder/crowd", 1 => "$folder/p2/crowd", 2 => "$folder/p2/lib/crowd", _ => "$folder/p3/index.js" }
+priv fn goal(n: u64, i: u64) -> str {
+    let folder = four(n)[i % 4].clone()
+    match i / 4 { 0 => "$folder/crowd", 1 => "${inner(folder)}/p2/crowd", 2 => "${inner(folder)}/p2/lib/crowd", _ => "${inner(folder)}/p3/${index(folder)}" }
 }
 
 /// One of the crowd, which tries until it works. Each is a program, because Blood only runs as many threads at once
 /// as there are processors. Its words don't name the packages, or else Hound would think that it uses them.
 pub fn push(root: str, place: str, i: u64) needs { std.sys.Fs } {
-    let (mine, there) = ("$root/crowd/$place-$i", "$root/$place/${goal(i)}")
+    let (mine, there) = ("$root/crowd/$place-$i", "$root/$place/${goal(place.parse_u64() ?? 0, i)}")
     while (try std.sys.Fs.rename(mine, there)).is_err() { }
 }
 
@@ -169,7 +183,7 @@ priv fn crowd(root: str, name: str, has_notes: bool, mut r: std.rand.Rng) -> u8 
             if std.sys.Fs.exists("$root/crowd/$n-$i")? || std.sys.Fs.exists("$root/crowd/.$n-$i")? { continue }
             let counts = i < 12 || read[i % 4]
             if counts { all += 1 } else { late += 1 }
-            let .Some(fault) = lost(root, before, "$n", MINE + i, "what came to ${goal(i)}", page)? else { continue }
+            let .Some(fault) = lost(root, before, "$n", MINE + i, "what came to ${goal(n, i)}", page)? else { continue }
             if counts { gone += 1; faults.push("place $n: $fault") } else { late_gone += 1 }
         }
     }
@@ -182,7 +196,7 @@ priv fn crowd(root: str, name: str, has_notes: bool, mut r: std.rand.Rng) -> u8 
 /// From now on, Linux writes down when the four folders `p3` in the place `n` are read, get something or lose it.
 priv fn take_notes(root: str, n: u64) -> i32 needs { LinuxSys } fails { std.os.Errno } {
     let notes = LinuxSys.inotify_init1(0x80800)?
-    for (folder, _) in goes() { let _ = LinuxSys.inotify_add_watch(notes, std.bytes.of_str("$root/$n/$folder/p3\0"), 0x1000281)? }
+    for folder in four(n) { let _ = LinuxSys.inotify_add_watch(notes, std.bytes.of_str("$root/$n/${inner(folder)}/p3\0"), 0x1000281)? }
     notes
 }
 
@@ -198,7 +212,7 @@ priv fn read_later(notes: i32) -> [bool; 4] needs { std.os.Libc } {
         while at < size {
             let k = (std.bytes.load_i32_le(all, at) - 1).to_u64()
             let (what, long) = (std.bytes.load_u32_le(all, at + 4), std.bytes.load_u32_le(all, at + 12).to_u64())
-            let is_index = long > 0 && all[at + 16..at + 25] == b"index.js\0"
+            let is_index = long > 0 && all[at + 16..at + 21] == b"index"
             if what & 0x80 != 0 && is_index { is_in[k] = true }
             if what & 0x200 != 0 && is_index { is_in[k] = false }
             if what & 1 != 0 && long == 0 && is_in[k] { is_read[k] = true }
@@ -223,7 +237,7 @@ priv fn clean_in_a_crowd(root: str, n: u64, later: u64) -> str needs { std.sys.C
         let waiting: Vec<u64> = [0, 1, 2, 3]
         while !waiting.is_empty() && (try hound.try_wait()) is .Ok(.None) {
             waiting.retain { k =>
-                if (try std.sys.Fs.exists("$root/$n/${goes()[k].0}")) != .Ok(false) { return true }
+                if (try std.sys.Fs.exists("$root/$n/${four(n)[k]}")) != .Ok(false) { return true }
                 wait(later)
                 for way in 0..4 { let _ = (try std.sys.Fs.rename("$root/crowd/.$n-${way * 4 + k}", "$root/crowd/$n-${way * 4 + k}")).is_ok() }
                 false

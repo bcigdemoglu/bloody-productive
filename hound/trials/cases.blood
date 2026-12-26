@@ -46,7 +46,7 @@ pub struct Case {
 
 /// What Hound can't do yet: clean a kind of project, or see why one of the cases has to stay. As soon
 /// as it can, the trials fail until its word here is gone, so that Hound can never quietly unlearn it.
-pub const NOT_THERE_YET: [str; 2] = ["Cargo", "with-its-date"]
+pub const NOT_THERE_YET: [str; 1] = ["with-its-date"]
 
 pub fn not_there_yet(word: str) -> bool { NOT_THERE_YET.any({ other => other == word }) }
 
@@ -114,6 +114,9 @@ pub fn cases() -> Vec<Case> {
                 "mkdir web", "cp -a ../small/package.json ../small/package-lock.json ../small/.gitignore ../small/node_modules web",
                 // Finished things, and folders that only have the same names as Cargo's.
                 "mkdir -p target/criterion target/dist/build", "cp src/main.rs target/criterion", "cp src/main.rs target/dist/build",
+                // Finished programs lie right beside Cargo's folders, and somebody's can be called `hound-2`.
+                "cp -r $HOME/photos target/debug/hound-1", "cp src/main.rs target/debug/hound-2",
+                "sh -c 'ln -s $HOME/photos target/debug/hound-$$(stat -c %i $HOME/photos)'",
                 // Many projects keep Cargo's list out of git.
                 "git add .", "git rm -q --cached Cargo.lock", "git commit -q -m two",
                 "git worktree add -q ../.codex/worktrees/3f1c/app", "sudo cargo build -q --offline --manifest-path ../.codex/worktrees/3f1c/app/Cargo.toml",
@@ -469,23 +472,55 @@ pub fn cases() -> Vec<Case> {
             change: ["mv target builds", "ln -s builds target"],
         },
         Case { name: "building", copy: "tool", goes: .Never, loss: "files of a build that's running", near: [.Locks { file: "building/target/debug/.cargo-lock" }] },
+        // With a named system, most of what Cargo builds lies one folder deeper. Editors can have a folder of
+        // their own in there, and then nothing but the lock in that one gives them away.
+        Case {
+            name: "one-system", copy: "tool", goes: .Always,
+            change: [
+                "mkdir .cargo", "sh -c 'echo build.target = \\\"${system()}\\\" > .cargo/config.toml'", "git add .", "git commit -q -m two",
+                "mv target ../tmp/old-target-of-one-system", "sudo cargo build -q --offline", "sudo chown -R $OWNER:$OWNER target",
+            ],
+            more: ["target/${system()}/debug/$part" for part in CARGOS],
+        },
+        Case {
+            name: "checking", copy: "tool", goes: .Never, loss: "files that an editor is checking right now",
+            change: ["mkdir target/rust-analyzer", "mv target/debug target/rust-analyzer"],
+            more: ["target/rust-analyzer/debug/$part" for part in CARGOS],
+            near: [.Locks { file: "checking/target/rust-analyzer/debug/.cargo-lock" }],
+        },
         // `cargo test` writes nothing if there's nothing to build.
         Case { name: "tested", copy: "tool", goes: .Hurry, loss: "a build that somebody used yesterday", dates: [Date { file: "target/debug/*/dep-lib-itoa", what: ["atime"], ago: DAY }] },
         // Some guides say to put libraries in there.
+        own_file("own-library", "deps", "libonnxruntime.so"),
+        // Cargo never writes a source into these, only a build script does, into an `out` of its own.
+        own_file("own-source", ".fingerprint/itoa-0123456789abcdef", "main.rs"),
+        own_file("own-source-in-build", "build/itoa-0123456789abcdef", "main.rs"),
+        own_file("own-source-in-out", "build/itoa/0123456789abcdef/out", "main.rs"),
         Case {
-            name: "own-library", copy: "tool", goes: .Whole, stays: "target/debug/deps",
-            change: ["mkdir -p target/debug/deps", "cp src/main.rs target/debug/deps/libonnxruntime.so"],
+            name: "own-library-moved", copy: "tool", goes: .Whole, stays: "target/debug/deps",
+            change: [
+                "mkdir -p target/debug/deps", "cp src/main.rs target/debug/deps/libonnxruntime.so",
+                "sh -c 'mv target/debug/deps target/debug/hound-look-$$(stat -c %i target/debug/deps)'",
+            ],
         },
         // Version 1.100 has other folders than those before, and leaves the old ones where they are.
         Case {
             name: "updated", copy: "tool", goes: .Always,
             change: [
-                "mkdir -p target/debug/deps target/debug/.fingerprint target/debug/build/itoa/0123456789abcdef",
-                "cp src/main.rs target/debug/deps/libitoa-0123456789abcdef.rlib", "cp -r src target/debug/.fingerprint/itoa-0123456789abcdef",
-                "cp -r src target/debug/build/itoa-0123456789abcdef", "cp -r src target/debug/build/itoa/0123456789abcdef/out",
+                "sh -c 'cd target/debug && mkdir -p deps .fingerprint/itoa-0123456789abcdef build/itoa-0123456789abcdef build/itoa/0123456789abcdef/out'",
+                "cp src/main.rs target/debug/deps/libitoa-0123456789abcdef.rlib", "cp src/main.rs target/debug/.fingerprint/itoa-0123456789abcdef/lib-itoa",
+                "cp src/main.rs target/debug/build/itoa-0123456789abcdef/output", "cp src/main.rs target/debug/build/itoa/0123456789abcdef/out/libitoa-0123456789abcdef.rlib",
             ],
         },
     ]
+}
+
+/// A project where somebody put a file of their own into one of Cargo's folders.
+fn own_file(name: str, folder: str, file: str) -> Case {
+    Case {
+        name: name.clone(), copy: "tool", goes: .Whole, stays: "target/debug/${folder.split("/")[0]}",
+        change: ["mkdir -p target/debug/$folder", "cp src/main.rs target/debug/$folder/$file"],
+    }
 }
 
 /// Compiling a package takes files that come with Node. Unless npm gets their folder, it downloads them.
@@ -519,6 +554,9 @@ pub fn Case.build(case: Case) needs { std.sys.Process } fails { Broken } {
 
 /// What goes of a `target`. Since version 1.100, Cargo keeps in `build` what used to be in the last two.
 const CARGOS: [str; 4] = ["build", "incremental", "deps", ".fingerprint"]
+
+/// The system that this machine's Cargo builds for, the way Cargo writes it.
+fn system() -> str { match std.os.host_cpu() { .Aarch64 => "aarch64-unknown-linux-gnu", .X86_64 => "x86_64-unknown-linux-gnu" } }
 
 /// Whether Cargo has built something in here.
 pub fn Case.has_cargo(case: Case) -> bool { case.parts().any({ part => part.starts_with("target/") }) }

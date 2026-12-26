@@ -1,0 +1,102 @@
+/// What Cargo can make again.
+namespace hound
+
+/// What everybody wants to know who reads that some of Cargo's folders go.
+priv const FINISHED: str = "Finished Rust programs stay. \"cargo build\" needs the internet only if it did before.\n"
+
+/// Whether Cargo calls a folder like this that it keeps for itself. Since version 1.100, it only uses `build` and
+/// `incremental`.
+priv fn is_cargos(name: [u8]) -> bool { name == b"build" || name == b"deps" || name == b"incremental" || name == b".fingerprint" }
+
+/// `all` with Cargo's own folders. They lie right beside its lock. A build can start Cargo or npm again, but none in
+/// the answer lies in another one, or in one of the `leftovers`.
+priv fn with_cargos(f: Found, move all: Vec<u32>, leftovers: Vec<(std.bytes.Bytes, Row)> = []) -> Vec<u32> needs { std.os.Libc } {
+    for i in 1..f.places.len() {
+        // If Hound was asked about it, its name is a whole path.
+        if !f.places[i].is_folder || !is_cargos(name_of(f.places[i].name)) { continue }
+        let path = f.path(i.to_u32())
+        if kind(under(around(path), b".cargo-lock")) == PLAIN && !leftovers.any({ l => inside(path, l.0).is_some() }) { all.push(i.to_u32()) }
+    }
+    let set: Set<u32> = Set.new()
+    for p in all { let _ = set.insert(p) }
+    all.filter { p =>
+        let at = f.places[p.to_u64()].around
+        while at != 0 && !set.contains(at) { at = f.places[at.to_u64()].around }
+        at == 0
+    }
+}
+
+/// The `target` that has `path` in it, if Cargo made it. Both are seen from the project.
+priv fn target_of(project: [u8], path: [u8]) -> Option<[u8]> from { path } needs { std.os.Libc } {
+    let end = if path.starts_with(b"target/") { 6 } else { std.bytes.find(path, 0, path.len, b"/target/") + 7 }
+    if end > path.len { return .None }
+    let note = read_plain(under(project, under(path[0..end], b"CACHEDIR.TAG")))?
+    if std.bytes.find(note, 0, note.len(), b"created by cargo") < note.len() { .Some(path[0..end]) } else { .None }
+}
+
+/// How the names of the compiler's files end.
+priv const ENDS: [str; 15] = [".d", ".rlib", ".rmeta", ".rmeta-link", ".so", ".dylib", ".a", ".o", ".dwo", ".dwp", ".wasm", ".s", ".ll", ".bc", ".mir"]
+
+/// How the names of Cargo's notes start, and those that are always the same.
+priv const NOTES: [str; 9] = ["bin-", "lib-", "test-", "example-", "doc-", "build-script-", "run-build-script-", "dep-", "output-"]
+priv const WORDS: [str; 5] = ["output", "stdout", "stderr", "root-output", "invoked.timestamp"]
+
+/// What follows after one of Cargo's codes in a name, such as `.d` in `app-0123456789abcdef.d`.
+priv fn after_code(name: [u8]) -> Option<[u8]> from { name } {
+    for i in 16..name.len + 1 {
+        if (i == name.len || name[i] == '.') && (i == 16 || name[i - 17] == '-') && name[i - 16..i].all({ b => std.enc.is_lower_hex_byte(b) }) { return .Some(name[i..name.len]) }
+    }
+    .None
+}
+
+/// Whether the compiler ends a name like that. A long type gets a file of its own, and a linker that somebody stops
+/// leaves one with seven random digits.
+priv fn is_compilers(end: [u8]) -> bool {
+    ENDS.any({ e => end.ends_with(std.bytes.of_str(e)) }) || end.starts_with(b".long-type-") || std.bytes.find(end, 0, end.len, b".tmp") + 11 == end.len
+}
+
+/// What speaks against Cargo having made the file at `path`, such as `deps/app-0123456789abcdef.d`. `has` knows what
+/// else lies beside it.
+priv fn cargo_doubt(path: [u8], has: ([u8]) -> bool) -> Option<str> {
+    let (name, here) = (name_of(path), name_of(around(path)))
+    let dot = std.bytes.find_byte(name, 0, name.len, '.')
+    // What the compiler keeps for the next time lies in a folder such as `s-hpevryk0tc-06ttjpx-working`.
+    let is_fine = if path.starts_with(b"incremental/") {
+        let i = std.bytes.find(path, 0, path.len, b"/s-") + 13
+        i < path.len && path[i] == '-' && (is_compilers(name) || name.ends_with(b".bin") || name.ends_with(b".lock"))
+    }
+    // It deletes these itself, unless somebody stops it.
+    else if here.len == 11 && (here.starts_with(b"rustc") || here.starts_with(b"rmeta")) || here.ends_with(b".temp-archive") { is_compilers(name) || name == b"list" }
+    else if after_code(name) is .Some(end) { end.is_empty() || is_compilers(end) }
+    else if WORDS.any({ w => name == std.bytes.of_str(w) }) || NOTES.any({ n => name.starts_with(std.bytes.of_str(n)) }) && (name.ends_with(b".json") || dot == name.len) {
+        after_code(if here == b"fingerprint" || here == b"run" { name_of(around(around(path))) } else { here }) is .Some(_)
+    }
+    // A few programs and libraries have no code. But for each, there's a list of what it's made of, such as `app.d`.
+    else {
+        let list = std.bytes.Bytes.from_vec(name[0..dot].to_vec())
+        list.push_bytes(b".d")
+        (dot == name.len || is_compilers(name[dot..name.len])) && (has(list) || name.starts_with(b"lib") && has(list.view_range(3, list.len())))
+    }
+    if is_fine { .None } else { .Some("Cargo may not have made ${quoted(path)}") }
+}
+
+/// Goes through what Cargo put into `folder`, and also notes who used it.
+pub fn Case.look_cargo(mut c: Case, m: Machine, project: [u8], folder: [u8], mut u: Use) needs { std.os.Libc, Sys } {
+    let .Some(start) = c.begin(m, project, folder, mut u) else { return }
+    c.walk(m, folder, start, [(std.bytes.Bytes.from_vec(folder.to_vec()), .Between(0))], mut u) { path, e, at =>
+        let (short, its) = (path[beside(folder).len..path.len], around(path))
+        // A build script may give any name, but only in an `out` of its own. Cargo notes beside that when it started the
+        // script, and since version 1.100 in a folder called `run`.
+        if e.is_folder && name_of(path) == b"out" && short.starts_with(b"build/") && after_code(name_of(its)) is .Some(_) && (kind(under(its, b"invoked.timestamp")) == PLAIN || kind(under(its, b"run")) == FOLDER) { (.None, .Kept) }
+        else { (if e.is_folder || at is .Kept { .None } else { cargo_doubt(short, { other => kind(under(its, other)) == PLAIN }) }, at) }
+    }
+}
+
+/// Cargo's lock in `folder`, if Hound can have it for itself alone right now. Cargo shares it with others while it
+/// builds, and waits as long as Hound keeps it. On a network drive, Cargo doesn't ask for it, and Hound can't have it.
+priv fn cargo_lock(folder: [u8]) -> Option<std.os.Fd> needs { std.os.Libc } {
+    let .Ok(lock) = (try std.os.open_bytes(under(folder, b".cargo-lock"), std.os.O_RDONLY, 0)) else { return .None }
+    if (try std.os.Libc.flock(lock.borrow().raw_fd(), std.os.LOCK_EX | std.os.LOCK_NB)) is .Ok(_) { return .Some(move lock) }
+    std.os.close_quiet(move lock)
+    .None
+}
