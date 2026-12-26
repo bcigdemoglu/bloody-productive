@@ -49,30 +49,35 @@ pub fn wsl_root() -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fai
     0
 }
 
-/// Moves Windows' clock by so many days, because this Linux follows it within seconds.
-priv fn turn_both(days: i64) needs { std.sys.Clock, std.sys.Process, std.sys.Stdio } fails { Broken, std.sys.IoError } {
-    let goal = std.sys.Clock.wall().ns / 1000000000 + days * 86400
-    let said = power("Stop-Service w32time, vmictimesync -Force -ErrorAction SilentlyContinue; Set-Date (Get-Date).AddDays($days) | Out-Null")?
-    for n in 0..120 {
-        let off = std.sys.Clock.wall().ns / 1000000000 - goal
-        if off > -60 && off < 300 { note("the clock moved by $days days, and Linux followed after $n seconds. $said")?; return }
-        std.time.sleep(std.time.seconds(1))
-    }
-    fail Broken { what: "Linux doesn't follow Windows' clock. $said" }
+/// Moves Windows' clock by so many days. It gives the dates on C:, whoever writes there. WSL's own clock is another.
+priv fn turn_windows(days: i64) needs { std.sys.Clock, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    let before = std.sys.Clock.wall().ns / 1000000000
+    let said = power("Stop-Service w32time, vmictimesync -Force -ErrorAction SilentlyContinue; Set-Date (Get-Date).AddDays($days) | Out-Null; [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()")?
+    note("Windows' clock was to move by $days days. Before that, Linux had $before. Now Windows has $said, and Linux ${std.sys.Clock.wall().ns / 1000000000}")?
+}
+
+/// Starts Hound nine days later. WSL sets its clock right again within seconds, so this has to be quick.
+priv fn nine_days_later(line: str) needs { std.sys.Clock, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero } {
+    let begin = std.sys.Clock.wall().ns / 1000000000
+    run("/", "sudo date --set=@${begin + 9 * 86400}")?
+    show("/", line)?
+    let off = std.sys.Clock.wall().ns / 1000000000 - begin
+    note(if off > 8 * 86400 { "the clock was nine days ahead all the time" } else { "WSL has set the clock right in the middle of that, so it says little" })?
+    run("/", "sudo date --set=@${begin + 5}")?
 }
 
 priv const OWN: str = "/home/me/shop"
 priv const ON_C: str = "/mnt/c/hound"
 
 /// Makes real projects of npm's nine days ago, on both disks and by both sides, and a day later a person's work in some.
-pub fn wsl_make() -> u8 needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Broken, std.sys.IoError, std.sys.Nonzero } {
+pub fn wsl_make() -> u8 needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero } {
     for line in ["id", "hound", "df -h / /mnt/c"] { show("/", line)? }
     for at in [OWN.clone(), "$ON_C/linux", "$ON_C/win"] { std.sys.Fs.make_dir_all(at)?; std.sys.write_text("$at/.gitignore", "node_modules\n")? }
     // This fills npm's cache, and needs the right time, or no server's certificate would be good.
     let lock = "npm install --package-lock-only --before 2026-12-01 --no-fund --no-audit express vite esbuild"
     for at in [OWN.clone(), "$ON_C/linux"] { for line in ["npm init --yes", lock.clone(), "npm ci --no-fund --no-audit", "rm -r node_modules"] { run(at, line)? } }
     note(windows("cd /d C:\\hound\\win && npm init --yes > nul && $lock && npm ci --no-fund --no-audit && rmdir /s /q node_modules")?)?
-    turn_both(-9)?
+    turn_windows(-9)?
     for at in [OWN.clone(), "$ON_C/linux"] { run(at, "npm ci --offline --no-fund --no-audit")? }
     note(windows("cd /d C:\\hound\\win && npm ci --offline --no-fund --no-audit")?)?
     std.sys.write_text("$ON_C/win/plain.js", "require('express')().get('/', (q, a) => a.send('fine')).get('/late', (q, a) => { try { require('esbuild'); a.send('fine') } catch (e) { a.send('broken: ' + e.code) } }).listen(3123)\n")?
@@ -83,11 +88,11 @@ pub fn wsl_make() -> u8 needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.
     // To compare. Reading the packages themselves would count as using them.
     run("/home/me", "cp -a shop/node_modules whole")?
     run("/mnt/c", "cp -a hound/linux/node_modules whole")?
-    turn_both(1)?
+    turn_windows(1)?
     note(windows("echo // mine>> C:\\hound\\patched\\node_modules\\express\\index.js")?)?
     note(power("$$f = Get-Item C:\\hound\\redated\\node_modules\\express\\index.js; $$t = $$f.LastWriteTime; Add-Content $$f '// mine'; $$f = Get-Item $$f; $$f.LastWriteTime = $$t")?)?
     note(power("New-Item -ItemType Directory C:\\hound\\mine | Out-Null; Set-Content C:\\hound\\mine\\letter mine; (Get-Item C:\\hound\\mine\\letter).LastWriteTime = '2020-01-01'; $$d = Get-Item C:\\hound\\added\\node_modules\\express; $$t = $$d.LastWriteTime; Move-Item C:\\hound\\mine C:\\hound\\added\\node_modules\\express\\mine; $$d.LastWriteTime = $$t")?)?
-    turn_both(8)?
+    turn_windows(8)?
     0
 }
 
@@ -119,7 +124,7 @@ pub fn wsl_own() -> u8 needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.s
     run("/", "sync")?
     room("before cleaning")?
     show("/", "hound")?
-    show("/", "hound clean")?
+    nine_days_later("hound clean")?
     note("after: ${left(OWN)?}")?
     run("/", "sync")?
     std.time.sleep(std.time.seconds(5))
