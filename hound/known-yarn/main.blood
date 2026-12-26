@@ -187,8 +187,8 @@ priv fn World.change_things(w: World, at: str, before: Map<str, str>, tops: Vec<
     ("$noticed of $all", archives)
 }
 
-/// Copies a project without its dates, once as it is, and once right after another letter came into a package. The first copy has to
-/// go, and the second one has to stay.
+/// Copies a project without its dates in two ways, each once as it is, and once right after another letter came into a package. The
+/// first copy has to go, and the second one has to stay.
 priv fn World.copy_it(w: World, at: str, before: Map<str, str>, tops: Vec<str>, mut faults: Vec<str>) -> str needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero } {
     let r = std.rand.seeded(2)
     let files = [path.clone() for path in files_of(before) if !path.contains("node_modules/.")]
@@ -197,9 +197,12 @@ priv fn World.copy_it(w: World, at: str, before: Map<str, str>, tops: Vec<str>, 
     let around = ""
     for top in tops { let its = std.path.parent(top) ?? ""; if "$at/$file".starts_with("$its/") && its.len() > around.len() { around = its.clone() } }
     let is_fine = true
-    for is_changed in [false, true] {
+    // On a Mac, agents also copy with `-c`, which keeps the files' dates and gives folders new ones.
+    let ways = if is_mac() { ["cp -R $at", "cp -cR $at"] } else { ["cp -R $at", "rsync -rl $at/"] }
+    for i in 0..4 {
+        let (way, is_changed) = (ways[i / 2].clone(), i % 2 == 1)
         if is_changed { let (other, n) = (text.clone(), r.below(text.len())); other[n] = other[n] ^ 1; std.sys.Fs.write("$at/$file", other)? }
-        let took = w.ask("/", "cp -R $at $copy")?.elapsed_ms
+        let took = w.ask("/", "$way $copy")?.elapsed_ms
         if is_changed { std.sys.Fs.write("$at/$file", text)? }
         let page = w.later(8, copy)?
         for top in tops {
@@ -207,13 +210,13 @@ priv fn World.copy_it(w: World, at: str, before: Map<str, str>, tops: Vec<str>, 
             let is_there = is_changed && top == "$around/node_modules"
             if if is_there { !says.ends_with(CHANGED) || !"$at/$file".starts_with("$around/${says.split(CHANGED)[0]}/") } else { says != GOES } {
                 is_fine = false
-                wrong(mut faults, "in a copy${if is_changed { " where $file has another letter" } else { "" }}, Hound says about $top: $says")
+                wrong(mut faults, "in a copy by $way${if is_changed { " where $file has another letter" } else { "" }}, Hound says about $top: $says")
             }
         }
-        std.sys.Stdio.eprintln("Copied in $took ms${if is_changed { ", with another letter in $file" } else { "" }}, and Hound looked at that for ${page.elapsed_ms} ms")
+        std.sys.Stdio.eprintln("Copied by $way in $took ms${if is_changed { ", with another letter in $file" } else { "" }}, and Hound looked at that for ${page.elapsed_ms} ms")
         std.sys.Fs.remove_tree(copy)?
     }
-    if is_fine { ", and in a copy" } else { ", but not in a copy" }
+    if is_fine { ", and in both copies" } else { ", but not in both copies" }
 }
 
 /// Kills Hound right after Yarn's list has gone, lets something new come in at that moment, and lets the disk be full. After
