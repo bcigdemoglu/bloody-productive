@@ -2,7 +2,7 @@
 
 **Rust’s build folders come right after Hound’s first release. Until then, it leaves them alone.** This is what we found out with scripts on 25 and 26 December 2026, on Linux with Cargo 1.97 and 1.101, and how we’d build it.
 
-The code so far is in commit [62e2f3c](https://github.com/bcigdemoglu/bloody-productive/blob/62e2f3c/hound/cargo.blood): `hound/cargo.blood`, 47 lines, and its tests, which passed on Linux and on a Mac ([measured](https://github.com/bcigdemoglu/bloody-productive/actions/runs/51851271556)). It finds the folders, checks the names in there and takes Cargo’s lock. We took it out because nothing used it yet.
+The first part of the code is in commit [62e2f3c](https://github.com/bcigdemoglu/bloody-productive/blob/62e2f3c/hound/cargo.blood). `hound/cargo.blood` finds the folders, checks the names in there and takes Cargo’s lock. Its tests [passed](https://github.com/bcigdemoglu/bloody-productive/actions/runs/51851271556) on Linux and on a Mac. We took it out because nothing used it yet.
 
 ## What can go
 
@@ -33,9 +33,10 @@ After an update to 1.100, the old ones stay there, and nobody uses them. One pro
 | Reading counts as use in there, too. | `cargo run` and `cargo test` write nothing when there’s nothing to build. A project that’s used every day would look untouched. |
 | Every name in there is one that Cargo gives. | A file that somebody put in there by hand would be lost. |
 
-**It doesn’t look into Cargo’s cache.** Cargo needs its packages there even with a full `target`, so what could be built before can be built after. In 600 cases of random damage, such a check said no 130 times and never prevented a loss. It would only keep the oldest projects, because Cargo deletes packages that nobody used for three months.
+**It doesn’t look into Cargo’s cache.** Cargo needs its packages there even with a full `target`, so what could be built before can be built after. In 600 cases of random damage, such a check said no 130 times and never prevented a loss. It would mostly keep the oldest projects, because Cargo deletes packages that nobody used for three months.
 
 **What it can’t see:**
+
 - What a build needs from outside, such as a download, a database or a C compiler. We took each of them away, and what had still worked with a full `target` failed. Of 1,618 packages in command-line tools, none downloads anything. Of 94 bigger projects, up to 13 have one that can.
 - A file missing in a package that Cargo has unpacked, 7 of the 600 cases. Whoever deletes everything called `target` gets there, because the package `cc` has a folder with that name.
 - A finished program that loads something from these folders. It stops until the next `cargo build`.
@@ -45,9 +46,9 @@ After an update to 1.100, the old ones stay there, and nobody uses them. One pro
 
 [Like npm’s](../checks.md#how-a-folder-goes), except for this:
 
-- **Hound takes the lock with the check, and keeps it until the last look is over.** Cargo only shares it, so Hound has to ask for it alone (`LOCK_EX`), without waiting. Then `cargo build` says “Blocking waiting for file lock on artifact directory”, and waits for minutes if it has to. It has that file open, so Hound sees it, wherever somebody started it, and puts everything back. Only a build that comes during the last look has to start over. If Hound let go right after the move, a build would make new folders, and the old ones couldn’t go back.
-- **The four share one lock.** It belongs to the opened file, not to the program. So if Hound opens `.cargo-lock` twice, it locks itself out. A copy of the handle works (`F_DUPFD_CLOEXEC`).
-- **For files in `target`, go by the date of writing,** not of change. `deps` and `build` share files with `incremental` and with the finished programs. When one name goes, the other gets a new date of change, and the project looks used because of Hound itself. And the walk through the project mustn’t overwrite the dates that the look at these folders has noted.
+- **Hound takes the lock with the check, and keeps it until the last look is over.** Cargo only shares it, so Hound has to ask for it alone (`LOCK_EX`), without waiting. A new `cargo build` then waits, for minutes if it has to. It has the lock’s file open, so Hound sees it, wherever it was started, and puts everything back. If Hound let go right after the move, a build would make new folders, and the old ones couldn’t go back.
+- **The four share one lock.** It belongs to the opened file, not to the program. If Hound opens `.cargo-lock` twice, it locks itself out. A copy of the handle works (`F_DUPFD_CLOEXEC`).
+- **For files in `target`, go by the date of writing,** not of change. `deps` and `build` share files with `incremental` and with the finished programs. When one name goes, the other gets a new date of change, and the project looks used because of Hound itself. The walk through the project also mustn’t overwrite the dates that the look at these folders has noted.
 - **We’d move them aside in `target/debug`,** not into `.git`. Cargo didn’t mind a strange folder there, and `cargo clean` takes it along. It also works where a sandbox protects `.git`, as Codex’s does on a Mac.
 - **On a completely full disk,** where nothing can move, npm’s packages go one by one. Here, Cargo’s notes have to go first, `.fingerprint` and every `fingerprint` in `build`. After that, Cargo made whatever was missing again, 18 of 18 times in a tiny project.
 - **On the screen,** each one says `"cargo build" makes it again`. Below the list, it says once: `Finished Rust programs stay. "cargo build" needs the internet only if it did before.` We tested the words on nine AI agents who knew nothing about Hound.
@@ -56,7 +57,7 @@ After an update to 1.100, the old ones stay there, and nobody uses them. One pro
 
 ## A seam for more tools
 
-Two thirds of `check.blood` hold for every kind of folder: who uses it, whose it is, where it lies, what git has, and the quiet week. So does a new rule: in a project that somebody named, git’s `index` doesn’t count as use, because just typing `git status` rewrites it. The rest is npm’s. Each tool has to answer this:
+About 70% of `check.blood` holds for every kind of folder: who uses it, whose it is, where it lies, what git has, and the quiet week. So does a new rule: in a project that somebody named, git’s `index` doesn’t count as use, because just typing `git status` rewrites it. The rest is npm’s. Each tool has to answer this:
 
 | | npm | Cargo | Yarn 1 |
 |---|---|---|---|
