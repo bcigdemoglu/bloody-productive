@@ -576,6 +576,42 @@ test "if there's no room for a new name, packages go one by one until there is" 
     }
 }
 
+test "on a full disk, the page says what went, what stays and why" {
+    provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        let end = "\nNot enough room? Ask a person what else can go. This shows what's there: hound\n"
+        for (who, code, page) in [
+            ("nobody", 0u8, "      1 B  shop\n"),
+            // The packages aren't there any more when Hound wants to make room.
+            ("takes them", 0, "\nNothing was deleted.\n\nHound leaves these alone, 1 B:\n      1 B  shop    $GONE\n"),
+            // One package is gone when somebody uses the others.
+            ("uses them", 1, "\nSomething went wrong with these, 1 B:\n      1 B  shop    $MISSING\n"),
+            ("nobody can tell", 1, "\nNothing was deleted.\n\nHound couldn't find out which programs are running, so it leaves the rest alone.\n\nHound leaves these alone, 1 B:\n      1 B  shop    Hound couldn't find out who uses it\n"),
+        ] {
+            let a = "${t.path()}/$who"
+            put("$a/x", 1)?
+            make_shop(a, "")?
+            let id = id_of("$a/shop/node_modules")?
+            let (m, c) = (quiet_machine(a, 200), Cleaning { seen: [Map.new()], can_tell: who != "nobody can tell", ..new_cleaning() })
+            let (it, held) = (hold("$a/shop", id, m.now, "hound-look-${id.ino}")?, Vec.new_linear<Held>())
+            it.row.what = "shop"
+            held.push_linear(move it)
+            if who == "takes them" { let _: Option<str> = try act(a, "mv shop/node_modules mine") }
+            let (answer, said) = (9u8, "")
+            provide { std.sys.Env.Empty, std.sys.Stdio.Capture } {
+                held = c.go_on(m, move held, std.os.ENOSPC)
+                if who == "uses them" { let _ = m.using.insert(id, "node (4711)") }
+                held = c.go_on(m, move held)
+                answer = c.run(m, FileId { dev: 0, ino: 0 }, [], [], [])
+                said = std.sys.Stdio.CaptureControl.stdout_text() ?? ""
+            }
+            for it in move held { close(move it) }
+            assert "$who: $answer $said" == "$who: $code $page$end"
+        }
+    }
+}
+
 test "Hound waits for who's running as long as it's getting somewhere" {
     provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
         // Each program counts. There are at least this one and whatever started it.

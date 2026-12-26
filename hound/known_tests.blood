@@ -50,3 +50,19 @@ test "a project in a container's image or volume is none that Hound clears" {
     ] { assert is_in_container(std.bytes.of_str(path)) }
     for path in ["/home/me/docker/containers/node_modules", "/srv/overlay2", "/srv/overlay2-old/node_modules", "/var/lib/buildkite-agent/builds/a/shop/node_modules", "/app/node_modules", ""] { assert !is_in_container(std.bytes.of_str(path)) }
 }
+
+test "in /var/lib, a build machine's user can clean up in its own folder, and nobody in one of root's" {
+    provide { std.sys.Host, std.os.Libc, Sys } {
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        let (a, is_root) = (std.bytes.of_str(t.path()), (std.os.current_euid() ?? 1) == 0)
+        let _ = bash("mkdir -p '${t.path()}/shop/node_modules'${if is_root { "; chown -R 4711 '${t.path()}'" } else { "" }}")?
+        let (packages, tmp) = (under(a, b"shop/node_modules"), std.text.from_utf8_lossy(around(a)))
+        // The folder right in `tmp` is the project's owner's. The one right in `/` is root's, as with containers.
+        assert !is_a_services(packages, tmp) && is_a_services(packages, "/")
+        // Root's own projects stay everywhere in there.
+        if is_root { let _ = bash("chown -R 0 '${t.path()}'")? }
+        assert !is_root || is_a_services(packages, tmp)
+        assert !is_a_services(packages) && !is_a_services(b"/var/library/shop") && is_a_services(b"/var/lib/shop-that-is-gone")
+    }
+}
