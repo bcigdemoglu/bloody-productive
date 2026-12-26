@@ -1,94 +1,184 @@
-/// Shows what macOS says about a program that stands in a folder, if a sandbox hides that folder from whoever
-/// asks, or hides something else. This is only here until we know.
+/// Finds out when a Mac writes down that a file was read, if nobody asks for that date. And what that does to
+/// somebody who tries Hound for the first time. This is only here until we know.
 ///
-///     hound-why hound-why
+///     out/why dates            20 minutes, on a Mac where nothing else happens
+///     out/why story HOUND...   turns back the clock
 namespace hound.why
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, MacSys } {
+    provide { std.sys.Host, std.os.Libc, MacSys } {
         let words = std.os.args()
+        if words.is_empty() || std.sys.Env.var("GITHUB_ACTIONS").is_none() { std.sys.Stdio.eprintln("why: this is only for GitHub's Macs"); return 2 }
         try {
-            if words.len() == 3 { std.sys.Stdio.eprintln(ask(std.num.parse_u64(words[1]) ?? 0, words[2])); return 0 }
-            show(std.sys.Fs.resolve(words[0])?)?
+            if words[0] == "ask" { std.sys.Stdio.eprintln(ask(words[1])?) } else if words[0] == "dates" { dates()? } else { story([w.clone() for w in words if w != "story"])? }
             0
         } catch {
             std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("why: $path: $kind"); 1 },
-            std.sys.Nonzero { output } => { std.sys.Stdio.eprintln("why: ${output.stderr}"); 1 },
+            std.sys.Nonzero { output } => { std.sys.Stdio.eprintln("why: ${output.stdout}${output.stderr}"); 1 },
+            std.os.Errno { code } => { std.sys.Stdio.eprintln("why: error $code"); 1 },
         }
     }
 }
 
-priv fn show(me: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero } {
-    let make = std.sys.argv_command(["mktemp", "-d", "${std.sys.Env.var("HOME") ?? ""}/why.XXXXXX"])
-    make.stdout = .Capture
-    let all = std.sys.Process.run(make)?.stdout.trim().clone()
-    let folder = "$all/x"
-    std.sys.Fs.make_dir_all("$folder/inside")?
-    let sleep = std.sys.argv_command(["sleep", "300"])
-    sleep.cwd = folder.clone()
-    let sleeper = std.sys.spawn_io(sleep, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: true })?
-    defer { std.sys.IoChild.abort(move sleeper) }
-    let number = "${sleeper.pid()}"
-    let most = "(allow file-write*) (allow process*) (allow sysctl*) (allow mach*) (allow ipc*) (allow signal)"
-    for rules in [
-        "(allow default)",
-        "(allow default) (deny file-read-metadata (subpath \"$folder\"))",
-        "(allow default) (deny file-read-metadata (literal \"$folder\"))",
-        "(allow default) (deny file-read-data (subpath \"$folder\"))",
-        "(allow default) (deny file-read* (subpath \"$folder\"))",
-        "(allow default) (deny file-read-xattr (subpath \"$folder\"))",
-        "(allow default) (deny file-test-existence (subpath \"$folder\"))",
-        "(allow default) (deny system*)",
-        "(allow default) (deny system-fsctl)",
-        "(deny default) (allow file-read*) $most",
-        "(deny default) (allow file-read-data) (allow file-read-metadata) $most",
-        "(allow default) (deny process-info*)",
-        "(allow default) (deny process-info* (target others))",
-        "(allow default) (deny process-info-pidinfo (target others))",
-        "(allow default) (deny sysctl-read (sysctl-name-prefix \"kern.procargs\"))",
-    ] {
-        std.sys.Stdio.eprintln("\n${rules.replace(folder, "X")}")
-        let asks = std.sys.argv_command(["sandbox-exec", "-p", "(version 1) $rules", me.clone(), "ask", number.clone(), folder.clone()])
-        asks.stdout = .Capture
-        let out = std.sys.Process.run_status(asks)?
-        std.sys.Stdio.eprintln("    ${out.stdout.trim()}${out.stderr.trim()}")
+/// Each set of files is asked for its dates only once, because asking may be what writes them down.
+priv fn dates() needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero } {
+    // Spotlight asks for dates, too.
+    let _ = run("/", "sudo mdutil -a -i off")?
+    let all = run("/", "mktemp -d ${std.sys.Env.var("HOME") ?? ""}/why.XXXXXX")?.trim().clone()
+    let after: Vec<i64> = [0, 10, 20, 30, 45, 60, 75, 90, 120, 180, 300, 600, 900]
+    let files: Vec<str> = ["cat"]
+    for seconds in after { for way in ["hound", "stat"] { files.append_move(make("$all/$way-$seconds")?) } }
+    std.time.sleep(std.time.seconds(5))
+    // From then on, all files are closed, and the program that read them has ended.
+    let begin = now()
+    let _ = std.sys.Process.run(typed(files))?
+    for seconds in after {
+        let left = begin + seconds - now()
+        if left > 0 { std.time.sleep(std.time.seconds(left)) }
+        for way in ["hound", "stat"] { tell("asked after $seconds seconds", "$all/$way-$seconds", begin, way == "hound")? }
     }
+
+    // These could write down the dates of all files, so they come last.
+    say("\n${counts()?}")
+    event(all, "sync", "sync")?
+    event(all, "purge", "sudo purge")?
+    event(all, "many", "find /Applications /Library /System/Library -type f -exec stat -f %a {} +")?
+    say(counts()?)
+    let place = "/Volumes/hound-why/x"
+    for line in ["hdiutil create -quiet -size 50m -fs APFS -volname hound-why $all/disk.dmg", "hdiutil attach -quiet $all/disk.dmg"] { let _ = run("/", line)? }
+    let read: Vec<str> = ["cat"]
+    read.append_move(make(place)?)
+    std.time.sleep(std.time.seconds(5))
+    begin = now()
+    let _ = std.sys.Process.run(typed(read))?
+    std.time.sleep(std.time.seconds(15))
+    let _ = run("/", "hdiutil detach -quiet /Volumes/hound-why")?
+    let gone = now() - begin
+    std.time.sleep(std.time.seconds(10))
+    let _ = run("/", "hdiutil attach -quiet $all/disk.dmg")?
+    tell("the disk was gone after $gone seconds, and then came back", place, begin, true)?
 }
 
-/// What macOS says here about a program and about the folder that it stands in.
-priv fn ask(number: u64, folder: str) -> str needs { MacSys, std.sys.Fs } {
-    let buf = std.bytes.Bytes.zeroed(1 << 20)
-    let name: [i32; 3] = [1, 49, number.to_i32()]
-    let len = buf.len()
-    let words: [u8] = buf.slice_mut(0, len)
-    let says: Vec<str> = []
-    says.push("words ${match (try MacSys.sysctl(mut name, mut words, mut len, 0, 0)) { .Ok(_) => "ok", .Err(e) => e.name() }}")
-    let asked: Vec<(i32, u64, str)> = [(9, 2352, "folder"), (4, 96, "task"), (13, 64, "short")]
-    for (what, size, about) in asked {
-        let one: [u8] = buf.slice_mut(0, size)
-        says.push("$about ${match (try MacSys.info(2, number.to_i32(), what, 1, mut one)) { .Ok(n) => if n.to_u64() == size { "ok" } else { "$n bytes" }, .Err(e) => e.name() }}")
-    }
-    let s = try std.sys.Fs.lstat(folder)
-    says.push("stat ${match s { .Ok(_) => "ok", .Err(_) => "no" }}")
-    says.push("list ${match (try std.sys.Fs.list(folder)) { .Ok(l) => "ok, ${l.len()} in it", .Err(_) => "no" }}")
-    let volume = std.bytes.Bytes.zeroed(2168)
-    let disk: [u8] = volume.slice_mut(0, 2168)
-    let place = std.bytes.Bytes.from_vec(std.bytes.of_str("$folder\0"))
-    says.push("statfs ${match (try MacSys.statfs(place, mut disk)) { .Ok(_) => "ok", .Err(e) => e.name() }}")
-    if s is .Ok(found) {
-        let path: [u8] = buf.slice_mut(0, 4096)
-        says.push("path ${match (try MacSys.fsgetpath(mut path, volume.view_range(48, 56), found.inode)) { .Ok(n) => "ok, $n bytes", .Err(e) => e.name() }}")
-    }
-    std.text.join(says, ", ")
+/// Reads files, does something that may write down their dates, and then asks.
+priv fn event(all: str, name: str, line: str) needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero } {
+    let read: Vec<str> = ["cat"]
+    read.append_move(make("$all/$name")?)
+    std.time.sleep(std.time.seconds(5))
+    let begin = now()
+    let _ = std.sys.Process.run(typed(read))?
+    std.time.sleep(std.time.seconds(5))
+    let command = typed(line.split(" "))
+    command.stdout = .Null
+    command.timeout_ns = 300000000000
+    let _ended: bool = try { let _ = std.sys.Process.run_status(command)?; true } catch { std.sys.IoError { .. } => false }
+    let done = now() - begin
+    std.time.sleep(std.time.seconds(5))
+    tell("after \"$line\", which ended after $done seconds", "$all/$name", begin, true)?
 }
+
+/// How many files the Mac remembers, and how many it has forgotten.
+priv fn counts() -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    std.text.join([line.clone() for line in std.sys.Process.run_status(typed(["sysctl", "kern", "vfs"]))?.stdout.split("\n") if line.contains("vnodes")], "\n")
+}
+
+priv fn make(folder: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(folder)?
+    let files = ["$folder/$i" for i in 0..3]
+    for file in files { std.sys.write_text(file, "$file\n".repeat(200))? }
+    files
+}
+
+/// Asks for the dates the way Hound does, then with `stat`, and says how many seconds after the reading they are.
+priv fn tell(about: str, folder: str, begin: i64, is_hound: bool) needs { std.sys.Clock, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero } {
+    let seconds = now() - begin
+    let hound = if is_hound { "Hound's way says ${since(std.sys.Process.run(typed([std.sys.Process.self_path()?, "ask", folder.clone()]))?.stderr, begin)}, and then " } else { "" }
+    say("$about ($seconds): ${hound}stat says ${since(std.sys.Process.run(typed(["stat", "-f", "%a", "$folder/0", "$folder/1", "$folder/2"]))?.stdout, begin)}")
+}
+
+priv fn since(dates: str, begin: i64) -> str { std.text.join(["+${(std.num.parse_i64(date) ?? 0) - begin}" for date in dates.split("\n") if !date.is_empty()], " ") }
+
+/// The dates of all files in `folder`, asked for as Hound does it.
+priv fn ask(folder: str) -> str needs { MacSys, std.os.Libc } fails { std.os.Errno } {
+    let _ = MacSys.setiopolicy_np(2, 0, 1)?
+    let open = std.os.DirFd.open_path_bytes(std.bytes.of_str(folder), false)?
+    defer { std.os.DirFd.close_quiet(move open) }
+    let buf = std.bytes.Bytes.zeroed(1 << 16)
+    let names: [u8] = buf.slice_mut(0, 1 << 16)
+    let count = MacSys.getattrlistbulk(open.raw_fd(), Wanted { count: 5, zero: 0, common: 0xA2069C0B, volume: 0, folder: 0xE, file: 0x5, fork: 0x300 }, mut names, 0x21)?
+    let at: u64 = 0
+    let dates: Vec<str> = []
+    for _i in 0..count {
+        let here = at + 24 + if (std.bytes.load_u32_le(buf, at + 4) & 0x20000000) != 0 { 4 } else { 0 }
+        dates.push("${std.bytes.load_u64_le(buf, here + 48)}")
+        at += std.bytes.load_u32_le(buf, at).to_u64()
+    }
+    std.text.join(dates, "\n")
+}
+
+@derive(Copy)
+@repr(C)
+priv struct Wanted { priv count: u16, priv zero: u16, priv common: u32, priv volume: u32, priv folder: u32, priv file: u32, priv fork: u32 }
 
 priv shareable extern service MacSys {
     @target(os: "macos")
-    fn info(call: i32, number: i32, what: i32, which: u64, mut answer: [u8]) -> i32 fails { std.os.Errno } = "__proc_info";
+    fn getattrlistbulk(folder: i32, wanted: Wanted, mut names: [u8], options: u64) -> i32 fails { std.os.Errno } = "getattrlistbulk";
     @target(os: "macos")
-    fn sysctl(mut name: [i32], @ptr mut answer: [u8], mut len: u64, change: u64, change_len: u64) -> i32 fails { std.os.Errno } = "sysctl";
-    @target(os: "macos")
-    fn statfs(@ptr path: [u8], @ptr mut one: [u8]) -> i32 fails { std.os.Errno } = "statfs";
-    @target(os: "macos")
-    fn fsgetpath(mut path: [u8], @ptr volume: [u8], number: u64) -> i64 fails { std.os.Errno } = "fsgetpath";
+    fn setiopolicy_np(kind: i32, scope: i32, policy: i32) -> i32 fails { std.os.Errno } = "setiopolicy_np";
+}
+
+/// Three weeks ago, an agent made a project, ran its tests once, and left. Now somebody tries Hound for the
+/// first time.
+priv fn story(hounds: Vec<str>) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero } {
+    // Everybody's own Mac has Spotlight on, so it stays as it is.
+    say(run("/", "sudo mdutil -a -s")?)
+    let _ = run("/", "sudo systemsetup -setusingnetworktime off")?
+    let all = run("/", "mktemp -d ${std.sys.Env.var("HOME") ?? ""}/evening.XXXXXX")?.trim().clone()
+    std.sys.Fs.make_dir_all("$all/read")?
+    for line in ["npm init --yes", "npm install --package-lock-only --before 2026-12-01 --no-fund --no-audit express typescript vite", "npm ci --no-fund --no-audit", "rm -r node_modules"] { let _ = run("$all/read", line)? }
+    for name in ["asked", "new"] { let _ = run(all, "cp -R read $name")? }
+    turn_clock(-21)?
+    let names = ["read", "asked", "new"]
+    for name in names {
+        std.sys.write_text("$all/$name/.gitignore", "node_modules\n")?
+        for line in ["touch package.json package-lock.json", "npm ci --offline --no-fund --no-audit", "git init --quiet", "git add .", "git -c user.name=a -c user.email=a@b commit --quiet --message one"] { let _ = run("$all/$name", line)? }
+    }
+    for name in ["read", "asked"] { let _ = run("$all/$name", "node -e require('express');require('typescript')")? }
+    // Here, somebody asks for the dates right after the reading.
+    let _ = run(all, "find asked -type f -exec stat -f %a {} +")?
+    std.time.sleep(std.time.seconds(300))
+    turn_clock(21)?
+    for hound in hounds {
+        for line in [hound.clone(), "$hound clean", "$hound clean $all/read"] {
+            let page = std.sys.Process.run_status(typed(line.split(" ")))?
+            say("\n$$ $line\n${page.stdout}${page.stderr}")
+            if line == hound {
+                for name in names {
+                    let read = try { run("$all/$name/node_modules", "find . -type f -amin -60")? } catch { std.sys.IoError { .. } | std.sys.Nonzero { .. } => "" }
+                    let files = [line.clone() for line in read.split("\n") if !line.is_empty()]
+                    say("$name: ${files.len()} files look as if somebody had read them within the last hour, such as ${files.get(0) ?? "none"}")
+                }
+            }
+        }
+    }
+}
+
+/// Moves the Mac's clock by so many days.
+priv fn turn_clock(days: i64) needs { std.sys.Clock, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let _ = run("/", "sudo date ${run("/", "date -r ${now() + days * 86400} +%m%d%H%M%Y.%S")?.trim()}")?
+}
+
+priv fn say(text: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(text) }
+
+priv fn now() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1000000000 }
+
+priv fn run(folder: str, line: str) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let command = typed(line.split(" "))
+    command.cwd = folder.clone()
+    std.sys.Process.run(command)?.stdout
+}
+
+priv fn typed(words: Vec<str>) -> std.sys.Command {
+    let command = std.sys.argv_command(words)
+    command.stdout = .Capture
+    command
 }
