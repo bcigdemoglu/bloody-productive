@@ -235,6 +235,7 @@ priv fn in_folders(root: str, name: str, times: u64, mut r: std.rand.Rng) -> boo
     let pace = Pace { early: 0, late: 0 }
     for time in 0..times {
         for n in 0..PLACES { make(root, "$n", 10)?; put("$root/old/$n/letter", "mine\n")? }
+        let _ = std.sys.Fs.copy_file(std.sys.Process.self_path()?, "$root/2/$PROGRAM")?
         std.time.sleep(std.time.seconds(HOUR.to_i64() + 1))
         for n in 0..PLACES {
             let before = facts("$root/$n", [])?
@@ -246,7 +247,7 @@ priv fn in_folders(root: str, name: str, times: u64, mut r: std.rand.Rng) -> boo
                 if !wrong.is_empty() { wrong[0] = "${wrong[0]}\n${out.stdout}" }
                 // If the machine is busy, one of them can be slow.
                 if pace.early == 0 || now.early < pace.early { pace = now }
-            } else {
+            } else if n == 2 { wrong = while_one_runs(root, "$n", before)? } else {
                 let what = get_in_the_way(root, "$n", pace, before, moves, mut r, mut wrong)?
                 let count = tally.get(what) ?? 0
                 tally.insert(what, count + 1)
@@ -260,6 +261,25 @@ priv fn in_folders(root: str, name: str, times: u64, mut r: std.rand.Rng) -> boo
     let parts: Vec<str> = []
     for i in 0..tally.len() { parts.push("${tally.values_view()[i]} × ${tally.keys_view()[i]}") }
     tell("on $name, where Hound takes ${(pace.early + pace.late) / 1000000} ms: ${std.text.join(parts, ", ")}", faults)?
+}
+
+/// A program that comes with a package, and the project around it.
+priv const PROGRAM: str = "home/me/shop/node_modules/p2/esbuild"
+priv const PROJECT: str = "home/me/shop"
+
+/// What's wrong when Hound cleans while a program from the packages runs that stands somewhere else. They have
+/// to stay. And they may not even move for a moment, because the program can need them at any time.
+priv fn while_one_runs(root: str, place: str, before: Map<str, Fact>) -> Vec<str> needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let c = std.sys.argv_command(["$root/$place/$PROGRAM", "rest"])
+    let program = std.sys.spawn_io(c, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: true })?
+    defer { std.sys.IoChild.abort(move program) }
+    let page = clean(root, place)?.0.stdout
+    let wrong: Vec<str> = []
+    if !page.contains("esbuild (${program.pid()}) is running in there. A person decides.") { wrong.push("esbuild (${program.pid()}) runs, and the page doesn't say so: $page") }
+    // A folder gets a new date when something leaves it, even if that comes back.
+    let after = facts("$root/$place", [])?
+    if !after.contains_str(PROGRAM) || !(before.get_view(PROJECT) is .Some(was) && after.get_view(PROJECT) is .Some(now) && was.rest == now.rest) { wrong.push("esbuild runs, and its packages have moved: $page") }
+    wrong
 }
 
 /// Gets in Hound's way in `place`, and lets the next one finish. Says what it did, and adds what's wrong.
