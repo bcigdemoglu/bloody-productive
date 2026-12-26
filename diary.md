@@ -152,3 +152,4 @@ What turned out differently than we expected, for whoever works here next. Times
 - **2026-12-26 00:22** · Comparing bytes finds what nobody would look for. After our move from shell to Blood, the package for npm differed in one thing: only its owner could read the README. A file that Blood writes is private, one that the shell writes isn’t.
 - **2026-12-26 00:22** · One line of Blood started `try/bin/hound` in another folder. On Linux, that means the Hound in there. A Mac looks for it where we are, and finds nothing.
 - **2026-12-26 00:22** · On Linux, `/proc/self` belongs to root, whoever looks. Our trials asked it whether they’re allowed to begin, and it always said yes.
+- **2026-12-26 00:30** · Whoever takes the only version of a package off npm can’t publish a better one for 24 hours. So if our very first release were dangerous, we could stop it at once, but not replace it.
