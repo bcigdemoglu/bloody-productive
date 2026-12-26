@@ -1,5 +1,5 @@
 class Hound < Formula
-  desc "Shows what fills a disk, and deletes npm's packages if they can come back"
+  desc "Intends to become the standard filesystem maintenance tool for autonomous agents"
   homepage "https://github.com/bcigdemoglu/bloody-productive/blob/main/Hound.md"
   url "https://github.com/bcigdemoglu/bloody-productive/releases/download/hound-vVERSION/hound-Darwin-arm64"
   version "VERSION"

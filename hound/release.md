@@ -21,7 +21,7 @@ None of this costs anything or makes Hound public. If somebody else has one of t
    *Take it back:* **Disable**, in the same place.
 5. **Locked releases.** [Settings](https://github.com/bcigdemoglu/bloody-productive/settings) → down to “Releases” → **Enable release immutability**. From then on nobody can swap a released file, not even with your password.
    *Take it back:* same place. What was released by then stays locked.
-6. **Words people search for.** [The repo](https://github.com/bcigdemoglu/bloody-productive) → the gear next to “About”. As description: `Tiny tools written in Blood. First comes Hound: disk space cleanup for any AI agent or human, on Mac and Linux.` As topics: `hound disk-space disk-cleanup cli ai-agents mac linux`.
+6. **Words people search for.** [The repo](https://github.com/bcigdemoglu/bloody-productive) → the gear next to “About”. As topics: `hound disk-space disk-cleanup cli ai-agents mac linux`. Your description stays as it is.
 
 ## Each release
 
