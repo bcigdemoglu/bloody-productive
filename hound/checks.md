@@ -55,9 +55,9 @@ It goes by itself only if this holds too. Otherwise it goes when you name the pr
 
 Hound does this with up to 20 folders at a time, because asking which programs are running takes longer than checking a small project. It checks the folders of one project together.
 
-Hound’s lists end after the ten biggest folders. But whatever it couldn’t put back or delete completely always gets its own line, and so does what a stopped one left behind. And if the exit code is 1, the page says why.
+Hound’s lists end after the ten biggest folders, except for the one of what it has just deleted. But whatever it couldn’t put back or delete completely always gets its own line, and so does what a stopped one left behind. And if the exit code is 1, the page says why.
 
-Some disks can’t lock a folder, such as many network drives. If two Hounds clean the same project there, the second one takes what the first has just moved for something that a stopped one left. It still gets a last look then, but only the first one knows who uses the project.
+On a network drive, a lock on a folder only holds within one machine (tried on NFS 4.2). If Hounds on two machines clean the same project there at once, the second one takes what the first has just moved for something that a stopped one left. It still gets a last look then, but only the first one knows who uses the project on its machine.
 
 A folder that somebody moves into the packages keeps the old dates of its files, but gets a new one itself. That holds on ext4, xfs, btrfs, tmpfs and overlayfs, and on a Mac on APFS. It doesn’t on HFS+, Apple’s older format, so nothing goes there.
 
@@ -123,7 +123,7 @@ On a Mac, Codex’s sandbox keeps Hound from writing into `.git`, so nothing goe
 - A Mac where containers run in Docker Desktop, OrbStack or Podman. Colima is the only one we know.
 - A Mac that asks on its screen before a program may open `Documents`, or one with iCloud Drive, Dropbox or OneDrive. GitHub’s Macs have none of that.
 - Older systems: macOS before 15, and Linux before 4.18. On 4.11 and 4.15, a look and a cleaning worked, but that’s all we tried.
-- Network drives on Linux, and folders that a virtual machine gets from the computer around it.
+- Folders that a virtual machine gets from the computer around it, and network drives with a server somewhere else. When the server was the same machine, a look and a cleaning worked on NFS 3, NFS 4.2 and SMB.
 
 If you have one of them, try it in a throwaway folder and [tell us how it went](https://github.com/bcigdemoglu/bloody-productive/issues), also if it went well.
 
