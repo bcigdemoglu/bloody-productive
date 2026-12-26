@@ -21,15 +21,15 @@ Then put this line into your `AGENTS.md` or `CLAUDE.md`. If you need `npx`, writ
 Disk full? Type `hound`. It shows what fills the disk and changes nothing. `hound clean` deletes only what this machine can make again, unless it's in use. Not installed? `npm install -g @bloody-productive/hound`. Ask before you make room any other way.
 ```
 
-With this line, your agents may type `hound clean` without asking you. In Codex’s sandbox, that deletes nothing, because Hound may not write into `.git` there. So let them type it outside.
+With this line, your agents may type `hound clean` without asking you, and that looks at the whole machine. If you’d rather be asked, such as on your own computer, add “Ask before `hound clean`, too.” In Codex’s sandbox, it deletes nothing, because Hound may not write into `.git` there. Then type it yourself.
 
 For cloud agents, the npm line belongs into the setup of their machine. Once the disk is full, npm may have no room left to install anything.
 
-Then type `hound`. It changes nothing, and its last line says what to do next. If something goes wrong, `hound feedback` says where to tell us.
+Then type `hound`, without `sudo`. It changes nothing, and its last line says what to do next. If something goes wrong, `hound feedback` says where to tell us.
 
 What AI models did on the same messy machine, with Hound and without it, is in [our race](https://github.com/bcigdemoglu/bloody-productive/blob/main/hound/race/README.md), with the lines they typed.
 
-Hound is one small file, for Linux 4.18 or later (x64 and arm64) and for Macs with an Apple chip and macOS 15 or later. We’ve only tried it on GitHub’s Macs, not on anybody’s own yet. **There’s no install script, and there never was.** If a page or a chat gives you one, it isn’t ours. Neither are npm’s plain `hound` and `hound-cli`. So if you only want to try it with `npx`, type the whole name every time: `npx @bloody-productive/hound`.
+Hound is one small file, for Linux 4.18 or later (x64 and arm64) and for Macs with an Apple chip and macOS 15 or later. Nobody has tried `hound clean` on a Mac of their own yet, only on GitHub’s. **There’s no install script, and there never was.** If a page or a chat gives you one, it isn’t ours. Neither are npm’s plain `hound` and `hound-cli`. So if you only want to try it with `npx`, type the whole name every time: `npx @bloody-productive/hound`.
 
 ## When the disk is already full
 
