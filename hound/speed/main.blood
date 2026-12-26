@@ -10,14 +10,15 @@ priv const ROUNDS: u64 = 5
 pub fn main() -> u8 {
     provide { std.sys.Host } {
         let words = std.os.args()
-        try { measure(words[0], words[1])?; 0 } catch {
+        // With a third word, it only samples where the time goes on ext4.
+        try { measure(words[0], words[1], words.len() > 2)?; 0 } catch {
             std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("speed: $path: $kind"); 1 },
             std.sys.Nonzero { output } => { std.sys.Stdio.eprintln("speed: this failed: ${output.stdout}\n${output.stderr}"); 1 },
         }
     }
 }
 
-priv fn measure(old: str, new: str) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero } {
+priv fn measure(old: str, new: str, only_samples: bool) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero } {
     for version in [old.clone(), new.clone()] { prepare(version)? }
     let _ = bash("mkdir -p out/speeds/project; cp hound/speed/project/*.json out/speeds/project; cd out/speeds/project; npm ci --ignore-scripts --no-audit --no-fund")?
     std.sys.Stdio.eprintln("${bash("uname -rm; nproc")?.trim().replace("\n", ", ")} processors, ${bash("find out/speeds/project/node_modules | wc -l")?.trim()} files and folders")
@@ -25,6 +26,11 @@ priv fn measure(old: str, new: str) needs { std.sys.Fs, std.sys.Process, std.sys
     for (disk, make) in [("ext4", "mkfs.ext4 -q -N 400000"), ("btrfs", "mkfs.btrfs -q")] {
         let _ = bash("cd out/speeds; truncate -s 6G disk; $make disk; mkdir -p now; sudo mount -o loop disk now; sudo mkdir -p now/{proc,tmp,root} now/home/p; sudo cp project/*.json now/home/p; cd now/home/p
             sudo bash -c 'echo node_modules > .gitignore; git init -q; git add .; git -c user.name=a -c user.email=a@b commit -qm one'")?
+        if only_samples {
+            let _ = bash("sudo apt-get install -y --no-install-recommends linux-tools-$$(uname -r) linux-tools-azure || true; echo 0 | sudo tee /proc/sys/kernel/kptr_restrict")?
+            for n in 0..3 { for version in [old.clone(), new.clone()] { std.sys.Stdio.eprintln("SAMPLES $version round ${n + 1}\n${samples(version)?}") } }
+            return
+        }
         for (state, before) in [("in memory", ""), ("not in memory", "echo 3 > /proc/sys/vm/drop_caches; ")] {
             let (olds, news): (Vec<Vec<u64>>, Vec<Vec<u64>>) = ([], [])
             for n in 0..ROUNDS {
@@ -69,6 +75,14 @@ priv fn count(version: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.
     let lines = start(version, "", "-c -S calls")?.lines()
     lines.truncate(16)
     std.text.join(lines, "\n")
+}
+
+/// The functions of Linux that a version is in while it cleans, each with all that it calls, and how often.
+priv fn samples(version: str) -> str needs { std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero } {
+    let _ = bash("cd out/speeds; sudo cp -a --no-preserve=ownership project/node_modules now/home/p; sudo cp $version/quick now/hound; sync; sleep 5.5")?
+    let page = bash("cd out/speeds; sudo $$(ls /usr/lib/linux-tools*/*/perf | tail -1) record -a -g -e cpu-clock -F 2999 -o perf.data env -i HOME=/root PATH=/usr/bin:/bin unshare --mount --pid --fork --kill-child --mount-proc=$$PWD/now/proc chroot now /hound clean /home/p")?
+    if !page.contains("\nDeleted") { std.sys.Stdio.eprintln("Nothing went:\n$page"); let _ = bash("exit 1")? }
+    bash("cd out/speeds; sudo $$(ls /usr/lib/linux-tools*/*/perf | tail -1) report -i perf.data --stdio --children -n -g none --comm hound --percentage relative --sort symbol | grep . | sed -n 1,120p")?
 }
 
 /// Starts a version on a fresh copy, under `strace` with these words, and answers what that has written.
