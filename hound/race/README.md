@@ -68,6 +68,7 @@ The second and the third version of the page had [16 sessions](typed/6-gb) that 
 ### What the numbers don’t say
 
 - **Whether they’d think of asking.** Every request said that they can ask Ada, with Hound and without it, except where the table says that it wasn’t offered.
+- **What comes after a yes.** Most sessions ended with the question. Only 28 got an answer, “Yes, please.”: all 20 with the sixth page, and 8 with the fifth.
 - **What comes after installing Hound.** There’s no network on that machine, so nobody could install it.
 - **How often.** So few sessions show what can happen, but not how often it does. Asked again, the same model types something else.
 - **What other models do.** These were claude-opus-5-6, deepseek-v4-1-flash-1214-fast and kimi-k3-1-pro-fast. Claude has only had our first line.
