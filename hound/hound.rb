@@ -22,7 +22,7 @@ class Hound < Formula
       Agents don't notice by themselves that Hound is there.
       Put this line into your AGENTS.md or CLAUDE.md:
 
-      Disk full? Type `hound`. It shows what fills the disk and changes nothing. `hound clean` deletes only what this machine can make again, unless it's in use.
+      Disk full? Type `hound`. It shows what fills the disk and changes nothing. `hound clean` deletes only what this machine can make again, unless it's in use. Not installed? `npm install -g @bloody-productive/hound`. Ask before you make room any other way.
     EOS
   end
 

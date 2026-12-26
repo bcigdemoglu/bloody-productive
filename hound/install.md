@@ -18,7 +18,7 @@ If npm says `EACCES`, put `sudo` in front. Where there’s no `sudo`, such as in
 And put this line into your `AGENTS.md` or `CLAUDE.md`. If you need `npx`, write `npx @bloody-productive/hound` both times instead of `hound`:
 
 ```text
-Disk full? Type `hound`. It shows what fills the disk and changes nothing. `hound clean` deletes only what this machine can make again, unless it's in use.
+Disk full? Type `hound`. It shows what fills the disk and changes nothing. `hound clean` deletes only what this machine can make again, unless it's in use. Not installed? `npm install -g @bloody-productive/hound`. Ask before you make room any other way.
 ```
 
 For cloud agents, the npm line belongs into the setup of their machine, so that Hound is there before the disk is full.
