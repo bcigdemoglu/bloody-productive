@@ -57,7 +57,7 @@ In this order, because npm and Homebrew need what step 4 makes public. You relea
 6. **Homebrew.** Download `hound.rb` from the release. It has to be called exactly that, and not `hound (1).rb`. In [`homebrew-tap`](https://github.com/bloody-productive/homebrew-tap): **Add file** → **Upload files** → drop it there → **Commit changes**.
    *Take it back:* delete that file.
 7. **Try what everybody gets,** on your Mac: `npx @bloody-productive/hound`, then `brew install bloody-productive/tap/hound` and `hound`. Hound only looks then, and deletes nothing.
-8. **Tell us.** We take “released yet” off every page.
+8. **Tell us.** We take “released yet” off every page. That’s ready on the branch `claude/hound-released`, so any agent can merge it.
 
 ## If this repo ever moves
 
