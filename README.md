@@ -8,7 +8,14 @@
 - **Safe** enough to operate without human supervision.
 - **Universal** enough to serve personal computers, containers and cloud machines.
 
-So far, it shows what fills a disk, and deletes npm’s packages if they can come back and nobody uses them. It isn’t released yet.
+So far, it shows what fills a disk, and deletes npm’s packages if they can come back and nobody uses them.
+
+```sh
+npm install -g @bloody-productive/hound
+hound
+```
+
+`hound` changes nothing. [Get Hound](hound/install.md) has other ways, also for a full disk, and the line that tells your agents.
 
 ## The bigger plan
 
@@ -16,7 +23,7 @@ So far, it shows what fills a disk, and deletes npm’s packages if they can com
 
 Remember the utilities on a PC magazine cover disc? You installed one to find out where all your disk space went and kept it for ten years. That’s the kind of software we want to make.
 
-**Status** · Planning. These are working names and proposed features. No tools have shipped.
+**Status** · Hound is out. The rest is planning: working names and proposed features.
 
 [Disk space](#disk-space-and-cleanup) · [Files](#files-and-backups) · [Notes](#notes-and-research) · [Desk](#everyday-desk-tools) · [Images](#images-and-paperwork) · [Media](#music-video-and-books) · [Devices](#device-health-and-changes)
 

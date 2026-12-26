@@ -2,7 +2,7 @@
 
 **Shows what fills a disk, and deletes what can come back: npm’s packages, so far.** A tiny, free command-line tool, for AI agents first and people second, on Linux cloud machines and on Macs. All in [Blood](https://github.com/anomalyco/blood), one file, small enough for a floppy disk.
 
-[Bloody Productive](README.md) · [Get Hound](hound/install.md) · **It isn’t released yet.** Everything on this page works, except for what’s under “Later”.
+[Bloody Productive](README.md) · [Get Hound](hound/install.md) · Everything on this page works, except for what’s under “Later”.
 
 ## What you can type
 

@@ -2,8 +2,6 @@
 
 **[Hound](https://github.com/bcigdemoglu/bloody-productive/blob/main/Hound.md) intends to become the standard filesystem maintenance tool for autonomous agents.** So far, it shows what fills a disk, and deletes what can come back: npm’s packages. It’s for AI agents, and for people too.
 
-**It isn’t released yet, so none of these lines works today.**
-
 ## Install it and tell your agents
 
 That’s one step, because agents don’t notice by themselves that Hound is there. Type one of these:

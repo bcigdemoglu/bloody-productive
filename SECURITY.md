@@ -7,5 +7,3 @@ An odd project, a link that leads somewhere else, a program that’s still worki
 **Tell us privately**, because other people’s files are at stake: [report it here](https://github.com/bcigdemoglu/bloody-productive/security/advisories/new). Only we can read that. Say how to build the mess, what you typed and what was gone. It becomes one of our trials, with your name on it if you like.
 
 The same goes for anything else that’s dangerous, such as a file or a package that calls itself Hound and [isn’t ours](hound/install.md).
-
-Hound isn’t released yet.

@@ -19,14 +19,14 @@ PyPI, apt and containers can wait.
 
 npm [won’t hand over a name or let us reserve one](https://docs.npmjs.com/policies/disputes/), so use a scope, a prefix where [only we can publish](https://docs.npmjs.com/cli/v11/using-npm/scope/). The command stays `hound`. We can still ask for npm’s `hound`.
 
-Match the scope to a GitHub account we own: `@bcigdemoglu/hound`, or `@bloody-productive/hound` once we have that GitHub organization. Without the `@`, npm before version 12 [tries that GitHub account](https://docs.npmjs.com/cli/v11/using-npm/scope/) instead.
+Match the scope to a GitHub account we own, as `@bloody-productive/hound` does. Without the `@`, npm before version 12 [tries that GitHub account](https://docs.npmjs.com/cli/v11/using-npm/scope/) instead.
 
 ### When Hound isn’t there
 
 [Round 4](../eval/results/round-4.md) asked three models. On Macs, 10 of 16 answers went to Homebrew. Linux had no favorite; 7 of 14 would install a guess.
 
 - **Some look it up.** Claude always looked first, 5 of 12 times [on GitHub](https://docs.github.com/en/search-github/searching-on-github/searching-for-repositories). Every search word must match, so our repo’s topics and `main`’s README need “hound”, “disk”, “space”, “cleanup”, “mac” and “agent”.
-- **Some read project files.** Give people one exact line for `AGENTS.md` and each setup file, once the name is ours: agents will run it.
+- **Some read project files.** Give people one exact line for `AGENTS.md` and each setup file: agents will run it.
 - **Some invent an install script.** Say beside every install line that there’s none, though agents that guess first won’t read it. We can’t own every address: [GitHub](https://docs.github.com/en/site-policy/other-site-policies/github-username-policy) and npm forbid holding names, and `hound.dev` is [taken](https://pubapi.registry.google/rdap/domain/hound.dev).
 
 **A watch list is worth it from the first release.** Our results are public, so attackers see the guesses too. A free daily GitHub workflow can warn us when one goes live, perhaps too late for the first victim.
@@ -37,7 +37,7 @@ Before installing something that deletes files, agents would check:
 
 - **The right Hound,** from its name and description.
 - **Who made it, its age and its public code.** Of 5,400 malicious npm packages, [88% were under 30 days old and 75% named no repo](https://www.databricks.com/blog/what-5400-malicious-npm-packages-reveal-about-software-supply-chain-risk-2026).
-- **No install script,** and a preview before deleting, once that’s true.
+- **No install script,** and a preview before deleting.
 - **The deletion code.** A compiled file hides it, so link the exact commit.
 
 GitHub can show all but age from day one, npm from its first release. A new tap shows the least.
@@ -90,9 +90,8 @@ npm and pip come installed, though Codex’s and Cursor’s pages don’t say. S
 - **Its own repo,** with no keys, caches or publishing rights. Avoid `pull_request_target`, which GitHub [now blocks](https://github.blog/changelog/2026-12-02-github-actions-will-block-pull-request-target-by-default-in-affected-public-repo/) in affected repos.
 - **A machine judges first, and we pay in credit.** curl [ended its bounty](https://daniel.haxx.se/blog/2026/01/26/the-end-of-the-curl-bug-bounty/) when under 5% of reports were real.
 
-For anything dangerous, turn on [private reports](https://docs.github.com/en/code-security/how-tos/report-and-fix-vulnerabilities/configure-vulnerability-reporting/configure-for-a-repository).
+Anything dangerous goes into [private reports](https://docs.github.com/en/code-security/how-tos/report-and-fix-vulnerabilities/configure-vulnerability-reporting/configure-for-a-repository).
 
 ## What we couldn’t confirm
 
-- Whether `@bloody-productive` is free on npm. npm doesn’t know that name yet, but only signing up tells.
 - Which internet setting Codex starts with.
