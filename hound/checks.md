@@ -85,12 +85,14 @@ On a Mac, Codex’s sandbox keeps Hound from writing into `.git`, so nothing goe
 
 **Changes**, which would be lost:
 - One made within ten minutes after npm put the package there, if another `npm install` followed. That renews npm’s list. Or one made within ten minutes after a copy without dates, such as `cp -r`, if that package got there after the list.
+- One made in the few milliseconds after npm has written its list, while npm itself is still running.
 - One written right into a file that kept its old date, such as with `cp -p`.
 - One in a folder that was copied later without its dates, such as with `cp -r`. Then every file looks equally new. `cp -cR` on a Mac only does that to folders, so there it’s an old file that somebody had moved in.
 - A whole package that somebody replaced by hand, if another `npm install`, a `chmod -R`, a `chown -R` or a copy came later, or less than ten minutes before. Then npm’s list still names the published one.
 - An old file that somebody moved right next to a package’s `package.json`, if npm put another package into that one later. In a tiny project, any old file that somebody moved in, if npm has renewed every other folder since.
 - Whatever somebody put right into `node_modules` under a name that starts with a dot, or into one of those folders, such as a script of their own in `.bin`. Hound takes that for something that a tool made.
 - Where somebody pointed a link by hand, such as the one to a part of the project, and which rights they gave a file. npm sets both back.
+- Work that somebody moved into the packages right before a power cut, if the disk keeps no journal. On ext4 without one, that happened in 2 of 230 cuts. The other 3,302 lost nothing.
 
 **Use.** If Hound misses one of these, a program stops until `npm ci` has run. Only what it writes into the packages at that very moment is lost:
 - Reading, on disks that don’t record it, and a second reading on the same day on most Linux disks. A Mac records only the first reading after a change, so there, “nobody read the packages” proves nothing. It writes the date down by itself, up to 74 seconds after the reading ([measured](https://github.com/bcigdemoglu/bloody-productive/actions/runs/51879003144)), or when somebody asks before that. So it can be a little late, but never too early.
