@@ -60,12 +60,12 @@ The seam itself is one function. `Case.walk` goes through a folder, checks what 
 
 What’s left, in this order:
 
-1. **Decide about [the large round](https://github.com/bcigdemoglu/bloody-productive/actions/runs/51985132876)** (its tests are on `claude/hound-wide`), red on 5 of 8 machines. We only read its output and the code so far:
-   - Three files got lost: seeds 90200000 (round 88), 92300000 (round 1080) and 95100000 (round 630). `Cleaning.run` deletes what a stopped Hound had begun to delete without another look. [The other page](../checks.md) says so about npm’s packages, too. Is that good enough?
-   - On completely full disks, all four seeds that end in 200000: somebody changed a file in a build script’s folder when Hound had already deleted `.fingerprint` and was in the middle of `deps`. Hound stopped and said that parts of `deps` are gone. It didn’t say that `cargo build` will now write over that file, and it did.
+1. **Decide about [the large round](https://github.com/bcigdemoglu/bloody-productive/actions/runs/51985132876),** which is red on 5 of 8 machines. Its test, `hound/strange/build.blood`, is only on `claude/hound-wide`, and the newest commit there has all its numbers. Nothing of this is mended:
+   - Three files got lost: seeds 90200000 (round 88), 92300000 (round 1080) and 95100000 (round 630). That’s 3 of 487 rounds in which something landed, Hound was killed in the middle, and another one came. `Cleaning.run` deletes what a stopped Hound had begun to delete without another look. [The other page](../checks.md) says so about npm’s packages, too. Is that good enough?
+   - On completely full disks, 19 of 49 times (all four seeds that end in 200000): somebody changed a file in a build script’s folder when Hound had already deleted `.fingerprint` and was in the middle of `deps`. Hound stopped and said that parts of `deps` are gone. It didn’t say that `cargo build` will now write over that file, and it did. This draft says so on the other page. Would other words be enough, or does Hound need another order there?
    - The compiler crashed once: seed 92100000, round 680. Hound had deleted nothing there. But `cargo clean` was in the same folder just when Hound moved it, didn’t find a file any more and stopped halfway. The rest is the crash from above.
-   - In gVisor, something moved in twice while Hound deleted (seed 97300014), and the test only allows that once. Three disks didn’t fit on GitHub’s machine.
-2. **Bring in `claude/hound-crowd`.** On this branch, the test `late` never gets to `build`, because that doesn’t move any more. There, it does.
+   - In gVisor, something arrived twice while Hound was deleting (seed 97300014). The test only allows that once, which is too strict. Three disks didn’t fit on GitHub’s machine.
+2. **Bring in `claude/hound-crowd`.** On this branch, the test `late` never gets to `build`, because that doesn’t move any more. There, it does. One of its jobs on x64 hit its limit of ten minutes once.
 3. **See every test fail once,** with a mistake on purpose. We made 86 in what’s new for Cargo, and `blood test` missed these eight:
    - a name may go on after its code (`deps/app-4b46ee53813a05a7x.d`)
    - any folder in `incremental` that starts with `s-` counts as the compiler’s
@@ -90,4 +90,4 @@ What’s left, in this order:
    - If Hound is killed in the middle of `build`, the rest waits for an hour.
    - Three traps would be new: a file in a script’s `out` that’s newer than its `root-output`, a `node_modules` in such an `out`, and a cleaner that takes these folders.
 7. **Run “Hound slow checks” once on this branch,** with its three Macs and seven older versions of Linux.
-8. **Finish the pages:** `Hound.md`, `hound/checks.md`, `hound/install.md`, `README.md`, `hound/npm/package.json`, the diary and this one. The 4,522 kills and 5,131 files in `checks.md` come from whoever wrote that test, and nobody has counted them again. Then delete `hound/known/`, `.github/workflows/hound-known.yml` and `.github/workflows/hound-cargo-mac.yml`, and let somebody read it all who has never seen it.
+8. **Finish the pages:** `Hound.md`, `hound/checks.md`, `hound/install.md`, `README.md`, `hound/npm/package.json`, the diary and this one. Then delete `hound/known/`, `.github/workflows/hound-known.yml` and `.github/workflows/hound-cargo-mac.yml`, and let somebody read it all who has never seen it.
