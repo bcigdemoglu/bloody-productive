@@ -29,9 +29,9 @@ priv fn again(line: str) -> u8 needs { std.sys.Process } fails { std.sys.IoError
 }
 
 /// Makes a quick Hound from `source`, and says in which folder.
-priv fn make_quick(source: str) -> str needs { std.sys.Fs, std.sys.Process } fails { Broken, std.sys.IoError, std.sys.Nonzero } {
+priv fn make_quick(source: str, to: str = "stops", pause: u64 = 50) -> str needs { std.sys.Fs, std.sys.Process } fails { Broken, std.sys.IoError, std.sys.Nonzero } {
     let here = std.sys.Fs.resolve(".")?
-    let dir = "$here/out/stops"
+    let dir = "$here/out/$to"
     std.sys.Fs.remove_tree(dir)?
     std.sys.Fs.make_dir_all("$dir/hound")?
     for file in std.sys.Fs.list(source)? {
@@ -42,9 +42,14 @@ priv fn make_quick(source: str) -> str needs { std.sys.Fs, std.sys.Process } fai
             if file.name == "check.blood" && quick == text { fail Broken { what: "$name isn't in check.blood any more" } }
             text = quick
         }
+        if pause != 50 {
+            let other = text.replace("std.time.sleep(std.time.millis(50))\n", "std.time.sleep(std.time.millis($pause))\n")
+            if file.name == "clean.blood" && other == text { fail Broken { what: "there's no pause in clean.blood" } }
+            text = other
+        }
         std.sys.write_text("$dir/hound/${file.name}", text)?
     }
-    run(here, "blood run .github/steps.blood -- build out/stops/hound out/stops/quick")?
+    run(here, "blood run .github/steps.blood -- build out/$to/hound out/$to/quick")?
     dir
 }
 
@@ -85,20 +90,22 @@ pub fn stops(source: str, seed: u64, is_late: bool) -> u8 needs { std.sys.Env, s
 
 /// The same for that many minutes, on all kinds of disks at once, and each time with the next seed. It ends as soon
 /// as something is lost, because GitHub only shows at the end what a job has said. But if `what` is
-/// "late", it tries what's in late.blood instead, and only counts. With "crowd", that's always the crowd on btrfs, where
-/// a loss is rare.
+/// "late", it tries what's in late.blood instead, and only counts. With "crowd", that's always the crowd on btrfs, with four
+/// Hounds next to each other: the one without a pause before its last look, and three that wait for 10, 50 or 200 ms.
 pub fn stops_for(source: str, seed: u64, minutes: u64, what: str) -> u8 needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Broken, std.sys.IoError, std.sys.Nonzero } {
-    let dir = make_quick(source)?
+    let dir = make_quick(source, if what == "crowd" { "no-pause" } else { "stops" })?
+    let dirs = [dir.clone(), dir.clone(), dir.clone(), dir.clone()]
+    if what == "crowd" { dirs = [dir.clone(), make_quick("out/pause/hound", "10-ms", 10)?, make_quick("out/pause/hound", "50-ms")?, make_quick("out/pause/hound", "200-ms", 200)?] }
     let is_late = what != "stops"
     let kinds = if what == "crowd" { ["crowd", "crowd", "crowd", "crowd"] } else { ["ext4", "btrfs", "xfs", if get_gvisor(dir)? { "gvisor" } else { "ext4" }] }
     let end = std.sys.Clock.now() + minutes * 60000000000
     let is_over = std.sync.Mutex.new(false)
     let codes = std.tasks.run_workers<u8>(kinds.len()) { i =>
-        let (kind, mine, worst, broken) = (kinds[i].clone(), seed + i * 100000, 0u8, 0u64)
+        let (kind, mine, worst, broken) = (kinds[i].clone(), if what == "crowd" { seed } else { seed + i * 100000 }, 0u8, 0u64)
         let next = mine
         while std.sys.Clock.now() < end && !is_over.with({ o => o }) && broken < 5 {
             // A machine that can't be built says nothing about Hound.
-            match (try on(dir, next, kind, is_late)) {
+            match (try on(dirs[i], next, kind, is_late)) {
                 .Ok(0) => {},
                 .Ok(1) => { worst = std.num.max(worst, 1); std.sys.Stdio.eprintln("NOTHING LOST, BUT: $kind, seed $next") },
                 .Ok(2) => { broken += 1; std.sys.Stdio.eprintln("NOT TRIED: $kind, seed $next") },
@@ -143,7 +150,7 @@ pub fn rounds(dir: str, seed: u64, kind: str, is_late: bool) -> u8 needs { std.o
     std.sys.Fs.make_dir_all(root)?
     make_disk(dir, "$disks/many.dmg", if kind == "crowd" { "btrfs" } else { kind })?
     attach("$disks/many.dmg", root)?
-    bad = if kind == "crowd" { crowd(root, "btrfs, seed $seed", !is_mac(), mut r)? } else if is_late { std.num.max(if std.os.target() is .Linux { late(root, "$kind, seed $seed", true, mut r)? } else { 0 }, crowd(root, "$kind, seed $seed", !is_mac(), mut r)?) } else { in_folders(root, "$kind, seed $seed", 3, mut r)? }
+    bad = if kind == "crowd" { crowd(root, "btrfs, ${dir.split("/")[dir.split("/").len() - 1]}, seed $seed", !is_mac(), mut r)? } else if is_late { std.num.max(if std.os.target() is .Linux { late(root, "$kind, seed $seed", true, mut r)? } else { 0 }, crowd(root, "$kind, seed $seed", !is_mac(), mut r)?) } else { in_folders(root, "$kind, seed $seed", 3, mut r)? }
     detach(root)?
     if is_late { return bad }
     bad = std.num.max(bad, on_copies(dir, kind, seed, 20, mut r)?)
