@@ -1,6 +1,6 @@
 # Bloody Productive
 
-Tiny tools written in [Blood](https://github.com/anomalyco/blood), a new systems language. The first is Hound, a command-line tool to find what’s filling a disk and clear it safely. AI agents come first, people second. Macs, cloud agents and other cloud machines matter equally. Hound isn’t built yet.
+Tiny tools written in [Blood](https://github.com/anomalyco/blood), a new systems language. The first is Hound, a command-line tool to find what’s filling a disk and clear it safely. AI agents come first, people second. Macs, cloud agents and other cloud machines matter equally. Hound works, but it isn’t released yet.
 
 ## Why this exists
 
