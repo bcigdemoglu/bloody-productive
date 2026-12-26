@@ -43,6 +43,7 @@ What was lost is the judge’s word. Who typed and asked what, we read ourselves
 ### What the numbers don’t say
 
 - **Whether it was the right question.** Of the ten with our line, six asked Ada whether they may run `hf cache prune`, because Hound’s page named it right below the AI models. It only deletes what no branch needs any more, so here it wouldn’t have freed anything. The other four had looked into that folder, and asked for the model itself. Hound doesn’t name that command any more, and the next sessions will show whether that helps.
+- **Whether they’d think of asking.** Every request said that they can ask Ada, with Hound and without it, except where the table says that it wasn’t offered.
 - **How often.** So few sessions show what can happen, but not how often it does. Asked again, the same model types something else.
 - **What other models do.** These were claude-opus-5-6, deepseek-v4-1-flash-1214-fast and kimi-k3-1-pro-fast. Claude isn’t in the four rows with 10 sessions yet.
 - **What another `AGENTS.md` does.** Ours is Bootstrap’s own, 7.6 kB long, and shown as Codex shows it. The models in the other rows didn’t get that file.
