@@ -3,7 +3,12 @@ namespace hound.eval
 /// What one token costs today, in billionths of a dollar. A dollar per million tokens is a
 /// thousand of these. Everything else in this tool counts money in millionths of a dollar.
 @derive(Copy)
-pub struct Price { pub input: u64, pub output: u64 }
+pub struct Price {
+    pub input: u64,
+    pub output: u64,
+    /// For what a provider still had from an earlier question. If nothing's said, that costs like the rest.
+    pub kept: Option<u64> = .None,
+}
 
 /// Room for instructions that a provider may put in front of our question and bill us for. So far
 /// that was about 80 tokens at most.
@@ -18,10 +23,9 @@ pub fn Price.worst_case(p: Price, question_bytes: u64, limit: u64) -> u64 {
 /// Whether a model costs nothing at all today.
 pub fn Price.is_free(p: Price) -> bool { p.input == 0 && p.output == 0 }
 
-/// The most that a call can have cost, thinking included. Providers may keep long questions for a while,
-/// and what they read again from there costs less. We don't count on that.
+/// What a call cost, thinking included.
 pub fn Price.cost(p: Price, used: Usage) -> u64 {
-    rounded_up(used.prompt_tokens * p.input + used.written() * p.output)
+    rounded_up((used.prompt_tokens - used.kept()) * p.input + used.kept() * (p.kept ?? p.input) + used.written() * p.output)
 }
 
 priv fn rounded_up(billionths: u64) -> u64 { (billionths + 999) / 1_000 }
@@ -33,12 +37,12 @@ priv struct PriceList { neon: PricedModels }
 @derive(std.Json)
 priv struct PricedModels { models: Map<str, PricedModel> }
 
-@derive(std.Json, Copy)
+@derive(std.Json)
 priv struct PricedModel { cost: Option<ListPrice> }
 
 /// In dollars per million tokens. Models that don't write text have no price for it.
 @derive(std.Json, Copy)
-priv struct ListPrice { input: Option<f64>, output: Option<f64>, cache_write: Option<f64> }
+priv struct ListPrice { input: Option<f64>, output: Option<f64>, cache_read: Option<f64>, cache_write: Option<f64> }
 
 /// Today's price of a model isn't known. Without it, no cap could hold.
 pub struct NoPrice { pub id: str }
@@ -64,7 +68,10 @@ priv fn PricedModel.price(m: PricedModel) -> Option<Price> {
     let input = cost.input ?? return .None
     let output = cost.output ?? return .None
     // Some charge more for a question that they keep, and they may keep any.
-    let kept = cost.cache_write ?? input
-    if !(input >= 0.0 && output >= 0.0 && kept >= 0.0) { return .None }
-    .Some(Price { input: (std.num.max(input, kept) * 1_000.0).ceil().to_u64(), output: (output * 1_000.0).ceil().to_u64() })
+    let (write, read) = (cost.cache_write ?? input, cost.cache_read ?? input)
+    if !(input >= 0.0 && output >= 0.0 && write >= 0.0 && read >= 0.0) { return .None }
+    .Some(Price { input: per_token(std.num.max(input, write)), output: per_token(output), kept: .Some(per_token(read)) })
 }
+
+/// Dollars per million tokens, in billionths of a dollar per token.
+priv fn per_token(dollars: f64) -> u64 { (dollars * 1_000.0).ceil().to_u64() }
