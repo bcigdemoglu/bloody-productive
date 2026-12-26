@@ -15,7 +15,7 @@ What goes in: only what loses something, breaks what a page promises, or sends s
 - [ ] **Issue #13, a hole:** if somebody changed `package.json` but not `package-lock.json`, `npm ci` fails, but Hound still deletes. Being closed on `claude/hound-recipe`.
 - [x] **Issue #13, our words:** corrected, row by row (`e965541`).
 - [ ] The race gets a fair row, `rm -rf` on exactly the folders that Hound deletes: run 51997880520, on `claude/hound-race-same`. Its author puts the numbers into `hound/race/README.md`.
-- [x] Issue #11, one word: `/opt/ms-playwright` belongs beside `/ms-playwright`.
+- [x] Issue #11, one word: Hound knows `/opt/ms-playwright` now, and `/opt/pw-browsers`, too, both with Playwright’s command.
 - [ ] Then: slow round (`hound-slow-checks.yml` by hand on that branch), all green. macOS 26 often gets no machine within 15 minutes: run the failed job again. Then a pull request to `main`, with a merge commit, no squash. Rehearsal of the release (`hound-release.yml`), then renew `claude/hound-released`.
 
 ## 2. Waiting for the owner
