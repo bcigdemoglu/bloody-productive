@@ -163,7 +163,7 @@ test "names tell what Cargo made in `build`, and use counts wherever it is" {
             ("put build/app/$code/{out/{app.d,data.db},fingerprint/invoked.timestamp}", AGAIN, "Cargo may not have made build/app/$code/out/data.db"),
             // Only a folder with a code can be the one of a script.
             ("mkdir target/debug/build/{app,app/run}; put build/app/out/notes.md", AGAIN, "Cargo may not have made build/app/out/notes.md"),
-            ("put deps/own-$code/out/notes.md", "Cargo may not have made deps/own-$code/out/notes.md", NOTHING),
+            ("put deps/own-$code/out/notes.md", "Cargo may not have made deps/own-$code/out/notes.md", AGAIN),
             // What Hound can't explain still says that somebody is at work.
             ("put build/y/$code/out/liby-$code.rlib deps/new.md; touch -t 203001010000 target/debug/deps/new.md", "Cargo may not have made deps/new.md", JUST_NOW),
             // That's how Hound leaves a `build`, and its new date doesn't keep the rest waiting.
@@ -191,7 +191,7 @@ test "what a build script made stays, and what's newer than that keeps it from r
             ("echo mine > $before/made.rs", "$before/made.rs"), ("echo mine > $now/deep/notes.md", "$now/deep/notes.md"), ("touch -d 2020-01-01 $before/made.rs", "$before/made.rs"), ("cp -p /etc/passwd $now/made.rs", "$now/made.rs"),
             ("mv ../deps/old $before/made.rs", "$before/made.rs"), ("mv ../deps/old $now", "$now/old"), ("rm $before/made.rs", before.clone()), ("rm $now/deep/notes.md", "$now/deep"), ("rm -r $now/deep", now.clone()), ("mkdir $now/deep/new", "$now/deep/new"),
             // Tauri's macros add these, and give them an old date.
-            ("echo > $before/$sum; mkdir $now/assets; echo > $now/assets/$sum.html; touch -d 2000-01-01 $now/assets/$sum.html", ""), ("echo > $before/$long", "$before/$long"), ("echo > $before/$sum; rm $before/made.rs", before.clone()),
+            ("echo > $before/$sum; mkdir $now/assets; echo > $now/assets/$sum.html; touch -d 2000-01-01 $now/assets/$sum.html", ""), ("echo > $before/$long", "$before/$long"), ("echo > $before/$sum; sleep 0.02; rm $before/made.rs", before.clone()),
             // In a copy, every file has just changed, and each has its old date of writing. So a new one still shows, as long as it came later.
             ("copy", ""), ("echo mine > $before/made.rs; copy", ""), ("copy; touch -d 2020-01-01T11:00 $now/made.rs", "$now/made.rs"),
             // One that somebody stopped runs again anyway.
@@ -202,9 +202,16 @@ test "what a build script made stays, and what's newer than that keeps it from r
             let says = says_about("put build/{app-$code/{invoked.timestamp,out/{made.rs,deep/notes.md}},app/$code/{run/invoked.timestamp,out/{made.rs,deep/notes.md}}}; put build/y/$code/{fingerprint/lib-y,out/liby-$code.rlib}; touch -d 2020-01-01 target/debug/deps/old; sleep 0.02
 put build/{app-$code/{output,root-output},app/$code/run/{stdout,root-output}}; sleep 0.02; cd target/debug/build
 copy() { find . -exec touch -d 2020-01-01T10:00 {} +; touch -d 2020-01-01T10:01 app-$code/root-output app/$code/run/root-output; }; $change", ["build", ".fingerprint", "incremental"])?
-            let why = if newer.is_empty() { AGAIN.clone() } else { "target/debug/build/$newer is newer than its build script's last run".replace("debug/build//../../", "") }
+            let why = if newer.is_empty() { AGAIN.clone() } else { "target/debug/build/$newer is newer than its build script's last full run".replace("debug/build//../../", "") }
             assert "$change: ${std.text.join(says, ", ")}" == "$change: $why, $why, $AGAIN"
         }
+        // npm's packages in the same project have nothing to do with that.
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        let a = t.path().clone()
+        make_shop(a, "echo > Cargo.toml; git add Cargo.toml; mkdir -p target/debug/{deps,build/app-$code/out}; echo created by cargo > target/CACHEDIR.TAG; cd target/debug; echo | tee .cargo-lock deps/app-$code build/app-$code/root-output; sleep 0.02; echo mine > build/app-$code/out/made.rs")?
+        let answers = quiet_machine(a, 200).check(bytes_of("$a/shop"), [bytes_of("$a/shop/$folder") for folder in ["node_modules", "target/debug/deps"]]).0
+        assert answers[0] is .Goes(_) && answers[1] is .Stays(why) && why == "target/debug/build/app-$code/out/made.rs is newer than its build script's last full run"
     }
 }
 
