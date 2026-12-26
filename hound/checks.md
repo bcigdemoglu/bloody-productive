@@ -130,19 +130,3 @@ If you have one of them, try it in a throwaway folder and [tell us how it went](
 ## Break it
 
 If you can make Hound delete something that can’t be made again, tell us. No other report is worth more.
-
-## Later: Cargo’s part of `target`
-
-**This isn’t built yet. Hound leaves `target` alone.** We tried it by hand on 12 known projects: 82% of `target` could go, 10.2 of 12.5 GB, and all 12 came back with no internet, in 10 seconds to 4 minutes. In an earlier try, ripgrep and bat still passed their 504 and 595 tests.
-
-| Check | Without it |
-|---|---|
-| Git has the `Cargo.toml` beside `target` and nothing inside it, and `target/CACHEDIR.TAG` says that Cargo made it. | A folder called `target` can be anything, and git can have a build. |
-| Only `build`, `deps`, `incremental` and `.fingerprint` go, and only right beside a `.cargo-lock`. | `cargo clean` takes everything, also finished programs and the benchmark history in `target/criterion`. Another cleaner [could take a Solana program’s key](https://github.com/appandflow/stim/issues/6043) out of `target/deploy`, and a new build makes a different one. |
-| Hound gets that `.cargo-lock` for itself alone, and keeps it until all four are moved. | It would pull files away from a running build. This way, a new build waits politely. |
-| Reading counts as use in there, too. | `cargo run` and `cargo test` write nothing when there’s nothing to build. A project that’s used every day would look untouched. |
-| Every name in there is one that Cargo gives. | A file that somebody put in there by hand would be lost. |
-
-**Hound doesn’t look into Cargo’s cache.** Cargo needs its packages there even with a full `target`, so what could be built before can be built after. In 600 random cases, that check said no 130 times and never prevented a loss. It would only have kept the oldest projects.
-
-Two things nobody could see there: a file that somebody put into one of Cargo’s own folders that has a code in its name, and a finished program that loads a library from `target/debug/build`. That one starts again after the next `cargo build`.
