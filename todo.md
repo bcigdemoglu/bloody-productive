@@ -2,7 +2,7 @@
 
 For whoever takes over: one line per piece of work, the most urgent first. The newest version is always on the branch `claude/hound-next` (`git show origin/claude/hound-next:todo.md`). Whoever finishes, starts or drops something changes its line. Read `AGENTS.md` and `diary.md` first.
 
-**As of December 26, 2026, 21:12 UTC.** Hound 0.1.0 is built and tested, but nothing is published. Only the owner publishes, makes accounts or allows money to be spent.
+**As of December 26, 2026, 21:25 UTC.** Hound 0.1.0 is built and tested, but nothing is published. Only the owner publishes, makes accounts or allows money to be spent.
 
 ## 1. Now: the last changes for 0.1.0, on `claude/hound-next`
 
@@ -19,7 +19,7 @@ What goes in: only what loses something, breaks what a page promises, or sends s
 - [x] **Issue #13, our words:** corrected, row by row (`e965541`).
 - [x] **The race has a fair row,** `rm -rf` on exactly the folders that Hound deletes: 9.3 seconds from a cold disk, Hound 6.2. Right after a look, it’s 3.1 and 3.6 (run 51997880520).
 - [x] Issue #11, one word: Hound knows `/opt/ms-playwright` now, and `/opt/pw-browsers`, too, both with Playwright’s command.
-- [ ] **Frozen since 21:11 UTC (`8662e51`).** Nothing new goes in any more, unless somebody loses work. Being checked: `11db1bb`, by a second pair of eyes, and the slow round 52009303097.
+- [ ] **Frozen at `2d5f0e7`.** Nothing new goes in any more, unless somebody loses work or Hound says that nobody uses something, and somebody does. Being checked: `11db1bb`, by a second pair of eyes, and the slow round 52010813023. The one before was red on Macs, because a shell that’s only open kept packages. That’s cured.
 - [ ] Then: a pull request to `main`, with a merge commit, no squash. Rehearsal of the release (`hound-release.yml` by hand on `claude/stoic-keller-llmhqb`), then renew `claude/hound-released`. If macOS gets no machine within 15 minutes, run the failed job again.
 
 ## 2. Waiting for the owner
