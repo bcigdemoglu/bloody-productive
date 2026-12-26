@@ -1,0 +1,97 @@
+/// Measures how long two versions of Hound take for the same packages: by turns, each time on a fresh copy, on ext4
+/// and btrfs, and with and without everything in memory already. Only for the branch `claude/hound-speed`.
+///
+///     out/speed 0ef26d8 20c9df9
+namespace hound.speed
+
+/// How often each version cleans in each place.
+priv const ROUNDS: u64 = 5
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let words = std.os.args()
+        try { measure(words[0], words[1])?; 0 } catch {
+            std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("speed: $path: $kind"); 1 },
+            std.sys.Nonzero { output } => { std.sys.Stdio.eprintln("speed: this failed: ${output.stdout}\n${output.stderr}"); 1 },
+        }
+    }
+}
+
+priv fn measure(old: str, new: str) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero } {
+    for version in [old.clone(), new.clone()] { prepare(version)? }
+    let _ = bash("mkdir -p out/speeds/project; cp hound/speed/project/*.json out/speeds/project; cd out/speeds/project; npm ci --ignore-scripts --no-audit --no-fund")?
+    std.sys.Stdio.eprintln("${bash("uname -rm; nproc")?.trim().replace("\n", ", ")} processors, ${bash("find out/speeds/project/node_modules | wc -l")?.trim()} files and folders")
+    let table = ""
+    for (disk, make) in [("ext4", "mkfs.ext4 -q -N 400000"), ("btrfs", "mkfs.btrfs -q")] {
+        let _ = bash("cd out/speeds; truncate -s 6G disk; $make disk; mkdir -p now; sudo mount -o loop disk now; sudo mkdir -p now/{proc,tmp,root} now/home/p; sudo cp project/*.json now/home/p; cd now/home/p
+            sudo bash -c 'echo node_modules > .gitignore; git init -q; git add .; git -c user.name=a -c user.email=a@b commit -qm one'")?
+        for (state, before) in [("in memory", ""), ("not in memory", "echo 3 > /proc/sys/vm/drop_caches; ")] {
+            let (olds, news): (Vec<Vec<u64>>, Vec<Vec<u64>>) = ([], [])
+            for n in 0..ROUNDS {
+                if n % 2 == 0 { olds.push(clean(old, before)?); news.push(clean(new, before)?) } else { news.push(clean(new, before)?); olds.push(clean(old, before)?) }
+                std.sys.Stdio.eprintln("$disk, $state, round ${n + 1}: $old ${shown(olds[n])}, $new ${shown(news[n])}")
+            }
+            let (a, b) = (middle(olds), middle(news))
+            table.push("$disk, $state: $old ${shown(a)}, $new ${shown(b)}. Looking ${change(a[1], b[1])}, deleting ${change(a[2], b[2])}, everything ${change(a[0] + a[1] + a[2], b[0] + b[1] + b[2])}\n")
+        }
+        for version in [old.clone(), new.clone()] { std.sys.Stdio.eprintln("System calls of $version on $disk:\n${count(version)?}") }
+        let _ = bash("cd out/speeds; sudo umount now; rm disk")?
+    }
+    std.sys.Stdio.eprintln("\nThe middle of $ROUNDS rounds, in milliseconds until the move, from there until the second name, and for the deletion:\n$table")
+}
+
+/// Builds the Hound of a commit with an hour that takes 4 seconds, because nobody can set back all dates of a file.
+priv fn prepare(version: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let _ = bash("rm -rf out/speeds/$version; mkdir -p out/speeds/$version; git archive $version hound | tar -x -C out/speeds/$version")?
+    let file = "out/speeds/$version/hound/check.blood"
+    let text = std.text.from_utf8_lossy(std.sys.Fs.read(file)?)
+    for (name, long) in [("HOUR", "3600"), ("WEEK", "604800")] { text = text.replace("const $name: i64 = $long\n", "const $name: i64 = 4\n") }
+    std.sys.write_text(file, text)?
+    let _ = bash("blood run .github/steps.blood -- build out/speeds/$version/hound out/speeds/$version/quick; grep -c 'const [A-Z]*: i64 = 4$$' $file | grep -qx 2")?
+}
+
+/// Lets a version clean a fresh copy. Answers how many milliseconds passed until the packages moved, from there until
+/// they got their second name, and from there until the end.
+priv fn clean(version: str, before: str) -> Vec<u64> needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero } {
+    let trace = start(version, before, "--seccomp-bpf -ttt -e trace=execve,renameat,renameat2,exit_group")?
+    let steps: Vec<u64> = []
+    for line in trace.lines() {
+        let words = line.split(" ").filter { w => !w.is_empty() }
+        let is_step = if steps.is_empty() { line.contains("execve(\"/hound\"") } else if steps.len() < 3 { line.contains("rename") && line.contains("hound-") } else { line.contains("exit_group") }
+        if is_step && steps.len() < 4 { steps.push((words[1].replace(".", "").parse_u64() ?? 0) / 1000) }
+    }
+    if steps.len() != 4 { return [0, 0, 0] }
+    [steps[1] - steps[0], steps[2] - steps[1], steps[3] - steps[2]]
+}
+
+/// What `strace` counts while a version cleans.
+priv fn count(version: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero } {
+    let lines = start(version, "", "-c")?.lines()
+    lines.truncate(16)
+    std.text.join(lines, "\n")
+}
+
+/// Starts a version on a fresh copy, under `strace` with these words, and answers what that has written.
+priv fn start(version: str, before: str, words: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero } {
+    let page = bash("sudo bash -c 'cd out/speeds; [ -e now/home/p/node_modules ] || cp -a project/node_modules now/home/p; cp $version/quick now/hound; sync; sleep 5.5; ${before}env -i HOME=/root PATH=/usr/sbin:/usr/bin:/sbin:/bin strace -f $words -o trace unshare --mount --pid --fork --kill-child --mount-proc=$$PWD/now/proc chroot now /hound clean /home/p; chmod a+r trace'")?
+    if !page.contains("\nDeleted") { std.sys.Stdio.eprintln(page) }
+    std.text.from_utf8_lossy(std.sys.Fs.read("out/speeds/trace")?)
+}
+
+priv fn shown(t: Vec<u64>) -> str { "${t[0]} + ${t[1]} + ${t[2]}" }
+
+/// The middle one of each number.
+priv fn middle(all: Vec<Vec<u64>>) -> Vec<u64> {
+    let middles: Vec<u64> = []
+    for i in 0..3 { let sorted = all.map({ t => t[i] }); sorted.sort(); middles.push(sorted[sorted.len() / 2]) }
+    middles
+}
+
+priv fn change(a: u64, b: u64) -> str { let p = (b.to_i64() - a.to_i64()) * 100 / std.num.max(1, a.to_i64()); if p >= 0 { "+$p%" } else { "$p%" } }
+
+/// What a script prints.
+priv fn bash(script: str) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let c = std.sys.command("bash")
+    c.args = ["-c", "set -e -o pipefail; $script"]
+    std.sys.Process.run(c)?.stdout
+}
