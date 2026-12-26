@@ -22,13 +22,14 @@ fn guest(input: u64, output: u64) -> Guest {
 }
 
 /// What's written down if a model always says the same. This box says what it knows about where it
-/// comes from, without the two names that `sh` adds by itself on a Mac.
+/// comes from, without the two names that `sh` adds by itself on a Mac. The money is enough for a short
+/// question, but not for one that has as many tokens as all of it has bytes.
 fn record(says: str) -> Vec<str> needs { http.Client, http.ClientStubCtrl, std.sys.Clock, std.sys.Env, std.sys.Process } fails { Stuck, std.sys.IoError } {
     let gateway = gateway(says, "stop")?
     let script = r#"say() { printf '{"line":%s,"code":0,"said":"%s","ms":1}\n' "$1" "$(env | cut -d= -f1 | grep -vxE 'SHLVL|_' | sort | tr '\n' ' ')"; }; say '""'; while read -r line; do say "$line"; done"#
     let box = open(["sh", "-c", script])?
     let record = ""
-    let why = try { session(gateway, guest(0, 0), mut box, mut record, mut Bill { left: 0 })?; "" } catch { Stuck { why } => why, std.sys.IoError { path, .. } => path }
+    let why = try { session(gateway, guest(2, 0), mut box, mut record, mut Bill { left: 520 })?; "" } catch { Stuck { why } => why, std.sys.IoError { path, .. } => path }
     (move box).abort()
     if why != "" { fail Stuck { why } }
     record.lines()
@@ -59,22 +60,23 @@ test "a question for Ada ends a session, and nobody types it" {
 test "half a line is never typed" {
     provide { std.sys.Host } {
         provide { http.Client.Stub(.empty()) } {
-            let why = try { ask(gateway("rm -rf ~", "length")?, guest(0, 0), "", mut Bill { left: 0 })? } catch { Stuck { why } => why }
+            let why = try { ask(gateway("rm -rf ~", "length")?, guest(0, 0), "", mut 0, mut Bill { left: 0 })? } catch { Stuck { why } => why }
             assert why == "no whole answer"
         }
     }
 }
 
-/// What an answer leaves of so many millionths of a dollar, and what comes back.
+/// What an answer leaves of so many millionths of a dollar, and what comes back. The question has 5 tokens
+/// at most.
 fn paid(who: Guest, left: u64, says: str, ended: str) -> (u64, str) needs { std.sys.Clock } {
     let bill = Bill { left }
-    let said = provide { http.Client.Stub(.empty()) } { try { ask(gateway(says, ended)?, who, "12345", mut bill)? } catch { Stuck { why } => why } }
+    let said = provide { http.Client.Stub(.empty()) } { try { ask(gateway(says, ended)?, who, "12345", mut 5, mut bill)? } catch { Stuck { why } => why } }
     (bill.left, said)
 }
 
 test "nothing is asked if the most that it can cost is more than what's left, and nobody pays twice" {
     provide { std.sys.Host } {
-        // A question of 5 bytes has 205 tokens at most, with what a provider puts in front of it.
+        // With what a provider may put in front of it, that's 205 tokens.
         let who = guest(2, 10)
         assert paid(who, 10_409, "df -h", "stop") == (10_409, "the rest of the money isn't enough for another answer")
         // The answer took one token each way.
