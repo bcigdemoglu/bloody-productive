@@ -168,9 +168,38 @@ pub fn wsl_on_c() -> u8 needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.
     0
 }
 
-/// Stops Hound at random moments on C:, and gets in its way.
+/// Kills Hound at random moments on C:, and lets the next one finish.
 pub fn wsl_stops(place: str, seed: u64) -> u8 needs { std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.os.Errno, std.sys.IoError, std.sys.Nonzero } {
     prepare("/opt/stops", place)?
     let r = std.rand.seeded(seed)
-    if in_folders(place, "C: from WSL", 1, mut r)? { 0 } else { 1 }
+    let begin = std.sys.Clock.now()
+    for n in 0..16 { make(place, "$n", 10)? }
+    note("16 places with 4 projects each took ${(std.sys.Clock.now() - begin) / 1000000000} s to make")?
+    std.time.sleep(std.time.seconds(HOUR.to_i64() + 1))
+    let pace = Pace { early: 0, late: 0 }
+    let bad = 0u8
+    for n in 0..16 {
+        let before = facts("$place/$n", [])?
+        let moves = moves_in(before)
+        let wrong: Vec<str> = []
+        let what = "nobody stopped it"
+        if n == 0 {
+            let (out, now) = clean(place, "$n")?
+            pace = now
+            wrong = what_stays(before, facts("$place/$n", moves)?, [])
+            wrong.push(out.stdout.clone())
+            note("the first one took ${now.early / 1000000} ms to its first move, and ${now.late / 1000000} ms from there:\n${out.stdout}")?
+            wrong.truncate(wrong.len() - 1)
+        } else {
+            kill_somewhere(place, "$n", pace, mut r)?
+            let now = facts("$place/$n", moves)?
+            let there = 0u64
+            for k in before.keys_view() { if now.contains(k) { there += 1 } }
+            what = "killed. After that, $there of ${before.len()} were still there"
+            wrong = finish(place, "$n", before, moves, false)?
+        }
+        let _ = tell("place $n: $what", wrong)?
+        if !wrong.is_empty() { bad = 1 }
+    }
+    bad
 }
