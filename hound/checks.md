@@ -91,6 +91,7 @@ Codex’s sandbox keeps Hound from writing into `.git`, on a Mac and on Linux, s
 - One made in the few milliseconds after npm has written its list, while npm itself is still running.
 - One made before a copy with `tar`, if npm wrote that package and its list within the same second. `tar` only keeps whole seconds. In 2 of 351 projects, that hid a change.
 - One written right into a file that kept its old date, such as with `cp -p`. Electron also unpacks files with old dates, so they prove nothing.
+- One made on another machine within the last minute, if both share the folder through a network drive. With NFS, it can take Linux that long to ask the server again.
 - One in a folder that was copied later without its dates, such as with `cp -r`. Then every file looks equally new. `cp -cR` on a Mac only does that to folders, so there it’s an old file that somebody had moved in.
 - One in a package’s `package.json` and in another file, if another `npm install` followed and then a copy, even one that keeps the dates, such as with `cp -a`. In a package with an install script, or on a disk that doesn’t know when a folder was made, a `chown -R` is enough.
 - A whole package that somebody replaced by hand, if another `npm install`, a `chmod -R`, a `chown -R` or a copy came later, or less than ten minutes before. Then npm’s list still names the published one.
