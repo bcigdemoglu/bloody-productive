@@ -395,6 +395,34 @@ test "if two find the same, only one of them says that it's gone" {
     }
 }
 
+/// Takes every second one of the folders `names` out of `git`, at about the moment when it's its turn.
+priv fn take_back(git: std.os.DirFd, mine: std.os.DirFd, names: Vec<str>, is_over: std.sync.WaitFlag) needs { std.os.Libc } {
+    for n in 0..names.len() / 2 {
+        for before in [names[2 * n].clone(), names[2 * n].replace("look-", "")] { while !is_over.is_set() && (try facts_of(git, bytes_of(before))) is .Ok(_) {} }
+        for _i in 0..n { let _ = try facts_of(git, b".") }
+        let _ = try git.rename_at_bytes(bytes_of(names[2 * n + 1]), mine, bytes_of(names[2 * n + 1]))
+    }
+}
+
+test "whoever takes a folder back right when it's its turn gets all of it" {
+    provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        let a = t.path().clone()
+        let _ = leave_behind(a)?
+        let names = bash("cd '$a'; mkdir mine; cd shop/.git; for f in hound-*; do mv $$f hound-look-$${f#hound-}; echo hound-look-$${f#hound-}; done")?.trim().split("\n")
+        let (git, mine, is_over) = (open_folder("$a/shop/.git")?, open_folder("$a/mine")?, std.sync.WaitFlag.new())
+        scope {
+            let taking = fork { take_back(git, mine, names, is_over) }
+            let _ = delete_all(a, names)
+            is_over.notify_all()
+            std.tasks.Task.join_ok(move taking)
+        }
+        std.sync.WaitFlag.close(move is_over); std.os.DirFd.close_quiet(move git); std.os.DirFd.close_quiet(move mine)
+        assert bash("cd '$a/mine'; for f in *; do [ $$(find $$f -type f | wc -l) = 24 ] || echo $$f; done")?.trim() == ""
+    }
+}
+
 /// Exchanges each of the folders `names` in `git` with one in `mine`, over and over.
 priv fn swap_all(git: std.os.DirFd, mine: std.os.DirFd, names: Vec<str>, is_over: std.sync.WaitFlag) needs { std.os.Libc } {
     while !is_over.is_set() {
