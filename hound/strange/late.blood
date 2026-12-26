@@ -147,28 +147,65 @@ pub fn push(root: str, place: str, i: u64) needs { std.sys.Fs } {
 /// A crowd that tries again and again to move something in, from before Hound's start until its end. If somebody came
 /// early, Hound would leave the packages alone, and that would be it. So what they want to move only appears once the
 /// packages are gone from their place. From then on, only a move that was already under way can still arrive.
-priv fn crowd(root: str, name: str, mut r: std.rand.Rng) -> u8 needs { std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.os.Errno, std.sys.IoError } {
+///
+/// If Linux can take notes, they tell for each file that took the place of another one whether Hound read its folder
+/// once more after that. If it did, it could have noticed.
+priv fn crowd(root: str, name: str, has_notes: bool, mut r: std.rand.Rng) -> u8 needs { std.os.Libc, LinuxSys, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.os.Errno, std.sys.IoError } {
     for n in 0..PLACES {
         make(root, "$n", 10)?
         for i in 0..MOVERS { put("$root/crowd/.$n-$i${if i < 12 { "/letter" } else { "" }}", "x".repeat(MINE + i))? }
     }
     std.time.sleep(std.time.seconds(HOUR.to_i64() + 1))
     let faults: Vec<str> = []
-    let (all, gone) = (0u64, 0u64)
+    let (all, gone, late, late_gone) = (0u64, 0u64, 0u64, 0u64)
     for n in 0..PLACES {
         let before = facts("$root/$n", [])?
+        let notes = if std.os.target() is .Linux && has_notes { take_notes(root, n)? } else { -1i32 }
         // Some appear right away, and others when Hound is further.
         let page = clean_in_a_crowd(root, n, if r.below(2) == 0 { 0 } else { r.below(5000000) })?
+        let read = if notes < 0 { [true, true, true, true] } else { read_later(notes) }
         for i in 0..MOVERS {
             if std.sys.Fs.exists("$root/crowd/$n-$i")? || std.sys.Fs.exists("$root/crowd/.$n-$i")? { continue }
-            all += 1
-            if lost(root, before, "$n", MINE + i, "what came to ${goal(i)}", page)? is .Some(fault) { gone += 1; faults.push("place $n: $fault") }
+            let counts = i < 12 || read[i % 4]
+            if counts { all += 1 } else { late += 1 }
+            let .Some(fault) = lost(root, before, "$n", MINE + i, "what came to ${goal(i)}", page)? else { continue }
+            if counts { gone += 1; faults.push("place $n: $fault") } else { late_gone += 1 }
         }
     }
     for n in 0..PLACES { std.sys.Fs.remove_tree("$root/$n")? }
     std.sys.Fs.remove_tree("$root/crowd")?
     faults.truncate(3)
-    verdict("on $name, in a crowd, $all things arrived after the move, and $gone of them are lost", faults)?
+    verdict("on $name, in a crowd, $all things arrived after the move, and $gone of them are lost. Of $late files that took the place of a listed one, $late_gone are, too", faults)?
+}
+
+/// From now on, Linux writes down when the four folders `p3` in the place `n` are read, get something or lose it.
+priv fn take_notes(root: str, n: u64) -> i32 needs { LinuxSys } fails { std.os.Errno } {
+    let notes = LinuxSys.inotify_init1(0x80800)?
+    for (folder, _) in goes() { let _ = LinuxSys.inotify_add_watch(notes, std.bytes.of_str("$root/$n/$folder/p3\0"), 0x1000281)? }
+    notes
+}
+
+/// Whether each of the four was read after its new `index.js` had arrived, and before that was deleted.
+priv fn read_later(notes: i32) -> [bool; 4] needs { std.os.Libc } {
+    let (is_in, is_read) = ([false, false, false, false], [false, false, false, false])
+    let room = std.bytes.Bytes.zeroed(65536)
+    while true {
+        let into: [u8] = room.slice_mut(0, 65536)
+        let size = match (try std.os.Libc.read(notes, mut into)) { .Ok(size) => size.to_u64(), .Err(_) => 0 }
+        if size == 0 { break }
+        let (all, at) = (room.view_of(), 0u64)
+        while at < size {
+            let k = (std.bytes.load_i32_le(all, at) - 1).to_u64()
+            let (what, long) = (std.bytes.load_u32_le(all, at + 4), std.bytes.load_u32_le(all, at + 12).to_u64())
+            let is_index = long > 0 && all[at + 16..at + 25] == b"index.js\0"
+            if what & 0x80 != 0 && is_index { is_in[k] = true }
+            if what & 0x200 != 0 && is_index { is_in[k] = false }
+            if what & 1 != 0 && long == 0 && is_in[k] { is_read[k] = true }
+            at += 16 + long
+        }
+    }
+    std.os.close_quiet(std.os.from_raw(notes))
+    is_read
 }
 
 /// Lets Hound clean the place `n` in the middle of the crowd. As soon as packages have moved, the things of those who
