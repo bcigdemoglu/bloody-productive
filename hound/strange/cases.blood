@@ -24,6 +24,13 @@ pub struct Case {
 /// How a machine gets a project with packages from npm.
 priv const MAKE: str = "make() { mkdir -p $$1/node_modules/a; (cd $$1; echo '{\"packages\":{\"node_modules/a\":{\"version\":\"1\",\"integrity\":\"sha1-x\"}}}' | tee package.json package-lock.json node_modules/.package-lock.json > node_modules/a/package.json; git init -q; git add package*); }";
 
+/// How a machine gets the old projects on a disk that's big enough for Hound to look at without being asked.
+priv const BIG: str = "cd ..; cp --sparse=always ../old.img .; resize2fs -f old.img 3G &> /dev/null; mkdir disk; mount -o loop old.img disk";
+/// And how `/` gets a layer there, which has these projects. It's older than all packages in it, or they'd look like a part of the image.
+priv const LAYER: str = "$BIG; mv disk/home disk/upper-actual; mkdir disk/upper-actual/home disk/workdir-actual; mv disk/upper-actual/me disk/upper-actual/home; mv disk/root disk/upper-actual; mount -t overlay overlay -o lowerdir=root,upperdir=disk/upper-actual,workdir=disk/workdir-actual root";
+/// A machine of Fly, laid out like the list in https://community.fly.io/t/25838/21. The link only has the layer's name.
+priv const FLY: str = "$LAYER; mkdir root/{.fly-upper-layer,data}; mount --move disk root/.fly-upper-layer; mount -t tmpfs tmpfs root/data; ln -s / root/data/upper-actual";
+
 pub fn cases() -> Vec<Case> {
     [
         Case {
@@ -111,6 +118,12 @@ pub fn cases() -> Vec<Case> {
             looks: "", shows: ["sleep (process 2) is running in there."], at: "/home/me/shop", user: 1000, words: ".",
         },
         Case {
+            about: "a container that got a folder further up, where a program has a file of the packages only in memory",
+            build: "$MAKE; make home/me/shop; cp $$(grep -om1 '/.*\\.so[.0-9]*$$' /proc/self/maps) home/me/shop/node_modules/a/x.node",
+            limit: "unshare --mount bash -c 'mount --bind home /mnt; cd /; LD_PRELOAD=/mnt/me/shop/node_modules/a/x.node exec sleep 99' & sleep 0.3;",
+            looks: "", shows: ["sleep (process 2) is running in there."], words: "/home/me/shop",
+        },
+        Case {
             about: "a container whose root may not look into what others run, as in Docker, and somebody's program in a project",
             build: "$MAKE; make home/me/shop", limit: "(cd home/me/shop; exec setpriv --reuid=1000 --regid=1000 --clear-groups sleep 99) & sleep 0.3; setpriv --bounding-set=-sys_ptrace",
             looks: "", shows: ["sleep (process 2) is running in there."], words: "/home/me/shop",
@@ -125,6 +138,11 @@ pub fn cases() -> Vec<Case> {
             build: "mkdir -p src/{1..32} data/{1..38}; for i in {1..32}; do mount --bind src/$$i data/$$i; done; for i in {33..38}; do mount --rbind data data/$$i; done; cp /proc/$$PPID/exe rest; fallocate -l 1G home/me/mine",
             limit: "for i in {1..10}; do unshare --mount --root=. /rest rest & done; sleep 1;",
             looks: "", shows: ["/home/me/mine"], hides: ["couldn't"], words: "/home/me",
+        },
+        Case {
+            about: "somebody's own folder, mounted in the packages of a project whose name isn't text, and another old project",
+            build: "cd ..; cp --sparse=always ../old.img .; mount -o loop old.img root; cd root; b=home/me/$$(printf 'b\\377d'); mv home/me/other $$b; mount --bind home/me/mine $$b/node_modules/p3",
+            looks: "", shows: ["\nDeleted. ", "  /home/me/shop/node_modules    \"npm ci\" next to it brings it back from npm's cache\n", "  $$'/home/me/b\\377d/node_modules'    something is mounted in it. A person decides.\n"], words: "clean",
         },
         Case {
             about: "a container that got a worktree and the .git of its main copy as two mounts",
@@ -145,7 +163,7 @@ pub fn cases() -> Vec<Case> {
             // Such as after `docker run -v /:/host -v x:/work`.
             build: "d=var/lib/docker/volumes/x/_data; mkdir host work; cd ..; cp --sparse=always ../old.img .; mount -o loop old.img root/host; mkdir -p root/host/{etc,$$d}; touch root/host/etc/os-release; mv root/host/home/me/other root/host/$$d; cp -a root/host/root root; umount root/host; debugfs -w -R \"sif $$d/other ctime 20260101\" old.img &> /dev/null
                 mount -o loop old.img root/host; mount --bind root/host/$$d root/work",
-            looks: "", shows: ["  /work/other/node_modules    also in /host/var/lib/docker/volumes/x/_data/other, where services keep their things\n", "  /host/home/me/shop/node_modules    in /host, another system whose programs Hound can't see\n"], hides: ["\nDeleted. "], at: "/work", words: "clean",
+            looks: "", shows: ["  /work/other/node_modules    also in /host/var/lib/docker/volumes/x/_data/other, where services keep their things\n", "  /host/home/me/shop/node_modules    in /host, another system whose programs Hound might miss\n"], hides: ["\nDeleted. "], at: "/work", words: "clean",
         },
         Case {
             about: "OrbStack on a Mac, where each Linux machine has all of them in /mnt/machines, and the other one is a NixOS",
@@ -153,12 +171,13 @@ pub fn cases() -> Vec<Case> {
             // On NixOS, that file is a link that leads nowhere from outside.
             build: "cd ..; mkdir pool; cp --sparse=always ../old.img .; mount -o loop old.img pool; mkdir -p pool/{a/{etc,mnt/machines/{alma,nixos}},b/{etc,srv}}; mv pool/{home,hound,proc,root,tmp} pool/a; mv pool/a/home/me/other pool/b/srv; touch pool/a/etc/os-release; ln -s /etc/static/os-release pool/b/etc; umount pool; debugfs -w -R \"sif b/srv/other ctime 20260101\" old.img &> /dev/null
                 mount -o loop old.img pool; mount --bind pool/a root; mount --bind pool/a root/mnt/machines/alma; mount --bind pool/b root/mnt/machines/nixos",
-            looks: "", shows: ["\nDeleted. ", "  /home/me/shop/node_modules    \"npm ci\" next to it brings it back from npm's cache\n", "  /mnt/machines/nixos/srv/other/node_modules    in /mnt/machines/nixos, another system whose programs Hound can't see\n"], hides: ["/alma"], words: "clean",
+            looks: "", shows: ["\nDeleted. ", "  /home/me/shop/node_modules    \"npm ci\" next to it brings it back from npm's cache\n", "  /mnt/machines/nixos/srv/other/node_modules    in /mnt/machines/nixos, another system whose programs Hound might miss\n"], hides: ["/alma"], words: "clean",
         },
         Case {
             about: "Distrobox, which has the whole machine at /run/host, and its home folder at the usual place later",
-            // As in https://github.com/89luca89/distrobox/blob/1.8.2.2/distrobox-create. Toolbox does the same.
-            build: "cd ..; mkdir pool; cp --sparse=always ../old.img .; mount -o loop old.img pool; cp -a pool/root root; mkdir -p root/run/host/{etc,home/me}; touch root/run/host/etc/os-release; for i in run/host/home/me home/me; do mount --bind pool/home/me root/$$i; done",
+            // As in https://github.com/89luca89/distrobox/blob/1.8.2.2/distrobox-create. Toolbox does the same. The worktree isn't there: its
+            // .git is in the other mount, and Linux before version 5.8 doesn't tell.
+            build: "cd ..; mkdir pool; cp --sparse=always ../old.img .; mount -o loop old.img pool; mv pool/home/me/tree pool/home/me/shop/.git/worktrees pool; cp -a pool/root root; mkdir -p root/run/host/{etc,home/me}; touch root/run/host/etc/os-release; for i in run/host/home/me home/me; do mount --bind pool/home/me root/$$i; done",
             looks: "", shows: ["\nDeleted. ", "/home/me/shop/node_modules    \"npm ci\" next to it brings it back from npm's cache\n"], hides: ["another system"], at: "/home/me", words: "clean",
         },
         Case {
@@ -190,14 +209,58 @@ pub fn cases() -> Vec<Case> {
             looks: "", shows: ["  /data/shop/node_modules    used just now, needs an hour without use\n"], hides: ["/once"],
         },
         Case {
+            about: "a machine of Fly, which shows all changes in / a second time, and a program that runs in one of the old projects",
+            build: FLY, limit: "(cd home/me/shop; exec sleep 99) & sleep 0.3;",
+            looks: "", shows: ["\nDeleted. ", "  /home/me/other/node_modules    \"npm ci\" next to it brings it back from npm's cache\n", "  /home/me/shop/node_modules    sleep (process 2) is running in there. A person decides.\n"], hides: ["/.fly-upper-layer", "can't be moved"], words: "clean",
+        },
+        Case {
+            about: "the same, and somebody who names a project where it shows a second time",
+            build: FLY, looks: "", shows: ["  /.fly-upper-layer/upper-actual/home/me/other/node_modules    the same as /home/me/other/node_modules. A person decides.\n"], hides: ["\nDeleted. "], words: "clean /.fly-upper-layer/upper-actual/home/me/other",
+        },
+        Case {
+            about: "one of Fly's Sprites, where the layer itself is mounted, and somebody who looks around there",
+            // Laid out like the list in https://pastebin.com/kt6q9fuA.
+            build: "$LAYER; mkdir -p root/.sprite/checkpoints/active; mount --bind disk/upper-actual root/.sprite/checkpoints/active; mount -o remount,bind,ro root/.sprite/checkpoints/active",
+            looks: "", shows: ["\nHound leaves all of /.sprite alone, "], hides: ["/.sprite/checkpoints/active/home"], words: "/.sprite",
+        },
+        Case {
+            about: "a cloud machine that keeps Docker's images on the same disk as the layer for /, and a program that runs in one of the old projects",
+            // Laid out like the one in https://github.com/bcigdemoglu/bloody-productive/issues/8.
+            build: "$LAYER; mkdir -p root/overlay root/var/lib/docker disk/images; fallocate -l 1G disk/images/x; mount --bind disk/images root/var/lib/docker; mount --move disk root/overlay",
+            limit: "(cd home/me/shop; exec sleep 99) & sleep 0.3;",
+            looks: "", shows: ["  /var/lib/docker    Docker's images, containers and data, maybe databases. A person decides.\n", "  /home/me/other/node_modules    \"npm ci\" next to it brings it back from npm's cache\n", "  /home/me/shop/node_modules    sleep (process 2) is running in there. A person decides.\n"], hides: ["usable on /var/lib/docker", "/overlay"],
+        },
+        Case {
+            about: "a machine whose start script makes the layer for / and the home folder in the same moment, so that both have the same dates",
+            build: "$BIG; cp -a disk/root root; mkdir -p disk/top disk/work disk/homes/me; mv disk/home/me/* disk/homes/me; mount -t overlay overlay -o lowerdir=root,upperdir=disk/top,workdir=disk/work root; mount --bind disk/homes root/home",
+            looks: "", shows: ["\nDeleted. ", "  /home/me/other/node_modules    \"npm ci\" next to it brings it back from npm's cache\n"], words: "clean",
+        },
+        Case {
+            about: "a machine of smolvm, which also shows the layers of its image, with old projects in one of them",
+            // Laid out like the list in https://github.com/smol-machines/smolvm/issues/520.
+            build: "$BIG; mkdir -p disk/layers/1 disk/overlays/vm/{upper,work}; mv disk/home disk/root disk/layers/1; mount -t overlay overlay -o lowerdir=disk/layers/1:root,upperdir=disk/overlays/vm/upper,workdir=disk/overlays/vm/work root; mkdir root/storage; mount --bind disk root/storage",
+            looks: "", shows: ["  /home/me/other/node_modules    came with this container's image, and deleting that frees nothing. A person decides.\n", "  /storage/layers/1/home/me/other/node_modules    the same as /home/me/other/node_modules. A person decides.\n"], hides: ["\nDeleted. ", "/storage/overlays"], words: "clean",
+        },
+        Case {
+            about: "a sandbox that puts a layer for its changes on top of a home folder, where /tmp shows that, too, and a program in an old project",
+            build: "$BIG; mv disk/home/me disk/top; mkdir disk/work; cp -a disk/root root; mount --bind disk root/tmp; mount -t overlay overlay -o lowerdir=root/home/me,upperdir=disk/top,workdir=disk/work root/home/me",
+            limit: "(cd home/me/shop; exec sleep 99) & sleep 0.3;", looks: "", shows: ["  /tmp/top/shop/node_modules    the same as /home/me/shop/node_modules. A person decides.\n"], hides: ["\nDeleted. "], words: "clean",
+        },
+        Case {
+            about: "a container with an old project called diff, like the layer that Docker keeps for it outside",
+            build: "cd ..; cp --sparse=always ../old.img .; mkdir disk; mount -o loop old.img disk; mkdir -p disk/overlay2/x/{diff,work} disk/volume; mv disk/home/me/other disk/volume/diff; cp -a disk/root root; umount disk; debugfs -w -R \"sif volume/diff ctime 20260101\" old.img &> /dev/null; mount -o loop old.img disk
+                mount -t overlay overlay -o lowerdir=root,upperdir=disk/overlay2/x/diff,workdir=disk/overlay2/x/work root; mkdir root/workspace; mount --bind disk/volume root/workspace",
+            looks: "", shows: ["\nDeleted. ", "  /workspace/diff/node_modules    \"npm ci\" next to it brings it back from npm's cache\n"], at: "/workspace", words: "clean",
+        },
+        Case {
             about: "a sandbox that puts a layer for its changes on top of a home folder, with packages from before and from inside",
             build: "$MAKE; make home/me/old; sleep 0.1; mkdir tmp/top tmp/work; mount -t overlay overlay -o lowerdir=home/me,upperdir=tmp/top,workdir=tmp/work home/me; make home/me/new",
             looks: "", shows: ["/home/me/old/node_modules    came with this container's image, and deleting that frees nothing. A person decides.", "/home/me/new/node_modules    used just now, needs an hour without use"], words: "/home/me",
         },
         Case {
             about: "a container with packages from its image, in one of which a tool keeps something since then",
-            build: "$MAKE; disk 60G ../host; cp -r . ../host/low; cd ../host; make low/home/me/old; sleep 0.1; mkdir top work; mount -t overlay overlay -o lowerdir=low,upperdir=top,workdir=work ../root; cd ../root; make home/me/new; for p in old new; do mkdir home/me/$$p/node_modules/.cache; fallocate -l 1G home/me/$$p/node_modules/.cache/x; done",
-            looks: "", shows: ["/home/me/old/node_modules    came with this container's image, and deleting that frees nothing. A person decides.", "/home/me/new/node_modules    used just now, needs an hour without use"],
+            build: "$MAKE; disk 60G ../host; cp -r . ../host/low; cd ../host; make low/home/me/old; make low/home/me/touched; fallocate -l 1G low/home/me/touched/node_modules/a/x; sleep 0.1; mkdir top work; mount -t overlay overlay -o lowerdir=low,upperdir=top,workdir=work ../root; cd ../root; touch home/me/touched/node_modules{,/a}; make home/me/new; for p in old new; do mkdir home/me/$$p/node_modules/.cache; fallocate -l 1G home/me/$$p/node_modules/.cache/x; done",
+            looks: "", shows: ["/home/me/old/node_modules    came with this container's image, and deleting that frees nothing. A person decides.", "/home/me/touched/node_modules    came with this container's image, and deleting that frees nothing. A person decides.", "/home/me/new/node_modules    used just now, needs an hour without use"],
         },
         Case {
             about: "a line typed again after somebody stopped it, when the packages had already moved",
