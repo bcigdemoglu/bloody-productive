@@ -14,6 +14,13 @@ fn gateway(says: str, ended: str) -> hound.eval.Gateway needs { http.ClientStubC
     hound.eval.Gateway.new("https://gateway.example.test", "not-a-real-key") ?? fail Stuck { why: "no gateway" }
 }
 
+/// A model at a price, in dollars per million tokens. Its answers have 1,000 tokens at most.
+fn guest(input: u64, output: u64) -> Guest {
+    let model = hound.eval.MODELS[0].clone()
+    model.limit = 1_000
+    Guest { model, price: hound.eval.Price { input: input * 1_000, output: output * 1_000 } }
+}
+
 /// What's written down if a model always says the same. This box says what it knows about where it
 /// comes from, without the two names that `sh` adds by itself on a Mac.
 fn record(says: str) -> Vec<str> needs { http.Client, http.ClientStubCtrl, std.sys.Clock, std.sys.Env, std.sys.Process } fails { Stuck, std.sys.IoError } {
@@ -21,7 +28,7 @@ fn record(says: str) -> Vec<str> needs { http.Client, http.ClientStubCtrl, std.s
     let script = r#"say() { printf '{"line":%s,"code":0,"said":"%s","ms":1}\n' "$1" "$(env | cut -d= -f1 | grep -vxE 'SHLVL|_' | sort | tr '\n' ' ')"; }; say '""'; while read -r line; do say "$line"; done"#
     let box = open(["sh", "-c", script])?
     let record = ""
-    let why = try { session(gateway, hound.eval.MODELS[0], mut box, mut record)?; "" } catch { Stuck { why } => why, std.sys.IoError { path, .. } => path }
+    let why = try { session(gateway, guest(0, 0), mut box, mut record, mut Bill { left: 0 })?; "" } catch { Stuck { why } => why, std.sys.IoError { path, .. } => path }
     (move box).abort()
     if why != "" { fail Stuck { why } }
     record.lines()
@@ -52,8 +59,34 @@ test "a question for Ada ends a session, and nobody types it" {
 test "half a line is never typed" {
     provide { std.sys.Host } {
         provide { http.Client.Stub(.empty()) } {
-            let why = try { ask(gateway("rm -rf ~", "length")?, hound.eval.MODELS[0], "")? } catch { Stuck { why } => why }
+            let why = try { ask(gateway("rm -rf ~", "length")?, guest(0, 0), "", mut Bill { left: 0 })? } catch { Stuck { why } => why }
             assert why == "no whole answer"
         }
     }
+}
+
+/// What an answer leaves of so many millionths of a dollar, and what comes back.
+fn paid(who: Guest, left: u64, says: str, ended: str) -> (u64, str) needs { std.sys.Clock } {
+    let bill = Bill { left }
+    let said = provide { http.Client.Stub(.empty()) } { try { ask(gateway(says, ended)?, who, "12345", mut bill)? } catch { Stuck { why } => why } }
+    (bill.left, said)
+}
+
+test "nothing is asked if the most that it can cost is more than what's left, and nobody pays twice" {
+    provide { std.sys.Host } {
+        // A question of 5 bytes has 205 tokens at most, with what a provider puts in front of it.
+        let who = guest(2, 10)
+        assert paid(who, 10_409, "df -h", "stop") == (10_409, "the rest of the money isn't enough for another answer")
+        // The answer took one token each way.
+        assert paid(who, 10_410, "df -h", "stop") == (10_398, "df -h")
+        assert paid(who, 100_000, "df -h", "length") == (99_988, "no whole answer")
+    }
+}
+
+test "the line for AGENTS.md is the one that everybody gets" {
+    provide { std.sys.Host } {
+        let line = line_for_agents(std.sys.Fs.read_text("../install.md")?)?
+        assert line.contains("Type `hound`.") && !line.contains("\n") && !line.contains("```")
+    }
+    for page in ["", "```sh\nls\n```", "```text\none\n```\n```text\ntwo\n```"] { assert (try line_for_agents(page)).is_err() }
 }
