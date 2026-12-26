@@ -55,6 +55,8 @@ It goes by itself only if this holds too. Otherwise it goes when you name the pr
 
 Hound does this with up to 20 folders at a time, because asking which programs are running takes longer than checking a small project. It checks the folders of one project together.
 
+Hound’s lists end after the ten biggest folders. But whatever it couldn’t put back or delete completely always gets its own line, and so does what a stopped one left behind. And if the exit code is 1, the page says why.
+
 Some disks can’t lock a folder, such as many network drives. If two Hounds clean the same project there, the second one takes what the first has just moved for something that a stopped one left. It still gets a last look then, but only the first one knows who uses the project.
 
 A folder that somebody moves into the packages keeps the old dates of its files, but gets a new one itself. That holds on ext4, xfs, btrfs, tmpfs and overlayfs, and on a Mac on APFS. It doesn’t on HFS+, Apple’s older format, so nothing goes there.

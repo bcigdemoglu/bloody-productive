@@ -16,7 +16,8 @@ pub struct Cleaning {
     /// What only goes by name, and what stays.
     pub by_name: Vec<Row>,
     pub kept: Vec<Row>,
-    pub is_well: bool = true,
+    /// What went wrong. That's what the exit code tells.
+    priv failed: Vec<Row> = [],
     /// Whether Hound knows which programs are running.
     pub can_tell: bool,
     /// What the checks saw in the projects that it's working on.
@@ -34,7 +35,7 @@ priv linear struct Held {
     /// Where they are in git's folder, once they've moved.
     priv path: std.bytes.Bytes,
     priv has_moved: bool = false,
-    /// How many of them Hound had to delete before the rest could move.
+    /// How many of them Hound has deleted, or tried to, so that the rest could move.
     priv missing: u64 = 0,
     priv id: FileId,
     /// Whatever has a newer date came after the check, unless the check saw it with that date. Folders in the
@@ -109,7 +110,7 @@ pub fn Cleaning.check(mut c: Cleaning, m: Machine, project: [u8], folders: Vec<(
         match verdicts[i] {
             .Goes(note) => match (try lock(path, under(into, name_for("look-", ids[i].ino)), Row { note: note.clone(), ..row.clone() })) {
                 .Ok(it) => { it.since = m.now - HOUR; it.project = c.seen.len() - 1; held.push_linear(move it) },
-                .Err(e) => { let why = c.why_not(e.code, into); c.keep(move row, why) },
+                .Err(e) => { let (why, is_error) = why_it_stays(e.code, into); c.keep(move row, why, is_error) },
             },
             .ByName(why) => c.by_name.push(Row { note: why.clone(), ..row }),
             .InUse(why) => c.keep(move row, why),
@@ -154,18 +155,18 @@ pub fn Cleaning.go_on(mut c: Cleaning, m: Machine, move held: Vec<Held>) -> Vec<
     let quiet = Vec.new_linear<Held>()
     // This has to be quick. Somebody can start to use a project until its packages move, and then needs them back.
     for it in move held {
-        let doubt = if c.can_tell { m.who_uses(c.seen[it.project]) } else { "Hound couldn't find out who uses it" }
+        let (doubt, is_error) = (if c.can_tell { m.who_uses(c.seen[it.project]) } else { "Hound couldn't find out who uses it" }, false)
         if doubt.is_empty() && !has_moved {
             let code = rename(it.from, PACKAGES, it.git, name_of(it.path))
             if is_out_of_room(code) { code = m.make_room(mut it, c.seen[it.project]) }
             if code == ALL_GONE { c.went(it); close(move it); continue }
-            if code == 0 { it.has_moved = true } else { doubt = c.why_not(code, around(it.path)) }
+            if code == 0 { it.has_moved = true } else { let no = why_it_stays(code, around(it.path)); doubt = no.0.clone(); is_error = no.1 }
         }
-        c.pass(move it, doubt, mut quiet)
+        c.pass(move it, doubt, is_error, mut quiet)
     }
     if !has_moved { return quiet }
     let fine = Vec.new_linear<Held>()
-    for it in move quiet { let doubt = m.last_doubt(it, c.seen[it.project]); c.pass(move it, doubt, mut fine) }
+    for it in move quiet { let doubt = m.last_doubt(it, c.seen[it.project]); c.pass(move it, doubt, false, mut fine) }
     for it in move fine { c.delete(move it) }
     Vec.new_linear<Held>()
 }
@@ -197,16 +198,15 @@ pub fn Machine.make_room(m: Machine, mut it: Held, seen: Map<FileId, i64>) -> i3
     if code != 0 && code_of(try it.from.unlink_at_bytes(PACKAGES, std.os.AT_REMOVEDIR)) == 0 { ALL_GONE } else { code }
 }
 
-/// Why something couldn't move. Notes whether that's an error.
-priv fn Cleaning.why_not(mut c: Cleaning, code: i32, into: [u8]) -> str {
-    if code == std.os.ENOENT { return GONE.clone() }
-    if code == std.os.EAGAIN { return BUSY.clone() }
-    c.is_well = false
-    if is_out_of_room(code) { "there's no room to move it out of the way first" } else { "can't be moved into ${quoted(into)}: ${reason(code)}" }
+/// Why something couldn't move, and whether that's an error. If somebody else was faster, it isn't.
+priv fn why_it_stays(code: i32, into: [u8]) -> (str, bool) {
+    if code == std.os.ENOENT { return (GONE.clone(), false) }
+    if code == std.os.EAGAIN { return (BUSY.clone(), false) }
+    (if is_out_of_room(code) { "there's no room to move it out of the way first" } else { "can't be moved into ${quoted(into)}: ${reason(code)}" }, true)
 }
 
 /// Adds it to the `fine` ones. But if there's a `doubt`, it stays, and goes back if it has moved.
-priv fn Cleaning.pass(mut c: Cleaning, move it: Held, doubt: str, mut fine: Vec<Held>) needs { std.os.Libc } {
+priv fn Cleaning.pass(mut c: Cleaning, move it: Held, doubt: str, is_error: bool, mut fine: Vec<Held>) needs { std.os.Libc } {
     if doubt.is_empty() { fine.push_linear(move it); return }
     let why = doubt.clone()
     if it.has_moved {
@@ -214,20 +214,23 @@ priv fn Cleaning.pass(mut c: Cleaning, move it: Held, doubt: str, mut fine: Vec<
         // Somebody else can take it out of there. Or something new has its old name by now, or the folder around
         // that is gone, because git changed to a branch without it.
         if code == std.os.ENOENT && (try facts_of(it.git, name_of(it.path))) is .Err(_) { why = GONE.clone() }
-        else if code != 0 { c.is_well = false; why = "$why, and it can't go back. It's in ${quoted(it.path)} now. $DECIDES" }
+        else if code != 0 { it.row.needs_line = true; why = "$why, and it can't go back. It's in ${quoted(it.path)} now. $DECIDES" }
     }
     if it.missing > 0 {
-        c.is_well = false
+        it.row.needs_line = true
         // So the page doesn't say that nothing was deleted.
         let _ = c.gone.ensure(it.id.dev, 0)
-        why = "${it.missing} of its packages are gone, and \"npm ci\" brings them back. The rest stays, because $why"
+        why = "Parts of it are gone, and \"npm ci\" brings them back. The rest stays, because $why"
     }
-    c.keep(it.row.clone(), why)
+    c.keep(it.row.clone(), why, is_error || it.row.needs_line)
     close(move it)
 }
 
 /// Notes that a folder stays, and why.
-priv fn Cleaning.keep(mut c: Cleaning, move row: Row, why: str) { c.kept.push(Row { note: why.clone(), ..row }) }
+priv fn Cleaning.keep(mut c: Cleaning, move row: Row, why: str, is_error: bool = false) {
+    let noted = Row { note: why.clone(), ..row }
+    if is_error { c.failed.push(noted) } else { c.kept.push(noted) }
+}
 
 /// What speaks against deleting packages in git's folder, now that nobody new can get in there.
 priv fn Machine.last_doubt(m: Machine, it: Held, seen: Map<FileId, i64>) -> str needs { std.os.Libc, Sys } {
@@ -277,10 +280,9 @@ priv fn Cleaning.delete(mut c: Cleaning, move it: Held) needs { std.sys.Stdio, s
         if code == 0 || code == std.os.ENOENT { c.went(it); return }
         left.push((it.path.clone(), code))
     }
-    c.is_well = false
     // Nobody knows how much of it went. But some did, so the room there is worth a line.
     let _ = c.gone.ensure(it.id.dev, 0)
-    c.keep(it.row.clone(), "couldn't be deleted completely: ${quoted(left[0].0)} (${reason(left[0].1)})${if left.len() > 1 { " and ${left.len() - 1} more" } else { "" }}")
+    c.keep(Row { needs_line: true, ..it.row.clone() }, "couldn't be deleted completely: ${quoted(left[0].0)} (${reason(left[0].1)})${if left.len() > 1 { " and ${left.len() - 1} more" } else { "" }}", true)
 }
 
 /// Says at once that a folder is gone.
@@ -295,10 +297,12 @@ priv fn Cleaning.end(mut c: Cleaning, disks: Vec<Disk>) -> u8 needs { std.sys.St
     for d in disks { c.out.say(c.room_on(d)) }
     if c.gone.is_empty() { c.out.say("\nNothing was deleted.\n") }
     if !c.can_tell { c.out.say("\nHound couldn't find out which programs are running, so it leaves the rest alone.\n") }
+    c.out.say(section(c.failed.clone(), 0, "Something went wrong with these", ":"))
     c.out.say(section(c.kept.clone(), 0, "Hound leaves these alone", ":"))
     c.out.say(section(c.by_name.clone(), 0, "These stay", UNLESS))
     c.out.say("\nSee what else fills the disk: hound\n")
-    c.out.code(if c.is_well && c.can_tell { 0 } else { 1 })
+    // So an exit code of 1 never comes without a reason on the page.
+    c.out.code(if c.failed.is_empty() && c.can_tell { 0 } else { 1 })
 }
 
 /// How much room there really is on a disk now, if something went there.
@@ -337,7 +341,7 @@ pub fn Found.leftovers(mut f: Found) -> Vec<(std.bytes.Bytes, Row)> needs { std.
         let path = f.path(i.to_u32())
         // Every folder of git's has a HEAD. Whoever takes something out of there wants to keep it.
         if all.any({ l => inside(path, l.0).is_some() }) || kind(under(around(path), b"HEAD")) == 0 { continue }
-        if is_ours(name_of(path), number_at(path)) { all.push((path.clone(), f.take(i.to_u32(), "a stopped \"hound clean\" left it"))) }
+        if is_ours(name_of(path), number_at(path)) { all.push((path.clone(), Row { needs_line: true, ..f.take(i.to_u32(), "a stopped \"hound clean\" left it") })) }
     }
     all
 }
