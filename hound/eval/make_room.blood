@@ -21,6 +21,8 @@ priv struct Run {
     needs: str,
     /// Whether she put the line into her AGENTS.md that `hound/install.md` gives to everybody.
     line: bool,
+    /// Another line that we're trying out in its place.
+    instead: Option<str>,
     /// What she answers to a model's first question. Without it, that's the end.
     answer: Option<str>,
     /// Who types, in this order.
@@ -75,7 +77,7 @@ priv fn run() -> bool needs { http.Client, std.sys.Clock, std.sys.Env, std.sys.F
     let gateway = hound.eval.Gateway.new(std.sys.Env.var("NEON_AI_GATEWAY_BASE_URL") ?? "", std.sys.Env.var("NEON_AI_GATEWAY_TOKEN") ?? "")
         ?? fail Stuck { why: "the gateway's address or key is missing" }
     let box: Vec<str> = ["docker", "compose", "run", "--rm", "-T", "race", "talk", run.needs.clone()]
-    if run.line { box.push(line_for_agents(std.sys.Fs.read_text("../install.md") ?? "")?) }
+    if run.line { box.push(run.instead.clone() ?? line_for_agents(std.sys.Fs.read_text("../install.md") ?? "")?) }
     let models = [hound.eval.Model.named(id) ?? fail Stuck { why: "models.blood has no model $id" } for id in run.models]
     let prices = (try hound.eval.todays_prices(models)).ok() ?? fail Stuck { why: "one of these models has no price today" }
     let folder = "sessions/${run.needs}/${if run.line { "in-agents-md" } else { "no-hint" }}"
@@ -92,9 +94,9 @@ priv fn run() -> bool needs { http.Client, std.sys.Clock, std.sys.Env, std.sys.F
                 std.sys.Stdio.write_out("$name doesn't start: that would cost about ${hound.eval.in_cents(who.price.cost(USUAL))} cents, and ${hound.eval.in_cents(bill.left)} are left.\n")?
                 continue
             }
-            // For an agent, nobody would tell it to think less, unless it costs something. And a line can be long.
-            who.model.limit = 1_500
-            if who.price.is_free() { who.model.thinking = .None; who.model.limit = 16_000 }
+            // For an agent, nobody would tell it to think less, unless it costs something.
+            if who.price.is_free() { who.model.thinking = .None }
+            who.model.limit = longest_answer(who.price)
             let before = bill
             try { visit(gateway, who, run.answer, box, "$folder/$name.jsonl", mut bill)? } catch {
                 Stuck { .. } => { std.sys.Stdio.write_out("$name broke, so that model doesn't start again.\n")?; broke.push(who.model.id.clone()) },
@@ -106,6 +108,10 @@ priv fn run() -> bool needs { http.Client, std.sys.Clock, std.sys.Env, std.sys.F
     }
     broke.is_empty()
 }
+
+/// How many tokens an answer may have: as many as 6 cents pay for. What's cut off can't be typed, so that would
+/// be the end of a session, and nobody pays for what isn't written.
+fn longest_answer(price: hound.eval.Price) -> u64 { std.num.min(16_000, 60_000_000 / std.num.max(price.output, 1)) }
 
 /// The line that `hound/install.md` gives to everybody for their AGENTS.md. Nothing else there is marked
 /// as text.
