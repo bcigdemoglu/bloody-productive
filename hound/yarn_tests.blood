@@ -143,8 +143,12 @@ priv fn make_yarns(a: str, change: str) needs { std.sys.Process, std.sys.Fs } fa
 export HOME='$a' GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@b GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@b
 cd '$a'; mkdir -p shop/{src,parts/a,node_modules/{.bin,.cache}} yarns/4.18.1; echo > yarns/4.18.1/yarn.js; cp lock shop/yarn.lock; cd shop
 printf '{\\n  \"packageManager\": \"yarn@4.18.1+sha224.0123\",\\n  \"workspaces\": [\"parts/*\"]\\n}\\n' > package.json; echo 'nodeLinker: node-modules' > .yarnrc.yml; echo {} > parts/a/package.json
-for p in {,parts/a/}node_modules/debug node_modules/{ms,ms/node_modules/ansi-regex,@types/ms,resolve}; do mkdir -p $$p/lib; for f in index.js lib/old.js package.json; do echo 1 > $$p/$$f; done; done
+# Yarn unpacks several packages at once.
+all=$$(echo {,parts/a/}node_modules/debug node_modules/{ms,ms/node_modules/ansi-regex,@types/ms,resolve}); for p in $$all; do mkdir -p $$p/lib; done; sleep 0.02
+for f in index.js lib/old.js package.json; do for p in $$all; do echo 1 > $$p/$$f; done; done
 ln -s ../parts/a node_modules/a; list=node_modules/.yarn-state.yml
+# Copies a folder without its dates, one thing after the other.
+copy() { mv $$1 ../old; mkdir $$1; for p in ../old/*; do cp -R $$p $$1; done; }
 echo node_modules > .gitignore; git init -q; git add .; git commit -qm one
 swap() { sed \"s,$$1,$$2,\" \"$$3\" > ../new; cat ../new > \"$$3\"; }
 # Yarn writes its own list last, with every install into the same file. But if somebody has changed something, it makes a new one.
@@ -190,6 +194,10 @@ test "what Yarn installed goes if nothing speaks against it, and one thing is en
             ("mkdir -p node_modules/resolve/node_modules; rm node_modules/resolve/index.js", "node_modules/resolve was changed after Yarn put it there"),
             // The same, and then Yarn installed again.
             ("echo 2 > node_modules/ms/index.js; again", EDITED), ("again; echo 2 > node_modules/ms/index.js; again", EDITED),
+            // In a copy without dates, that's as old as the rest, whatever somebody did there later.
+            ("copy node_modules; anew", "goes"), ("echo 2 > node_modules/ms/index.js; copy node_modules; touch .; anew", EDITED), ("echo 2 > node_modules/ms/index.js; copy node_modules; anew; touch node_modules/debug; again", EDITED),
+            ("echo 2 > node_modules/ms/index.js; copy node_modules; anew; touch node_modules/ms; again", EDITED), ("echo 2 > parts/a/node_modules/debug/lib/old.js; copy parts/a; anew", "parts/a/node_modules/debug was changed after Yarn put it there"),
+            ("echo 2 > node_modules/ms/node_modules/ansi-regex/index.js; copy node_modules; touch node_modules/ms; anew", "node_modules/ms/node_modules/ansi-regex was changed after Yarn put it there"),
             // Or it brought a package back later.
             ("mv node_modules/ms ..; cp -R ../ms node_modules; again", "goes"), ("mv node_modules/ms ..; cp -R ../ms node_modules; again; sleep 1.1; echo 2 > node_modules/ms/index.js; again", EDITED),
         ] { check_yarns(change, answer)? }

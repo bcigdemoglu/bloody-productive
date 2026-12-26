@@ -100,6 +100,12 @@ pub fn Case.look_yarn(mut c: Case, m: Machine, project: [u8], names: [u8], folde
     }
     let list = start.clone()
     let _ = read_at(folder, mut std.bytes.Bytes.new()) { name, e => if name == YARN_LIST { list = e.clone() } }
+    // When each package's folder was made, and when something last came into it or went.
+    let made: Vec<(i64, i64, Vec<u8>)> = []
+    for name in installed.keys_view() {
+        let path = std.bytes.of_str(name)
+        if !path.is_empty() && kind(under(here, path)) == FOLDER && (try folder_at(under(here, path))) is .Ok((_, e)) { made.push((e.born, e.nanos, path.clone())) }
+    }
     let sums: Vec<u32> = []
     for n in 0..256u32 { let sum = n; for _ in 0..8 { sum = (sum >> 1) ^ (sum & 1) * 0xedb88320 }; sums.push(sum) }
     for i in 0..1792u64 { sums.push((sums[i] >> 8) ^ sums[(sums[i] & 255).to_u64()]) }
@@ -117,7 +123,11 @@ pub fn Case.look_yarn(mut c: Case, m: Machine, project: [u8], names: [u8], folde
         if !is_part && last.is_empty() && first.is_empty() {
             // Yarn writes its list when it's done, and the next time into the same file. So a file that's older than that came with
             // the first install, and nobody changes things while that runs. After a later one, Hound can't be as sure.
-            let (wait, until) = if e.born < list.born { (10i64, std.num.min(list.born, list.nanos)) } else { (1i64, list.nanos) }
+            let (wait, end) = if e.born < list.born { (10i64, std.num.min(list.born, list.nanos)) } else { (1i64, list.nanos) }
+            // But in a copy without dates, such as with `cp -r`, a change is as old as the rest. There, one package comes after the
+            // other, and Yarn makes several at once. So if no other one was made meanwhile, Hound reads all of its files.
+            let until = 0i64
+            for a in made { if a.0 < e.nanos && e.born < a.1 && std.num.max(e.nanos, a.1) <= end && inside(a.2, path) is .None && inside(path, a.2) is .None { until = end; break } }
             let name = archive_name(std.bytes.of_str(package))
             for a in archives {
                 let n = if a.0.view_of() == name.view_of() { things_in(a.1, its, under(here, path), e.born, wait, until, sums) } else { 0 }
