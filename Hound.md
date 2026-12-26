@@ -23,7 +23,7 @@ There’s nothing else to learn, because **a word that Hound doesn’t know can�
 One kind of folder so far: npm’s `node_modules`, if it passes three checks. If Hound can’t make one of them, the folder stays. A few things no check can see, and [we’ve listed them](hound/checks.md#what-it-cant-see).
 
 1. **This machine can make it again.** Git tracks the recipe, `package-lock.json`, and npm still has every package from it in its own cache. So `npm ci` usually brings the folder back without the internet. What can get in the way, mostly a package’s own install script, is on that list, too.
-2. **Nothing in it looks like your work.** Every package in there comes from the recipe, git tracks nothing in there, and no file’s date says that somebody changed it after the install.
+2. **Nothing in it looks like your work.** Every package in there comes from the recipe, git tracks nothing in there, and no file’s date says that somebody changed it after the install. But what starts with a dot right in there, such as `.env`, doesn’t stop Hound.
 3. **Nothing says that it’s in use.** For a week, no file in the project changed, and nobody read the packages, as far as the disk notes that. (A Mac’s hardly does.) If the disk was nearly full at the start (under 10% and under 20 GB usable, or nearly out of inodes), an hour is enough. No program works there, and you didn’t start Hound in there. Other open terminals don’t count.
 
 **Name the project,** or a folder in it, such as `hound clean ~/projects/shop`, and Hound is less strict. (`~/projects` alone names none of them.) Then one quiet hour is always enough, even if you’re in there or have just typed `git status`. The packages also go if npm has to download them again, or if Hound can’t see everybody who uses them. iCloud and Dropbox then delete them on your other machines, too. A running program, or anything that looks like your work, still stops it. `hound` says which projects need their name, and why.
@@ -78,6 +78,7 @@ $ hound clean
 ## How it works
 
 - It never goes online and never starts another program. (With npm, a small shell script first picks the file for your system.) It reads git’s list of files itself, because just asking git can run a stranger’s code.
+- It starts in under a millisecond. On a cloud machine with four processors, GitHub’s release file looked through ten npm projects with 268,000 files in 1.1 seconds, straight from the disk, and took 6 MB of memory. `du` needed 4.8 seconds for that.
 - It moves a folder into the project’s `.git` before deleting it. So nobody works with half a folder, git never picks it up, and the next `hound clean` finishes what a stopped one left there. Only on a disk so full that nothing can move, it deletes the first packages where they are.
 - It works with nothing free, when [other ways out stop working](hound/research/people-and-ai-clutter.md#15-once-the-disk-is-full-the-ways-out-stop-working). It writes no files, and output that can’t be written doesn’t stop it. Only the few files that it reads, such as `package-lock.json`, get a new reading date.
 

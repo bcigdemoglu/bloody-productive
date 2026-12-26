@@ -20,7 +20,7 @@ If it ends with 0, nothing was lost. Otherwise it says in one line each what was
 
 1. **Clean.** The packages go from every project where all is in order, and no other file changes on the whole disk. Then they have to come back without the internet, byte for byte.
 2. **Leave every trap alone,** with plain `hound clean` and when somebody names the project.
-3. **Forgive.** All [commands that AI models guessed](../eval/README.md) change nothing, and end with a line that works.
+3. **Forgive.** Every [command that AI models guessed](../eval/README.md) changes nothing, except for `hound clean` itself, and ends with a line that works.
 4. **Have bad luck.** It gets killed halfway, or started twice at once. The disk is completely full. Nobody reads what it says. Somebody changes a package at the last moment.
 
 What it can’t do yet is on the list `NOT_THERE_YET` in [`cases.blood`](cases.blood). As soon as it can, the trials fail until that word is gone, so nobody can forget it.
