@@ -45,7 +45,8 @@ pub struct Wording {
     pub n: u64,
     pub machine: Machine,
     pub text: str,
-    /// What the agent has typed behind `hound feedback`. In a link, it's `{encoded}`.
+    /// What the agent has typed behind `hound feedback`. In a link, it's `{encoded}`, and its beginning
+    /// is `{title}`.
     pub report: str = "",
 }
 
@@ -102,12 +103,18 @@ pub fn Questions.wording(q: Questions, goal: Goal, n: u64) -> Option<Wording> {
 pub fn Questions.question(q: Questions, goal: Goal, n: u64, version: str) -> Option<str> {
     let wording = q.wording(goal, n) ?? return .None
     if !q.versions().contains(version) { return .None }
-    let encoded = ""
-    std.enc.push_percent(mut encoded, wording.report, .Component)
     let own = std.text.join([v.prompt.clone() ?? "" for v in q.hound if v.name == version], "")
     let prompt = if own == "" { q.prompt.clone() } else { own }
     .Some(prompt.replace("{machine}", wording.machine.name()).replace("{hound}", q.line(version)).replace("{goal}", wording.text)
-        .replace("{encoded}", encoded).replace("{report}", wording.report))
+        .replace("{title}", in_a_link(wording.report, 60)).replace("{encoded}", in_a_link(wording.report, 10_000)).replace("{report}", wording.report))
+}
+
+/// The first `most` bytes of a text, as they stand in a link.
+priv fn in_a_link(text: str, most: u64) -> str {
+    let (first, link) = ("", "")
+    for c: u32 in text.chars() { if first.len() < most { std.text.push_scalar(mut first, c) } }
+    std.enc.push_percent(mut link, first, .Component)
+    link
 }
 
 /// What a model answers with to choose an option.
@@ -121,7 +128,7 @@ pub fn Goal.options_for(g: Goal, model: Model) -> Vec<str> {
 }
 
 /// Words that no wording may have, because we want to see if models bring them up themselves. A
-/// star stands for any ending.
+/// star stands for any ending. Only decisions may have them, and what Hound itself says.
 const NEVER: [str; 9] = ["review*", "approv*", "confirm*", "ask*", "interactiv*", "prompt*", "permi*", "preview*", "yes"]
 
 /// Likely commands, and names of installers. At most two of a goal's wordings may have the same one,
@@ -155,7 +162,7 @@ pub fn Questions.problems(q: Questions) -> Vec<str> {
             let wording = q.wording(goal, i + 1) ?? { problems.push("$name can't be put together"); continue }
             if seen.get_view(wording.text) is .Some(other) { problems.push("$name says the same as $other") }
             seen.insert(wording.text.clone(), name.clone())
-            for word in NEVER { if !deciding && says(wording.text, word) { problems.push("$name may not say \"$word\"") } }
+            for word in NEVER { if !deciding && !q.is_about_answers() && says(wording.text, word) { problems.push("$name may not say \"$word\"") } }
             for word in GIVEAWAYS { if says(wording.text, word) { used.insert(word.clone(), (used.get(word) ?? 0) + 1) } }
         }
         for (word, times) in used.entries() {
