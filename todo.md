@@ -2,18 +2,19 @@
 
 For whoever takes over: one line per piece of work, the most urgent first. The newest version is always on the branch `claude/hound-next` (`git show origin/claude/hound-next:todo.md`). Whoever finishes, starts or drops something changes its line. Read `AGENTS.md` and `diary.md` first.
 
-**As of December 26, 2026, 19:40 UTC.** Hound 0.1.0 is built and tested, but nothing is published. Only the owner publishes, makes accounts or allows money to be spent.
+**As of December 26, 2026, 19:50 UTC.** Hound 0.1.0 is built and tested, but nothing is published. Only the owner publishes, makes accounts or allows money to be spent.
 
 ## 1. Now: the last changes for 0.1.0, on `claude/hound-next`
 
 What goes in: only what loses something, breaks what a page promises, or sends somebody the wrong way. Everything else waits for the next version.
 
 - [x] Words, pages and commands that can be followed to the letter. Services’ folders in `/var/lib` under other names. Folders of another system (OrbStack). Workspaces.
-- [ ] **Issue #8:** where `/` is an overlay, its layer can be seen a second time (Fly, Jules, AgentCore). Cured in `d0912fd`. Still being checked: exactly the machine in the issue, where Docker’s data is on the same disk as the layer and still has to show. Also two small faults from the issue: `check.blood:314` and `walk_tests.blood:17`.
-- [ ] Docker and BuildKit without root, Docker on a Synology, and disks that a cluster shares (GPFS, OCFS2, GFS2): built, not pushed yet.
+- [x] **Issue #8, first half:** where `/` is an overlay, its layer can be seen a second time (Fly, Jules, AgentCore, and exactly the machine in the issue). Cured up to `5427711`, with a strange machine for each. Docker and BuildKit without root, Docker on a Synology, and disks that a cluster shares are in there, too.
+- [ ] **Issue #8, second half:** what came with the image counts as if it could be freed. On an overlay, whatever is older than `/` itself gets left out. Being built, as a commit of its own. If it isn’t green in time, it waits for the next version.
 - [x] **Issue #10:** programs that have only mapped a file, and a place with a broken name in the mount list.
 - [ ] **Issue #13, a hole:** if somebody changed `package.json` but not `package-lock.json`, `npm ci` fails, but Hound still deletes. Being closed on `claude/hound-recipe`.
-- [ ] **Issue #13, our words:** every sentence that it proves wrong is being corrected on `claude/hound-honest`. The race gets a fair row, `rm -rf` on exactly the folders that Hound deletes, on `claude/hound-race-same`.
+- [x] **Issue #13, our words:** corrected, row by row (`e965541`).
+- [ ] The race gets a fair row, `rm -rf` on exactly the folders that Hound deletes: run 51997880520, on `claude/hound-race-same`. Its author puts the numbers into `hound/race/README.md`.
 - [x] Issue #11, one word: `/opt/ms-playwright` belongs beside `/ms-playwright`.
 - [ ] Then: slow round (`hound-slow-checks.yml` by hand on that branch), all green. macOS 26 often gets no machine within 15 minutes: run the failed job again. Then a pull request to `main`, with a merge commit, no squash. Rehearsal of the release (`hound-release.yml`), then renew `claude/hound-released`.
 
@@ -32,7 +33,6 @@ What goes in: only what loses something, breaks what a page promises, or sends s
   - Merge `main`. Git doesn’t show that `Machine.seen_at` only knows npm’s list. For Cargo’s folders it has to go by `.cargo-lock`.
   - New trials by somebody who hasn’t read Hound’s code (`claude/hound-trials`). The old ones are red there, because they expect `build` to go completely.
   - Finish the pages, delete `hound/known/` and its two workflow files. Then a reader who has never seen it.
-- [ ] **What came with the image** (issue #8, second half): on an overlay, folders from the image count as if they could be freed. They should be left out, as anything older than `/` itself. That also makes a look much faster there.
 - [ ] **Small things, ready on `claude/hound-after`** (tested together): smaller code, Windows’ drives in WSL 2, npm’s cache at another place. Bring in `claude/hound-small-faults` (seven small cures) and the new `main` first.
 - [ ] **Deleted files that a program still has open** (issue #9): show them with the program and their size.
 - [ ] **“Look closer” leads into caches that say nothing** (issue #11), such as npm’s.
@@ -49,12 +49,12 @@ What goes in: only what loses something, breaks what a page promises, or sends s
 
 | Issue | What we found | Where it is |
 | --- | --- | --- |
-| #8 | True. We had found the first half ourselves on the same day | Part 1, the rest in part 3 |
+| #8 | True. We had found the first half ourselves on the same day | Part 1 |
 | #9 | True: only one sentence hints at it, and only from 1 GB on | Part 3 |
 | #10 | True, both halves | Cured, part 1 |
 | #11 | True, but costs only one more command | The one word is in, the rest in part 3 |
 | #12 | Good ideas, nothing broken. GitHub’s release page shows each file’s SHA-256 by itself | Part 3 |
-| #13 | Mostly true | Part 1 |
+| #13 | Mostly true, and it found a real hole. Wrong in one row: npm can’t exclude only Intel Macs | Part 1 |
 
 ## 5. When you merge
 
