@@ -1,0 +1,217 @@
+/// Cleans real npm projects on a real Mac: in the sandboxes that agents work in, by a path in other letters,
+/// and beside a build that starts programs all the time. What goes has to come back with `npm ci` and
+/// without the internet, and nothing else may change.
+///
+/// Nobody can choose the date of a change. So this turns back the Mac's clock while it makes the projects,
+/// and that's only for machines that get thrown away.
+namespace hound.strange
+
+/// How many little projects Hound cleans beside the build. Without its patience for programs that are only just
+/// starting, at least every tenth of them stayed.
+priv const LITTLE: u64 = 100
+
+pub fn clean_a_mac(hound: str) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError, std.sys.Nonzero } {
+    if std.sys.Env.var("GITHUB_ACTIONS").is_none() { std.sys.Stdio.eprintln("hound-strange: this turns back the clock, so it's only for GitHub's Macs"); return 2 }
+    let home = std.sys.Env.var("HOME") ?? ""
+    let all = ask("/", "mktemp -d $home/strange.XXXXXX")?.trim().clone()
+    make_projects(all)?
+    std.sys.write_text("$home/.srt-settings.json", "{\"network\": {\"allowedDomains\": [], \"deniedDomains\": []}, \"filesystem\": {\"denyRead\": [], \"allowWrite\": [\".\"], \"denyWrite\": []}}")?
+    std.sys.write_text("$all/hidden", "(version 1) (allow default) (deny process-info*)")?
+    std.sys.Fs.make_dir_all("$all/secret")?
+    std.sys.write_text("$all/apart.rules", "(version 1) (allow default) (deny file-read* (subpath \"$all/secret\"))")?
+    let elsewhere = stand_in("$all/secret")?
+    defer { std.sys.IoChild.abort(move elsewhere) }
+    let in_capitals = std.text.ascii_upper_str("$all/upper")
+    let locked = "Hound isn't allowed to write into $all/codex/.git. A person decides."
+    let results = [
+        ("real projects go, and come back the same without the internet", real_projects(hound, all)?),
+        ("Codex's sandbox, where nobody may write into git's folder", clean_there("$all/codex", "codex sandbox -c sandbox_mode=\"workspace-write\" -- $hound clean $all/codex", [], [locked])?),
+        ("a sandbox that hides who's running", clean_there("$all/codex", "sandbox-exec -f $all/hidden $hound clean $all/codex", [], ["Hound couldn't find out which programs are running"])?),
+        ("Claude Code's sandbox", clean_there("$all/claude", "srt $hound clean $all/claude", ["node_modules"], ["\nDeleted. "])?),
+        ("a path in capital letters", clean_there("$all/upper", "$hound clean $in_capitals", ["node_modules"], ["\nDeleted. "])?),
+        ("a program that stands in a folder that's closed to Hound", clean_there("$all/apart", "sandbox-exec -f $all/apart.rules $hound clean $all/apart", ["node_modules"], ["\nDeleted. "])?),
+        ("a program in the project itself, whatever a sandbox hides", in_sandboxes(hound, "$all/busy")?),
+        ("as root, who sees everybody's programs", clean_there("$all/root", "sudo $hound clean $all/root", ["node_modules"], ["\nDeleted. "])?),
+        ("$LITTLE little projects beside a build that starts programs all the time", beside_a_build(hound, all)),
+    ]
+    let bad: u8 = 0
+    for (about, faults) in results { if !tell(about, faults)? { bad = 1 } }
+    bad
+}
+
+/// Makes the projects, twelve days ago, and then copies of them three days later, the way agents do.
+priv fn make_projects(all: str) needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    // Spotlight reads whatever is new, and then it's a program that's at work in there.
+    for line in ["sudo mdutil -a -i off", "sudo systemsetup -setusingnetworktime off", "npm install --global --no-fund --no-audit @openai/codex@0.180.0 @anthropic-ai/sandbox-runtime@0.0.84"] { run("/", line)? }
+    let wanted = [("shop/web", "vite react react-dom typescript @vitejs/plugin-react express"), ("codex", "express"), ("many/0", "ms")]
+    // This fills npm's cache, and needs the right time, or no server's certificate would be good. The date keeps
+    // the packages the same, or this would turn red one day although nobody changed Hound.
+    for (name, packages) in wanted {
+        std.sys.Fs.make_dir_all("$all/$name")?
+        for line in ["npm init --yes", "npm install --package-lock-only --before 2026-12-01 --no-fund --no-audit $packages", "npm ci --no-fund --no-audit", "rm -r node_modules"] { run("$all/$name", line)? }
+    }
+    turn_clock(-12)?
+    for (name, _) in wanted {
+        std.sys.write_text("$all/$name/.gitignore", "node_modules\n")?
+        for line in ["npm ci --offline --no-fund --no-audit", "git init --quiet", "git add .", "git -c user.name=a -c user.email=a@b commit --quiet --message one"] { run("$all/$name", line)? }
+    }
+    turn_clock(3)?
+    let shop = "$all/shop"
+    for name in ["patched", "locked", "busy", "../whole"] { run(shop, "cp -cR web $name")? }
+    std.sys.write_text("$shop/patched/node_modules/express/index.js", "// mine\n")?
+    run(shop, "chflags uchg locked/node_modules/express/index.js")?
+    run("$shop/web", "git worktree add --quiet ../tree")?
+    run(shop, "cp -cR web/node_modules tree")?
+    for name in ["claude", "upper", "root", "apart", "busy"] { run(all, "cp -cR codex $name")? }
+    for n in 1..LITTLE { run("$all/many", "cp -cR 0 $n")? }
+    // A Mac writes down that a file was read only when somebody asks, and by then, the clock would be another.
+    let _ = all_in(all, false)?
+    turn_clock(9)?
+}
+
+/// Moves the Mac's clock by so many days.
+priv fn turn_clock(days: i64) needs { std.sys.Clock, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let seconds = std.sys.Clock.wall().ns / 1000000000 + days * 86400
+    run("/", "sudo date ${ask("/", "date -r $seconds +%m%d%H%M%Y.%S")?.trim()}")?
+}
+
+/// Cleans a folder with several projects, of which only two may go, and brings those back.
+priv fn real_projects(hound: str, all: str) -> Vec<str> needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let shop = "$all/shop"
+    let sleeper = stand_in("$shop/busy/node_modules/express")?
+    defer { std.sys.IoChild.abort(move sleeper) }
+    let says = [
+        ("web", "\"npm ci\" next to it brings it back, even offline"),
+        ("tree", "\"npm ci\" next to it brings it back, even offline"),
+        ("patched", "node_modules/express was changed after npm put it there. A person decides."),
+        ("locked", "node_modules/express/index.js is protected against changes. A person decides."),
+        ("busy", "sleep (${sleeper.pid()}) is running in there. A person decides."),
+    ]
+    let faults = clean_there(shop, "$hound clean $shop", ["web/node_modules", "tree/node_modules"], ["  $shop/$name/node_modules    $why\n" for (name, why) in says])?
+    if !faults.is_empty() { return faults }
+    let whole = all_in("$all/whole/node_modules", true)?
+    for name in ["web", "tree"] {
+        run("$shop/$name", "npm ci --offline --no-fund --no-audit")?
+        faults.append_move(differences(whole, all_in("$shop/$name/node_modules", true)?))
+    }
+    faults
+}
+
+/// Nothing may go while a program stands in the project, whatever a sandbox hides from Hound. In the first one,
+/// Hound sees everything there, so it has to name the program.
+priv fn in_sandboxes(hound: str, project: str) -> Vec<str> needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let sleeper = stand_in(project)?
+    defer { std.sys.IoChild.abort(move sleeper) }
+    let most = "(allow file-write*) (allow process*) (allow sysctl*) (allow mach*) (allow ipc*) (allow signal)"
+    let faults: Vec<str> = []
+    for (rules, says) in [
+        ("(allow default) (deny file-read* (subpath \"$project.not\"))", "sleep (${sleeper.pid()}) is running in there. A person decides."),
+        ("(allow default) (deny file-read-metadata (literal \"$project\"))", ""),
+        ("(allow default) (deny file-read-metadata (subpath \"$project\"))", ""),
+        ("(deny default) (allow file-read*) $most", ""),
+        ("(deny default) (allow file-read-data) (allow file-read-metadata) $most", ""),
+        ("(allow default) (deny process-info-pidinfo (target others))", ""),
+        ("(allow default) (deny sysctl-read (sysctl-name-prefix \"kern.procargs\"))", ""),
+    ] {
+        std.sys.write_text("$project.rules", "(version 1) $rules")?
+        let wrong = clean_there(project, "sandbox-exec -f $project.rules $hound clean $project", [], [says.clone()])?
+        if !wrong.is_empty() { faults.push("with $rules: ${std.text.join(wrong, "\n")}") }
+    }
+    faults
+}
+
+/// Cleans one little project after the other while others compile and start tiny programs, as `./configure`
+/// does all the time. If something goes wrong, the first three pages are enough.
+priv fn beside_a_build(hound: str, all: str) -> Vec<str> needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+    let is_over = std.sync.WaitFlag.new()
+    let answers = std.tasks.for_n_bounded(4, 4) { i =>
+        let faults: Vec<str> = []
+        if i == 0 {
+            for n in 0..LITTLE {
+                let wrong = (try clean_there("$all/many/$n", "$hound clean $all/many/$n", ["node_modules"], ["\nDeleted. "])).ok() ?? ["it can't be read"]
+                if !wrong.is_empty() { faults.push("project $n: ${std.text.join(wrong, "\n")}") }
+            }
+            is_over.notify_all()
+        }
+        let source = (try std.sys.write_text("$all/$i.c", "int main(void) { return 0; }\n")).ok()
+        while !is_over.is_set() && source is .Some(_) {
+            for line in ["cc -o $all/program$i $all/$i.c", "$all/program$i", "git status", "node --version"] { let _ = (try say(all, line)).ok() }
+        }
+        faults
+    }
+    std.sync.WaitFlag.close(move is_over)
+    let faults = answers[0].clone()
+    if faults.len() > 3 { faults = ["${faults.len()} of them didn't go", faults[0].clone(), faults[1].clone(), faults[2].clone()] }
+    faults
+}
+
+/// Types a line, and hands over what went wrong there: `gone` has to be gone afterwards, everything else has to
+/// be as it was, and the page has to say all of this.
+priv fn clean_there(at: str, line: str, gone: Vec<str>, says: Vec<str>) -> Vec<str> needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let before = all_in(at, false)?
+    let page = say(at, line)?
+    let faults = differences(before, all_in(at, false)?)
+    for path in gone { faults.retain { fault => !fault.starts_with("$path/") && fault != "$path is gone" }; if std.sys.Fs.exists("$at/$path")? { faults.push("$path is still there") } }
+    for words in says { if !page.contains(words) { faults.push("the page doesn't say: ${words.trim()}") } }
+    if !faults.is_empty() { faults.push(page) }
+    faults
+}
+
+/// Everything in a folder: what's in each file, or only when it last changed, because reading a package counts
+/// as using it.
+priv fn all_in(folder: str, reads: bool) -> Map<str, str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let all: Map<str, str> = Map.new()
+    let waiting: Vec<str> = [folder.clone()]
+    while waiting.try_pop() is .Some(at) {
+        for e in std.sys.Fs.list(at)? {
+            let path = "$at/${e.name}"
+            let s = std.sys.Fs.lstat(path)?
+            if s.kind is .Dir { waiting.push(path.clone()) }
+            all.insert(path[folder.len() + 1..].clone(), match s.kind {
+                .Dir => "",
+                _ if !reads => "${s.inode} ${s.changed.ns}",
+                .Symlink => std.sys.Fs.read_link(path)?,
+                _ => "${s.mode} ${std.enc.hex_32(std.crypto.sha256(std.sys.Fs.read(path)?))}",
+            })
+        }
+    }
+    all
+}
+
+/// What isn't the same any more.
+priv fn differences(before: Map<str, str>, after: Map<str, str>) -> Vec<str> {
+    let faults: Vec<str> = []
+    for path in before.keys_view() {
+        match after.get_cloned(path) {
+            .None => faults.push("$path is gone"),
+            now => if now != before.get_cloned(path) { faults.push("$path has changed") },
+        }
+    }
+    for path in after.keys_view() { if !before.contains_str(path) { faults.push("$path is new") } }
+    faults
+}
+
+/// Starts a program that does nothing but stand in a folder.
+priv fn stand_in(folder: str) -> std.sys.IoChild needs { std.sys.Process } fails { std.sys.IoError } {
+    let sleep = std.sys.argv_command(["sleep", "900"])
+    sleep.cwd = folder.clone()
+    std.sys.spawn_io(sleep, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: true })?
+}
+
+/// Starts a program in a folder, and hands over all it says.
+priv fn say(at: str, line: str) -> str needs { std.sys.Process } fails { std.sys.IoError } {
+    let out = std.sys.Process.run_status(typed(at, line))?
+    "${out.stdout}${out.stderr}"
+}
+
+/// The same for a program that has to work, or this can't say anything about Hound.
+priv fn ask(at: str, line: str) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } { std.sys.Process.run(typed(at, line))?.stdout }
+
+priv fn run(at: str, line: str) needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } { let _ = ask(at, line)? }
+
+priv fn typed(at: str, line: str) -> std.sys.Command {
+    let command = std.sys.argv_command(line.split(" "))
+    command.cwd = at.clone()
+    command.stdout = .Capture
+    command
+}

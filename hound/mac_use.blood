@@ -1,0 +1,156 @@
+/// The other half of what depends on the Mac, with the same functions as `linux_use.blood`.
+namespace hound
+
+/// All places where something is mounted. `None` if macOS doesn't tell.
+pub fn mac_mounts() -> Option<Vec<std.bytes.Bytes>> needs { MacSys } {
+    let all: Vec<std.bytes.Bytes> = []
+    for v in volumes() { all.push(std.bytes.Bytes.from_vec(std.bytes.of_str(v.path))) }
+    if all.is_empty() { .None } else { .Some(all) }
+}
+
+/// Other machines can use what's on a network drive. Sticks with FAT or ExFAT don't have the numbers that
+/// Hound goes by. And on HFS+, nothing gets a new date when somebody moves it.
+///
+/// Before macOS says that a program stands in a folder, it checks whether Hound may know that folder's path.
+/// `fsgetpath` does the same check. So if it says the path, no program can stand there unseen.
+pub fn mac_can_tell_use(path: [u8]) -> bool needs { MacSys } {
+    let volume = volume_with(path)
+    let answer = [0u8; 4096]
+    let len = try { MacSys.fsgetpath(mut answer, volume.view_range(48, 56), facts_about(path, 0)?.1.id.ino)? } catch { std.os.Errno { .. } => 0 }
+    len > 0 && text_at(volume, 72) == b"apfs"
+}
+
+/// Every file and folder that a program stands in, runs, was started with or has open, and which
+/// program, much as `in_use` says it on Linux. `None` if macOS hides something, as it can in a sandbox,
+/// or if a program stands on a disk that was pulled out. Only root may see everything about other
+/// people's programs, so that doesn't count as hidden.
+///
+/// This is only good where `mac_can_tell_use` says so. If a program stands in a folder on a network
+/// drive whose server is gone, macOS never answers, and Hound waits.
+pub fn mac_in_use(hound: i32, steps: std.sync.Atomic<u64> = std.sync.Atomic.new(0)) -> Option<Map<FileId, str>> needs { MacSys } {
+    let me = std.os.current_euid() ?? 0
+    // As long as macOS lets a list of words be.
+    let buf = std.bytes.Bytes.zeroed(1 << 20)
+    let ours: Vec<i32> = []
+    let above = hound
+    while above > 0 && says(above, 13, 64, mut buf) {
+        ours.push(above)
+        above = std.bytes.load_u32_le(buf, 4).to_i32()
+    }
+    let list = [0i32; 16384]
+    let all: Map<FileId, str> = Map.new()
+    let outputs: Vec<u64> = []
+    let far = volumes()
+    // Zero is macOS itself.
+    let known: Set<i32> = Set.new()
+    let _ = known.insert(0)
+    // Again until nobody is new, as on Linux. For about a second, because in a sandbox, some may stay hidden.
+    for _n in 0..1000 {
+        let count = std.num.max(MacSys.proc_listallpids(mut list, 65536), 0).to_u64()
+        let others = list[0..count].to_vec()
+        // This program is running, so it has to be there. And if the list is full, there can be more.
+        if count == list.len() || !others.contains(std.os.current_pid().to_i32()) { return .None }
+        // Hound itself comes first, and then usually whatever started first. So what writes into a pipe
+        // comes before what reads it.
+        others.sort()
+        let numbers: Vec<i32> = [hound]
+        numbers.append_copy(others)
+        let news = numbers.filter({ number => !known.contains(number) })
+        if news.is_empty() { return .Some(all) }
+        for number in news {
+            let _ = steps.fetch_add(1, .Relaxed)
+            // What it was started with comes first, because that takes the longest to be there.
+            let words = started_with(number, mut buf)
+            let has_folder = says(number, 9, 2352, mut buf)
+            let id = if has_folder { FileId { dev: std.bytes.load_u32_le(buf, 0).to_u64(), ino: std.bytes.load_u64_le(buf, 8) } } else { FileId { dev: 0, ino: 0 } }
+            let folder = if has_folder { text_at(buf, 152).to_vec() } else { [] }
+            // Of a few programs, macOS says everything but the folder, because it protects that one from Hound.
+            // `mac_can_tell_use` knows that it isn't in the project. But if this goes for whoever started Hound,
+            // macOS hides them all.
+            let is_apart = !has_folder && says(number, 4, 96, mut buf) && (ours.get(1) ?? 0) != number
+            let is_known = says(number, 13, 64, mut buf)
+            let is_mine = me == 0 || std.bytes.load_u32_le(buf, 36) == me
+            let is_ending = std.bytes.load_u32_le(buf, 32) & 4 != 0
+            let name = std.text.from_utf8_lossy(text_at(buf.view_range(0, 32), 16))
+            if !is_known || (is_mine && !is_ending && (words.is_none() || !(has_folder || is_apart))) {
+                // A program that's just starting is complete in a moment, and one that's gone isn't on the next list.
+                let _ = std.sync.Latch.new(1).wait_timeout(std.time.millis(1))
+                break
+            }
+            let _ = known.insert(number)
+            if is_ending { continue }
+            let reads = pipe_of(number, 0, mut buf).0
+            let is_ours = ours.contains(number) || (reads != 0 && outputs.contains(reads))
+            if is_ours { outputs.push(pipe_of(number, 1, mut buf).1) }
+            let answer: [u8] = buf.slice_mut(0, 4096)
+            let file = if MacSys.proc_pidpath(number, mut answer, 4096) > 0 { text_at(buf, 0).to_vec() } else { [] }
+            // This name isn't cut off after 15 letters.
+            name = std.path.file_name(std.text.from_utf8_lossy(file)) ?? name
+            let used: Vec<FileId> = [id_at(file, far)]
+            // What a Hound has open is only what it's looking at.
+            if number != hound && name != "hound" { used.append_move(opened_by(number, mut buf)) }
+            note(mut all, name, "$number", is_ours, words ?? std.bytes.Bytes.new(), folder, used) { path => if path.is_empty() { id } else { id_at(under(folder, path), far) } }
+        }
+    }
+    .None
+}
+
+/// What's at `path` after all links, or zeros. Nobody waits for a server that's gone.
+priv fn id_at(path: [u8], far: Vec<Volume>) -> FileId needs { MacSys } {
+    let is_far = far.any({ v => v.is_far && inside(path, std.bytes.of_str(v.path)).is_some() })
+    if !is_far && (try facts_about(path, 0)) is .Ok(f) { f.1.id } else { FileId { dev: 0, ino: 0 } }
+}
+
+/// Puts what macOS says about a program into `buf`: 13 for its numbers and its name, 9 for the
+/// folder it works in. Answers whether that's all there. The 1 is for programs that have ended while whoever
+/// started them hasn't noticed, because they're on the list, too.
+priv fn says(number: i32, what: i32, size: u64, mut buf: std.bytes.Bytes) -> bool needs { MacSys } {
+    let answer: [u8] = buf.slice_mut(0, size)
+    MacSys.proc_pidinfo(number, what, 1, mut answer) == size.to_i32()
+}
+
+/// The files and folders that a program has open. For a container on a Mac, that's the only sign: its
+/// programs run in a Linux machine, and macOS sees only what this machine has open for them.
+priv fn opened_by(number: i32, mut buf: std.bytes.Bytes) -> Vec<FileId> needs { MacSys } {
+    let len = buf.len()
+    while len == buf.len() {
+        let list: [u8] = buf.slice_mut(0, len)
+        len = std.num.max(MacSys.proc_pidinfo(number, 1, 0, mut list), 0).to_u64()
+        // If it's full, there can be more.
+        if len == buf.len() { len *= 2; buf = std.bytes.Bytes.zeroed(len) }
+    }
+    // The others are pipes, connections and the like.
+    let files = [std.bytes.load_u32_le(buf, i * 8).to_i32() for i in 0..len / 8 if std.bytes.load_u32_le(buf, i * 8 + 4) == 1]
+    let found: Vec<FileId> = []
+    for file in files {
+        let answer: [u8] = buf.slice_mut(0, 176)
+        if MacSys.proc_pidfdinfo(number, file, 1, mut answer) == 176 { found.push(FileId { dev: std.bytes.load_u32_le(buf, 24).to_u64(), ino: std.bytes.load_u64_le(buf, 32) }) }
+    }
+    found
+}
+
+/// The words that a program was started with, each with a zero after it.
+priv fn started_with(number: i32, mut buf: std.bytes.Bytes) -> Option<std.bytes.Bytes> needs { MacSys } {
+    let name: [i32; 3] = [1, 49, number]
+    let len = buf.len()
+    let all: [u8] = buf.slice_mut(0, len)
+    if (try MacSys.sysctl(mut name, mut all, mut len, 0, 0)) is .Err(_) { return .None }
+    .Some(std.bytes.Bytes.from_vec(words_in(buf.view_range(0, len)).to_vec()))
+}
+
+/// First comes how many words there are, then the file, then zeros, then the words.
+priv fn words_in(raw: [u8]) -> [u8] from { raw } {
+    if raw.len < 4 { return raw }
+    let start = std.bytes.find_byte(raw, 4, raw.len, 0)
+    while start < raw.len && raw[start] == 0 { start += 1 }
+    let end = start
+    for _i in 0..std.bytes.load_u32_le(raw, 0) { end = std.num.min(std.bytes.find_byte(raw, end, raw.len, 0) + 1, raw.len) }
+    raw[start..end]
+}
+
+/// The numbers of a program's own end of a pipe and of the other end, or 0 if it has none there.
+priv fn pipe_of(number: i32, place: i32, mut buf: std.bytes.Bytes) -> (u64, u64) needs { MacSys } {
+    let answer: [u8] = buf.slice_mut(0, 184)
+    if MacSys.proc_pidfdinfo(number, place, 6, mut answer) != 184 { return (0, 0) }
+    (std.bytes.load_u64_le(buf, 160), std.bytes.load_u64_le(buf, 168))
+}

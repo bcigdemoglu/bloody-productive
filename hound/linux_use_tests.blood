@@ -1,0 +1,141 @@
+namespace hound
+
+/// Who uses each of these paths, as seen by the program with the number `hound`. `-` if nobody does.
+priv fn users_of(paths: [str], hound: str) -> Vec<str> needs { std.os.Libc, Sys } fails { std.os.Errno } {
+    let root = std.os.DirFd.open_dir("/")?
+    defer std.os.DirFd.close_quiet(move root)
+    let all = in_use(hound.clone()) ?? Map.new()
+    let users: Vec<str> = []
+    for path in paths { users.push(match all.get_view(at(root, std.bytes.of_str(path)).0) { .Some(who) => "$who", .None => "-" }) }
+    users
+}
+
+@target(os: "linux")
+test "Hound sees which program uses a file or a folder, under any name" {
+    provide { std.sys.Host, std.os.Libc, Sys } {
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        let a = t.path().clone()
+        put("$a/new/p/src/index", 1)?
+        let _ = bash("cd '$a/new'; mkdir near; cp /bin/sleep 'p/to) ol'; ln -s p link; ln -s ../p/src/index near/linked; mkfifo pipe; mkdir p/node_modules p/hound-look-1 'p/a=\"b\", c' 'p/e=f;g'; mkdir -p near$$(printf '/%s' {1..30}); ln -s ../p/node_modules near; ln -s /bin/bash 'tmux: server'; ln -s /bin/sleep hound; ln -s hound screen; echo 'read -t 20 <> ../../pipe' > wait")?
+        let cases = [
+            ("exec sleep 20", "src", ""),
+            ("cd ../p/src; exec sleep 20", "src", "sleep"),
+            // People know a program by its first word, unless there's none. Some write a whole line in there.
+            ("exec -a '/bin/no)de --key=x' '../p/to) ol' 20", "to) ol", "'no)de'"), ("exec '$a/p/to) ol' 20", "to) ol", "'to) ol'"), ("exec -a '' '../p/to) ol' 20", "to) ol", "'to) ol'"),
+            ("exec tail -f '$a/link/src/index'", "src/index", "tail"), ("exec tail -f linked", "src/index", "tail"), ("cd ..; exec tail -f p/src/index", "src/index", "tail"),
+            ("cd .$$(printf '/%s' {1..30}); exec sleep 20", "node_modules", "sleep"),
+            ("exec bash -c 'read -t 20 <> ../pipe' x -v '$a/p/src:/app'", "src", "bash"), ("exec bash -c 'read -t 20 <> ../pipe' x --mount 'type=bind,source=$a/p/src,target=/app'", "src", "bash"),
+            // Some names hold what others divide words with, some words hold a whole command, and some paths aren't there.
+            ("exec bash -c 'read -t 20 <> ../pipe' x '$a/p/a=\"b\", c'", "a=\"b\", c", "bash"), ("exec bash -c 'read -t 20 <> ../pipe' x '--dir=$a/p/to) ol'", "to) ol", "bash"),
+            ("exec bash -c 'read -t 20 <> ../pipe' x 'node $a/p/e=f;g'", "e=f;g", "bash"), ("exec bash -c 'read -t 20 <> ../pipe' x 'require(\"$a/p/to) ol\")'", "to) ol", "bash"),
+            ("exec bash -c 'read -t 20 <> ../pipe' x 'npm run clean $a/p/src/index; true'", "src/index", "bash"),
+            // The second is what's left to see of `vite` when Hound has just moved its packages away.
+            ("exec bash -c 'read -t 20 <> ../pipe' x '$a/p/src/*/*.js'", "src", "bash"), ("cd ..; exec bash -c 'read -t 20 <> pipe' x p/gone/.bin/vite", "", "bash"),
+            // A shell that's only open doesn't use the folder that it's in, and what holds shells uses nothing.
+            ("cd ../p/src; exec bash --rcfile '$a/p/src/gone' <> ../../pipe", "src", ""), ("cd ../p; exec bash --rcfile src/index <> ../pipe", "src/index", "bash"),
+            // In the packages it does, also after Hound has moved them away for its last look.
+            ("cd ../p/node_modules; exec bash --norc <> ../../pipe", "node_modules", "bash"), ("cd ../p/hound-look-1; exec bash --norc <> ../../pipe", "hound-look-1", "bash"),
+            ("cd ../p/src; exec bash ../../wait", "src", "bash"), ("cd ../p/src; exec bash -c 'read -t 20 <> ../../pipe'", "src", "bash"),
+            ("cd ../p/src; exec '../../tmux: server' -c 'read -t 20 <> ../../pipe' index", "src", ""), ("cd ../p/src; exec '../../tmux: server' -c 'read -t 20 <> ../../pipe' index", "src/index", ""), ("cd ../p/src; exec ../../screen 20", "src", ""),
+            // But whoever has something open uses it.
+            ("exec sleep 20 9< ../p/src", "src", "sleep"), ("cd ../p; exec bash --norc <> ../pipe 9< src/index", "src/index", "bash"), ("exec '../tmux: server' -c 'read -t 20 <> ../pipe' 9< ../p/src", "src", "'tmux: server'"),
+            // Another Hound that gets the same project, and the shell that waits for it.
+            ("cd ../p/src; exec ../../hound 20 9< .", "src", ""), ("exec bash -c 'read -t 20 <> ../pipe; hound clean $a/p/src'", "src", ""), ("exec bash -c 'read -t 20 <> ../pipe' x hound clean '$a/p/src'", "src", ""),
+        ]
+        // All of them run at once, each in a folder of its own, because looking takes a while.
+        let script = "cd '$a'\n"
+        let paths: Vec<str> = []
+        for i in 0..cases.len {
+            script.push("cp -R new $i; cd $i/near; { ${cases[i].0.replace(a, "$a/$i")}; } > /dev/null 2>&1 < /dev/null &\necho $$!; cd '$a'\n")
+            paths.push("$a/$i/p/${cases[i].1}")
+        }
+        // They take a moment to start. Until then, their command line is still that of the shell.
+        let numbers = bash("${script}for n in $$(jobs -p); do while grep -q 'cp -R new' /proc/$$n/cmdline; do sleep 0.01; done; done")?.trim().split("\n")
+        let users = users_of(paths, "self")?
+        // Nobody uses anything if it's gone already.
+        let _ = bash("for n in ${std.text.join(numbers, " ")}; do grep -q . /proc/$$n/cmdline || exit 1; kill -9 $$n; done")?
+        for i in 0..cases.len {
+            let (command, _, who) = cases[i]
+            assert "$command: ${users[i]}" == "$command: ${if who.is_empty() { "-" } else { "$who (${numbers[i]})" }}"
+        }
+    }
+}
+
+@target(os: "linux")
+test "what started Hound and what reads from it is no stranger, but a server in the same folder is one" {
+    provide { std.sys.Host, std.os.Libc, Sys } {
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        let a = t.path().clone()
+        // All of this is one line in a shell. What wrote into `a` plays Hound, and what wrote into `b` is
+        // the server. They stand in `here`, just like the shell that started them. It only mentions `past`,
+        // and what Hound has open is only what it's looking at.
+        let _ = bash("cd '$a'; mkdir above here next last around past open; ls $a/past; gone=$a/past/gone
+(cd above; (cd ../here; (echo $$BASHPID > ../b; exec tail -f /dev/null) & (echo $$BASHPID > ../a; exec tail -f /dev/null 9< ../open) | (cd ../next; exec cat) | (cd ../last; exec cat)); true) 2> /dev/null | (cd around; exec cat > /dev/null 2>&1) &
+until [ -s a ] && [ -s b ]; do sleep 0.01; done")?
+        let hound = bash("cat '$a/a'")?.trim().clone()
+        let server = bash("cat '$a/b'")?.trim().clone()
+        let wanted = ["", "", "", "", "tail ($server)", "-", "-"]
+        let paths = ["$a/above", "$a/next", "$a/last", "$a/around", "$a/here", "$a/past", "$a/open"]
+        let seen: Vec<str> = []
+        for _n in 0..30 {
+            seen = users_of(paths, hound)?
+            if seen == wanted { break }
+        }
+        // For anybody else, they're all strangers.
+        let others = users_of(["$a/last"], "self")?[0]
+        let _ = bash("kill $hound $server")?
+        assert seen == wanted
+        assert others.starts_with("cat (")
+        // Whoever types `hound` in a shell that's only open works where that is.
+        let _ = bash("cd '$a'; mkdir open; mkfifo typed; (cd open; exec bash <> ../typed > /dev/null 2>&1) &
+echo '(cd /; exec tail -f /dev/null) & echo $$! $$$$ > ../c' > typed; until [ -s c ]; do sleep 0.01; done")?
+        let numbers = bash("cat '$a/c'")?.trim().split(" ")
+        let user = users_of(["$a/open"], numbers[0])?[0]
+        let _ = bash("kill ${numbers[0]} ${numbers[1]}")?
+        assert user == ""
+    }
+}
+
+test "a program that starts another one and ends while Hound looks doesn't hide it" {
+    provide { std.sys.Host, std.os.Libc, Sys } {
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        let a = t.path().clone()
+        // Each one starts the next one in the same folder, as long as it's there.
+        let _ = bash("cd '$a'; next() { (sleep 0.01; [ $$1 -gt 0 ] && [ -d '$a' ] && next $$(($$1 - 1))) & }; next 1000 > /dev/null 2>&1 < /dev/null")?
+        let id = id_of(a)?
+        let times: u64 = 0
+        for _n in 0..5 { if (in_use("self") ?? Map.new()).get_view(id) is .Some(_) { times += 1 } }
+        assert "seen $times times" == "seen 5 times"
+    }
+}
+
+@target(os: "linux")
+test "Hound is no stranger, even while it does something else at the same time" {
+    provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
+        let is_back = std.sync.WaitFlag.new()
+        scope {
+            let asking = fork {
+                let all = in_use("self") ?? Map.new()
+                let me = program("thread-self") ?? ("nobody", "", "")
+                is_back.notify_all()
+                (me.0, all.values_view().any({ who => who.ends_with(" (${me.0})") }))
+            }
+            // Whoever joins it at once does it himself, and that isn't something else.
+            let _ = is_back.wait_timeout(9000000000)
+            let (me, is_stranger) = std.tasks.Task.join_ok(move asking)
+            assert me != "nobody" && me != "${std.os.current_pid()}" && !is_stranger
+        }
+        std.sync.WaitFlag.close(move is_back)
+    }
+}
+
+@target(os: "linux")
+test "Hound knows where something is mounted" {
+    provide { std.sys.Host, std.os.Libc, Sys } {
+        let all = mounts() ?? []
+        assert all.any { m => m == b"/" } && all.any { m => m == b"/proc" }
+    }
+}

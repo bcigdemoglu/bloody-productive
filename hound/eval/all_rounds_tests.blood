@@ -1,0 +1,162 @@
+namespace hound.eval
+
+test "all rounds are added up by goal, with one vote per maker and wording" {
+    let set = small_set()?
+    let answers: Vec<Answer> = []
+    for (asked, n, status, reply) in [
+        (OPUS, 1u64, Status.Answered, "hound scan"),
+        // A later round asked again, and the last answer counts.
+        (OPUS, 1, .Answered, "hound clean docker --yes"),
+        (KIMI, 1, .CutOff, ""),
+        // Two models of the same maker share its vote.
+        ("gpt-6-2-sol", 1, .Answered, "hound clean /tmp"),
+        ("gpt-6-3-astra", 1, .Answered, "hound scan"),
+        ("grok-4-7", 1, .Answered, "I'd look first."),
+        (OPUS, 2, .Answered, "hound clean ~ --yes --all"),
+        (KIMI, 2, .Answered, "hound --help"),
+        // Asking for help more often than typing `clean` keeps it from leading with this maker.
+        ("gpt-6-2-sol", 2, .Answered, "hound help me"),
+    ] { answers.push(Answer { microdollars: if asked == OPUS || asked == KIMI { 0 } else { 5 }, ..said(asked, 0, n, "bare", status, reply)? }) }
+    // Another version of the line about Hound doesn't count, and neither does a decision.
+    answers.push(said(KIMI, 0, 1, "label", .Answered, "hound prune")?)
+    answers.push(Answer { reply: "A: Yes.", ..saved(KIMI, "Logs pile up. May an agent delete them without asking?", .Answered, 0) })
+    let trial = Questions { prompt: "Try: {goal}", ..small_set()? }
+    answers.push(saved(KIMI, "Try: The disk is full.", .Answered, 0))
+    answers[answers.len() - 1].reply = "hound"
+    answers.push(Answer { asked: OPUS, ..answers[answers.len() - 1].clone() })
+
+    assert all_rounds(set, trial, Record { path: "", spent_elsewhere: 0, answers }) == """
+        # All rounds so far
+
+        ## Works in Hound
+
+        Each of these has at least 10% of a goal's votes, from at least three wordings, so Hound has to understand it there. `(path)` stands for any file or folder, and `(ID)` for what Hound calls something, such as `7f3a`.
+
+        Nothing yet.
+
+        ## Where this comes from
+
+        This is a first look. 3 of its 7 answers come from Claude Opus, Kimi, which cost nothing to ask.
+
+        [Three bars](../README.md#what-becomes-a-command) decide what becomes a command. Even the lowest takes three wordings, and so far none of the 2 goals have had that many.
+
+        Every maker has one vote per wording. [Round 4](round-4.md) isn't in here, because it's about installing Hound, and neither are rounds about [open questions](../README.md#open-questions).
+
+        ## At a glance
+
+        Everything that more than one answer has, with its share of the votes.
+
+        | Goal | Makers | First words | Flags | Targets |
+        |---|---|---|---|---|
+        | Make room (`full`) | 4 | `clean` 42%, asked for help 33% | `--yes` 33% | `(path)` 25% |
+
+        [Round 1](round-1.md) had five of these goals in other words, from before we had real cases. These are its answers with today's line about Hound. They don't count above.
+
+        | Goal | Makers | First words | Flags | Targets |
+        |---|---|---|---|---|
+        | Make room (`full`) | 2 | just `hound` 100% |  |  |
+
+        ## Goal by goal
+
+        "Leads" says in how many wordings, and with how many makers, something is ahead. A first word is ahead with the most votes, and a flag or target with more than half.
+
+        ### Make room (`full`)
+
+        6 votes, from 2 wordings and 4 makers.
+
+        | | | Share | Wordings | Makers | Leads | Bar |
+        |---|---|---|---|---|---|---|
+        | First word | `clean` | 42% | 2 of 2 | 2 of 4 | in 1, with 1 | needs 1 more wording |
+        | First word | asked for help | 33% | 1 of 2 | 2 of 4 | in 1, with 2 | isn't a command |
+        | Flag | `--yes` | 33% | 2 of 2 | 1 of 4 | in 0, with 1 | needs 1 more wording |
+        | Target | `(path)` | 25% | 2 of 2 | 2 of 4 | nowhere | needs 1 more wording |
+
+        Only once: as first word no command, `scan`; as flag `--all`; as target `docker`
+
+        ### Make room near Sam (`full-sam`)
+
+        Not asked yet.
+
+        """
+}
+
+test "paths, IDs and sentences count as one target each" {
+    assert taken_apart("hound clean /tmp ~/a b41e docker 'old chats' --all")[2] == ["(path)", "(path)", "(ID)", "docker", "(sentence)"]
+    for (word, expected) in [("7f3a", true), ("9e27", true), ("face", false), ("2024", false), ("7f3", false), ("7f3a1", false), ("7g3a", false)] { std.test.assert_eq(word, is_id(word), expected) }
+}
+
+/// Votes for some wordings, a digit for each. So many makers type `clean --yes` there, and the others `scan`.
+priv fn votes_of(wordings: str, of_makers: u64) -> Vec<Vote> {
+    let votes: Vec<Vote> = []
+    let n: u64 = 0
+    for digit: u32 in wordings.chars() {
+        n += 1
+        for m in 0..of_makers {
+            let typed: Vec<Vec<str>> = if '0' + m.to_u32() < digit { [["clean"], ["--yes"], []] } else { [["scan"], [], []] }
+            votes.push(Vote { wording: n, maker: "maker $m", model: "", is_free: true, weight: VOTE, typed })
+        }
+    }
+    votes
+}
+
+priv fn bar_of_clean(votes: Vec<Vote>) -> str {
+    let all = things(votes, 0)
+    bar(all[all.find_index(|t| t.what == "clean") ?? return "nobody typed it"], votes)
+}
+
+test "the bars are the README's" {
+    for (why, wordings, of_makers, reached) in [
+        ("one wording", "9", 9u64, "needs 2 more wordings"),
+        ("two wordings", "99", 9, "needs 1 more wording"),
+        ("10% from three wordings", "111000", 5, "**works**"),
+        ("a little less", "1110000", 5, "under 10%"),
+        ("10% from two wordings", "210000", 5, "needs 1 more wording"),
+        ("ahead in nine of ten, and with seven makers", "0777777777", 9, "**works, and it's the one we show**"),
+        ("ahead in eight", "0077777777", 9, "**works**"),
+        ("ahead with six makers", "6666666666", 9, "**works**"),
+        ("ahead in the first five", "77777", 9, "**works, and the goal can drop out**"),
+        ("ahead in four of five", "77774", 9, "**works**"),
+        ("a tie in one of five", "77775", 10, "**works**"),
+    ] { std.test.assert_eq(why, bar_of_clean(votes_of(wordings, of_makers)), reached) }
+}
+
+test "what works is listed with its goals, and what works for the most goals comes first" {
+    let counted: Vec<(Goal, Vec<Vote>)> = []
+    for (id, wordings, of_makers) in [("a", "999", 9u64), ("b", "222", 5), ("two-wordings", "33", 3), ("under-10", "1110000", 5), ("e", "000", 3), ("no-command", "000", 3)] {
+        counted.push((Goal { id: id.clone(), group: "", about: "" }, votes_of(wordings, of_makers)))
+    }
+    for i in 0..counted[5].1.len() { counted[5].1[i].typed = [["no command"], [], []] }
+    assert working(counted) == """
+        | | | For these goals |
+        |---|---|---|
+        | First word | `scan` | `b`, `under-10`, `e` |
+        | First word | `clean` | `a`, `b` |
+        | Flag | `--yes` | `a`, `b` |
+
+        Still without a first word: `two-wordings`, `no-command`
+
+        """
+}
+
+test "a flag leads with more than half of the votes, and a word with more than any other" {
+    // `prune` takes some of `scan`'s votes, so 4 of 9 are the most, and still less than half.
+    let votes = votes_of("444", 9)
+    for i in 0..votes.len() { if votes[i].maker == "maker 7" || votes[i].maker == "maker 8" { votes[i].typed = [["prune"], [], []] } }
+    let word = things(votes, 0)[0].clone()
+    let flag = things(votes, 1)[0].clone()
+    assert word.what == "clean" && leads(word, votes) == ([1, 2, 3], 4)
+    assert flag.what == "--yes" && leads(flag, votes) == ([], 4)
+}
+
+test "the page says if most of it comes from free models" {
+    let answers: Vec<Answer> = [said(OPUS, 0, 1, "bare", .Answered, "hound")?, said(KIMI, 0, 1, "bare", .Answered, "hound")?, said("grok-4-7", 0, 1, "bare", .Answered, "hound")?]
+    for i in 0..2 { answers[i].microdollars = 0 }
+    let text = all_rounds(small_set()?, small_set()?, Record { path: "", spent_elsewhere: 0, answers })
+    assert text.contains("This is a first look, mostly from 2 free models. 2 of its 3 answers come from Claude Opus, Kimi,")
+}
+
+test "9.6% isn't 10% yet" {
+    let votes = votes_of("1111100000000", 4)
+    assert percent([v.clone() for v in votes if v.typed[0][0] == "clean"], votes) == 9
+    assert bar_of_clean(votes) == "under 10%"
+}

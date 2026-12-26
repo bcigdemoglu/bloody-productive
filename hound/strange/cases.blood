@@ -1,0 +1,111 @@
+namespace hound.strange
+
+/// A little machine that's strange in one way, and somebody who types `hound` there.
+pub struct Case {
+    pub about: str,
+    /// Builds it, in bash, on a disk of 30 GB. The current folder is going to be its `/`, and
+    /// `disk SIZE FOLDER` mounts one more disk.
+    pub build: str,
+    /// The folders that have everything Hound has to look at, one for each disk.
+    pub looks: str,
+    /// What has to be on the page, and what can't be.
+    pub shows: Vec<str>,
+    pub hides: Vec<str> = [],
+    pub at: str = "/",
+    pub user: u64 = 0,
+    pub code: u64 = 0,
+    pub has_proc: bool = true,
+    /// Goes in front of Hound, in bash. The current folder is its `/`.
+    pub limit: str = "",
+    /// And after it.
+    pub words: str = "",
+}
+
+pub fn cases() -> Vec<Case> {
+    [
+        Case {
+            about: "a full disk, beside a big one with lots of room",
+            build: "disk 500G data; fallocate -l 180G data/weights; mkdir -p var/log; fallocate -l 14G var/log/agent.log; fallocate -l 15G home/me/rest",
+            looks: "/", shows: ["Nearly full.", "/var/log/agent.log", "Hound looks in there only when asked: hound /data"], hides: ["/data/weights"],
+        },
+        Case {
+            about: "a deleted file that a program still has open, and two disks",
+            build: "disk 60G data; fallocate -l 8G home/me/mine; fallocate -l 20G data/kept; fallocate -l 38500M data/gone; sleep 99 < data/gone &> /dev/null & sleep 0.1; rm data/gone",
+            looks: "/ /data", shows: ["38 GB more are in use."],
+        },
+        Case {
+            about: "a container and its volume, on the disk of the machine around it",
+            build: "disk 60G ../host; mkdir ../host/top ../host/work ../host/volume; fallocate -l 30500M ../host/elsewhere; fallocate -l 5G ../host/volume/dump; mount -t overlay overlay -o lowerdir=.,upperdir=../host/top,workdir=../host/work .; cd $$PWD; mount --bind ../host/volume data",
+            looks: "/ /data", shows: ["/data/dump", "30 GB more are in use."],
+        },
+        Case {
+            about: "a container that can write only to its volume",
+            build: "disk 60G data; fallocate -l 1G data/model; mkdir usr; fallocate -l 3G usr/tools; mount -o remount,ro .",
+            looks: "/ /data", shows: ["/ is read-only.", "/data/model", "/usr/tools"],
+        },
+        Case {
+            about: "a network drive whose server is gone",
+            // Nobody answers what programs ask this one, so everything that waits for it hangs.
+            build: "mkdir nas; (exec 9<>/dev/fuse; mount -i -t fuse -o fd=9,rootmode=40000,user_id=0,group_id=0,allow_other gone nas; exec sleep 99) &> /dev/null & sleep 0.3; timeout -s KILL 1 stat nas && { echo 'its server answers' >&2; exit 1; }; fallocate -l 1G home/me/mine",
+            // Not even a program that has something to do with it can hold up Hound.
+            looks: "/", shows: ["/home/me/mine", "Nothing can go, because Hound couldn't find out which programs are running."], words: "--folder=/nas/shop", code: 2,
+        },
+        Case {
+            about: "a shared machine that hides / from ordinary users",
+            build: "chown 1000:1000 home/me; fallocate -l 1G home/me/mine; chmod 711 .",
+            looks: "", shows: ["/ can't be opened without permission.", "Look closer: hound ."], at: "/home/me", user: 1000, code: 2,
+        },
+        Case {
+            about: "a sandbox without /proc",
+            build: "disk 60G data; fallocate -l 1G data/model; fallocate -l 1G home/me/mine",
+            looks: "/", shows: ["/home/me/mine", "Nothing can go, because Hound couldn't find out which programs are running."], has_proc: false,
+        },
+        Case {
+            about: "a program that may open only 64 files, and folders 80 deep",
+            build: "d=home/me/$$(printf 'd/%.0s' {1..80}); mkdir -p $$d; fallocate -l 1G $$d/mine",
+            looks: "/", shows: ["/d/d/d/mine"], hides: ["couldn't"], limit: "ulimit -n 64;",
+        },
+        Case {
+            about: "a disk with nothing free, neither space nor files",
+            build: "fallocate -l 1G home/me/mine; mkdir many; touch many/{1..5000} 2> /dev/null; fallocate -l 40G home/me/rest 2> /dev/null; fallocate -l $$(stat -f -c '%a * %S' . | { read a x b; echo $$((a * b)); }) many/1",
+            looks: "/", shows: ["0 B usable on /,", "Nearly full. Nearly out of inodes: only 0 more files fit."],
+        },
+        Case {
+            about: "memory for /tmp that's out of files",
+            build: "mount -t tmpfs -o nr_inodes=1000 tmpfs tmp; touch tmp/{1..2000} 2> /dev/null; fallocate -l 1G home/me/mine",
+            looks: "/ /tmp", shows: ["usable on /tmp,", "Nearly out of inodes: only 0 more files fit."],
+        },
+        Case {
+            about: "a project that root gave to a container, and somebody who can't look into that",
+            build: "mkdir -p home/me/shop/node_modules; cd home/me/shop; echo '{\"packages\":{}}' | tee package.json package-lock.json > node_modules/.package-lock.json; git init -q; git add package*; chown -R 1000:1000 .",
+            limit: "unshare --mount bash -c 'mount --bind home/me/shop /mnt; cd /; exec sleep 99' & sleep 0.3;",
+            looks: "", shows: ["sleep (2) is running in there."], at: "/home/me/shop", user: 1000, words: ".",
+        },
+        Case {
+            about: "a container with packages from its image, in one of which a tool keeps something since then",
+            build: "make() { mkdir -p $$1/node_modules/a; (cd $$1; echo '{\"packages\":{\"node_modules/a\":{\"version\":\"1\",\"integrity\":\"sha1-x\"}}}' | tee package.json package-lock.json node_modules/.package-lock.json > node_modules/a/package.json; git init -q; git add package*); }
+                disk 60G ../host; cp -r . ../host/low; cd ../host; make low/home/me/old; sleep 0.1; mkdir top work; mount -t overlay overlay -o lowerdir=low,upperdir=top,workdir=work ../root; cd ../root; make home/me/new; for p in old new; do mkdir home/me/$$p/node_modules/.cache; fallocate -l 1G home/me/$$p/node_modules/.cache/x; done",
+            looks: "", shows: ["/home/me/old/node_modules    came with this container's image, and deleting that frees nothing. A person decides.", "/home/me/new/node_modules    used just now, needs an hour without use"],
+        },
+        Case {
+            about: "a line typed again after somebody stopped it, when the packages had already moved",
+            build: "mkdir -p home/me/shop/node_modules/x; cd home/me/shop; git init -q; echo '{}' | tee package.json > package-lock.json; set -- $$(ls -di node_modules); mv node_modules .git/hound-$$1",
+            looks: "", shows: ["node_modules doesn't exist.\n", "    a stopped \"hound clean\" left it\n", "\nNext: hound clean /home/me/shop/node_modules\n"], at: "/home/me/shop", words: "node_modules",
+        },
+        Case {
+            about: "a part of a btrfs that isn't mounted anywhere",
+            build: "truncate -s 60G ../parts; mkfs.btrfs -q ../parts; mount -o loop ../parts home/me; btrfs subvolume create home/me/code > /dev/null; fallocate -l 2G home/me/code/mine; fallocate -l 1G home/me/mine",
+            looks: "/ /home/me", shows: ["/home/me/mine", "Hound couldn't see everything in /home/me/code."], hides: ["/home/me/code/mine"],
+        },
+        Case {
+            about: "a sandbox that lets an agent write only to its project",
+            build: "mkdir -p home/me/shop/node_modules; fallocate -l 2G home/me/shop/node_modules/x; fallocate -l 1G home/me/mine; mount --bind home/me/shop home/me/shop; mount -o remount,ro,bind .",
+            looks: "/", shows: ["/home/me/shop/node_modules", "/home/me/mine"], at: "/home/me/shop",
+        },
+        Case {
+            about: "the same in a container, with npm's cache to write to as well",
+            build: "disk 60G ../host; cp -r . ../host/low; cd ../host; mkdir top work; mkdir -p low/home/me/shop/node_modules low/home/me/.npm; fallocate -l 2G low/home/me/shop/node_modules/x; fallocate -l 3G low/home/me/.npm/x; mount -t overlay overlay -o lowerdir=low,upperdir=top,workdir=work ../root; cd ../root; for d in shop .npm; do mount --bind home/me/$$d home/me/$$d; done; mount -o remount,ro,bind .",
+            looks: "/", shows: ["usable on /home/me/shop,", "/home/me/shop/node_modules", "/home/me/.npm"], at: "/home/me/shop",
+        },
+    ]
+}

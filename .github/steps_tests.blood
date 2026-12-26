@@ -1,0 +1,56 @@
+namespace steps
+
+/// Whatever gets started says the same, and fails if its line has this word.
+priv layer Says(said: str, broken: str): std.sys.Process needs { std.sys.Process } {
+    fn run_status(command: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
+        std.sys.Output { status: .Code(if command.args.contains(broken) { 1 } else { 0 }), stdout: said.clone(), stderr: "" }
+    }
+    ..
+}
+
+/// Why a step fails with such programs, or nothing if it passes.
+priv fn why(words: Vec<str>, said: str, broken: str = "") -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.Malformed, std.sys.IoError } {
+    provide { Says(said, broken) } {
+        try { step(words)?; "" } catch { Broken { what } => what, _ => ? }
+    }
+}
+
+test "a step turns red when it should" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Empty, std.sys.Process.Test } {
+        for folder in ["hound", "out"] { std.sys.Fs.make_dir_all(folder)? }
+        for file in ["hound/main_tests.blood", "out/hound"] { std.sys.write_text(file, "")? }
+
+        let clean = "ok: 0 lint findings\n"
+        assert why(["check", "hound"], clean)? == ""
+        assert why(["check", "hound"], "main.blood:1:1: advice lint[unmarked_copy]\n")? == "there are lint findings in hound"
+        assert why(["check", "hound"], clean, "test")? == "this failed: blood test"
+        assert why(["check"], clean)? == "say what to do, see .github/steps.blood"
+
+        // `otool -L` names the file itself first.
+        let mac = "out/hound:\n\t/usr/lib/libSystem.B.dylib\n"
+        assert why(["build", "hound", "out/hound"], mac)? == ""
+        if !std.os.linux() { assert why(["build", "hound", "out/hound"], "$mac\t/usr/lib/libz.1.dylib\n")? == "out/hound needs more than macOS" }
+
+        for (file, text) in [
+            ("hound/package.blood", "    version: \"0.1.0\"\n"),
+            ("hound/install.md", "# Get Hound\n\n**It isn't released yet.**\n"),
+            ("hound/hound.rb", "  url \"https://github.com/hound-vVERSION\"\n  sha256 \"SHA256\"\n"),
+            ("out/hound-Darwin-arm64", "hound"),
+        ] { std.sys.write_text(file, text)? }
+        assert why(["pack", "out"], "Hound 0.2.0 makes room.\n")? == "that isn't Hound 0.1.0"
+        assert why(["pack", "out"], "Hound 0.1.0 makes room.\n")? == ""
+        assert std.sys.Fs.read_text("out/README.md")? == "# Get Hound\n\n"
+        let hash = std.enc.hex_32(std.crypto.sha256(std.bytes.of_str("hound")))
+        assert std.sys.Fs.read_text("out/hound.rb")? == "  url \"https://github.com/hound-v0.1.0\"\n  sha256 \"$hash\"\n"
+        assert why(["brew", "out"], "tap\n", "install")? == "this failed: brew install bloody-productive/try/hound"
+        assert why(["brew", "out"], "tap\n")? == ""
+        assert std.sys.Fs.read_text("tap/hound.rb")?.contains("url \"file://${std.sys.Fs.resolve("out")?}/hound-Darwin-arm64\"")
+
+        let page = "106 GB usable on /, 39 GB used (28%).\n"
+        assert why(["look", "out/hound"], page)? == ""
+        assert why(["look", "out/hound"], "$page\n39 GB more are in use. That can be in deleted files.\n")? == "Hound didn't find everything"
+
+        assert why(["look-locked", "out/hound"], "/ is read-only.\n")? == ""
+        assert why(["look-locked", "out/hound"], page)? == "Hound doesn't say that / is read-only"
+    }
+}

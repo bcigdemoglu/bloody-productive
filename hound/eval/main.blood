@@ -1,0 +1,58 @@
+/// `hound-eval` asks AI models which `hound` command they would type, and shows what they said.
+namespace hound.eval
+
+@derive(cli.Command, Copy)
+@cli.Command(name: "hound-eval")
+pub enum Command {
+    /// Asks the questions in run.json and saves the answers. This can cost money.
+    Ask,
+    /// Writes the results page of the round in run.json, and the one that adds up all rounds. This is free.
+    Tally,
+}
+
+/// Exits with 0 if all went well, 1 if something broke or a cap was reached on the way, and 2 if
+/// it couldn't start.
+pub fn main() -> u8 {
+    provide { http.Client.Host } {
+        try {
+            let command = cli.parse<Command>(std.os.args())?
+            let request = std.json.decode<RunRequest>(std.sys.Fs.read_text("run.json")?)?
+            let set = std.json.decode<Questions>(std.sys.Fs.read_text("${request.set}.json")?)?
+            let record = Record.open("results", "round-${request.round}")?
+            match command {
+                .Ask => {
+                    // The workflow saves only the files of this round.
+                    if std.sys.Env.var("GITHUB_OUTPUT") is .Some(file) { std.sys.write_text(file, "round=${request.round}\n")? }
+                    let address = std.sys.Env.var("NEON_AI_GATEWAY_BASE_URL") ?? ""
+                    let key = std.sys.Env.var("NEON_AI_GATEWAY_TOKEN") ?? ""
+                    let gateway = Gateway.new(address, key)
+                        ?? return complain("NEON_AI_GATEWAY_BASE_URL has to be an https address, and NEON_AI_GATEWAY_TOKEN its key")
+                    if ask(gateway, request, set, mut record)? { 0 } else { 1 }
+                },
+                .Tally => {
+                    if record.answers.is_empty() { return complain("round ${request.round} has no answers yet") }
+                    let earlier = Record.open("results", "round-${match request.beside { .Some(b) => b.round, .None => 0 }}")?
+                    std.sys.write_text("results/round-${request.round}.md", page(request, set, record, earlier)?)?
+                    let commands = std.json.decode<Questions>(std.sys.Fs.read_text("commands.json")?)?
+                    let trial = std.json.decode<Questions>(std.sys.Fs.read_text("trial.json")?)?
+                    std.sys.write_text("results/all-rounds.md", all_rounds(commands, trial, Record.all("results")?))?
+                    0
+                },
+            }
+        } catch {
+            BadRequest { why } => complain(why),
+            NoPrice { id } => complain("today's price of $id isn't known"),
+            NoRecord {} => complain("results/ has no record of what earlier rounds cost"),
+            BadLine { file, line } => complain("line $line of $file can't be read"),
+            std.json.Bad { .. } => complain("run.json or its file of questions isn't the JSON we expect"),
+            std.Malformed { .. } => complain("a file isn't text"),
+            std.sys.IoError { path, .. } => complain("can't read or write $path"),
+            usage => cli.report(usage),
+        }
+    }
+}
+
+priv fn complain(problem: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("hound-eval: $problem")
+    2
+}

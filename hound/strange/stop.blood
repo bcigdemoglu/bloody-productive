@@ -1,0 +1,429 @@
+/// Kills Hound at random moments, starts several at once, moves something in, holds a lock, cuts the power
+/// and fills the disk. It's the same on Linux, in gVisor (where many cloud agents live) and on a Mac.
+namespace hound.strange
+
+/// How many seconds this Hound takes for an hour, and for a week. On a Mac and in gVisor, nobody can set
+/// back all dates of a file. It has to be longer than one cleaning takes there. Ten minutes are half of it.
+priv const HOUR: u64 = 4
+
+/// How many places with projects are made at once, to wait only once for all of them.
+priv const PLACES: u64 = 40
+
+/// gVisor for Intel and AMD, and what its page says that the file's SHA-512 is.
+priv const GVISOR: str = "https://storage.googleapis.com/gvisor/releases/release/20261225/x86_64/gvisor.tar.bz2"
+priv const GVISOR_HASH: str = "62c1c7910492298b960f37fe2a7e4528de4a815c8ff86e675708bbaf55891f6da0777d1e8258324497fbe1c8a51d7f655be03876328e111c03f903f64eeb439b"
+
+/// Why nothing could be tried.
+pub struct Broken { pub what: str }
+
+priv fn is_mac() -> bool { std.os.target() is .MacOs }
+
+/// Starts this program again, in other surroundings, and answers how it ended.
+priv fn again(line: str) -> u8 needs { std.sys.Process } fails { std.sys.IoError } {
+    let c = typed("/", line)
+    c.stdout = .Inherit
+    c.stderr = .Inherit
+    match std.sys.Process.run_status(c)?.status { .Code(code) => code, _ => 2 }
+}
+
+/// Tries a Hound made from `source` everywhere on this machine. The random numbers start at `seed`.
+pub fn stops(source: str, seed: u64) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Broken, std.sys.IoError, std.sys.Nonzero } {
+    // On Linux, Hound can't leave the disk that it's on in here. On a Mac it could.
+    if is_mac() && std.sys.Env.var("GITHUB_ACTIONS") is .None { fail Broken { what: "on a Mac, this only runs on GitHub" } }
+    std.sys.Stdio.write_out("The same again: out/strange stops $source $seed\n")?
+    let here = std.sys.Fs.resolve(".")?
+    let dir = "$here/out/stops"
+    std.sys.Fs.remove_tree(dir)?
+    std.sys.Fs.make_dir_all("$dir/hound")?
+    for file in std.sys.Fs.list(source)? {
+        if !(file.kind is .File) || !file.name.ends_with(".blood") || file.name.ends_with("_tests.blood") { continue }
+        let text = std.text.from_utf8_lossy(std.sys.Fs.read("$source/${file.name}")?)
+        for (name, long, short) in [("TEN_MINUTES", 600u64, HOUR / 2), ("HOUR", 3600, HOUR), ("WEEK", 604800, HOUR)] {
+            let quick = text.replace("const $name: i64 = $long\n", "const $name: i64 = $short\n")
+            if file.name == "check.blood" && quick == text { fail Broken { what: "$name isn't in check.blood any more" } }
+            text = quick
+        }
+        std.sys.write_text("$dir/hound/${file.name}", text)?
+    }
+    run(here, "blood run .github/steps.blood -- build out/stops/hound out/stops/quick")?
+    let line = "${std.sys.Process.self_path()?} rounds $dir $seed"
+    if is_mac() { return again(line)? }
+    let bad = again("sudo unshare --mount --pid --fork --kill-child --mount-proc $line")?
+    if ask("/", "uname -m")?.trim() != "x86_64" { return bad }
+    run(dir, "curl -fsSL --retry 3 -o gvisor.tar.bz2 $GVISOR")?
+    if std.enc.hex_str(std.crypto.sha512(std.sys.Fs.read("$dir/gvisor.tar.bz2")?)) != GVISOR_HASH { fail Broken { what: "that's another gVisor" } }
+    run(dir, "tar -xjf gvisor.tar.bz2")?
+    std.sys.Fs.make_dir_all("$dir/volume")?
+    // In there, this machine's disk can only be read, except for the volume.
+    std.num.max(bad, again("sudo $dir/runsc --network=none do -volume $dir/volume $line gvisor")?)
+}
+
+/// Everything that can be tried on one kind of machine.
+pub fn rounds(dir: str, seed: u64, is_gvisor: bool) -> u8 needs { std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Broken, std.os.Errno, std.sys.IoError, std.sys.Nonzero } {
+    let r = std.rand.seeded(seed)
+    let bad = 0u8
+    if is_gvisor {
+        // Projects can be on the machine's disk, or in the container's own layer.
+        for (root, name) in [("$dir/volume", "a volume in gVisor"), ("$dir/layer", "a container's layer in gVisor")] {
+            prepare(dir, root)?
+            run("/", "mount -t proc proc $root/proc")?
+            if !in_folders(root, name, 2, mut r)? { bad = 1 }
+        }
+        return bad
+    }
+    let disks = "$dir/disks"
+    std.sys.Fs.make_dir_all(disks)?
+    if !is_mac() { run("/", "mount -t tmpfs -o size=2G tmpfs $disks")? }
+    let root = "$disks/now"
+    std.sys.Fs.make_dir_all(root)?
+    make_disk(dir, "$disks/many.dmg", false)?
+    attach("$disks/many.dmg", root)?
+    if !in_folders(root, kind(false), 3, mut r)? { bad = 1 }
+    detach(root)?
+    for is_full in [false, true] { if !on_copies(dir, is_full, 20, mut r)? { bad = 1 } }
+    bad
+}
+
+/// What kind of disk that is. When ext4 is full, there's still room for a new name.
+priv fn kind(is_full: bool) -> str { if is_mac() { "APFS" } else if is_full { "btrfs" } else { "ext4" } }
+
+/// Puts Hound and npm's cache on the disk under `root`.
+priv fn prepare(dir: str, root: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("$root/proc")?
+    let _ = std.sys.Fs.copy_file("$dir/quick", "$root/hound")?
+    put("$root/home/.npm/_cacache/content-v2/sha1/32/b7/8f5244dd70591c2b10e5273f7e604ab4d817", "hound\n")?
+}
+
+/// Writes a file, and makes the folders around it.
+priv fn put(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(std.path.parent(path) ?? "/")?
+    let file = std.sys.Fs.open(path, .Truncate)?
+    defer { let _ = try std.sys.Fs.close(move file) }
+    std.sys.Fs.write_all(file, std.bytes.of_str(text))?
+}
+
+/// Where the disk under `root` is for Hound. On Linux, it's the whole machine.
+priv fn seen_as(root: str) -> str { if is_mac() { root.clone() } else { "" } }
+
+/// Makes the projects that `goes()` names in the folder `place`, with somebody's own things beside them.
+/// Every package has a file of `size` bytes.
+priv fn make(root: str, place: str, size: u64) needs { std.os.Libc, std.sys.Fs } fails { std.os.Errno, std.sys.IoError } {
+    let me = "$root/$place/home/me"
+    let seen = "${seen_as(root)}/$place/home/me"
+    put("$me/mine/notes", "mine\n")?
+    let big = "x".repeat(size)
+    for (project, count) in [("shop", 20u64), ("shop/web", 5), ("tree", 10), ("other", 10)] {
+        let at = "$me/$project"
+        let names: Vec<str> = []
+        for n in 0..count { match n % 8 { 0 => names.push("@types/p$n"), 1 => { names.push("p$n"); names.push("p$n/node_modules/deep") }, _ => names.push("p$n") } }
+        for name in names {
+            put("$at/node_modules/$name/lib/big", big)?
+            for file in ["package.json", "index.js", "lib/1.js", "lib/2.js"] { put("$at/node_modules/$name/$file", "{}\n")? }
+        }
+        // Such as the program of esbuild, which is in two packages. And links to what has to stay.
+        put("$at/node_modules/p3/twin.js", "{}\n")?
+        std.os.link_bytes(std.bytes.of_str("$at/node_modules/p3/twin.js"), std.bytes.of_str("$at/node_modules/p4/twin.js"))?
+        std.sys.Fs.make_dir_all("$at/node_modules/.bin")?
+        std.os.symlink("../p2/index.js", "$at/node_modules/.bin/p2")?
+        std.os.symlink("$seen/mine", "$at/node_modules/p2/mine")?
+        let list = std.text.join(["\"node_modules/$name\":{\"version\":\"2.1.3\",\"resolved\":\"https://server/x.tgz\",\"integrity\":\"sha1-MrePUkTdcFkcKxDlJz9+YEq02Bc=\"}" for name in names], ",")
+        put("$at/node_modules/.package-lock.json", "{\"packages\":{$list}}\n")?
+        put("$at/package-lock.json", "{\"packages\":{\"\":{},$list}}\n")?
+        put("$at/package.json", "{}\n")?
+    }
+    // Git's list of files: some marks for each, how long its name is, and that name. Here, only the names count.
+    let list = std.bytes.Bytes.new()
+    list.push_str("DIRC\0\0\0\x02\0\0\0\x04")
+    for name in ["package-lock.json", "package.json", "web/package-lock.json", "web/package.json"] {
+        list.push_str("\0".repeat(60))
+        list.push_u16_be(name.len().to_u16())
+        list.push_str("$name${"\0".repeat(8 - (62 + name.len()) % 8)}")
+    }
+    list.push_str("\0".repeat(20))
+    for git in ["shop/.git", "shop/.git/worktrees/tree", "other/.git"] {
+        put("$me/$git/HEAD", "ref: refs/heads/main\n")?
+        put("$me/$git/index", list.to_str() ?? "")?
+    }
+    put("$me/tree/.git", "gitdir: $seen/shop/.git/worktrees/tree\n")?
+    put("$me/shop/.git/worktrees/tree/gitdir", "$seen/tree/.git\n")?
+}
+
+/// Everything in the folder `at`, in the words of `facts_in`. It doesn't ask where links lead, because disks
+/// write that down, and then the packages would look used.
+priv fn list_in(at: str, path: str, mut into: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for entry in std.sys.Fs.list("$at$path")? {
+        let name = "$path/${entry.name}"
+        let .Ok(s) = (try std.sys.Fs.lstat("$at$name")) else { continue }
+        into.push("${name[1..]}\t${if s.kind is .Dir { "d" } else { "f" }} ${s.inode} ${s.mode}\t${s.len} ${s.modified.ns} ${s.changed.ns}\n")
+        if s.kind is .Dir { list_in(at, name, mut into)? }
+    }
+}
+
+priv fn facts(at: str, moves: Vec<(str, str)>) -> Map<str, Fact> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let list = ""
+    list_in(at, "", mut list)?
+    facts_in(list, moves)
+}
+
+/// Starts `hound clean` for the projects in `place`.
+priv fn start(root: str, place: str) -> std.sys.IoChild needs { std.sys.Process } fails { std.sys.IoError } {
+    let seen = seen_as(root)
+    let words: Vec<str> = if is_mac() { [] } else { ["/usr/sbin/chroot", root.clone()] }
+    words.append_move(["$seen/hound", "clean", "$seen/$place"])
+    let c = std.sys.argv_command(words)
+    c.env = .Some(["HOME=$seen/home"])
+    std.sys.spawn_io(c, std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .MergeStdout, own_group: false, reset_sigpipe: true })?
+}
+
+/// Waits until Hound has moved something, or has ended without that.
+priv fn wait_for_move(mut hound: std.sys.IoChild, at: str) needs { std.sys.Fs } {
+    while goes().all({ g => (try std.sys.Fs.exists("$at/${g.0}")) == .Ok(true) }) && (try hound.try_wait()) is .Ok(.None) { }
+}
+
+priv fn wait(ns: u64) needs { std.sys.Clock } {
+    let end = std.sys.Clock.now() + ns
+    while std.sys.Clock.now() < end { }
+}
+
+/// How long an undisturbed Hound takes to its first move, and from there to its end.
+@derive(Copy) priv struct Pace { priv early: u64, priv late: u64 }
+
+/// Lets Hound clean `place` without getting in its way.
+priv fn clean(root: str, place: str) -> (std.sys.Output, Pace) needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let begin = std.sys.Clock.now()
+    let hound = start(root, place)?
+    wait_for_move(mut hound, "$root/$place")
+    let early = std.sys.Clock.now() - begin
+    let out = hound.close()?
+    (out, Pace { early, late: std.sys.Clock.now() - begin - early })
+}
+
+/// Kills Hound somewhere between its start and its end, half the time after its first move.
+priv fn kill_somewhere(root: str, place: str, pace: Pace, mut r: std.rand.Rng) needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let hound = start(root, place)?
+    if r.below(2) == 0 { wait(r.below(pace.early)) } else {
+        wait_for_move(mut hound, "$root/$place")
+        wait(r.below(pace.late))
+    }
+    let _ = signal(mut hound, std.sys.SIGKILL)
+    let _ = hound.close()?
+}
+
+/// Sends Hound a signal, if it's still there. Otherwise its number is 0 here, and that would send it to this
+/// program and all its children.
+priv fn signal(mut hound: std.sys.IoChild, what: i32) -> bool needs { std.sys.Process } {
+    hound.pid() > 0 && (try std.sys.Process.kill(hound.pid().to_u64(), what)).is_ok()
+}
+
+/// What's wrong with what the next Hound does in `place`. It has to finish everything. Or if it `may_leave`
+/// something, that has to be on its page.
+priv fn finish(root: str, place: str, before: Map<str, Fact>, moves: Vec<(str, str)>, may_leave: bool) -> Vec<str> needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let (out, _) = clean(root, place)?
+    let told = out.stdout.split("\nHound leaves these alone")
+    let seen = "${seen_as(root)}/$place"
+    let may_stay = if may_leave && told.len() == 2 { moves.filter({ m => told[1].contains(" $seen/${m.0} ") || told[1].contains(" $seen/${m.1} ") }).map({ m => m.1.clone() }) } else { [] }
+    let wrong = what_stays(before, facts("$root/$place", moves)?, may_stay)
+    if out.status != .Code(0) { wrong.push("the next one says: ${out.stdout}") }
+    if !wrong.is_empty() { wrong[0] = "${wrong[0]}\n${out.stdout}" }
+    wrong
+}
+
+/// Gets in Hound's way in many places on the disk under `root`, called `name`.
+priv fn in_folders(root: str, name: str, times: u64, mut r: std.rand.Rng) -> bool needs { std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.os.Errno, std.sys.IoError } {
+    let faults: Vec<str> = []
+    let tally: Map<str, u64> = Map.new()
+    let pace = Pace { early: 0, late: 0 }
+    for time in 0..times {
+        for n in 0..PLACES { make(root, "$n", 10)?; put("$root/old/$n/letter", "mine\n")? }
+        let _ = std.sys.Fs.copy_file(std.sys.Process.self_path()?, "$root/2/$PROGRAM")?
+        std.time.sleep(std.time.seconds(HOUR.to_i64() + 1))
+        for n in 0..PLACES {
+            let before = facts("$root/$n", [])?
+            let moves = moves_in(before)
+            let wrong: Vec<str> = []
+            if n < 2 {
+                let (out, now) = clean(root, "$n")?
+                wrong = what_stays(before, facts("$root/$n", moves)?, [])
+                if !wrong.is_empty() { wrong[0] = "${wrong[0]}\n${out.stdout}" }
+                // If the machine is busy, one of them can be slow.
+                if pace.early == 0 || now.early < pace.early { pace = now }
+            } else if n == 2 { wrong = while_one_runs(root, "$n", before)? } else {
+                let what = get_in_the_way(root, "$n", pace, before, moves, mut r, mut wrong)?
+                let count = tally.get(what) ?? 0
+                tally.insert(what, count + 1)
+            }
+            if !wrong.is_empty() { faults.push("time $time, place $n: ${wrong[0]}") }
+        }
+        for n in 0..PLACES { std.sys.Fs.remove_tree("$root/$n")? }
+    }
+    // Whoever always comes too early or too late has tried nothing.
+    for what in ["killed in the middle", "something moved in", "two at once", "one asleep while another one came"] { if !tally.contains(what) { faults.push("this never happened: $what") } }
+    let parts: Vec<str> = []
+    for i in 0..tally.len() { parts.push("${tally.values_view()[i]} × ${tally.keys_view()[i]}") }
+    tell("on $name, where Hound takes ${(pace.early + pace.late) / 1000000} ms: ${std.text.join(parts, ", ")}", faults)?
+}
+
+/// A program that comes with a package, and the project around it.
+priv const PROGRAM: str = "home/me/shop/node_modules/p2/esbuild"
+priv const PROJECT: str = "home/me/shop"
+
+/// What's wrong when Hound cleans while a program from the packages runs that stands somewhere else. They have
+/// to stay. And they may not even move for a moment, because the program can need them at any time.
+priv fn while_one_runs(root: str, place: str, before: Map<str, Fact>) -> Vec<str> needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let c = std.sys.argv_command(["$root/$place/$PROGRAM", "rest"])
+    let program = std.sys.spawn_io(c, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: true })?
+    defer { std.sys.IoChild.abort(move program) }
+    let page = clean(root, place)?.0.stdout
+    let wrong: Vec<str> = []
+    if !page.contains("esbuild (${program.pid()}) is running in there. A person decides.") { wrong.push("esbuild (${program.pid()}) runs, and the page doesn't say so: $page") }
+    // A folder gets a new date when something leaves it, even if that comes back.
+    let after = facts("$root/$place", [])?
+    if !after.contains_str(PROGRAM) || !(before.get_view(PROJECT) is .Some(was) && after.get_view(PROJECT) is .Some(now) && was.rest == now.rest) { wrong.push("esbuild runs, and its packages have moved: $page") }
+    wrong
+}
+
+/// Gets in Hound's way in `place`, and lets the next one finish. Says what it did, and adds what's wrong.
+priv fn get_in_the_way(root: str, place: str, pace: Pace, before: Map<str, Fact>, moves: Vec<(str, str)>, mut r: std.rand.Rng, mut wrong: Vec<str>) -> str needs { std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let at = "$root/$place"
+    let way = r.below(10)
+    let what = ""
+    if way < 4 {
+        kill_somewhere(root, place, pace, mut r)?
+        let now = facts(at, moves)?
+        what = if goes().all({ g => now.get_view(g.0) is .Some(f) && !f.is_moved }) { "killed before the first move" } else if goes().any({ g => now.contains(g.0) }) { "killed in the middle" } else { "killed at the end" }
+    } else if way < 6 {
+        // Sometimes one of the two is killed.
+        let first = start(root, place)?
+        wait(r.below(pace.early + pace.late))
+        let second = start(root, place) catch { std.sys.IoError { path, kind } => { first.abort(); fail std.sys.IoError { path, kind } } }
+        wait(r.below(pace.early))
+        if r.below(2) == 0 { let _ = signal(mut first, std.sys.SIGKILL) }
+        let (one, two) = (try first.close(), try second.close())
+        for page in [one?.stdout, two?.stdout] {
+            let told = page.split("\nHound leaves these alone")[0].clone()
+            for (folder, _) in goes() { if told.contains(" ${seen_as(root)}/$place/$folder ") && std.sys.Fs.exists("$at/$folder")? { wrong.push("one of two says that $folder is gone") } }
+        }
+        what = "two at once"
+    } else if way < 9 {
+        // Something old of somebody's moves in: beside the packages, or into one.
+        let folder = goes()[r.below(4)].0.clone()
+        let there = "$folder/${if r.below(2) == 0 { "old" } else { "p2/lib/old" }}"
+        let hound = start(root, place)?
+        wait(r.below(pace.early))
+        let is_in = (try std.sys.Fs.rename("$root/old/$place", "$at/$there")).is_ok()
+        let page = hound.close()?.stdout
+        if is_in {
+            for _ in 0..2 {
+                let now = facts(at, [])?
+                for path in before.keys_view() { if (path == folder || path.starts_with("$folder/")) && !now.contains_str(path) { wrong.push("something moved into $there, and $path is gone: $page"); break } }
+                if !now.contains("$there/letter") { wrong.push("$there is lost: $page") }
+                page = clean(root, place)?.0.stdout
+            }
+            return "something moved in"
+        }
+        what = "something came too late for that"
+    } else {
+        // One is asleep in the middle of it, and has all four folders. The next one may not touch anything.
+        let hound = start(root, place)?
+        wait_for_move(mut hound, at)
+        wait(r.below(pace.late))
+        let _ = signal(mut hound, std.os.SIGSTOP)
+        std.time.sleep(std.time.millis(20))
+        let (asleep, page, later) = (try facts(at, []), try clean(root, place), try facts(at, []))
+        let _ = signal(mut hound, std.os.SIGCONT)
+        let _ = hound.close()?
+        // On a busy machine, each of its two threads can still finish one file.
+        if asleep?.len() > later?.len() + 2 { wrong.push("one was asleep, and another one went on in its place: ${page?.0.stdout}") }
+        what = "one asleep while another one came"
+    }
+    wrong.append_move(compare(before, facts(at, moves)?, false, mut []))
+    wrong.append_move(finish(root, place, before, moves, false)?)
+    what
+}
+
+/// Makes a new disk in a file, with Hound on it.
+priv fn make_disk(dir: str, image: str, is_full: bool) needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let size: u64 = if is_full { 150 } else { 400 }
+    if is_mac() { run("/", "hdiutil create -size ${size}m -fs APFS -volname Hound $image")? }
+    else { run("/", "truncate -s ${size}M $image")?; run("/", "${if is_full { "mkfs.btrfs -q --mixed" } else { "mkfs.ext4 -q" }} $image")? }
+    attach(image, "$dir/disks/now")?
+    prepare(dir, "$dir/disks/now")?
+    detach("$dir/disks/now")?
+}
+
+priv fn attach(image: str, root: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    if is_mac() { run("/", "hdiutil attach -nobrowse -owners on -mountpoint $root $image")?; return }
+    run("/", "mount -o loop $image $root")?
+    std.sys.Fs.make_dir_all("$root/proc")?
+    run("/", "mount -t proc proc $root/proc")?
+}
+
+/// On a Mac, somebody else can be busy with a new disk for a moment, such as Spotlight.
+priv fn detach(root: str) needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let line = "${if is_mac() { "hdiutil detach -force" } else { "umount -R" }} $root"
+    for _ in 0..60 {
+        if std.sys.Process.run_status(typed("/", line))?.status == .Code(0) || !std.sys.Fs.exists("$root/hound")? { return }
+        std.time.sleep(std.time.millis(500))
+    }
+    run("/", line)?
+}
+
+/// Copies a disk that can be in use. On a Mac, that takes one moment.
+priv fn copy_disk(from: str, to: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    std.sys.Fs.remove_tree(to)?
+    run("/", "cp ${if is_mac() { "-c" } else { "--sparse=always" }} $from $to")?
+}
+
+/// Kills Hound on copies of a little disk. Either there's no room on it even for a new name, or the power
+/// goes right after that, and what counts is what the disk knows then.
+priv fn on_copies(dir: str, is_full: bool, times: u64, mut r: std.rand.Rng) -> bool needs { std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Broken, std.os.Errno, std.sys.IoError, std.sys.Nonzero } {
+    let (root, image, now, cut) = ("$dir/disks/now", "$dir/disks/one.dmg", "$dir/disks/now.dmg", "$dir/disks/cut.dmg")
+    std.sys.Fs.remove_tree(image)?
+    make_disk(dir, image, is_full)?
+    attach(image, root)?
+    make(root, "place", if is_full { 200000 } else { 10 })?
+    if is_full {
+        put("$root/rest/name0", "")?
+        let (n, size) = (0u64, 1u64 << 26)
+        // A Mac only finds out how much room something takes when it has to be on the disk.
+        while size >= 4096 { if (try std.sys.Fs.write_durable("$root/rest/$n", std.bytes.of_str("x".repeat(size)), .Stable)).is_err() { size /= 2 }; n += 1 }
+        // Even then, some more names can fit.
+        let more = 0u64
+        n = 0
+        while (try std.sys.Fs.rename("$root/rest/name$n", "$root/rest/name${n + 1}")).is_ok() {
+            n += 1
+            if (try put("$root/rest/${"long".repeat(50)}$n", "")).is_ok() { more += 1 }
+            if n == 20000 { fail Broken { what: "a full disk with ${kind(true)} took $more more names, and there's still room for one" } }
+        }
+    }
+    let before = facts("$root/place", [])?
+    let moves = moves_in(before)
+    detach(root)?
+    std.time.sleep(std.time.seconds(HOUR.to_i64() + 1))
+    let faults: Vec<str> = []
+    let pace = Pace { early: 0, late: 0 }
+    let (middle, halves) = (0u64, 0u64)
+    for n in 0..=times {
+        copy_disk(image, now)?
+        attach(now, root)?
+        if n == 0 { pace = clean(root, "place")?.1 } else { kill_somewhere(root, "place", pace, mut r)? }
+        if !is_full {
+            // When somebody saves something, the disk also learns everything that came before.
+            std.sys.Fs.write_durable("$root/last", std.bytes.of_str("mine\n"), .Stable)?
+            copy_disk(now, cut)?
+            detach(root)?
+            attach(cut, root)?
+        }
+        let half: Vec<str> = []
+        let after = facts("$root/place", moves)?
+        let wrong = compare(before, after, is_full, mut half)
+        if !half.is_empty() { halves += 1 }
+        if goes().any({ g => after.contains(g.0) }) { middle += 1 }
+        // After a power cut, a folder on a Mac can have its new name and still its old dates. Then Hound can't
+        // know what happened to it since, and a person decides.
+        wrong.append_move(finish(root, "place", before, moves, is_full || is_mac())?)
+        if !wrong.is_empty() { faults.push("time $n: ${wrong[0]}") }
+        detach(root)?
+    }
+    tell("on ${kind(is_full)}, ${if is_full { "completely full: $times × killed, $middle of them before the end, and $halves left half a package" } else { "$times × no power any more, $middle of them before the end" }}", faults)?
+}

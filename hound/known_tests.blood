@@ -1,0 +1,38 @@
+namespace hound
+
+test "a big folder says what it is and who may clear it" {
+    for (path, home, note) in [
+        ("/root/.npm", "/root", "npm's downloaded packages. \"npm ci\" brings packages back from here. A person decides.\n           If they agree, \"npm cache clean --force --logs-max=0\" deletes them, then npm needs the internet."),
+        ("/var/lib/docker", "/root", "Docker's images, containers and data, maybe databases. A person decides.\n           If they agree, \"docker builder prune -f\" deletes only leftovers of builds."),
+        ("/home/me/.claude/projects", "/home/me", "Claude Code's chats and undo copies. A person decides."), ("/Users/me/Library/Application Support/Code", "/Users/me", "VS Code's settings, chats and older versions of your files. A person decides."),
+        ("/opt/conda/pkgs", "", "conda's downloaded packages. A person decides.\n           If they agree, \"conda clean --all --yes\" deletes them, then conda needs the internet."),
+        ("/usr/local/share/.cache/yarn", "/", "Yarn's downloaded packages. A person decides.\n           If they agree, \"cd / && yarn cache clean\" deletes them, then Yarn needs the internet."),
+        // Somebody else's, because the command would clear another one. A part, more than that, and anything else.
+        ("/home/you/.npm", "/home/me", ""), ("/root/.npm/_cacache", "/root", ""), ("/var/lib", "", ""), ("/srv/shop", "/root", ""),
+    ] { assert (about(std.bytes.of_str(path), std.bytes.of_str(home)) ?? "") == note }
+}
+
+test "every place and every command in there comes from the page about these folders" {
+    provide { std.sys.Host } {
+        let page = std.sys.Fs.read_text("research/known-folders.md")?
+        for (places, what, command, does) in KNOWN {
+            assert what.ends_with(".") && command.is_empty() == does.is_empty()
+            if !command.is_empty() { assert page.contains("`$command`") }
+            for place in places.split("|") {
+                // The page has some of them in other words.
+                let words = place.clone()
+                for (here, there) in [("claude-1000", "claude-<uid>"), ("claude-501", "claude-<uid>"), ("claude-0", "claude-<uid>"), ("3/pkgs", "3"), ("cargo/registry", "cargo"), ("local/cargo/git", "local/cargo")] { words = words.replace(here, there) }
+                assert page.contains("`$words`")
+            }
+        }
+    }
+}
+
+test "a project in a container's image or volume is none that Hound clears" {
+    for path in [
+        "/var/lib/docker/overlay2/0f1e/diff/app/node_modules", "/var/lib/docker/rootfs/overlayfs/0f1e/app/node_modules",
+        "/data/docker/overlay2/0f1e/diff/app/node_modules", "/data/docker/vfs/dir/0f1e/app/node_modules", "/data/docker/volumes/shop/_data/node_modules",
+        "/home/me/.local/share/docker/containerd/daemon/io.containerd.snapshotter.v1.overlayfs/snapshots/7/fs/app/node_modules", "/home/me/.local/share/containers/storage/overlay/0f1e/diff/app/node_modules",
+    ] { assert is_in_container(std.bytes.of_str(path)) }
+    for path in ["/home/me/docker/containers/node_modules", "/srv/overlay2", "/srv/overlay2-old/node_modules", "/var/lib/buildkite-agent/builds/a/shop/node_modules", "/app/node_modules", ""] { assert !is_in_container(std.bytes.of_str(path)) }
+}

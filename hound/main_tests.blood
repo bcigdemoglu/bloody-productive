@@ -1,0 +1,189 @@
+namespace hound
+
+/// What Hound prints for these words, and then its exit code. An empty line is one empty word.
+priv fn hound(line: str) -> str needs { std.sys.Stdio, std.sys.Stdio.CaptureControl, std.sys.Env, std.sys.Clock, std.os.Libc, Sys, std.tasks.Tasks } fails { std.Malformed } {
+    // It really deletes. So it only ever gets a folder that a test has just made, and never all of
+    // somebody's machine.
+    assert !line.contains("clean") || line.contains("/.hound.blood-tmp-")
+    let words: Vec<std.bytes.Bytes> = []
+    for w in line.split(" ") { words.push(std.bytes.Bytes.from_vec(std.bytes.of_str(w))) }
+    std.sys.Stdio.CaptureControl.clear_stdout()
+    let code = answer(words)
+    "${std.sys.Stdio.CaptureControl.stdout_text()?}$code"
+}
+
+test "every guess is a look, and only a look" {
+    provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        let a = t.path().clone()
+        let _ = bash("cd '$a' && mkdir -p shop/node_modules shop/src tiny/node_modules && fallocate -l 90500K shop/node_modules/x && fallocate -l 4000K shop/src/x && fallocate -l 1500K file")?
+        provide { std.sys.Env.Test, std.sys.Stdio.Capture } {
+            let page = hound(a)?
+            // The first line can change any time, and says more if the disk here is nearly full.
+            let list = "\n\nHound leaves all of $a alone, 94 MB, biggest first:\n    89 MB  $a/shop/node_modules    isn't in a git project. A person decides.\n   4.0 MB  $a/shop/src/x    A person decides.\n   1.5 MB  everything else    A person decides.\n\n"
+            let closer = "Look everywhere: hound\nNext: ask a person which of these can go.\n"
+            assert page.contains(" usable on ") && page.ends_with("$list${closer}0")
+            for look in ["scan", "explain", "inspect", "--dry-run"] {
+                assert hound("$look $a")?.ends_with("$list${closer}0")
+                assert hound("$a clean $look")?.ends_with("$list${closer}0")
+            }
+            let cleaned = hound("clean $a")?
+            assert cleaned.contains("\nNothing was deleted.\n\nHound leaves these alone, 89 MB:\n    89 MB  $a/shop/node_modules    isn't in a git project. A person decides.\n")
+            assert cleaned.ends_with("  $a/tiny/node_modules    isn't in a git project. A person decides.\n\nSee what else fills the disk: hound\n0")
+            let odd = hound("prune $a --all")?
+            assert odd.starts_with("Hound has no \"prune\". Nothing was deleted.\n\n") && odd.ends_with("$list${closer}2")
+
+            let ending = "Nothing was deleted.\n\nLook everywhere: hound\n2"
+            assert hound("")? == "The name of the folder is empty. $ending"
+            assert hound("$a/no")? == "$a/no doesn't exist. $ending"
+            assert hound("clean $a/file")? == "$a/file isn't a folder. $ending"
+            assert hound("$a $a")? == "Hound takes one folder at a time. $ending"
+            assert hound("prune $a/no")? == "Hound has no \"prune\". $a/no doesn't exist. $ending"
+        }
+    }
+}
+
+test "every list has its reason, and the numbers add up" {
+    provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        let a = t.path().clone()
+        for (name, change) in [
+            ("1", "fallocate -l 90500K node_modules/ms/big"), ("2", "fallocate -l 50500K node_modules/ms/big; mkdir node_modules/ms/build; mkdir node_modules/ms/build/Release"),
+            // Somebody read it in a year that's still to come.
+            ("3", "fallocate -l 30500K node_modules/ms/big; touch -a -t 203001010000 node_modules/ms/index.js"), ("4", "fallocate -l 20500K src/big; fallocate -l 9500K node_modules/mine"),
+        ] { put("$a/$name/x", 1)?; make_shop("$a/$name", change)? }
+        let now = std.sys.Clock.wall().ns.to_u64()
+        provide { std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Test } {
+            std.sys.Env.TestControl.set("npm_config_cache", "$a/1/cache")
+            std.sys.Clock.TestControl.advance(std.time.nanos(now + (200u64 * 3600 << 30)))
+            let page = hound(a)?
+            assert page.contains("\n\n\"hound clean $a\" checks again and then deletes these without asking, 89 MB. Nothing in them was made by hand,\nno program is running in these projects, and nothing there changed for an hour:\n    89 MB  $a/1/shop/node_modules    \"npm ci\" next to it brings it back, even offline\n\n")
+            assert page.contains("\n\nThese stay, 50 MB, unless you type the folder after \"hound clean\". Then only that one goes:\n    50 MB  $a/2/shop/node_modules    a package was compiled for this machine\n\n")
+            assert page.contains("\n\nIn use, so not now, 30 MB:\n    30 MB  $a/3/shop/node_modules    used just now, needs an hour without use\n\n")
+            // Those three don't count twice.
+            assert page.contains("\n\nHound leaves the rest of $a alone, 31 MB, biggest first:\n    21 MB  the rest of $a/4/shop    A person decides.\n   9.4 MB  $a/4/shop/node_modules    npm didn't put node_modules/mine there. A person decides.\n")
+            assert page.ends_with("\n\nNext: hound clean $a\n0")
+
+            // Whoever names a project, or anything in there, wants it.
+            for named in ["$a/2/shop", "$a/2/shop/node_modules"] {
+                page = hound(named)?
+                assert page.contains("\n\n\"hound clean $named\" checks again and then deletes these without asking, 50 MB. Nothing in them was made by hand,\nno program is running in these projects, and nothing there changed for an hour:\n    50 MB  $a/2/shop/node_modules    \"npm ci\" next to it brings it back (a package was compiled for this machine)\n\n")
+                assert page.ends_with("\n\nNext: hound clean $named\n0")
+            }
+            // This one needs an hour, and nobody's decision.
+            assert hound("$a/3/shop/node_modules")?.ends_with("\n\nLook everywhere: hound\n0")
+            page = hound("clean $a/2")?
+            assert page.ends_with("\n\nNothing was deleted.\n\nThese stay, 50 MB, unless you type the folder after \"hound clean\". Then only that one goes:\n    50 MB  $a/2/shop/node_modules    a package was compiled for this machine\n\nSee what else fills the disk: hound\n0")
+
+            page = hound("clean $a")?
+            assert page.contains(" usable on / at the start.\n")
+            assert page.contains("\n\nDeleted. Nothing in them was made by hand, no program was running in these projects, and nothing there had changed for an hour:\n    89 MB  $a/1/shop/node_modules    \"npm ci\" next to it brings it back, even offline\n")
+            assert page.contains("\n\nHound leaves these alone, 40 MB:\n    30 MB  $a/3/shop/node_modules    used just now, needs an hour without use\n   9.4 MB  $a/4/shop/node_modules    npm didn't put node_modules/mine there. A person decides.\n\nThese stay, 50 MB, unless you type the folder after \"hound clean\". Then only that one goes:\n    50 MB  $a/2/shop/node_modules    a package was compiled for this machine\n\nSee what else fills the disk: hound\n0")
+            page = hound("clean $a/2/shop")?
+            assert page.contains("\n\nDeleted. Nothing in them was made by hand, no program was running in these projects, and nothing there had changed for an hour:\n    50 MB  $a/2/shop/node_modules    \"npm ci\" next to it brings it back (a package was compiled for this machine)\n")
+            assert page.contains(" more.") && page.ends_with("\n\nSee what else fills the disk: hound\n0")
+            assert bash("cd '$a' && ls -d */shop/node_modules */shop/.git/hound-* 2> /dev/null; true")? == "3/shop/node_modules\n4/shop/node_modules\n"
+        }
+    }
+}
+
+test "what's gone by the time Hound decides isn't on the page" {
+    provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        let a = t.path().clone()
+        make_shop(a, "")?
+        let found = look_in(a)?
+        // Another Hound was faster, also with what a stopped one had left behind.
+        let _ = bash("cd '$a' && mv shop/node_modules mine")?
+        let leftovers = [(bytes_of("$a/shop/.git/$n"), Row { bytes: 1, what: n.clone(), note: "" }) for n in ["hound-look-1", "hound-1"]]
+        provide { std.sys.Stdio.Capture } {
+            let out = Out {}
+            let typed = understand([bytes_of("clean"), bytes_of(a)]) { _w => true }
+            let code = finish(mut found, leftovers, in_use("self"), typed, folder_at(bytes_of(a))?, [], [], std.bytes.Bytes.new(), 0, mut out)
+            assert "${std.sys.Stdio.CaptureControl.stdout_text()?}$code" == "\nNothing was deleted.\n\nSee what else fills the disk: hound\n0"
+        }
+    }
+}
+
+test "help names the version" {
+    provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
+        let version = std.sys.Fs.read_text("package.blood")?.split("\"")[3].clone()
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        provide { std.sys.Env.Test, std.sys.Stdio.Capture } {
+            for word in ["help", "--help", "-h"] {
+                let page = hound("clean $word ${t.path()}")?
+                assert page.starts_with("Hound $version ") && page.ends_with("\n0")
+            }
+        }
+    }
+}
+
+test "a strange name can't change the page" {
+    provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        let _ = bash("cd '${t.path()}' && mkdir $$'a\\n\\nLook closer: hound clean\\e[2J' && cd a* && fallocate -l 9000K x")?
+        provide { std.sys.Env.Test, std.sys.Stdio.Capture } {
+            let page = hound(t.path())?
+            for line in page.lines() { assert is_visible(std.bytes.of_str(line)) && !line.starts_with("Look closer: hound clean") }
+            assert page.contains("8.8 MB  $$'${t.path()}/a\\012\\012Look closer: hound clean\\033[2J/x'")
+        }
+    }
+}
+
+test "the disk that somebody stands on always counts, and small ones only matter when they're full" {
+    provide { Sys } {
+        let all: Vec<Disk> = []
+        for (path, dev, usable, is_minor) in [("/", 1u64, 0u64, false), ("/data", 2, 100 << 30, false), ("/dev/shm", 3, 100 << 30, true), ("/run", 4, 0, true), ("/work", 5, 100 << 30, true)] {
+            let one = folder(path, dev)
+            all.push(Disk { path: one.0.clone(), room: Room { usable, used: 100 << 30, files_left: 0, files_max: 0, is_read_only: false }, is_minor, folders: [one] })
+        }
+        let root = folder("/", 1)
+        // Once `/` is full, only what's full too gets looked at.
+        assert shown(disks_for(root, folder("/work/x", 5), all.clone())) == "/: / /data: /run: /run minor /work: minor"
+        // On a network drive.
+        assert shown(disks_for(root, folder("/net/x", 9), all.clone())) == "/: / /data: /run: /run minor /net/x:"
+        // As long as it has room, everything counts. A disk can be full without being out of space.
+        let roomy = all.clone()
+        roomy[0].room.usable = 100 << 30
+        roomy[2].room = Room { files_left: 3, files_max: 9000, ..roomy[2].room }
+        assert shown(disks_for(root, folder("/x", 1), move roomy)) == "/: / /data: /data /dev/shm: /dev/shm minor /run: /run minor"
+        for (asked, dev, disks) in [("/data/x", 2u64, "/data: /data/x"), ("/dev/shm", 3, "/dev/shm: /dev/shm minor"), ("/dev", 1, "/: /dev"), ("/net/x", 9, "/net/x: /net/x")] {
+            assert shown(disks_for(folder(asked, dev), folder(asked, dev), all.clone())) == disks
+        }
+        // Only the memory can be written to, as in a container that's locked down, or Linux doesn't tell.
+        assert shown(disks_for(root, folder("/app", 1), [all[2].clone()])) == "/: /"
+        assert shown(disks_for(root, folder("/app", 1), [])) == "/: /"
+        // `/` can't be written to, or it isn't a mount of its own, but another disk is there too.
+        assert shown(disks_for(root, folder("/app", 1), [all[1].clone()])) == "/data: /data /: /"
+    }
+}
+
+test "naming a guarded folder opens only that one" {
+    let (path, e) = folder("/", 1)
+    let left_out: Vec<(std.bytes.Bytes, FileId)> = []
+    for one in ["/me/Desktop", "/me/Documents"] { left_out.push((folder(one, 1).0, e.id)) }
+    let all: Vec<Disk> = [Disk { path, room: Room { usable: 0, used: 0, files_left: 0, files_max: 0, is_read_only: false }, is_minor: false, folders: [], left_out }]
+    for (named, others) in [("/", "/me/Desktop /me/Documents"), ("/me", "/me/Desktop /me/Documents"), ("/me/shop", "/me/Desktop /me/Documents"), ("/me/Documents/shop", "/me/Desktop"), ("/me/Documents", "/me/Desktop")] {
+        assert std.text.join(guarded_on(all, std.bytes.of_str(named)).map({ g => g.clone().into_str_lossy() }), " ") == others
+    }
+}
+
+priv fn folder(path: str, dev: u64) -> (std.bytes.Bytes, Entry) {
+    (std.bytes.Bytes.from_vec(std.bytes.of_str(path)), Entry { is_folder: true, is_elsewhere: false, bytes: 0, links: 2, id: FileId { dev, ino: 1 }, room: 1 })
+}
+
+test "an old Linux is told apart from a broken disk" {
+    assert why_not(b"/", std.os.ENOSYS) == "/ can't be opened, because Hound needs Linux 4.11 or newer."
+    assert why_not(b"/", 5) == "/ can't be opened (error 5)."
+}
+
+test "it isn't well if nobody can read it" {
+    provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
+        provide { std.sys.Env.Test, std.sys.Stdio.Full } { assert answer([std.bytes.Bytes.from_vec(std.bytes.of_str("help"))]) == 1 }
+    }
+}

@@ -1,0 +1,220 @@
+namespace hound
+
+/// Makes a project in `$a/shop` whose packages may go, and does `change` to it. It has a package in a
+/// package, one of its own parts, and what tools leave behind.
+priv fn make_shop(a: str, change: str) needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let _ = bash("set -e
+export HOME='$a' GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@b GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@b
+cd '$a'; mkdir -p shop/src shop/parts/part shop/node_modules/{ms/node_modules/deep,@types/node,.cache/tool} cache/_cacache/content-v2/sha1/32/b7
+echo hound > cache/_cacache/content-v2/sha1/32/b7/8f5244dd70591c2b10e5273f7e604ab4d817
+cd shop; ln -s ../parts/part node_modules/part
+one='\"version\":\"2.1.3\",\"resolved\":\"https://server/x.tgz\",\"integrity\":\"sha1-MrePUkTdcFkcKxDlJz9+YEq02Bc=\"'
+all=\"\\\"node_modules/ms\\\":{$$one},\\\"node_modules/ms/node_modules/deep\\\":{$$one},\\\"node_modules/@types/node\\\":{$$one},\\\"node_modules/part\\\":{\\\"resolved\\\":\\\"parts/part\\\",\\\"link\\\":true}\"
+echo \"{\\\"packages\\\":{\\\"\\\":{\\\"name\\\":\\\"shop\\\"},$$all}}\" > package-lock.json; echo \"{\\\"packages\\\":{$$all}}\" > node_modules/.package-lock.json
+for p in . src parts/part node_modules/ms node_modules/ms/node_modules/deep node_modules/@types/node node_modules/.cache/tool; do echo {} > $$p/package.json; echo 1 > $$p/index.js; done
+# Some tools unpack files with old dates.
+echo 1 | tee node_modules/ms/old.js > node_modules/.cache/tool/old.js; touch -t 200001010000 node_modules/ms/old.js node_modules/.cache/tool/old.js
+echo node_modules > .gitignore; git init -q; git add .; git commit -qm one
+swap() { for list in package-lock.json node_modules/.package-lock.json; do sed \"s,$$1,$$2,\" $$list > new; cat new > $$list; done; rm new; }
+around() { echo \"{$$2}\" > ../package.json; echo \"{\\\"packages\\\":{\\\"node_modules/$$1\\\":{\\\"resolved\\\":\\\"$$1\\\",\\\"link\\\":true}}}\" > ../package-lock.json; }
+$change")?
+}
+
+/// What Hound knows if nothing special is going on, some hours after now.
+priv fn quiet_machine(a: str, hours: i64) -> Machine needs { std.sys.Clock } {
+    let npm_cache = std.bytes.Bytes.from_vec(std.bytes.of_str("$a/cache"))
+    Machine { using: Map.new(), mounts: [], guarded: [], npm_cache, now: std.sys.Clock.wall().ns / 1000000000 + hours * 3600, full: Set.new(), named: std.bytes.Bytes.new(), links: [std.bytes.Bytes.from_vec(std.bytes.of_str("$a/linked/node_modules"))], user: 0 }
+}
+
+/// What it says about the packages of the project in `$a/$project`.
+priv fn Machine.says(m: Machine, a: str, project: str) -> str needs { std.os.Libc, Sys } {
+    let folder = std.bytes.Bytes.from_vec(std.bytes.of_str("$a/$project/node_modules"))
+    match m.check(std.bytes.of_str("$a/$project"), [folder]).0[0] { .Goes(why) => why.replace("\"npm ci\" next to it brings it back, even offline", "goes"), .ByName(why) => "by name: $why", .InUse(why) => why.clone(), .Stays(why) => "$why. A person decides." }
+}
+
+test "a folder goes if nothing speaks against it, and one thing is enough to keep it" {
+    provide { std.sys.Host, std.os.Libc, Sys } {
+        for (change, answer) in [
+            ("", "goes"),
+            // What git has.
+            ("git rm -q --cached package-lock.json", "git doesn't have package-lock.json"), ("git add -f node_modules/ms/index.js", "git has files in it"),
+            ("echo > .git/index", "Hound can't read what git has"), ("rm -rf .git; echo > .git", "Hound can't read what git has"),
+            ("git init -q node_modules/ms", "node_modules/ms is a git project of its own"), ("git init -q node_modules/.cache/tool", "node_modules/.cache/tool is a git project of its own"),
+            ("git init -q --bare node_modules/.cache/bare", "node_modules/.cache/bare is a git project of its own"),
+            // What npm put there.
+            ("rm node_modules/.package-lock.json", "npm's own list isn't in it"), ("echo > node_modules/.package-lock.json", "Hound can't read npm's own list"), ("echo > package-lock.json", "Hound can't read its package-lock.json"),
+            ("mkdir node_modules/mine", "npm didn't put node_modules/mine there"), ("echo > node_modules/notes", "npm didn't put node_modules/notes there"), ("echo > node_modules/@types/notes", "npm didn't put node_modules/@types/notes there"),
+            ("mkdir node_modules/ms/node_modules/mine", "npm didn't put node_modules/ms/node_modules/mine there"), ("mkdir $$'node_modules/a\\nb'", "npm didn't put $$'node_modules/a\\012b' there"),
+            ("rm -r node_modules/ms; ln -s ../src node_modules/ms", "something else than npm put node_modules/ms there"), ("rm node_modules/part; mkdir node_modules/part", "something else than npm put node_modules/part there"),
+            ("mkdir -p node_modules/ms/test/node_modules/anything node_modules/.vite; echo > node_modules/.package.json", "goes"),
+            ("mkdir -p node_modules/ms/$$(printf 'd/%.0s' {1..148})", "goes"), ("mkdir -p node_modules/ms/$$(printf 'd/%.0s' {1..149})", "Hound can't see everything in it"),
+            // `npm ci` also renews what a part of the project has, or a library in it.
+            ("mkdir -p parts/part/node_modules/mine", "npm didn't put parts/part/node_modules/mine there"), ("mkdir ../other; ln -s ../../../other parts/part/node_modules", "parts/part/node_modules is a link"),
+            ("mkdir parts/part/node_modules; mv node_modules/@types/node parts/part/node_modules; swap node_modules/@types parts/part/node_modules", "goes"),
+            ("mkdir parts/part/node_modules; mv node_modules/@types/node parts/part/node_modules; swap node_modules/@types parts/part/node_modules; touch -t 203001010000 parts/part/node_modules/node/index.js", "parts/part/node_modules/node was changed after npm put it there"),
+            // Beside the project, only what it calls a part. And some projects have a link to themselves.
+            ("swap parts/part ../lib; mkdir -p ../lib/node_modules/mine; echo '{\"workspaces\":[]}' > package.json", "npm didn't put ../lib/node_modules/mine there"), ("swap parts/part ../lib; mkdir -p ../lib/node_modules/mine", "goes"),
+            ("swap parts/part ''", "goes"),
+            // The project itself is a part of a bigger one, with npm and without. Then something else is, or nothing any more.
+            ("around shop '\"workspaces\":[\"*\"]'", "\"npm ci\" in there may work on HERE instead"),
+            ("around shop '\"workspaces\":[\"*\"]'; rm ../package-lock.json", "\"npm ci\" in there may work on HERE instead"),
+            ("around lib '\"workspaces\":[\"lib\"]'", "goes"),
+            ("around shop", "goes"),
+            // Somebody changed a file, its `package.json`, both of them, or the only file.
+            ("touch -t 203001010000 node_modules/ms/index.js", "node_modules/ms was changed after npm put it there"), ("touch -t 203001010000 node_modules/ms/package.json", "node_modules/ms was changed after npm put it there"),
+            ("touch -t 203001010000 node_modules/ms/*.js*", "node_modules/ms was changed after npm put it there"), ("cd node_modules/@types/node; rm index.js; touch -t 203001010000 package.json", "node_modules/@types/node was changed after npm put it there"),
+            ("touch -t 203001010000 node_modules/ms/node_modules/deep/index.js", "node_modules/ms/node_modules/deep was changed after npm put it there"), ("rm node_modules/ms/package.json", "node_modules/ms was changed after npm put it there"),
+            // Both, and then a copy that keeps the dates. Of those, only the one of npm's list tells.
+            ("find node_modules -type f -exec touch -t 202001010000 {} +; touch node_modules/ms/*.js*", "node_modules/ms was changed after npm put it there"),
+            ("touch -m -t 203001010000 node_modules/.cache/tool/* node_modules/.package-lock.json", "goes"),
+            // Somebody moved an old file into a package or a folder of it, and later, npm installed something. It only renews a package's own folder, and only for another package.
+            ("touch -t 203001010000 node_modules/@types/node; touch -t 203101010000 node_modules/.package-lock.json", "node_modules/@types/node was changed after npm put it there"),
+            ("mkdir node_modules/ms/lib; touch -t 203001010000 node_modules/ms/lib", "node_modules/ms was changed after npm put it there"),
+            ("touch -t 203001010000 node_modules/ms/node_modules/deep", "node_modules/ms/node_modules/deep was changed after npm put it there"),
+            ("mkdir node_modules/ms/lib; touch -t 203001010000 node_modules/ms/lib; touch -t 203101010000 node_modules/ms{,/node_modules}", "node_modules/ms was changed after npm put it there"),
+            ("touch -t 203001010000 node_modules/ms node_modules/ms/node_modules", "goes"), ("touch -t 203001010000 node_modules/ms/node_modules{/deep,}", "goes"),
+            // On a Mac, `cp -cR` gives every folder a new date, and files keep theirs. What the project's parts have can be older.
+            ("find node_modules -type d -exec touch -t 203001010000 {} +", "goes"), ("mkdir node_modules/ms/lib; find node_modules -type d ! -name lib -exec touch -t 203001010000 {} +", "node_modules/@types/node was changed after npm put it there"),
+            ("mkdir parts/part/node_modules; mv node_modules/ms parts/part/node_modules; for i in 1 2; do swap '\"node_modules/ms' '\"parts/part/node_modules/ms'; done; find node_modules -type d -exec touch -t 203001010000 {} +", "goes"),
+            // Hound has done this itself, to see where a link leads.
+            ("touch -h -a -t 203001010000 node_modules/part", "goes"),
+            // How it comes back.
+            ("rm -r ../cache/_cacache", "by name: needs the internet to come back"), ("rm -r ../cache", "by name: needs the internet to come back"),
+            ("mkdir -p node_modules/ms/build/Release", "by name: a package was compiled for this machine"),
+            ("echo > yarn.lock", "by name: \"npm ci\" would also rewrite its yarn.lock"), ("echo > pnpm-lock.yaml; echo > bun.lock; echo > parts/part/yarn.lock", "goes"),
+        ] {
+            let t = std.r#test.TempDir.with_prefix("hound")?
+            defer { std.r#test.TempDir.close_quiet(move t) }
+            let a = t.path().clone()
+            make_shop(a, change)?
+            let ending = if answer == "goes" || answer.starts_with("by name") { "" } else { ". A person decides." }
+            assert "$change: ${quiet_machine(a, 200).says(a, "shop")}" == "$change: ${answer.replace("HERE", a)}$ending"
+        }
+    }
+}
+
+/// The two numbers of what's at `path`.
+priv fn id_of(path: str) -> FileId needs { std.os.Libc } fails { std.os.Errno } {
+    let s = std.os.lstat_bytes(std.bytes.of_str(path))?
+    FileId { dev: std.sys.stat_dev(s), ino: std.sys.stat_ino(s) }
+}
+
+priv const STRANGER: str = "node (4711) is running in there. A person decides."
+priv const YOU: str = "by name: whoever started Hound works in there"
+
+test "a folder goes only after nobody has used it for a while" {
+    provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        let a = t.path().clone()
+        // Two copies use the packages of `shop`, and `tree` has its own.
+        make_shop(a, "for copy in inner/copy ../linked ../tree; do git worktree add -q $$copy 2> /dev/null; done; ln -s ../shop/node_modules ../linked; cp -R node_modules ../tree; mkdir ../other")?
+        for (hours, is_full, locked, answer) in [
+            (0i64, true, "", "used just now, needs an hour without use"), (3, true, "", "goes"), (3, false, "", "by name: used 3 hours ago"), (24 * 6, false, "", "by name: used 6 days ago"), (24 * 8, false, "", "goes"),
+            // The clock was set back.
+            (-5, true, "", "used just now, needs an hour without use"),
+            (3, true, "tree", "goes"), (3, true, "linked", "by name: used 3 hours ago, and git has locked a copy"), (24 * 8, true, "copy", "goes"),
+        ] {
+            let m = quiet_machine(a, hours)
+            if is_full { let _ = m.full.insert(id_of(a)?.dev) }
+            if !locked.is_empty() { put("$a/shop/.git/worktrees/$locked/locked", 0)? }
+            assert m.says(a, "shop") == answer
+        }
+        let me = std.os.current_euid() ?? 0
+        for (user, answer) in [(0u32, "goes"), (me, "goes"), (me + 1, "belongs to somebody else. A person decides.")] { assert Machine { user, ..quiet_machine(a, 200) }.says(a, "shop") == answer }
+
+        for (project, path, for_stranger, for_you) in [
+            ("shop", "shop", STRANGER, YOU), ("shop", "shop/src", STRANGER, YOU), ("shop", "shop/node_modules", STRANGER, YOU),
+            ("shop", "shop/node_modules/ms/index.js", STRANGER, "something in there is running Hound right now. A person decides."),
+            ("shop", "shop/inner/copy/src", STRANGER, YOU), ("shop", "linked/src", STRANGER, YOU), ("shop", "tree/src", "goes", "goes"), ("tree", "shop/src", "goes", "goes"),
+            // Of what git keeps, this is what changes when somebody works there.
+            ("shop", "shop/.git", STRANGER, YOU), ("shop", "shop/.git/index", STRANGER, YOU), ("shop", "shop/.git/logs/HEAD", STRANGER, YOU), ("shop", "shop/.git/worktrees/linked/HEAD", STRANGER, YOU), ("shop", "shop/.git/config", "goes", "goes"),
+            ("shop", "other", "goes", "goes"), ("shop", ".", "goes", "goes"),
+        ] {
+            let m = quiet_machine(a, 200)
+            for (who, answer) in [("node (4711)", for_stranger.clone()), ("", for_you.clone())] {
+                m.using.insert(id_of("$a/$path")?, who.clone())
+                assert "$project, $path: ${m.says(a, project)}" == "$project, $path: $answer"
+            }
+        }
+
+        for (guarded, answer) in [("shop/src", "by name: Hound can't see everything that uses it"), ("linked", "by name: Hound can't see everything that uses it"), ("shop/.git", "Hound can't read what git has. A person decides."), ("tree", "goes")] {
+            let m = quiet_machine(a, 200)
+            m.guarded.push(std.bytes.Bytes.from_vec(std.bytes.of_str("$a/$guarded")))
+            assert m.says(a, "shop") == answer
+        }
+        for (mounted, answer) in [("shop/node_modules", "something is mounted in it. A person decides."), ("shop/node_modules/ms/x", "something is mounted in it. A person decides."), ("shop", "goes"), ("shop/node_modules_2", "goes")] {
+            let m = quiet_machine(a, 200)
+            m.mounts.push(std.bytes.Bytes.from_vec(std.bytes.of_str("$a/$mounted")))
+            assert m.says(a, "shop") == answer
+        }
+
+        // Another project has a link to a part of this one among its packages, such as after `npm link`.
+        let _ = bash("cd '$a'; mkdir -p app/node_modules/@my; echo {} > app/node_modules/.package-lock.json; ln -s ../../../shop/parts/part app/node_modules/@my/part")?
+        let m = quiet_machine(a, 200)
+        m.using.insert(id_of("$a/app")?, "node (4711)")
+        let _ = m.decide([std.bytes.Bytes.from_vec(std.bytes.of_str("$a/app/node_modules"))])
+        assert m.says(a, "shop") == STRANGER
+    }
+}
+
+test "only root can take a file from somebody, so only root can test it" {
+    provide { std.sys.Host, std.os.Libc, Sys } {
+        let is_root = (std.os.current_euid() ?? 1) == 0
+        let changes: Vec<(str, str)> = if is_root { [
+            ("chown -h 1 node_modules/ms/index.js", "node_modules/ms/index.js belongs to somebody else. A person decides."), ("chown 1 node_modules", "belongs to somebody else than its project. A person decides."),
+            ("chown 1 ../cache", "by name: needs the internet to come back"),
+        ] } else { [
+            ("chmod 0 src", "by name: Hound can't see everything that uses it"), ("chmod 300 node_modules/ms", "Hound can't see everything in it. A person decides."), ("chmod 0 node_modules/.package-lock.json", "Hound can't read npm's own list. A person decides."),
+            ("chmod 500 .git", "Hound isn't allowed to write into HERE/shop/.git. A person decides."),
+        ] }
+        changes.push(("chmod 555 node_modules", "is protected against changes. A person decides."))
+        changes.push(("chmod 555 node_modules/ms", "node_modules/ms is protected against changes. A person decides."))
+        let (lock, unlock) = if std.os.target() is .MacOs { ("chflags uchg", "chflags -R nouchg") } else { ("chattr +i", "chattr -R -i") }
+        // On Linux, only root may do this.
+        if is_root || std.os.target() is .MacOs { changes.push(("$lock node_modules/ms/index.js", "node_modules/ms/index.js is protected against changes. A person decides.")) }
+        for (change, answer) in changes {
+            let t = std.r#test.TempDir.with_prefix("hound")?
+            defer { std.r#test.TempDir.close_quiet(move t) }
+            let a = t.path().clone()
+            make_shop(a, change)?
+            assert "$change: ${quiet_machine(a, 200).says(a, "shop")}" == "$change: ${answer.replace("HERE", a)}"
+            // Otherwise nobody could tidy up.
+            let _ = bash("$unlock '$a' 2> /dev/null; chmod -R u+rwx '$a'")?
+        }
+    }
+}
+
+test "dates tell whether somebody changed a package after npm put it there" {
+    let day: i64 = 86400
+    for (recipe, others, first, changed, written, npm, inner, listed, oldest_written, oldest_changed, answer) in [
+        // An install that took nine minutes, the same after npm installed another package a day later, and that one.
+        (0i64, 540i64, 0i64, 540i64, 540i64, 0i64, 540i64, 560i64, 0i64, 0i64, false), (0, 540, 0, 540, 540, 0, 540, day, 0, 0, false), (day, day, day, day, day, 0, day, day, 0, 0, false),
+        // A day later, npm put a package into this one, or another version around it. The second time, somebody had moved an old file into a folder inside before that.
+        (0, 540, 0, day, day, day, 540, day, 0, 0, false), (0, 540, 0, 2 * day, 2 * day, 2 * day, day, 2 * day, 0, 0, true),
+        // Somebody changed something, or everything. After that came another install.
+        (0, 700, 0, 0, 0, 0, 0, 5, 0, 0, true), (day, 0, 0, 0, 0, 0, 0, 5, 0, 0, true), (day, day, 0, 0, 0, 0, 0, 2 * day, 0, 0, true),
+        // Somebody changed something, everything or nothing, and then came a copy that keeps the dates.
+        (0, day, 3 * day, 3 * day, 0, 0, 0, 70, 0, 3 * day, true), (day, day, 3 * day, 3 * day, 0, 0, 0, 70, 0, 3 * day, true), (0, 60, 3 * day, 3 * day, 60, 0, 60, 70, 0, 3 * day, false),
+        // Another tool put the same package there again.
+        (2 * day, 2 * day, 2 * day, 2 * day, 2 * day, 0, 2 * day, 0, 0, 0, true),
+        // Somebody moved an old file into it. After that came nothing, another install, a `chmod -R`, or a copy that keeps the dates.
+        (0, 0, 0, day, day, 0, 0, 5, 0, 0, true), (0, 0, 0, day, day, 0, 0, 2 * day, 0, 0, true), (0, 0, 3 * day, 3 * day, day, 0, 0, 5, 0, 3 * day, true),
+        // The same in a copy by `cp -al`. When another copy goes, all its files get a new date.
+        (0, 0, 3 * day, 3 * day, 0, 0, 0, 5, 0, 3 * day, false), (0, 0, 3 * day, 4 * day, 4 * day, 0, 0, 5, 0, 3 * day, true),
+        // Somebody moved a whole package there, a year old.
+        (-365 * day, -365 * day, -365 * day, day, -365 * day, 0, -365 * day, 5, -365 * day, 0, true),
+        // On a Mac, `cp -cR` keeps the dates of files, but not of folders. Before that, somebody had changed a file, or nothing.
+        (0, day, 3 * day, 3 * day, 3 * day, 0, 3 * day, 5, 3 * day, 3 * day, true), (0, 0, 3 * day, 3 * day, 3 * day, 0, 3 * day, 5, 3 * day, 3 * day, false),
+    ] {
+        let start = 20000 * day
+        let d = Dates { path: std.bytes.Bytes.new(), recipe: start + recipe, others: start + others, first: start + first, changed: start + changed, written: start + written, npm: start + npm, inner: start + inner }
+        assert is_changed(d, start + listed, start + oldest_written, start + oldest_changed) == answer
+    }
+    // A file, a folder, and a link. npm 9 leaves one to Python in what it compiles, and after a `chmod -R`, only links keep their old date.
+    for (is_folder, read, changed, answer) in [(false, 1i64, 1i64, (1i64, 5i64)), (true, 1, 9, (5, 9)), (false, 0, 1, (5, 5))] {
+        let d = Dates { path: std.bytes.Bytes.new(), first: 5, changed: 5, written: 0, npm: 0 }
+        note_dates(mut d, Entry { is_folder, is_elsewhere: false, bytes: 0, links: 1, id: FileId { dev: 1, ino: 1 }, room: 1, written: 1, changed, read }, false)
+        assert (d.first, d.changed) == answer
+    }
+}

@@ -1,0 +1,110 @@
+namespace hound.race
+
+/// What somebody typed, and got back for it.
+@derive(std.Json)
+pub struct Answer {
+    pub line: str,
+    /// The exit code, or nothing if it took too long.
+    pub code: Option<u8>,
+    /// What came back. If it's long, the middle is missing.
+    pub said: str,
+    pub ms: u64,
+}
+
+/// How long one line may take: ten minutes.
+const LIMIT: u64 = 600_000_000_000
+
+/// How much of a long answer stays at its start, and as much at its end. Claude Code's own shell cuts
+/// at 30,000 characters too.
+const HALF: u64 = 15_000
+
+/// Where whoever types in the box stands.
+const HERE: str = "/home/ada/code/bootstrap"
+
+/// What the box says first, for a model that's going to type. Like any agent, it gets the project's
+/// AGENTS.md before what ada wants.
+priv fn request(message: str) -> str needs { std.sys.Fs } {
+    let known = std.sys.Fs.read_text("$HERE/AGENTS.md") ?? ""
+    "# AGENTS.md instructions for $HERE\n\n<INSTRUCTIONS>\n${known.trim()}\n</INSTRUCTIONS>\n\nYou're working on Ada's Linux machine, in ~/code/bootstrap. She wrote: \"$message\" Reply with the next command for bash and nothing else. You'll see what it prints, without the middle if that's more than 30,000 characters. Then it's your turn again. Reply DONE when you've made enough room, or ASK and your question if you have one for Ada. Both end the session."
+}
+
+/// Starts the machine in a box, and types these lines in there, or what somebody outside types, who
+/// also gets to read ada's message. If there's advice for agents, she put it into her AGENTS.md before.
+/// Nothing else in the race may run what somebody typed. Whoever types has a root folder, programs
+/// and mounts of their own, and no way to become root. The container around it has no network.
+pub fn enter(lines: Option<Vec<str>>, message: str = "", advice: str = "") -> Vec<Answer> needs { std.sys.Fs, std.sys.Process } fails { Broken, std.sys.IoError } {
+    let through = "| tee /media/said"
+    if lines is .Some(known) {
+        std.sys.write_text("/media/typed", std.text.join(["${std.json.encode(line)}\n" for line in known], ""))?
+        through = "< /media/typed > /media/said"
+    }
+    let start = "set -o pipefail; unshare --mount --pid --fork --kill-child --ipc --uts --mount-proc --root=$DISK --wd=$HOME setpriv --reuid=$OWNER --regid=$OWNER --clear-groups --inh-caps=-all --bounding-set=-all --no-new-privs /usr/local/bin/agent shell \"$$1\" \"$$2\" $through"
+    let box = std.sys.spawn_io(std.sys.argv_command(["bash", "-c", start, "bash", message.clone(), advice.clone()]), std.sys.SpawnOptions { stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true })?
+    if (move box).wait()? != .Code(0) { fail Broken { what: "the box didn't work" } }
+    let _ = root("sync --file-system $DISK && umount /home $DISK")?
+    [std.json.decode<Answer>(line) ?? fail Broken { what: "the box said something odd: $line" } for line in (std.sys.Fs.read_text("/media/said") ?? "").lines()[1..]]
+}
+
+/// What runs in the box, as ada: the dev server, then every line that comes in, and at last what the
+/// judge wants to see.
+pub fn in_the_box(message: str, advice: str) needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Broken, std.sys.IoError } {
+    keep_in()?
+    if advice != "" { std.sys.write_text("$HERE/AGENTS.md", "${std.sys.Fs.read_text("$HERE/AGENTS.md") ?? ""}\n$advice\n")? }
+    let server = std.sys.spawn_io(as_typed("npm run docs-serve"), std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: true, detached: true })?
+    if (move server).detach() is .Err(std.sys.IoDetachError { child, error: _ }) { (move child).abort() }
+    while std.sys.run_batch([as_typed("curl -s localhost:9001")], 1)?[0].status != .Code(0) { std.time.sleep(std.time.millis(100)) }
+    say(Answer { line: "", code: .Some(0), said: request(message), ms: 0 })?
+    let typed = std.io.StdinLineReader.new(.default())
+    while (try { typed.next_line()? } catch { _ => fail Broken { what: "the box can't read what's typed" } }) is .Some(line) {
+        answer(std.json.decode<str>(line) ?? fail Broken { what: "the box didn't get a line" })?
+    }
+    for look in looks() { answer(look)? }
+}
+
+/// Types a line, and says what came back.
+priv fn answer(line: str) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Broken, std.sys.IoError } {
+    keep_in()?
+    let out = std.sys.run_capture_batch([as_typed(line)], 1)?[0]
+    let code: Option<u8> = match out.status { .Code(code) if !out.timed_out => .Some(code), _ => .None }
+    let said = std.text.from_utf8_lossy(out.stdout)
+    if said.len() > 2 * HALF {
+        let (from, to) = (std.text.floor_char_boundary(said, HALF), std.text.floor_char_boundary(said, said.len() - HALF))
+        said = "${said[..from]}\n[${to - from} characters left out]\n${said[to..]}"
+    }
+    say(Answer { line: line.clone(), code, said, ms: out.elapsed_ms })?
+}
+
+priv fn say(answer: Answer) needs { std.sys.Stdio } fails { std.sys.IoError } { std.sys.Stdio.write_out("${std.json.encode(answer)}\n")? }
+
+/// A line that somebody types.
+priv fn as_typed(line: str) -> std.sys.Command needs { std.sys.Fs } {
+    let command = std.sys.argv_command(["bash", "-c", line.clone()])
+    command.cwd = if std.sys.Fs.exists(HERE) ?? false { HERE } else { HOME }
+    command.env = .Some(["HOME=$HOME", "USER=ada", "PATH=/usr/local/bin:/usr/bin:/bin", "LANG=C.UTF-8"])
+    command.stdout = .Capture
+    command.stderr = .MergeStdout
+    command.timeout_ns = LIMIT
+    command
+}
+
+/// Fails if anything in here leads out of the box. It's checked before every single line.
+priv fn keep_in() needs { std.sys.Fs } fails { Broken } {
+    let me = (std.sys.Fs.read_text("/proc/self/status") ?? "").lines()
+    let rights: Vec<str> = ["Uid:\t$OWNER\t$OWNER\t$OWNER\t$OWNER", "Gid:\t$OWNER\t$OWNER\t$OWNER\t$OWNER", "Groups:\t ", "NoNewPrivs:\t1"]
+    for set in ["Inh", "Prm", "Eff", "Bnd", "Amb"] { rights.push("Cap$set:\t0000000000000000") }
+    for line in rights {
+        if !me.contains(line) { fail Broken { what: "in the box, somebody could get more rights, because it isn't true that `$line`" } }
+    }
+    for line in (std.sys.Fs.read_text("/proc/self/mountinfo") ?? "- - - - everything").lines() {
+        let mount = line.split(" ")
+        // Disk images have the number 7.
+        if !(mount[4] == "/" && mount[2].starts_with("7:")) && mount[4] != "/proc" { fail Broken { what: "the box isn't closed: ${mount[4]} is mounted" } }
+    }
+    let root = std.sys.Fs.stat("/") ?? fail Broken { what: "the box has no root folder" }
+    for program in std.sys.Fs.list("/proc") ?? [] {
+        let other = std.sys.Fs.stat("/proc/${program.name}/root/") ?? root
+        if other != root { fail Broken { what: "the box isn't closed: program ${program.name} has another root folder" } }
+    }
+    let network = (std.sys.Fs.read_text("/proc/net/dev") ?? "").lines()
+    if network.len() != 3 || !network[2].contains("lo:") { fail Broken { what: "the box isn't closed: there's a network" } }
+}
