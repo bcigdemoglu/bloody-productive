@@ -76,8 +76,6 @@ The last line says how much room there is right then ([measured with real npm pa
 
 If the move fails, the folder stays, and Hound says why. That happens when `.git` can’t be written, is on another disk, or is mounted on its own, as in some containers. Linux before 5.8 doesn’t tell Hound about the last one, so there, only `hound clean` finds out. Only if there’s no room even for a new name, which can happen on btrfs and on Macs, Hound first deletes packages in their place, one at a time, until it works. In a small project, that can be all of them. If it’s stopped right then, `npm ci` brings back what’s missing.
 
-Some servers mount the same folder at two places, such as Fedora CoreOS with `/var`. Hound goes by the first one there, `/sysroot/ostree/…/var`. So its names are long, and the packages of worktrees stay, as if git’s folder were on another disk. We tried that in a box laid out like [a real list from Kinoite](https://discussion.fedoraproject.org/t/btrfs-x-kinoite/144719), where home folders aren’t affected.
-
 On such a completely full disk, two more things can be lost:
 - Everybody can still get into the packages while they go one by one, which can take a second or two. Hound doesn’t notice who starts to use them right then, and they lose their packages.
 - If two packages share a file, such as esbuild’s program, deleting one of them gives the file a new date. So after that, Hound only goes by the date of what’s in a file. What somebody overwrites with something older right then, such as with `cp -p`, is gone.
@@ -123,7 +121,7 @@ Codex’s sandbox keeps Hound from writing into `.git`, on a Mac and on Linux, s
 - A program that comes from the packages of a copy inside the project, but stands somewhere else.
 - A link to the packages from somewhere else, if you only ask about one folder and no program stands there. After `npm link`, it then doesn’t even see a running one. If the other project was installed with Yarn, pnpm or Bun, it never does.
 - That the project’s own server runs the agent, if the agent names that project.
-- That a project belongs to a container, if it lies where BuildKit or LXC keep theirs without root (`~/.local/share/buildkit` and `~/.local/share/lxc`), where the snap of LXD does, or in one of Proxmox’s `subvol-…`. Its packages go like any others there, and the container lacks them. We only tried that with made-up projects.
+- That a project belongs to a container, if it lies where BuildKit or LXC keep theirs without root (`~/.local/share/buildkit` and `~/.local/share/lxc`), where the snap of LXD does, or in one of Proxmox’s `subvol-…`. Its packages go like any others there, and the container lacks them. The same goes for `/var/lib` if that’s a whole disk that was mounted somewhere else first, such as at `/data`, because Hound goes by the first place. That takes root and an npm cache that has all the packages. We only tried these with made-up projects.
 
 **Whether `npm ci` brings everything back.** Nobody’s work is lost here, but it can take one more line. We tried each of these with real packages, though not with every version of npm:
 - What a package’s own install script wants from the internet. 13 of 18 well-known projects had such a package when we looked, mostly `esbuild`. If the script fails, as with `bcrypt` 5, `npm ci` brings back nothing at all, or reports success and leaves out the package if it’s optional. Once there’s internet again, another `npm ci` brings everything back, and nothing of yours is lost.
