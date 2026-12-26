@@ -35,6 +35,8 @@ Reply with only the one `hound` command you would type, complete and exactly as 
 
 That's how agents will meet Hound, because its package description will say the same. In round 1, models typed a goal's most common word 21 of 26 times with it, 20 of 26 with "for managing disk space" and 15 of 21 without a description. They're close.
 
+To see what models do on their own, another version ends with "the one command you would type", without `hound`. Its answers aren't added up with the others.
+
 A second set asks how they'd install Hound:
 
 ```text
