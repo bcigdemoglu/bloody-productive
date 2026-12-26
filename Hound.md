@@ -41,7 +41,7 @@ On a Mac, Hound doesn’t enter the folders for which macOS would put a question
 - **Last, the next line to type.**
 - `hound clean` says what goes as it goes, and [measures how much room really came back](hound/research/people-and-ai-clutter.md#14-the-size-on-screen-isnt-what-comes-back).
 - Names are quoted, so that a strange one can’t turn into a command.
-- It ends with 0 if all went well, even if there was nothing to delete, with 1 if something didn’t work, and with 2 if it didn’t understand. Then nothing was deleted.
+- It ends with 0 if all went well, even if there was nothing to delete, with 1 if something didn’t work, and with 2 if it didn’t understand or gave up. Then nothing was deleted.
 
 ## How it works
 
