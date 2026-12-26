@@ -14,7 +14,7 @@ What goes in: only what loses something, breaks what a page promises, or sends s
 - [x] **Issue #10:** programs that have only mapped a file, and a place with a broken name in the mount list.
 - [ ] **Issue #13, a hole:** if somebody changed `package.json` but not `package-lock.json`, `npm ci` fails, but Hound still deletes. Being closed on `claude/hound-recipe`.
 - [ ] **Issue #13, our words:** every sentence that it proves wrong is being corrected on `claude/hound-honest`. The race gets a fair row, `rm -rf` on exactly the folders that Hound deletes, on `claude/hound-race-same`.
-- [ ] Issue #11, one word: `/opt/ms-playwright` belongs beside `/ms-playwright`.
+- [x] Issue #11, one word: `/opt/ms-playwright` belongs beside `/ms-playwright`.
 - [ ] Then: slow round (`hound-slow-checks.yml` by hand on that branch), all green. macOS 26 often gets no machine within 15 minutes: run the failed job again. Then a pull request to `main`, with a merge commit, no squash. Rehearsal of the release (`hound-release.yml`), then renew `claude/hound-released`.
 
 ## 2. Waiting for the owner
@@ -52,7 +52,7 @@ What goes in: only what loses something, breaks what a page promises, or sends s
 | #8 | True. We had found the first half ourselves on the same day | Part 1, the rest in part 3 |
 | #9 | True: only one sentence hints at it, and only from 1 GB on | Part 3 |
 | #10 | True, both halves | Cured, part 1 |
-| #11 | True, but costs only one more command | Part 1 (one word) and part 3 |
+| #11 | True, but costs only one more command | The one word is in, the rest in part 3 |
 | #12 | Good ideas, nothing broken. GitHub’s release page shows each file’s SHA-256 by itself | Part 3 |
 | #13 | Mostly true | Part 1 |
 
