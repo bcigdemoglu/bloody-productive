@@ -30,6 +30,7 @@ Our guiding principle: when in doubt, pick what would have helped these people.
 
 ## Where things are
 
+- `todo.md`: what’s being done right now, and what’s left. The newest version is on `claude/hound-next`
 - `Hound.md`: the plan
 - `hound/checks.md`: what Hound has to prove before a folder goes, and why
 - `hound/research/`: real cases, and why loved tools stick (`what-sticks.md`)

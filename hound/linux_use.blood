@@ -5,8 +5,7 @@ namespace hound
 /// `36 35 98:0 /folder /place rw … - ext4 …`. A Mac only tells the places. `None` if the system doesn't tell.
 pub fn mounts_of(number: str) -> Option<Vec<(str, Vec<u8>, Vec<u8>)>> needs { std.os.Libc, Sys } {
     if std.os.target() is .MacOs { return .Some(mac_mounts()?.map({ at => ("", [], at.clone().into_vec()) })) }
-    let list = try { read_plain(std.bytes.of_str("/proc/$number/mountinfo"))?.into_str()? } catch { std.Malformed { .. } => return .None }
-    .Some(list.lines().map({ line => let words = line.split(" "); ("${words[2]} ${line.split(" - ")[1].split(" ")[0]}", unescape(words[3]).into_vec(), unescape(words[4]).into_vec()) }))
+    .Some(mount_list(number)?.lines().map({ line => let words = line.split(" "); ("${words[2]} ${line.split(" - ")[1].split(" ")[0]}", unescape(words[3]).into_vec(), unescape(words[4]).into_vec()) }))
 }
 
 /// Whether a name that `folder` has here fits. A part of a disk can be mounted at several places, and Hound shows only
@@ -34,8 +33,8 @@ pub fn can_tell_use(path: [u8]) -> bool needs { Sys } { if std.os.target() is .M
 /// Whether a service keeps this folder the same on several machines, as far as the system says so.
 pub fn is_in_the_cloud(path: [u8]) -> bool needs { Sys } { std.os.target() is .MacOs && mac_is_in_the_cloud(path) }
 
-/// Every file and folder that a program stands in, runs, has open, names in its command line or was
-/// given in a container, and which program. They go by their two numbers, because links and containers
+/// Every file and folder that a program stands in, runs, has open or in memory, names in its command line or
+/// was given in a container, and which program. They go by their two numbers, because links and containers
 /// have other names for them. The program is empty if it's only Hound, what started Hound, or the rest
 /// of the same line, such as `| tail`. `None` if Linux doesn't tell. `hound` is Hound's number, or `self`.
 /// `steps` goes up with every program, so others can see that Hound isn't stuck.
@@ -97,6 +96,11 @@ priv fn look_into(mut all: Map<FileId, str>, mut outputs: Vec<FileId>, mut seen:
     // What a Hound has open is only what it's looking at.
     let open = if p.0 == ours[0] || p.1 == "hound" { [] } else { std.os.list_dir("/proc/$number/fd") catch { std.os.Errno { .. } => [] } }
     for o in open { let (id, kind) = at(proc, std.bytes.of_str("$number/fd/${o.name}")); if kind is FOLDER | PLAIN { used.push(id) } }
+    // What's in memory doesn't have to be open any more, such as a package's `.node` file. Most programs share their libraries.
+    std.bytes.each_line(read_plain(std.bytes.of_str("/proc/$number/maps")) ?? std.bytes.Bytes.new(), mut std.bytes.Bytes.new()) { line, _ =>
+        let (rest, path) = (line[std.bytes.find_byte(line, 0, line.len, ' ')..line.len], std.bytes.find_byte(line, 0, line.len, '/'))
+        if path < line.len && (is_ours || seen.insert(rest.to_vec())) { used.push(at(proc, under(std.bytes.of_str("$number/root"), line[path + 1..line.len])).0) }
+    }
     // A container has other names for the folders that it was given. All its programs have the same
     // list of them, and no other list starts with the same number.
     let first = [0u8; 64]

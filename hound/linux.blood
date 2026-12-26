@@ -10,14 +10,14 @@ pub const SHARED: str = if std.os.target() is .MacOs { "hard links or clones" } 
 
 bundle Sys = { LinuxSys, MacSys }
 
-/// All disks that programs can write to, without network drives. None if Linux doesn't tell.
-pub fn disks() -> Vec<Disk> needs { std.os.Libc, Sys } {
-    if std.os.target() is .MacOs { return mac_disks() }
-    let list = std.bytes.Bytes.new()
-    match (try std.os.read_file("/proc/self/mountinfo", mut list)) {
-        .Ok(_) => disks_in(list.into_str_lossy()),
-        .Err(_) => [],
-    }
+/// All disks that programs can write to, without those that other computers share. None if Linux doesn't tell.
+pub fn disks() -> Vec<Disk> needs { std.os.Libc, Sys } { if std.os.target() is .MacOs { mac_disks() } else { disks_in(mount_list("self") ?? "") } }
+
+/// What's mounted for a program, as Linux lists it. A name can have any bytes. Here, they're written as Linux writes a space, as `\040`.
+pub fn mount_list(number: str) -> Option<str> needs { std.os.Libc } {
+    let text = std.bytes.Bytes.new()
+    for b in read_plain(std.bytes.of_str("/proc/$number/mountinfo"))?.view_of() { if b < 128 { text.push_byte(b) } else { text.push_str("\\${b / 64}${b / 8 % 8}${b % 8}") } }
+    .Some(text.into_str_lossy())
 }
 
 priv fn disks_in(list: str) -> Vec<Disk> needs { std.os.Libc, Sys } {
@@ -33,7 +33,14 @@ priv fn disks_in(list: str) -> Vec<Disk> needs { std.os.Libc, Sys } {
     }
     // If `/` is an overlay, another disk keeps what changes in there. Some machines show it, too, such as Fly's and those of Google's
     // Jules, or only that folder, such as Fly's Sprites. That's all of `/` again, with the same dates and the same end of its name.
-    mounts.retain { m => !((try folder_at(if name_of(m.part) == name_of(upper) { m.path } else { under(m.path, name_of(upper)) })) is .Ok((_, e)) && (try folder_at(b"/")) is .Ok((_, top)) && e.id.dev == m.entry.id.dev && e.id.dev != top.id.dev && (e.born, e.nanos, e.changed) == (top.born, top.nanos, top.changed)) }
+    let below = ""
+    mounts.retain { m =>
+        let is_layer = (try folder_at(if name_of(m.part) == name_of(upper) { m.path } else { under(m.path, name_of(upper)) })) is .Ok((_, e)) && (try folder_at(b"/")) is .Ok((_, top)) && e.id.dev == m.entry.id.dev && e.id.dev != top.id.dev && (e.born, e.nanos, e.changed) == (top.born, top.nanos, top.changed)
+        if is_layer { below = m.disk.clone() }
+        !is_layer
+    }
+    // Docker's folder is often from there, too. All of that shares its room.
+    for i in 0..mounts.len() { if mounts[i].path == b"/" && !below.is_empty() { mounts[i].disk = below.clone() } }
     let found: Vec<Disk> = []
     let done: Vec<str> = []
     for m in mounts {
@@ -60,7 +67,8 @@ priv fn mount_in(line: str, others: Vec<Mount>) -> Option<Mount> needs { std.os.
     let source = words[dash + 2]
     let path = unescape(words[4])
     let is_memory = kind.ends_with("tmpfs")
-    let is_disk = (source.starts_with("/dev/") && (!kind.starts_with("fuse") || kind == "fuseblk")) || kind == "zfs"
+    // A whole cluster shares a disk of these three kinds. As on a network drive, nobody sees here who uses it on the others.
+    let is_disk = (source.starts_with("/dev/") && !(kind is "gpfs" | "ocfs2" | "gfs2") && (!kind.starts_with("fuse") || kind == "fuseblk")) || kind == "zfs"
     // A container's own disk has any name, and a sandbox in there has parts of it at their own places.
     let is_own = path == b"/" || others.any { m => m.disk == words[2] }
     if !(is_memory || is_disk || is_own) { return .None }
