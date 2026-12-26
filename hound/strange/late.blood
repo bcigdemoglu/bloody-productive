@@ -14,7 +14,7 @@ priv const MINE: u64 = 20000
 /// What can arrive, and in which one of the packages. Two of them belong to the kind that's counted on its own: a file
 /// that's written in place, and one saved over another if Hound doesn't list that folder any more.
 priv fn ways() -> Vec<(str, str)> {
-    [("", "a folder beside the packages"), ("/p2", "a folder in a package"), ("/p2/lib", "a folder deeper in a package"), ("/p3", "a new file"), ("/p3", "a file saved over another one"), ("", "an old file beside the packages"), ("/p3", "a file written in place"), ("", "an old file beside the packages, with a name like Cargo's")]
+    [("", "a folder beside the packages"), ("/p2", "a folder in a package"), ("/p2/lib", "a folder deeper in a package"), ("/p3", "a new file"), ("/p3", "a file saved over another one"), ("", "an old file beside the packages"), ("", "an old file beside the packages, with a name like Cargo's"), ("/p3", "a file written in place")]
 }
 
 /// The folder in `folder` that has packages in it, or what looks like them. Cargo's `incremental` has it two folders down.
@@ -47,9 +47,9 @@ priv fn lost(root: str, before: Map<str, Fact>, place: str, size: u64, what: str
 /// already found the folder. Hound runs among programs of its own here, so it can't see who has it open.
 ///
 /// If Linux `can_ask`, it asks this program whenever Hound wants to read names in that folder, and Hound waits for the
-/// answer. Most lists take two reads: one gets the names, and one hears that this was all. So half of the things arrive
-/// right before a read, namely the first four after the move, and the others shortly after one. In gVisor, they arrive
-/// at any moment after the move.
+/// answer. Most lists take two reads: one gets the names, and one hears that this was all. So most things arrive right
+/// before one of the first four reads after the move, and some shortly after one. The others arrive at any moment after
+/// the move, such as while Hound waits, and in gVisor, all of them do.
 priv fn late(root: str, name: str, can_ask: bool, mut r: std.rand.Rng) -> u8 needs { std.os.Libc, LinuxSys, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.os.Errno, std.sys.IoError } {
     for n in 0..PLACES { make(root, "$n", 10)?; put("$root/mine/$n/folder/letter", "x".repeat(MINE))?; put("$root/mine/$n/file", "x".repeat(MINE))? }
     std.time.sleep(std.time.seconds(HOUR.to_i64() + 1))
@@ -60,9 +60,11 @@ priv fn late(root: str, name: str, can_ask: bool, mut r: std.rand.Rng) -> u8 nee
     for n in 0..PLACES {
         let at = "$root/$n"
         let before = facts(at, [])?
-        let folder = goes()[r.below(goes().len())].0.clone()
-        let (way, read) = if n < 24 { (n % 6, n / 6) } else { (r.below(8), r.below(4)) }
-        let later = if !can_ask { 1 + r.below(took) } else if n < 24 { 0 } else { 1 + r.below(200000) }
+        // The last four are the hardest to notice: only the folder's own date tells that they came.
+        let folder = goes()[if n < 36 { r.below(goes().len()) } else { 4 + n % 4 }].0.clone()
+        let (way, read) = if n < 28 { (n % 7, n / 7) } else if n < 36 { (r.below(8), r.below(4)) } else { (6u64, 0u64) }
+        let is_anytime = !can_ask || n >= 36 || n >= 28 && r.below(2) == 0
+        let later = if is_anytime { 1 + r.below(took) } else if n < 28 { 0 } else { 1 + r.below(200000) }
         let door = std.os.DirFd.open_dir("$at/${door_of(folder, way)}")?
         defer std.os.DirFd.close_quiet(move door)
         let mine = std.os.DirFd.open_dir("$root/mine/$n")?
@@ -77,7 +79,7 @@ priv fn late(root: str, name: str, can_ask: bool, mut r: std.rand.Rng) -> u8 nee
             let is_question = asked >= 0 && (try std.os.Libc.read(asked, mut into)) is .Ok(24)
             let now = std.sys.Clock.now()
             if moved == 0 && (try std.sys.Fs.exists("$at/$folder")) == .Ok(false) { moved = now }
-            if moved > 0 && due == 0 && (!can_ask || is_question && reads == read) { due = now + later }
+            if moved > 0 && due == 0 && (is_anytime || is_question && reads == read) { due = now + later }
             if is_waiting && due > 0 && now >= due { is_in = (try arrive(door, mine, way, index(folder))).is_ok(); is_waiting = false }
             if is_question {
                 if moved > 0 { reads += 1 }
@@ -89,12 +91,12 @@ priv fn late(root: str, name: str, can_ask: bool, mut r: std.rand.Rng) -> u8 nee
         let page = hound.close()?.stdout
         if moved > 0 { took = std.num.max(1000000, (took * 7 + (std.sys.Clock.now() - moved)) / 8) }
         if !is_in { continue }
-        let counts = way != 6 && (way != 4 || is_listed)
+        let counts = way != 7 && (way != 4 || is_listed)
         if counts { all += 1 } else { late += 1 }
-        let what = "${ways()[way].1}, which came to $folder ${if !can_ask { "${later / 1000} µs after the move" } else if later == 0 { "right before read ${read + 1}" } else { "${later / 1000} µs after read ${read + 1}" }},"
+        let what = "${ways()[way].1}, which came to $folder ${if is_anytime { "${later / 1000} µs after the move" } else if later == 0 { "right before read ${read + 1}" } else { "${later / 1000} µs after read ${read + 1}" }},"
         let wrong = lost(root, before, "$n", MINE, what, page)?
         // The next one may not take it, either. But it can't tell an old file with such a name from Cargo's own.
-        if wrong is .None && way != 7 { wrong = lost(root, Map.new(), "$n", MINE, "$what and stayed until the next one,", clean(root, "$n")?.0.stdout)? }
+        if wrong is .None && way != 6 { wrong = lost(root, Map.new(), "$n", MINE, "$what and stayed until the next one,", clean(root, "$n")?.0.stdout)? }
         let .Some(fault) = wrong else { continue }
         if counts { gone += 1; faults.push("place $n: $fault") } else { late_gone += 1 }
     }
@@ -110,7 +112,7 @@ priv fn arrive(door: std.os.DirFd, mine: std.os.DirFd, way: u64, index: str) nee
     if way < 3 { mine.rename_at_bytes(b"folder", door, b"late")?; return }
     if way == 4 { mine.rename_at_bytes(b"file", door, std.bytes.of_str(index))?; return }
     if way == 5 { mine.rename_at_bytes(b"file", door, b"notes.md")?; return }
-    if way == 7 { mine.rename_at_bytes(b"file", door, b"mine-4b46ee53813a05a7.o")?; return }
+    if way == 6 { mine.rename_at_bytes(b"file", door, b"mine-4b46ee53813a05a7.o")?; return }
     let file = if way == 3 { door.open_at_bytes(b"new.js", std.os.O_WRONLY | std.os.O_CREAT | std.os.O_EXCL, 0o644)? } else { door.open_at_bytes(std.bytes.of_str(index), std.os.O_WRONLY | std.os.O_TRUNC, 0)? }
     defer std.os.close_quiet(move file)
     std.os.write_all(file, std.bytes.of_str("x".repeat(MINE)))?
