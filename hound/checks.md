@@ -119,6 +119,7 @@ Codex’s sandbox keeps Hound from writing into `.git`, on a Mac and on Linux, s
 - A program that comes from the packages of a copy inside the project, but stands somewhere else.
 - A link to the packages from somewhere else, if you only ask about one folder and no program stands there. After `npm link`, it then doesn’t even see a running one. If the other project was installed with Yarn, pnpm or Bun, it never does.
 - That the project’s own server runs the agent, if the agent names that project.
+- That a project belongs to a container, if it lies where BuildKit or LXC keep theirs without root (`~/.local/share/buildkit` and `~/.local/share/lxc`), where the snap of LXD does, or in one of Proxmox’s `subvol-…`. Its packages go like any others there, and the container lacks them. We only tried that with made-up projects.
 
 **Whether `npm ci` brings everything back.** Nobody’s work is lost here, but it can take one more line. We tried each of these with real packages, though not with every version of npm:
 - What a package’s own install script wants from the internet. 13 of 18 well-known projects had such a package when we looked, mostly `esbuild`. If the script fails, as with `bcrypt` 5, `npm ci` brings back nothing at all, or reports success and leaves out the package if it’s optional. Once there’s internet again, another `npm ci` brings everything back, and nothing of yours is lost.
