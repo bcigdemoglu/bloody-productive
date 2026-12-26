@@ -109,13 +109,14 @@ test "all folders of a project and of its copies go" {
         defer { std.r#test.TempDir.close_quiet(move t) }
         let a = t.path().clone()
         make_shop(a, "git worktree add -q ../tree 2> /dev/null; cp -R node_modules ../tree; cp -R node_modules package*.json src; git add src/package*.json; git commit -qm two; fallocate -l 9000K node_modules/ms/big
-for i in {1..25}; do cp -R ../shop ../more; mv ../more ../$$i; done")?
+for i in {1..25}; do cp -R ../shop ../more; mv ../more ../$$i; done
+for i in {1..20}; do cp -R src p$$i; done; git add p*/package*.json; git commit -qm three")?
         let now = std.sys.Clock.wall().ns.to_u64()
         provide { std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Test } {
             std.sys.Env.TestControl.set("npm_config_cache", "$a/cache")
             std.sys.Clock.TestControl.advance(std.time.nanos(now + (200u64 * 3600 << 30)))
             let page = hound("clean $a")?
-            for folder in ["shop", "shop/src", "tree", "1", "25/src"] { assert page.contains("  $a/$folder/node_modules    \"npm ci\" next to it brings it back, even offline\n") }
+            for folder in ["shop", "shop/src", "shop/p20", "tree", "1", "25/src"] { assert page.contains("  $a/$folder/node_modules    \"npm ci\" next to it brings it back, even offline\n") }
             assert page.ends_with("\n0") && !page.contains("Hound leaves these alone")
         }
         assert bash("cd '$a' && find . -name node_modules -o -name 'hound-*'")? == ""
@@ -199,11 +200,11 @@ test "whatever somebody does at the last moment, their work comes back" {
         let (c, held) = (new_cleaning(), Vec.new_linear<Held>())
         for i in 0..cases.len() {
             m.named = bytes_of("$a/$i/shop")
-            c.check(m, bytes_of("$a/$i/shop/node_modules"), Row { bytes: 1, what: "$i", note: "" }, mut held)
+            c.check(m, m.named, [(under(m.named, PACKAGES), Row { bytes: 1, what: "$i", note: "" })], mut held)
         }
-        c.check(m, under(m.named, PACKAGES), Row { bytes: 1, what: "another one", note: "" }, mut held)
+        c.check(m, m.named, [(under(m.named, PACKAGES), Row { bytes: 1, what: "another one", note: "" })], mut held)
         // Even if that changed in this very second, it's new to the packages.
-        let knows_src = (try id_of("$a/0/shop/src")) is .Ok(src) && held[0].seen.get_cloned(src) == .Some(0)
+        let knows_src = (try id_of("$a/0/shop/src")) is .Ok(src) && c.seen[held[0].project].get_cloned(src) == .Some(0)
         for i in 0..cases.len() { let _: Option<str> = try act("$a/$i", "[ $i != 0 ] || sleep 1.1; touch mark; sleep 0.02; ${cases[i].0}") }
         m = Machine { using: in_use("self") ?? Map.new(), ..m }
         provide { std.sys.Stdio.Capture } { held = c.go_on(m, move held) }
@@ -239,7 +240,7 @@ priv fn hold(shop: str, id: FileId, since: i64, name: str) -> Held needs { std.o
     let packages = open_folder("$shop/node_modules")?
     errdefer std.os.DirFd.close_quiet(move packages)
     let git = open_folder("$shop/.git")?
-    Held { from: move from, git: move git, packages: move packages, path: bytes_of("$shop/.git/$name"), id, since, seen: Map.new(), row: Row { bytes: 1, what: "", note: "" } }
+    Held { from: move from, git: move git, packages: move packages, path: bytes_of("$shop/.git/$name"), id, since, row: Row { bytes: 1, what: "", note: "" } }
 }
 
 test "what isn't the folder that was checked goes back, and what's gone is nobody's fault" {
@@ -249,7 +250,7 @@ test "what isn't the folder that was checked goes back, and what's gone is nobod
         let a = t.path().clone()
         make_shop(a, "")?
         let all = names_in(a, "shop")?
-        let (m, c, held) = (quiet_machine(a, 200), new_cleaning(), Vec.new_linear<Held>())
+        let (m, c, held) = (quiet_machine(a, 200), Cleaning { seen: [Map.new()], ..new_cleaning() }, Vec.new_linear<Held>())
         // When it's the second one's turn, the folder isn't there any more.
         for _n in 0..2 { if (try hold("$a/shop", FileId { dev: 1, ino: 1 }, m.now, "hound-look-1")) is .Ok(it) { held.push_linear(move it) } }
         provide { std.sys.Stdio.Capture } { held = c.go_on(m, move held); held = c.go_on(m, move held) }
@@ -324,21 +325,31 @@ test "if there's no room for a new name, packages go one by one until there is" 
         let t = std.r#test.TempDir.with_prefix("hound")?
         defer { std.r#test.TempDir.close_quiet(move t) }
         let a = t.path().clone()
-        for project in ["1", "2", "3"] { put("$a/$project/x", 1)?; make_shop("$a/$project", "")? }
-        // In the second one, the move never works, because the name is too long. The third one is in use.
-        for (project, hours, name, answer, left, moved) in [("1", 200i64, "hound", "0 1", "", "4 .package-lock.json"), ("2", 200, "x".repeat(300), "${std.os.ENAMETOOLONG} 3", "2 .package-lock.json", ""), ("3", 0, "hound", "0 0", "", "5 .package-lock.json")] {
+        for project in ["1", "2", "3", "4", "5"] { put("$a/$project/x", 1)?; make_shop("$a/$project", "")? }
+        let start = std.sys.Clock.wall().ns / 1000000000
+        // Somebody has just put a file beside the packages of the fourth one, and changed one in the fifth one.
+        let _ = bash("sleep 1.1; cd '$a'; touch 4/shop/node_modules/mine; echo fix >> 5/shop/node_modules/ms/index.js")?
+        // The third one is in use. In the others, the move never works, because the name is too long. So the
+        // second one goes in its place.
+        for (project, since, name, answer, left, moved) in [("1", start, "hound", "0 1", "", "4 .package-lock.json"), ("2", start, "x".repeat(300), "$ALL_GONE 5", "", ""), ("3", 0i64, "hound", "0 0", "", "5 .package-lock.json"), ("4", start, "x".repeat(300), "${std.os.ENAMETOOLONG} N", "N .package-lock.json", ""), ("5", start, "x".repeat(300), "${std.os.ENAMETOOLONG} N", "N .package-lock.json", "")] {
             let shop = "$a/$project/shop"
-            let m = quiet_machine(a, hours)
-            let it = hold(shop, id_of("$shop/node_modules")?, m.now - HOUR, name)?
-            let code = m.make_room(mut it)
+            let it = hold(shop, id_of("$shop/node_modules")?, since, name)?
+            let code = quiet_machine(a, 0).make_room(mut it, Map.new())
             let missing = it.missing
             close(move it)
-            assert "$project $code $missing" == "$project $answer"
+            assert "$project $code $missing" == "$project ${answer.replace("N", "$missing")}"
             for (folder, wanted) in [("node_modules", left.clone()), (".git/hound", moved.clone())] {
                 let there = bash("cd '$shop/$folder' 2> /dev/null && echo $$(ls -A | wc -l) $$(ls -A | grep lock) || true")?
-                assert "$project $folder: ${there.trim()}" == "$project $folder: $wanted"
+                assert "$project $folder: ${there.trim()}" == "$project $folder: ${wanted.replace("N", "${(if project == "4" { 6 } else { 5u64 }) - missing}")}"
             }
         }
+    }
+}
+
+test "Hound waits for who's running as long as it's getting somewhere" {
+    provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
+        // That always takes longer than a microsecond.
+        assert with_programs({ using => if using.is_some() { 7 } else { 1 } }, 1000) == 7
     }
 }
 
