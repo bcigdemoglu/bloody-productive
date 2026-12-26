@@ -2,7 +2,7 @@
 
 For whoever takes over: one line per piece of work, the most urgent first. The newest version is always on the branch `claude/hound-next` (`git show origin/claude/hound-next:todo.md`). Whoever finishes, starts or drops something changes its line. Read `AGENTS.md` and `diary.md` first.
 
-**As of December 26, 2026, 19:50 UTC.** Hound 0.1.0 is built and tested, but nothing is published. Only the owner publishes, makes accounts or allows money to be spent.
+**As of December 26, 2026, 19:35 UTC.** Hound 0.1.0 is built and tested, but nothing is published. Only the owner publishes, makes accounts or allows money to be spent.
 
 ## 1. Now: the last changes for 0.1.0, on `claude/hound-next`
 
@@ -12,7 +12,8 @@ What goes in: only what loses something, breaks what a page promises, or sends s
 - [ ] **Issue #8:** where `/` is an overlay, its layer can be seen a second time (Fly, Jules, AgentCore). Cured in `d0912fd`. Still being checked: exactly the machine in the issue, where Docker’s data is on the same disk as the layer and still has to show. Also two small faults from the issue: `check.blood:314` and `walk_tests.blood:17`.
 - [ ] Docker and BuildKit without root, Docker on a Synology, and disks that a cluster shares (GPFS, OCFS2, GFS2): built, not pushed yet.
 - [ ] **Issue #10:** programs that have only mapped a file, and a place with a broken name in the mount list.
-- [ ] **Issue #13:** if somebody changed `package.json` but not `package-lock.json`, `npm ci` fails, but Hound still deletes. Needs a check in `npm.blood`. And correct every sentence that the issue proves wrong.
+- [ ] **Issue #13, a hole:** if somebody changed `package.json` but not `package-lock.json`, `npm ci` fails, but Hound still deletes. Being closed on `claude/hound-recipe`.
+- [ ] **Issue #13, our words:** every sentence that it proves wrong is being corrected on `claude/hound-honest`. The race gets a fair row, `rm -rf` on exactly the folders that Hound deletes, on `claude/hound-race-same`.
 - [ ] Issue #11, one word: `/opt/ms-playwright` belongs beside `/ms-playwright`.
 - [ ] Then: slow round (`hound-slow-checks.yml` by hand on that branch), all green. macOS 26 often gets no machine within 15 minutes: run the failed job again. Then a pull request to `main`, with a merge commit, no squash. Rehearsal of the release (`hound-release.yml`), then renew `claude/hound-released`.
 
