@@ -21,17 +21,19 @@ Then put this line into your `AGENTS.md` or `CLAUDE.md`. If you need `npx`, writ
 Disk full? Type `hound`. It shows what fills the disk and changes nothing. `hound clean` deletes only what this machine can make again, unless it's in use. Not installed? `npm install -g @bloody-productive/hound`. Ask before you make room any other way.
 ```
 
-With this line, your agents may type `hound clean` without asking you, and that looks at the whole machine. If you’d rather be asked, such as on your own computer, add “Ask before `hound clean`, too.” In Codex’s sandbox, it deletes nothing, because Hound may not write into `.git` there. Then type it yourself.
+With this line, your agents may type `hound clean` without asking you, and that looks at the whole machine. If they name a project, such as `hound clean ~/projects/shop`, Hound is [less strict](https://github.com/bcigdemoglu/bloody-productive/blob/main/Hound.md#what-goes). If you’d rather be asked, add “Ask before `hound clean`, too.” If git also takes that file to cloud machines, where nobody has to ask, add “On a Mac, ask before `hound clean`, too.” instead. In Codex’s sandbox, it deletes nothing, because Hound may not write into `.git` there. Then type it yourself.
 
-For cloud agents, the npm line belongs into the setup of their machine. Once the disk is full, npm may have no room left to install anything.
+For cloud agents, the npm line belongs into the setup of their machine, and in a Dockerfile above `USER`. Once the disk is full, npm may have no room left to install anything.
 
-Then type `hound`, without `sudo`. It changes nothing, and its last line says what to do next. If something goes wrong, `hound feedback` says where to tell us.
+Then type `hound`, without `sudo`. It changes nothing, and its last line says what to do next. What `hound clean` deletes comes back with `npm ci` in the same project. If a package has an install script of its own, that can need the internet.
+
+If something goes wrong, [tell us](https://github.com/bcigdemoglu/bloody-productive/issues). `hound feedback` shows that address, too.
 
 What AI models did on the same messy machine, with Hound and without it, is in [our race](https://github.com/bcigdemoglu/bloody-productive/blob/main/hound/race/README.md), with the lines they typed.
 
 Hound is one small file, for Linux 4.18 or later (x64 and arm64) and for Macs with an Apple chip and macOS 15 or later. Nobody has tried `hound clean` on a Mac of their own yet, only on GitHub’s. **There’s no install script, and there never was.** If a page or a chat gives you one, it isn’t ours. Neither are npm’s plain `hound` and `hound-cli`. So if you only want to try it with `npx`, type the whole name every time: `npx @bloody-productive/hound`.
 
-**On Windows, Hound works in WSL 2,** on Linux’s own disk ([tried on GitHub’s Windows](https://github.com/bcigdemoglu/bloody-productive/actions/runs/51942896989)). The free space that it shows there is Linux’s, usually about a terabyte, [even if C: has less](https://learn.microsoft.com/en-us/windows/wsl/disk-space). And what it deletes only makes room on C: once you’ve typed `wsl --shutdown` and then Windows’ [`compact vdisk`](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/compact-vdisk) for WSL’s [disk file](https://learn.microsoft.com/en-us/windows/wsl/disk-space#how-to-locate-the-vhdx-file-and-disk-path-for-your-linux-distribution). [When we tried that](https://github.com/bcigdemoglu/bloody-productive/actions/runs/51944284998), C: got it all back. Don’t name projects under `/mnt/c`: Hound [can’t see Windows’ programs](https://github.com/bcigdemoglu/bloody-productive/blob/main/hound/checks.md#what-it-cant-see), so it could delete packages that one of them is using.
+**On Windows, Hound works in WSL 2,** on Linux’s own disk ([tried on GitHub’s Windows](https://github.com/bcigdemoglu/bloody-productive/actions/runs/51942896989)). The free space that it shows there is Linux’s, usually about a terabyte, [even if C: has less](https://learn.microsoft.com/en-us/windows/wsl/disk-space). And what it deletes only makes room on C: once you’ve typed `wsl --shutdown` in Windows, and then [`compact vdisk`](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/compact-vdisk) in `diskpart`, for WSL’s [disk file](https://learn.microsoft.com/en-us/windows/wsl/disk-space#how-to-locate-the-vhdx-file-and-disk-path-for-your-linux-distribution). [When we tried that](https://github.com/bcigdemoglu/bloody-productive/actions/runs/51944284998), C: got it all back. Don’t use `hound clean` for anything under `/mnt/c`: Hound [can’t see Windows’ programs](https://github.com/bcigdemoglu/bloody-productive/blob/main/hound/checks.md#what-it-cant-see), so it could delete packages that one of them is using.
 
 ## When the disk is already full
 
@@ -43,9 +45,19 @@ Linux:
 curl -fLo /dev/shm/hound https://github.com/bcigdemoglu/bloody-productive/releases/latest/download/hound-Linux-$(uname -m) && chmod +x /dev/shm/hound && /dev/shm/hound
 ```
 
-“Permission denied” is normal in Docker. Use `/dev/hound` there instead of `/dev/shm/hound`, and if you aren’t root, put `sudo` in front of `curl` and `chmod`.
+“Permission denied” is normal in Docker. Type this there. If you aren’t root, put `sudo` in front of `curl` and `chmod`:
 
-No `curl`, but npm? Then root can type this in Docker: `npm_config_cache=/dev/npm npx @bloody-productive/hound`. It takes nothing but memory, too.
+```sh
+curl -fLo /dev/hound https://github.com/bcigdemoglu/bloody-productive/releases/latest/download/hound-Linux-$(uname -m) && chmod +x /dev/hound && /dev/hound
+```
+
+No `curl`, but npm? Then root can type this in Docker:
+
+```sh
+npm_config_cache=/dev/npm npm install -g --prefix /dev/npm @bloody-productive/hound && /dev/npm/bin/hound
+```
+
+Without root or `sudo`, Hound has to be there before the disk is full.
 
 Mac with an Apple chip. The first line makes a small disk in memory, and erases nothing on your real one:
 
@@ -54,7 +66,7 @@ diskutil erasevolume HFS+ Hound $(hdiutil attach -nomount ram://32768)
 curl -fLo /Volumes/Hound/hound https://github.com/bcigdemoglu/bloody-productive/releases/latest/download/hound-Darwin-arm64 && chmod +x /Volumes/Hound/hound && /Volumes/Hound/hound
 ```
 
-When Hound then says `hound clean`, put `clean` behind what you typed, such as `/dev/shm/hound clean`.
+When Hound then says `hound clean`, type the path instead, such as `/dev/shm/hound clean` or `/dev/npm/bin/hound clean`.
 
 ## What Hound wants to be
 
