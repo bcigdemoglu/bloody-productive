@@ -124,6 +124,8 @@ On a Mac, Codex’s sandbox keeps Hound from writing into `.git`, so nothing goe
 - Where somebody types it, and with which npm. Packages for a container with Alpine only come back in there. With `NODE_ENV=production`, those for development don’t. npm 12 refuses packages from an address (`EALLOWREMOTE`). Older ones leave out what `npm patch` has changed, and if there’s an `npm-shrinkwrap.json`, they go by that instead.
 - Whose command it is, if two packages have one with the same name. Afterwards, `.bin` can lead to the other one.
 
+**What it keeps, although nothing in it is yours.** Whatever writes into a package more than ten minutes after the install looks like you, even if you name the project. Electron does that from version 45 on, because it downloads itself at its first start. So do `npx prisma generate` and `npm rebuild` with npm 12. And what a project patches itself right after the install (`patch-package`) always looks like you. Such folders wait for a person.
+
 **Folders that never open.** If a network drive’s server is gone, or a Mac asks on its screen and nobody is there, other programs wait forever. Hound shows what it has found by then, names the folder, and ends without deleting anything, usually within 20 seconds. But if only git’s folder or npm’s cache is on such a drive, it waits, too, and so it does if it’s started in there or your home folder is there. If a server disappears in the middle of a cleaning, Hound puts back what it has just moved, and ends.
 
 ## What nobody has tried yet
