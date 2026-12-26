@@ -42,9 +42,11 @@ pub fn put_yarns(project: str, home: str) needs { std.sys.Fs } fails { std.sys.I
 }
 
 /// Makes `old.img`, a little disk with projects that nobody has used for two months. The folders of `goes()` may go,
-/// the packages of `native` may not. What `put_yarns` wrote is in `yarns`.
+/// the packages of `native` may not. What `put_yarns` wrote is in `yarns`. The disk's `hash_seed` decides in which order it lists
+/// what's in a folder: `tool.d` before `tool`, `query-cache.bin` before `dep-graph.bin`, and `work-products.bin` last. A Hound
+/// that took them in that order would leave something behind that Cargo, the compiler or the next Hound can't work with.
 priv const PROJECTS: str = "set -e; $RUST
-truncate -s 300M old.img; mkfs.ext4 -q -m 0 -N 20000 -O ^has_journal old.img; mkdir now; mount -o loop old.img now
+truncate -s 300M old.img; mkfs.ext4 -q -m 0 -N 20000 -O ^has_journal -E hash_seed=00000023-0000-4000-8000-000000000000 old.img; mkdir now; mount -o loop old.img now
 export GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@b GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@b
 fact='\"version\":\"2.1.3\",\"resolved\":\"https://server/x.tgz\",\"integrity\":\"sha1-MrePUkTdcFkcKxDlJz9+YEq02Bc=\"'
 install() { # that many packages with that many files, one of them of the size `$$big`, and a link to something that has to stay
@@ -208,10 +210,16 @@ priv fn kill_often(dir: str, image: str, times: u64, mut faults: Vec<str>) -> st
     "$times kills, $middle of them before the last folder was gone, and $builds times somebody built right after one. After $waits, what was left of a `build` had to wait${if is_full { ". $halves left half a package, and after $stays the next one left something for a person" } else { "" }}"
 }
 
-/// Kills Hound right after each single thing that it moves or deletes in the Rust project, and then somebody builds there.
-/// Whatever is left, both kinds of Cargo have to get along with it, without the internet. The third time, nothing can
-/// move, as on a full disk, so everything goes where it is.
+/// Two hours pass on a copy. That's how old everything is then that has just changed in the Rust project.
+priv const LATER: str = "find now/home/me/tool -newerct '1 hour ago' -exec touch -h -d '2 hours ago' {} +; find now/home/me/tool -newerct '1 hour ago' -printf \"set_inode_field <%i> ctime $$(date -u -d '2 hours ago' +%Y%m%d%H%M%S)\\n\" > dates
+umount -R now; debugfs -w -f dates now.img &> /dev/null; mount -o loop now.img now; mount --bind hound now/hound; mount -t proc proc now/proc"
+
+/// Kills Hound right after each single thing that it moves or deletes in the Rust project. Whatever is left, both kinds of
+/// Cargo have to get along with it, without the internet. And two hours later, the next Hound has to take all of it. The
+/// third time, nothing can move, as on a full disk, so everything goes where it is.
 priv fn kill_after_each(dir: str, mut faults: Vec<str>) -> str needs { std.sys.Process, std.tasks.Tasks } fails { std.sys.IoError, std.sys.Nonzero } {
+    let (before, moves) = whole(dir, "old.img")?
+    let others = [g.0.clone() for g in goes() if !g.0.contains("/tool/")]
     let counts: Vec<str> = []
     for (about, call, more) in [("moves", "renameat", ""), ("deletions", "unlinkat", ""), ("deletions on a disk without room for a move", "unlinkat", "-e inject=renameat:error=ENOSPC")] {
         // With a single processor, Hound does one after the other, always in the same order.
@@ -224,15 +232,20 @@ priv fn kill_after_each(dir: str, mut faults: Vec<str>) -> str needs { std.sys.P
             for i in 0..moments.len() {
                 if i % 4 != hand { continue }
                 let kill = "$clean -e inject=$call:signal=KILL:when=${moments[i]} > /dev/null; [ $$? = 137 ] || echo it is still alive"
-                let says = try { on_a_copy("$dir/hand$hand", "old.img", "$kill; $RUST; (cd now/home/me/tool; build); echo ----")?[0].trim().clone() } catch { std.sys.IoError { path, kind } => "$path: $kind", std.sys.Nonzero { output } => output.stderr.clone() }
-                if says != MADE { wrong.push("killed before the ${moments[i]}th $call, and then somebody built: $says") }
+                let fault = try {
+                    let says = on_a_copy("$dir/hand$hand", "old.img", "$kill; $RUST; (cd now/home/me/tool; build)")?[0].trim().clone()
+                    let later = on_a_copy("$dir/hand$hand", "old.img", "$kill; $LATER; clean; echo ----; list")?
+                    let stays = what_stays(before, facts_in(later[1], moves), others)
+                    if says != MADE { "and then somebody built: $says" } else if !stays.is_empty() { "and two hours later, ${stays[0]}: ${later[0]}" } else { "" }
+                } catch { std.sys.IoError { path, kind } => "$path: $kind", std.sys.Nonzero { output } => output.stderr.clone() }
+                if !fault.is_empty() { wrong.push("killed before the ${moments[i]}th $call, $fault") }
             }
             wrong
         }
         for wrong in says { faults.append_move(wrong.clone()) }
         counts.push("${moments.len()} $about")
     }
-    "a kill right after each of ${std.text.join(counts, " and ")}, and then somebody builds"
+    "a kill right after each of ${std.text.join(counts, " and ")}, and then somebody builds, or the next Hound comes"
 }
 
 /// Builds the Rust project at `times` moments, spread evenly from Hound's start to its end, and once more after that.
