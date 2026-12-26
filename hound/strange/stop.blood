@@ -21,6 +21,7 @@ priv fn is_mac() -> bool { std.os.target() is .MacOs }
 /// Starts this program again, in other surroundings, and answers how it ended.
 priv fn again(line: str) -> u8 needs { std.sys.Process } fails { std.sys.IoError } {
     let c = typed("/", line)
+    // GitHub's Macs can be slow to write. 40 little projects usually took 1.5 to 3.7 seconds, but 200 and 83 twice.
     c.timeout_ns = 900000000000
     c.stdout = .Inherit
     c.stderr = .Inherit
@@ -167,9 +168,21 @@ priv fn put(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError }
 /// Where the disk under `root` is for Hound. On Linux, it's the whole machine.
 priv fn seen_as(root: str) -> str { if is_mac() { root.clone() } else { "" } }
 
+/// Makes the projects in `place`. For this Hound, ten minutes are two seconds. If the disk pauses for longer than that
+/// in the middle of a package, Hound rightly takes what comes then for a change. So that one is made again.
+priv fn make(root: str, place: str, size: u64) needs { std.os.Libc, std.sys.Clock, std.sys.Fs } fails { std.os.Errno, std.sys.IoError } {
+    for _ in 0..10 {
+        let begin = std.sys.Clock.now()
+        write(root, place, size)?
+        if std.sys.Clock.now() - begin < 1500000000 { return }
+        std.sys.Fs.remove_tree("$root/$place")?
+    }
+    write(root, place, size)?
+}
+
 /// Makes the projects that `goes()` names in the folder `place`, with somebody's own things beside them.
 /// Every package has a file of `size` bytes.
-priv fn make(root: str, place: str, size: u64) needs { std.os.Libc, std.sys.Fs } fails { std.os.Errno, std.sys.IoError } {
+priv fn write(root: str, place: str, size: u64) needs { std.os.Libc, std.sys.Fs } fails { std.os.Errno, std.sys.IoError } {
     let me = "$root/$place/home/me"
     let seen = "${seen_as(root)}/$place/home/me"
     put("$me/mine/notes", "mine\n")?
@@ -410,7 +423,7 @@ priv fn get_in_the_way(root: str, place: str, pace: Pace, before: Map<str, Fact>
 /// Makes a new disk in a file, with Hound on it.
 priv fn make_disk(dir: str, image: str, kind: str) needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
     let (size, make) = match kind { "full btrfs" => (150u64, "mkfs.btrfs -q --mixed"), "ext4" => (400u64, "mkfs.ext4 -q"), _ => (400u64, "mkfs.$kind -q") }
-    if is_mac() { run("/", "hdiutil create -size ${size}m -fs APFS -volname Hound $image")? }
+    if is_mac() { until_it_works("hdiutil create -size ${size}m -fs APFS -volname Hound $image")? }
     else { run("/", "truncate -s ${size}M $image")?; run("/", "$make $image")? }
     attach(image, "$dir/disks/now")?
     prepare(dir, "$dir/disks/now")?
@@ -429,6 +442,15 @@ priv fn detach(root: str) needs { std.sys.Clock, std.sys.Fs, std.sys.Process } f
     let line = "${if is_mac() { "hdiutil detach -force" } else { "umount -R" }} $root"
     for _ in 0..60 {
         if std.sys.Process.run_status(typed("/", line))?.status == .Code(0) || !std.sys.Fs.exists("$root/hound")? { return }
+        std.time.sleep(std.time.millis(500))
+    }
+    run("/", line)?
+}
+
+/// About once in 75 times, a Mac says that it's busy when it should make a disk.
+priv fn until_it_works(line: str) needs { std.sys.Clock, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    for _ in 0..20 {
+        if std.sys.Process.run_status(typed("/", line))?.status == .Code(0) { return }
         std.time.sleep(std.time.millis(500))
     }
     run("/", line)?
