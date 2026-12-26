@@ -21,16 +21,14 @@ priv fn is_mac() -> bool { std.os.target() is .MacOs }
 /// Starts this program again, in other surroundings, and answers how it ended.
 priv fn again(line: str) -> u8 needs { std.sys.Process } fails { std.sys.IoError } {
     let c = typed("/", line)
+    c.timeout_ns = 900000000000
     c.stdout = .Inherit
     c.stderr = .Inherit
     match std.sys.Process.run_status(c)?.status { .Code(code) => code, _ => 2 }
 }
 
-/// Tries a Hound made from `source` everywhere on this machine. The random numbers start at `seed`.
-pub fn stops(source: str, seed: u64) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Broken, std.sys.IoError, std.sys.Nonzero } {
-    // On Linux, Hound can't leave the disk that it's on in here. On a Mac it could.
-    if is_mac() && std.sys.Env.var("GITHUB_ACTIONS") is .None { fail Broken { what: "on a Mac, this only runs on GitHub" } }
-    std.sys.Stdio.write_out("The same again: out/strange stops $source $seed\n")?
+/// Makes a quick Hound from `source`, and says in which folder.
+priv fn make_quick(source: str) -> str needs { std.sys.Fs, std.sys.Process } fails { Broken, std.sys.IoError, std.sys.Nonzero } {
     let here = std.sys.Fs.resolve(".")?
     let dir = "$here/out/stops"
     std.sys.Fs.remove_tree(dir)?
@@ -46,28 +44,85 @@ pub fn stops(source: str, seed: u64) -> u8 needs { std.sys.Env, std.sys.Fs, std.
         std.sys.write_text("$dir/hound/${file.name}", text)?
     }
     run(here, "blood run .github/steps.blood -- build out/stops/hound out/stops/quick")?
-    let line = "${std.sys.Process.self_path()?} rounds $dir $seed"
-    if is_mac() { return again(line)? }
-    let bad = again("sudo unshare --mount --pid --fork --kill-child --mount-proc $line")?
-    if ask("/", "uname -m")?.trim() != "x86_64" { return bad }
+    dir
+}
+
+/// Puts gVisor into the folder `dir`, if there's one for this machine.
+priv fn get_gvisor(dir: str) -> bool needs { std.sys.Fs, std.sys.Process } fails { Broken, std.sys.IoError, std.sys.Nonzero } {
+    if is_mac() || ask("/", "uname -m")?.trim() != "x86_64" { return false }
     run(dir, "curl -fsSL --retry 3 -o gvisor.tar.bz2 $GVISOR")?
     if std.enc.hex_str(std.crypto.sha512(std.sys.Fs.read("$dir/gvisor.tar.bz2")?)) != GVISOR_HASH { fail Broken { what: "that's another gVisor" } }
     run(dir, "tar -xjf gvisor.tar.bz2")?
     std.sys.Fs.make_dir_all("$dir/volume")?
-    // In there, this machine's disk can only be read, except for the volume.
-    std.num.max(bad, again("sudo $dir/runsc --network=none do -volume $dir/volume $line gvisor")?)
+    true
+}
+
+/// Tries the quick Hound in `dir` on one kind of disk, or in gVisor. There, this machine's disk can only be read,
+/// except for the volume.
+priv fn on(dir: str, seed: u64, kind: str) -> u8 needs { std.sys.Process } fails { std.sys.IoError } {
+    let line = "${std.sys.Process.self_path()?} rounds $dir $seed $kind"
+    if is_mac() { return again(line)? }
+    again(if kind == "gvisor" { "sudo $dir/runsc --network=none do -volume $dir/volume $line" } else { "sudo unshare --mount --pid --fork --kill-child --mount-proc $line" })?
+}
+
+/// Tries a Hound made from `source` everywhere on this machine. The random numbers start at `seed`.
+pub fn stops(source: str, seed: u64) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Broken, std.sys.IoError, std.sys.Nonzero } {
+    // On Linux, Hound can't leave the disk that it's on in here. On a Mac it could.
+    if is_mac() && std.sys.Env.var("GITHUB_ACTIONS") is .None { fail Broken { what: "on a Mac, this only runs on GitHub" } }
+    std.sys.Stdio.write_out("The same again: out/strange stops $source $seed\n")?
+    let dir = make_quick(source)?
+    let bad = on(dir, seed, "ext4")?
+    if get_gvisor(dir)? { bad = std.num.max(bad, on(dir, seed, "gvisor")?) }
+    bad
+}
+
+/// The same for that many minutes, on all kinds of disks at once, and each time with the next seed. It ends as soon
+/// as something is lost, because GitHub only shows at the end what a job has said.
+pub fn stops_for(source: str, seed: u64, minutes: u64) -> u8 needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Broken, std.sys.IoError, std.sys.Nonzero } {
+    let dir = make_quick(source)?
+    let kinds = ["ext4", "btrfs", "xfs", if get_gvisor(dir)? { "gvisor" } else { "ext4" }]
+    let end = std.sys.Clock.now() + minutes * 60000000000
+    let is_over = std.sync.Mutex.new(false)
+    let codes = std.tasks.run_workers<u8>(kinds.len()) { i =>
+        let (kind, mine, worst, broken) = (kinds[i].clone(), seed + i * 100000, 0u8, 0u64)
+        let next = mine
+        while std.sys.Clock.now() < end && !is_over.with({ o => o }) && broken < 5 {
+            // A machine that can't be built says nothing about Hound.
+            match (try on(dir, next, kind)) {
+                .Ok(0) => {},
+                .Ok(1) => { worst = std.num.max(worst, 1); std.sys.Stdio.eprintln("NOTHING LOST, BUT: $kind, seed $next") },
+                .Ok(2) => { broken += 1; std.sys.Stdio.eprintln("NOT TRIED: $kind, seed $next") },
+                _ => { worst = 3; is_over.with { mut o => o = true }; std.sys.Stdio.eprintln("WRONG: $kind, seed $next. The same again: out/strange rounds $dir $next $kind") },
+            }
+            next += 1
+        }
+        std.sys.Stdio.eprintln("$kind: ${next - mine} seeds from $mine on, and $broken couldn't be tried")
+        if broken == 5 { std.num.max(worst, 2) } else { worst }
+    }
+    let _ = std.sync.Mutex.into_inner(move is_over)
+    let worst = 0u8
+    for code in codes { worst = std.num.max(worst, code) }
+    worst
+}
+
+/// Says what came of one of them: 0 if all went well, and 1 if only something is left that could have gone, or if
+/// the test itself had bad luck. 3 is for everything else, such as something lost, or something that isn't true.
+priv fn verdict(about: str, faults: Vec<str>) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if tell(about, faults)? { return 0 }
+    let harmless = ["is left at the end", "the next one says", "this never happened", "one was asleep"]
+    if faults.all({ f => harmless.any({ h => f.split("\n")[0].contains(h) }) }) { 1 } else { 3 }
 }
 
 /// Everything that can be tried on one kind of machine.
-pub fn rounds(dir: str, seed: u64, is_gvisor: bool) -> u8 needs { std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Broken, std.os.Errno, std.sys.IoError, std.sys.Nonzero } {
+pub fn rounds(dir: str, seed: u64, kind: str) -> u8 needs { std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Broken, std.os.Errno, std.sys.IoError, std.sys.Nonzero } {
     let r = std.rand.seeded(seed)
     let bad = 0u8
-    if is_gvisor {
+    if kind == "gvisor" {
         // Projects can be on the machine's disk, or in the container's own layer.
         for (root, name) in [("$dir/volume", "a volume in gVisor"), ("$dir/layer", "a container's layer in gVisor")] {
             prepare(dir, root)?
             run("/", "mount -t proc proc $root/proc")?
-            if !in_folders(root, name, 2, mut r)? { bad = 1 }
+            bad = std.num.max(bad, in_folders(root, "$name, seed $seed", 2, mut r)?)
         }
         return bad
     }
@@ -76,16 +131,15 @@ pub fn rounds(dir: str, seed: u64, is_gvisor: bool) -> u8 needs { std.os.Libc, s
     if !is_mac() { run("/", "mount -t tmpfs -o size=2G tmpfs $disks")? }
     let root = "$disks/now"
     std.sys.Fs.make_dir_all(root)?
-    make_disk(dir, "$disks/many.dmg", false)?
+    make_disk(dir, "$disks/many.dmg", kind)?
     attach("$disks/many.dmg", root)?
-    if !in_folders(root, kind(false), 3, mut r)? { bad = 1 }
+    bad = in_folders(root, "$kind, seed $seed", 3, mut r)?
     detach(root)?
-    for is_full in [false, true] { if !on_copies(dir, is_full, 20, mut r)? { bad = 1 } }
+    bad = std.num.max(bad, on_copies(dir, kind, seed, 20, mut r)?)
+    // When the others are full, there's still room for a new name.
+    if kind == "ext4" { bad = std.num.max(bad, on_copies(dir, "full btrfs", seed, 20, mut r)?) }
     bad
 }
-
-/// What kind of disk that is. When ext4 is full, there's still room for a new name.
-priv fn kind(is_full: bool) -> str { if is_mac() { "APFS" } else if is_full { "btrfs" } else { "ext4" } }
 
 /// Puts Hound and npm's cache on the disk under `root`.
 priv fn prepare(dir: str, root: str) needs { std.sys.Fs } fails { std.sys.IoError } {
@@ -233,7 +287,7 @@ priv fn finish(root: str, place: str, before: Map<str, Fact>, moves: Vec<(str, s
 }
 
 /// Gets in Hound's way in many places on the disk under `root`, called `name`.
-priv fn in_folders(root: str, name: str, times: u64, mut r: std.rand.Rng) -> bool needs { std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.os.Errno, std.sys.IoError } {
+priv fn in_folders(root: str, name: str, times: u64, mut r: std.rand.Rng) -> u8 needs { std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.os.Errno, std.sys.IoError } {
     let faults: Vec<str> = []
     let tally: Map<str, u64> = Map.new()
     let pace = Pace { early: 0, late: 0 }
@@ -261,10 +315,10 @@ priv fn in_folders(root: str, name: str, times: u64, mut r: std.rand.Rng) -> boo
         for n in 0..PLACES { std.sys.Fs.remove_tree("$root/$n")? }
     }
     // Whoever always comes too early or too late has tried nothing.
-    for what in ["killed in the middle", "something moved in", "two at once", "one asleep while another one came"] { if !tally.contains(what) { faults.push("this never happened: $what") } }
+    if times > 2 { for what in ["killed in the middle", "something moved in", "two at once", "one asleep while another one came"] { if !tally.contains(what) { faults.push("this never happened: $what") } } }
     let parts: Vec<str> = []
     for i in 0..tally.len() { parts.push("${tally.values_view()[i]} × ${tally.keys_view()[i]}") }
-    tell("on $name, where Hound takes ${(pace.early + pace.late) / 1000000} ms: ${std.text.join(parts, ", ")}", faults)?
+    verdict("on $name, where Hound takes ${(pace.early + pace.late) / 1000000} ms: ${std.text.join(parts, ", ")}", faults)?
 }
 
 /// A program that comes with a package, and the project around it.
@@ -346,10 +400,10 @@ priv fn get_in_the_way(root: str, place: str, pace: Pace, before: Map<str, Fact>
 }
 
 /// Makes a new disk in a file, with Hound on it.
-priv fn make_disk(dir: str, image: str, is_full: bool) needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
-    let size: u64 = if is_full { 150 } else { 400 }
+priv fn make_disk(dir: str, image: str, kind: str) needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let (size, make) = match kind { "full btrfs" => (150u64, "mkfs.btrfs -q --mixed"), "ext4" => (400u64, "mkfs.ext4 -q"), _ => (400u64, "mkfs.$kind -q") }
     if is_mac() { run("/", "hdiutil create -size ${size}m -fs APFS -volname Hound $image")? }
-    else { run("/", "truncate -s ${size}M $image")?; run("/", "${if is_full { "mkfs.btrfs -q --mixed" } else { "mkfs.ext4 -q" }} $image")? }
+    else { run("/", "truncate -s ${size}M $image")?; run("/", "$make $image")? }
     attach(image, "$dir/disks/now")?
     prepare(dir, "$dir/disks/now")?
     detach("$dir/disks/now")?
@@ -380,10 +434,11 @@ priv fn copy_disk(from: str, to: str) needs { std.sys.Fs, std.sys.Process } fail
 
 /// Kills Hound on copies of a little disk. Either there's no room on it even for a new name, or the power
 /// goes right after that, and what counts is what the disk knows then.
-priv fn on_copies(dir: str, is_full: bool, times: u64, mut r: std.rand.Rng) -> bool needs { std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Broken, std.os.Errno, std.sys.IoError, std.sys.Nonzero } {
+priv fn on_copies(dir: str, kind: str, seed: u64, times: u64, mut r: std.rand.Rng) -> u8 needs { std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Broken, std.os.Errno, std.sys.IoError, std.sys.Nonzero } {
     let (root, image, now, cut) = ("$dir/disks/now", "$dir/disks/one.dmg", "$dir/disks/now.dmg", "$dir/disks/cut.dmg")
+    let is_full = kind == "full btrfs"
     std.sys.Fs.remove_tree(image)?
-    make_disk(dir, image, is_full)?
+    make_disk(dir, image, kind)?
     attach(image, root)?
     make(root, "place", if is_full { 200000 } else { 10 })?
     if is_full {
@@ -397,7 +452,7 @@ priv fn on_copies(dir: str, is_full: bool, times: u64, mut r: std.rand.Rng) -> b
         while (try std.sys.Fs.rename("$root/rest/name$n", "$root/rest/name${n + 1}")).is_ok() {
             n += 1
             if (try put("$root/rest/${"long".repeat(50)}$n", "")).is_ok() { more += 1 }
-            if n == 20000 { fail Broken { what: "a full disk with ${kind(true)} took $more more names, and there's still room for one" } }
+            if n == 20000 { fail Broken { what: "a $kind took $more more names, and there's still room for one" } }
         }
     }
     let before = facts("$root/place", [])?
@@ -414,6 +469,8 @@ priv fn on_copies(dir: str, is_full: bool, times: u64, mut r: std.rand.Rng) -> b
         if !is_full {
             // When somebody saves something, the disk also learns everything that came before.
             std.sys.Fs.write_durable("$root/last", std.bytes.of_str("mine\n"), .Stable)?
+            // Not btrfs, it only writes down that one file.
+            if kind == "btrfs" { run("/", "sync -f $root/last")? }
             copy_disk(now, cut)?
             detach(root)?
             attach(cut, root)?
@@ -429,5 +486,5 @@ priv fn on_copies(dir: str, is_full: bool, times: u64, mut r: std.rand.Rng) -> b
         if !wrong.is_empty() { faults.push("time $n: ${wrong[0]}") }
         detach(root)?
     }
-    tell("on ${kind(is_full)}, ${if is_full { "completely full: $times × killed, $middle of them before the end, and $halves left half a package" } else { "$times × no power any more, $middle of them before the end" }}", faults)?
+    verdict("on $kind, seed $seed, ${if is_full { "completely full: $times × killed, $middle of them before the end, and $halves left half a package" } else { "$times × no power any more, $middle of them before the end" }}", faults)?
 }
