@@ -33,8 +33,6 @@ One of its cuts is done: Hound no longer asks whether each waiting folder has be
   - **Cure:** a name for each, once somebody has the problem. LXC needs two, because its copies are in `overlay/delta`.
 - **`npm cache clean --force` can empty another folder than the one on the page.** Hound names `~/.npm`, but npm goes by `npm_config_cache`, or by `cache=` in an `.npmrc`.
   - **Cure:** `--cache ~/.npm` at the end of that line in `known.blood`. With npm 10.9, 11.21 and 12.2, only the folder on the page was empty then, even on a full disk. pip, uv, Go, Bun and Yarn have their own variables for this, and the same problem.
-- **On an overlay across two disks, nobody mentions a leftover any more.** Its name has the folder’s number, and there, Linux gives out new ones after every start: 23 became 5. With `xino=on`, they stay the same.
-  - **Cure:** a folder that’s called like a leftover gets a line even if its number doesn’t fit. It stays, and a person decides.
 - **With npm’s own `install-strategy=linked`, the page says “something else than npm put … there”.** npm links to a hidden folder then, just as pnpm and Deno do, and `npm_doubt` in `npm.blood` goes by that.
   - **Cure:** say only what’s sure, that it’s a link to a hidden folder in there. It still stays.
 - **While `npm ci` runs, the page says “npm’s own list isn’t in it”**, and not who’s running. npm writes that list last: in our test, it was missing for 2.8 of 3.3 seconds. The page says the same if another Hound has just moved the folder.
