@@ -11,6 +11,7 @@ What goes in: only what loses something, breaks what a page promises, or sends s
 - [x] Words, pages and commands that can be followed to the letter. Services’ folders in `/var/lib` under other names. Folders of another system (OrbStack). Workspaces.
 - [x] **Issue #8, first half:** where `/` is an overlay, its layer can be seen a second time (Fly, Jules, AgentCore, and exactly the machine in the issue). Cured up to `5427711`, with a strange machine for each. Docker and BuildKit without root, Docker on a Synology, and disks that a cluster shares are in there, too.
 - [x] **Issue #8, second half:** what came with the image counted as if it could be freed. If `/` is an overlay, whatever is older than that gets left out now, and `hound` says so.
+- [x] A hole in that: `hound clean` didn’t see a link in a project from the image any more, as after `npm link`, and deleted the packages behind it under a running server. Now only `hound` leaves out the image, and `hound clean` goes through everything.
 - [x] **Issue #10:** programs that have only mapped a file, and a place with a broken name in the mount list.
 - [x] A tool that was started with its path, and that has only a link to another project’s packages: `hound clean` on that project deleted them under it.
 - [x] A program in a container that names its script by its whole path, such as `node /app/server.js`: Hound only looked for that in its own `/`. It didn’t see it if the container got a folder further up.
@@ -37,6 +38,7 @@ What goes in: only what loses something, breaks what a page promises, or sends s
   - New trials by somebody who hasn’t read Hound’s code (`claude/hound-trials`). The old ones are red there, because they expect `build` to go completely.
   - Finish the pages, delete `hound/known/` and its two workflow files. Then a reader who has never seen it.
 - [ ] **Small things, ready on `claude/hound-after`** (tested together): smaller code, Windows’ drives in WSL 2, npm’s cache at another place. Bring in `claude/hound-small-faults` (seven small cures) and the new `main` first.
+- [ ] In a container, `hound clean` lists up to ten packages from the image among those that stay, though deleting them frees nothing.
 - [ ] **Deleted files that a program still has open** (issue #9): show them with the program and their size.
 - [ ] **“Look closer” leads into caches that say nothing** (issue #11), such as npm’s.
 - [ ] **Yarn 4** (`claude/hound-yarn`, `28acaa8`, contains Cargo): built, with pages. 9 of 11 known projects go and come back without the internet. Left, in this order:
