@@ -1,0 +1,150 @@
+/// Builds known Rust projects, lets Hound clean up eight days later, and builds them again without a network. The
+/// clock is only wrong while Hound works, so every date on the disk is a real one. For a machine that gets thrown away:
+///
+///     out/known out/hound 1.101.0 rg fd page
+///
+/// The last one is a new project for Tauri, whose macros write into a build script's folder.
+namespace hound.known
+
+/// A project, the commit that we took, and the program that comes out.
+priv const KNOWN: [(str, str, str); 12] = [
+    ("BurntSushi/ripgrep", "496a9db8afade4e21334133af92fabff15f7cf4e", "rg"),
+    ("sharkdp/fd", "d5e53849ce96ee1dd8a9a8daa50942bc820d7811", "fd"),
+    ("ajeetdsouza/zoxide", "155acd3c836306a662b02983e4b77bcfe3a5e9dd", "zoxide"),
+    ("sharkdp/hyperfine", "c5161524980522320c7d3425e714cc0965a869a5", "hyperfine"),
+    ("casey/just", "d3ddfb5f461a56d4ff12682e00365f039e536ca8", "just"),
+    ("eza-community/eza", "471bfbc7b03cbac8c738e8d9050edb06ee79132a", "eza"),
+    ("alacritty/alacritty", "407c3980a89f5e938d0bc3facfa2222fe0af2a79", "alacritty"),
+    ("rust-lang/mdBook", "fa459cce6a11308d9e8e522ea98e7e194dc8ce65", "mdbook"),
+    ("sharkdp/bat", "902b7eb37fd4b14d9820d7aa46dceb53f447d419", "bat"),
+    ("dandavison/delta", "61dfa322d291898092e10bb12493c03fce3081e4", "delta"),
+    ("starship/starship", "d12b19df5f0d7a059ead846708212faec0492266", "starship"),
+    ("gitui-org/gitui", "d7214eccb3cac52ce3f8d9ca18f218671821eeee", "gitui"),
+]
+
+/// What may go.
+priv const CARGOS: [str; 4] = ["build", "deps", "incremental", ".fingerprint"]
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        try { if clean_up(std.os.args())? { 0 } else { 1 } } catch {
+            std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("known: $path: $kind"); 2 },
+            std.sys.Nonzero { output } => { std.sys.Stdio.eprintln("known: ${output.stderr}"); 2 },
+        }
+    }
+}
+
+/// A project between two steps.
+priv struct State {
+    /// How much its `target` takes, in KB.
+    priv size: u64,
+    /// Everything but Cargo's own folders, and what's in there.
+    priv rest: Map<str, str>,
+    /// What the finished program answers.
+    priv says: str,
+}
+
+priv fn clean_up(words: Vec<str>) -> bool needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero } {
+    if std.sys.Env.var("GITHUB_ACTIONS").is_none() || words.len() < 3 { std.sys.Stdio.eprintln("usage: out/known HOUND CARGO PROJECT..., and only on GitHub's machines, because it changes the clock"); return false }
+    let (hound, cargo) = (std.sys.Fs.resolve(words[0])?, "+${words[1]}")
+    let (home, path) = (std.sys.Env.var("HOME") ?? "", std.sys.Env.var("PATH") ?? "")
+    let all = "$home/known"
+    let build = "env CARGO_INCREMENTAL=1 cargo $cargo build"
+    let chosen = [(address.clone(), "$all/$program", "target/debug/$program --version") for (address, _, program) in KNOWN if words[2..].any({ word => word == program })]
+    let first: Vec<u64> = []
+    for (address, commit, program) in KNOWN {
+        let at = "$all/$program"
+        if !chosen.any({ c => c.1 == at }) { continue }
+        std.sys.Fs.make_dir_all(at)?
+        for line in ["git init --quiet", "git fetch --quiet --depth 1 https://github.com/$address $commit", "git checkout --quiet FETCH_HEAD"] { let _ = ask(at, line)? }
+        first.push(ask(at, build)?.elapsed_ms / 1000)
+    }
+    if words[2..].any({ word => word == "page" }) {
+        std.sys.Fs.make_dir_all(all)?
+        for line in ["npm create --yes tauri-app@4.7.5 page -- --manager npm --template vanilla --yes", "git init --quiet page", "git -C page add .", "git -C page -c user.name=a -c user.email=a@b commit --quiet --message one"] { let _ = ask(all, line)? }
+        let at = "$all/page/src-tauri"
+        first.push(ask(at, build)?.elapsed_ms / 1000)
+        // Whoever changes the page only compiles the program again, and the script stays as it is.
+        std.time.sleep(std.time.seconds(3))
+        for line in ["sed -i s/Welcome/Hello/ ../src/index.html", build] { let _ = ask(at, line)? }
+        std.sys.Stdio.eprintln(ask(at, "find target/debug/build ( -name root-output -o -name *.html ) -printf %TT_%p\\n")?.stdout)
+        chosen.push(("a new page for Tauri", at, "ls target/debug/page"))
+    }
+    let before = [state(at, line)? for (_, at, line) in chosen]
+    // Or the clock would be right again a moment later.
+    let _ = ask("/", "sudo timedatectl set-ntp false")?
+    turn_clock(8)?
+    for line in ["$hound $all", "$hound clean $all"] {
+        let page = std.sys.Process.run_status(typed("/", line))?
+        std.sys.Stdio.eprintln("$$ $line\n${page.stdout}${page.stderr}(${page.elapsed_ms} ms)\n")
+    }
+    turn_clock(-8)?
+    let table = "\n| Project | `target` | Went | First build | Again, without a network | Finished files that came out the same |\n|---|---|---|---|---|---|\n"
+    let is_good = true
+    let ids = "--reuid ${ask("/", "id -u")?.stdout.trim()} --regid ${ask("/", "id -g")?.stdout.trim()} --init-groups"
+    for i in 0..chosen.len() {
+        let (name, at, line) = chosen[i].clone()
+        let after = state(at, line)?
+        let faults = differences(before[i].rest, after.rest)
+        for name in CARGOS { if std.sys.Fs.exists("$at/target/debug/$name")? { faults.push("target/debug/$name is still there") } }
+        if after.says != before[i].says { faults.push("$line says something else: ${after.says}") }
+        for fault in faults { std.sys.Stdio.eprintln("WRONG: $name: $fault"); is_good = false }
+        let again = ask(at, "sudo -E unshare --net setpriv $ids env PATH=$path HOME=$home CARGO_INCREMENTAL=1 cargo $cargo build --offline")?.elapsed_ms / 1000
+        let same = state(at, line)?
+        let others = differences(before[i].rest, same.rest)
+        for other in others { std.sys.Stdio.eprintln("$name: after the second build, $other") }
+        let went = before[i].size - after.size
+        table.push("| $name | ${before[i].size / 1024} MB | ${went / 1024} MB, ${went * 100 / before[i].size}% | ${first[i]} s | $again s | ${if others.is_empty() { "all" } else { "all but ${others.len()}" }} |\n")
+    }
+    std.sys.Stdio.eprintln(table)
+    is_good
+}
+
+/// What a project looks like right now.
+priv fn state(at: str, line: str) -> State needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let rest: Map<str, str> = Map.new()
+    let waiting: Vec<str> = [at.clone()]
+    while waiting.try_pop() is .Some(folder) {
+        for e in std.sys.Fs.list(folder)? {
+            let path = "$folder/${e.name}"
+            if folder == "$at/target/debug" && CARGOS.any({ name => name == e.name }) { continue }
+            let s = std.sys.Fs.lstat(path)?
+            if s.kind is .Dir { waiting.push(path.clone()) }
+            rest.insert(path[at.len() + 1..].clone(), match s.kind {
+                .Dir => "",
+                .Symlink => std.sys.Fs.read_link(path)?,
+                _ => "${s.mode} ${std.enc.hex_32(std.crypto.sha256(std.sys.Fs.read(path)?))}",
+            })
+        }
+    }
+    State { size: std.text.parse_u64(ask(at, "du -sk target")?.stdout.split("\t")[0]) ?? 0, rest: rest, says: ask(at, line)?.stdout }
+}
+
+/// What isn't the same any more.
+priv fn differences(before: Map<str, str>, after: Map<str, str>) -> Vec<str> {
+    let faults: Vec<str> = []
+    for path in before.keys_view() {
+        match after.get_cloned(path) {
+            .None => faults.push("$path is gone"),
+            now => if now != before.get_cloned(path) { faults.push("$path has changed") },
+        }
+    }
+    for path in after.keys_view() { if !before.contains_str(path) { faults.push("$path is new") } }
+    faults
+}
+
+priv fn turn_clock(days: i64) needs { std.sys.Clock, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let _ = ask("/", "sudo date --set @${std.sys.Clock.wall().ns / 1000000000 + days * 86400}")?
+}
+
+/// Runs a program that has to work, or this can't say anything about Hound.
+priv fn ask(at: str, line: str) -> std.sys.Output needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } { std.sys.Process.run(typed(at, line))? }
+
+priv fn typed(at: str, line: str) -> std.sys.Command {
+    let command = std.sys.argv_command(line.split(" "))
+    command.cwd = at.clone()
+    command.stdout = .Capture
+    // Nothing here takes that long, so whatever still runs by then hangs.
+    command.timeout_ns = 900000000000
+    command
+}
