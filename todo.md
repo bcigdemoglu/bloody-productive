@@ -10,12 +10,13 @@ What goes in: only what loses something, breaks what a page promises, or sends s
 
 - [x] Words, pages and commands that can be followed to the letter. Services’ folders in `/var/lib` under other names. Folders of another system (OrbStack). Workspaces.
 - [x] **Issue #8, first half:** where `/` is an overlay, its layer can be seen a second time (Fly, Jules, AgentCore, and exactly the machine in the issue). Cured up to `5427711`, with a strange machine for each. Docker and BuildKit without root, Docker on a Synology, and disks that a cluster shares are in there, too.
-- [ ] **Issue #8, second half:** what came with the image counts as if it could be freed. On an overlay, whatever is older than `/` itself gets left out. Being built, as a commit of its own. If it isn’t green in time, it waits for the next version.
+- [x] **Issue #8, second half:** what came with the image counted as if it could be freed. If `/` is an overlay, whatever is older than that gets left out now, and `hound` says so.
 - [x] **Issue #10:** programs that have only mapped a file, and a place with a broken name in the mount list.
+- [x] A tool that was started with its path, and that has only a link to another project’s packages: `hound clean` on that project deleted them under it.
 - [ ] **Issue #13, a hole:** if somebody changed `package.json` but not `package-lock.json`, `npm ci` fails, but Hound still deletes. Being closed on `claude/hound-recipe`.
 - [x] **Issue #13, our words:** corrected, row by row (`e965541`).
 - [ ] The race gets a fair row, `rm -rf` on exactly the folders that Hound deletes: run 51997880520, on `claude/hound-race-same`. Its author puts the numbers into `hound/race/README.md`.
-- [x] Issue #11, one word: `/opt/ms-playwright` belongs beside `/ms-playwright`.
+- [x] Issue #11, one word: Hound knows `/opt/ms-playwright` now, and `/opt/pw-browsers`, too, both with Playwright’s command.
 - [ ] Then: slow round (`hound-slow-checks.yml` by hand on that branch), all green. macOS 26 often gets no machine within 15 minutes: run the failed job again. Then a pull request to `main`, with a merge commit, no squash. Rehearsal of the release (`hound-release.yml`), then renew `claude/hound-released`.
 
 ## 2. Waiting for the owner

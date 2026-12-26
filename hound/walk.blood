@@ -60,6 +60,8 @@ pub struct Found {
     pub places: Vec<Place>,
     /// The folders that couldn't be seen, or only in part.
     pub closed: Vec<u32>,
+    /// Whether something is missing because it came with a container's image, so that deleting it frees nothing.
+    pub has_image: bool = false,
 }
 
 pub fn Found.path(f: Found, place: u32) -> std.bytes.Bytes {
@@ -98,8 +100,8 @@ priv fn Found.both(f: Found, a: u32, b: u32) -> u32 {
 /// Smaller things get no place of their own.
 priv const SMALL: u64 = 1048576;
 
-/// A folder that nobody has read yet, and the place around it.
-priv struct Next { priv around: u32, priv name: std.bytes.Bytes, priv entry: Entry }
+/// A folder that nobody has read yet, and the place around it. What's older than `from` came with an image.
+priv struct Next { priv around: u32, priv name: std.bytes.Bytes, priv entry: Entry, priv from: i64 = 0 }
 
 /// A file with several names. It counts once, for the smallest place that has all of them.
 @derive(Copy)
@@ -149,10 +151,17 @@ priv const SOON: u64 = 8000000000;
 /// Adds up what's in the folders of `disks`. If that takes long, it tells what it found so far. If something in
 /// there never opens, that's all Hound can say.
 pub fn look(disks: Vec<Disk>, so_far: str = "", home: std.bytes.Bytes = std.bytes.Bytes.new(), asked: std.bytes.Bytes = std.bytes.Bytes.new()) -> Found needs { std.os.Libc, Sys, std.tasks.Tasks, std.sys.Stdio } {
+    let everything = Found { places: [], closed: [] }
+    let _ = everything.add(0, asked, true, 0)
     let skipped: Set<FileId> = Set.new()
     let waiting: Vec<Next> = []
+    // Only `/` can come from an image. Under any other layer, such as a sandbox's own, there are somebody's own files.
+    let mounts = (mounts_of("self") ?? []).filter { at => at.2 == b"/" }
     for d in disks {
-        for (path, e) in d.folders { if skipped.insert(e.id) { waiting.push(Next { around: 0, name: path.clone(), entry: e }) } }
+        for (path, e) in d.folders {
+            let from = layer_date(path, e.id.dev, mounts)
+            if from > 0 && (try folder_at(path)) is .Ok((_, now)) && now.born < from { everything.has_image = true } else if skipped.insert(e.id) { waiting.push(Next { around: 0, name: path.clone(), entry: e, from }) }
+        }
         for (_, id) in d.left_out { let _ = skipped.insert(id) }
     }
     // A first look mostly waits for the disk, and many disks can do 16 things at once.
@@ -160,8 +169,6 @@ pub fn look(disks: Vec<Disk>, so_far: str = "", home: std.bytes.Bytes = std.byte
     // Most systems let a program open 1024 files, some only 256.
     let deep = std.num.min(std.os.nofile_soft_limit().saturating_sub(24 + workers) / workers, 24)
     let plan = Plan { skipped, workers, deep, ready: std.sync.Semaphore.new(if waiting.is_empty() { workers } else { waiting.len() }), steps: std.sync.Atomic.new(0) }
-    let everything = Found { places: [], closed: [] }
-    let _ = everything.add(0, asked, true, 0)
     let work = std.sync.Mutex.new(Work { found: everything, shared: Map.new(), waiting: move waiting, open: Map.new() })
     let all_here = std.sync.Latch.new(workers)
     let over = std.sync.WaitFlag.new()
@@ -250,7 +257,7 @@ priv fn Work.miss(mut w: Work, it: Next, code: i32) { if is_closed(code) { w.fou
 /// Reads `folder` and everything in it. Answers whether another worker has nothing to do.
 priv fn visit(work: std.sync.Mutex<Work>, plan: Plan, worker: u64, folder: std.os.DirFd, it: Next, depth: u64, mut buf: std.bytes.Bytes) -> bool needs { std.os.Libc, Sys } {
     let bytes = it.entry.bytes
-    let is_project = false
+    let (is_project, has_image) = (false, false)
     let folders: Vec<(std.bytes.Bytes, Entry)> = []
     let files: Vec<(std.bytes.Bytes, Entry)> = []
     let apart: Vec<(std.bytes.Bytes, Entry)> = []
@@ -265,6 +272,8 @@ priv fn visit(work: std.sync.Mutex<Work>, plan: Plan, worker: u64, folder: std.o
         // In a container, a file can name another disk than the folder it's in. Folders don't.
         if e.is_elsewhere || (e.is_folder && (e.id.dev != it.entry.id.dev || plan.skipped.contains(e.id))) { return }
         if name == b".git" { is_project = true }
+        // A change gives all folders around it new dates, so nothing in an old one is from here. A link can still lead to other packages.
+        if e.born < it.from && (e.is_folder || name != b"node_modules") { has_image = true; return }
         if e.is_folder { folders.push((std.bytes.Bytes.from_vec(name.to_vec()), e.clone())) }
         // A link to another project's packages also needs a place.
         else if e.links > 1 || e.bytes >= SMALL || name == b"node_modules" { files.push((std.bytes.Bytes.from_vec(name.to_vec()), e.clone())) }
@@ -281,6 +290,7 @@ priv fn visit(work: std.sync.Mutex<Work>, plan: Plan, worker: u64, folder: std.o
             w.found.places[place.to_u64()].is_project = is_project
         }
         if !saw_all { w.found.closed.push(place) }
+        if has_image { w.found.has_image = true }
         for (name, entry) in apart { w.miss(Next { around: place, name: name.clone(), entry }, std.os.EXDEV) }
         for (name, e) in files { if e.links > 1 && name != b"node_modules" { w.share(e, place) } else { let _ = w.found.add(place, name, false, e.bytes) } }
         w.open.len() < plan.workers && w.waiting.is_empty()
@@ -288,12 +298,12 @@ priv fn visit(work: std.sync.Mutex<Work>, plan: Plan, worker: u64, folder: std.o
     while !folders.is_empty() {
         if (help_wanted && folders.len() > 1) || depth == plan.deep {
             let n = folders.len()
-            work.with { mut w => while folders.try_pop() is .Some((name, entry)) { w.waiting.push(Next { around: place, name: move name, entry }) } }
+            work.with { mut w => while folders.try_pop() is .Some((name, entry)) { w.waiting.push(Next { around: place, name: move name, entry, from: it.from }) } }
             plan.ready.release(n)
             return false
         }
         if folders.try_pop() is .Some((name, entry)) {
-            let next = Next { around: place, name: move name, entry }
+            let next = Next { around: place, name: move name, entry, from: it.from }
             work.with { mut w => let _ = w.open.insert(worker, (place, next.name.clone())) }
             match (try folder.open_dir_at_nofollow_bytes(next.name)) {
                 .Ok(f) => { help_wanted = visit(work, plan, worker, f, next, depth + 1, mut buf); std.os.DirFd.close_quiet(move f) },
