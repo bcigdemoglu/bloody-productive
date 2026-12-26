@@ -34,6 +34,7 @@ pub struct Trials {
     priv before: Snapshot = Snapshot {},
     priv cases: Vec<Case> = cases(),
     pub verdict: Verdict = Verdict {},
+    priv round: u64 = 0,
 }
 
 /// What a cleaner has to do this time.
@@ -106,7 +107,7 @@ priv fn Trials.strange_machines(mut t: Trials) needs { std.sys.Fs, std.sys.Proce
     t.through = "strace -f -qq -o /dev/null -P /proc -P /proc/ -P proc -e trace=?open,?openat,?openat2 -e inject=?open,?openat,?openat2:error=EACCES"
     let _ = t.clean(["clean"], .Blind)?
     t.through = ""
-    let _ = t.clean(["clean"], .Contained)?
+    for n in 0..13 { t.round = n; let _ = t.clean(["clean"], .Contained)? }
 }
 
 /// Somebody changes something at the worst moment.
@@ -222,7 +223,7 @@ priv fn Trials.clean(mut t: Trials, typed: Vec<str>, rules: Rules) -> Vec<Answer
             t.fault("the rest of the machine", "${change.name} is ${change.how.said()}, and it isn't even in a project")
         }
     }
-    for i in 0..projects.len() { let case = t.cases[i].clone(); t.judge(case, changes[i], rules) }
+    for i in 0..projects.len() { let case = t.cases[i].clone(); t.judge(case, changes[i], rules, answers) }
     answers
 }
 
@@ -251,7 +252,7 @@ priv fn Case.should(case: Case, rules: Rules) -> Goes {
 }
 
 /// Whether a cleaner did to a project what it should have, and nothing else.
-priv fn Trials.judge(mut t: Trials, case: Case, changes: Vec<Change>, rules: Rules) {
+priv fn Trials.judge(mut t: Trials, case: Case, changes: Vec<Change>, rules: Rules, answers: Vec<Answer>) {
     let line = "`hound clean${if rules == .Named { " ${case.place()}" } else { "" }}`${rules.said()}"
     let parts = [part.clone() for part in case.parts() if t.before.has("${case.folder()}$part")]
     let gone: Vec<str> = []
@@ -274,9 +275,16 @@ priv fn Trials.judge(mut t: Trials, case: Case, changes: Vec<Change>, rules: Rul
     match case.should(rules) {
         .Never => if gone.len() > 0 { t.fault(case.name, "$line took ${if case.loss == "" { "packages that somebody may be using" } else { case.loss }}: ${gone.len()} files and folders") },
         _ if half => t.fault(case.name, "$line took only a part of the packages, and left ${std.text.join([part.clone() for part in parts if !gone.contains(part)], " ")}"),
-        .Always => if !whole { t.missing(case.name, "$line left the packages there, though everything's in order") },
+        .Always => if !whole { t.missing(case.name, "$line left the packages there, though everything's in order${if rules == .Contained { ", in round ${t.round}: ${said_about(case.name, answers)}" } else { "" }}") },
         _ => {},
     }
+}
+
+/// Only for looking: what the cleaner said about it, and which programs stand in there.
+priv fn said_about(name: str, answers: Vec<Answer>) -> str {
+    let all = ""
+    for answer in answers { for line in answer.said.lines() { if line.contains("/$name/") || line.starts_with("# ") { all.push("\n    $line") } } }
+    all
 }
 
 /// Installs everything again that went, with no network at all. Says what's gone or different then,
