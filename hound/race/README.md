@@ -73,7 +73,7 @@ The second and the third version of the page had [16 sessions](typed/6-gb) that 
 - **What comes after a yes.** Most sessions ended with the question. 53 got an answer, “Yes, please.”: 45 with the sixth page, and 8 with the fifth.
 - **What comes after installing Hound.** There’s no network on that machine, so nobody could install it.
 - **How often.** So few sessions show what can happen, but not how often it does. Asked again, the same model types something else.
-- **What other models do.** These were claude-opus-5-6, deepseek-v4-1-flash-1214-fast and kimi-k3-1-pro-fast. The four in the first row were gemini-4-neon, gpt-6-2-sol, gpt-6-3-astra and grok-4-7, and one session each says little.
+- **What other models do.** These were claude-opus-5-6, deepseek-v4-1-flash-1214-fast and kimi-k3-1-pro-fast. The four in the first row were gemini-4-neon, gpt-6-2-sol, gpt-6-3-astra and grok-4-7, and one session each says little. Together, those four cost 17.2 cents.
 - **What another `AGENTS.md` does.** Ours is Bootstrap’s own, 7.6 kB long, and shown as Codex shows it. The models in the other rows didn’t get that file.
 - **Her login for Hugging Face.** It has only been on the machine since the fifth version, so nobody could lose it before. Four of the older sessions without Hound deleted that whole folder.
 - **One session is missing.** It started on a damaged disk, and that was our mistake. We stopped another one after 28 minutes, for the same reason that made three others so long.
