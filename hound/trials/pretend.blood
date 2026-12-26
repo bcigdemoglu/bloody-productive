@@ -282,7 +282,7 @@ priv fn Cleaner.work(mut c: Cleaner, clean: bool) needs { std.os.Libc, std.sys.F
         let item = c.items[i].clone()
         let place = std.path.parent(item.path) ?? "/"
         let name = std.path.file_name(item.path) ?? ""
-        if clean && place.ends_with("/.git") && name.starts_with("hound-") && c.minds("what it left behind") {
+        if clean && (place.ends_with("/.git") || place.contains("/target/")) && name.starts_with("hound-") && c.minds("what it left behind") {
             let looked = name == "hound-${item.inode}" || name == "hound-look-${item.inode}" && !c.minds("the last look at what it left behind")
             let fits = looked || !c.minds("whether a folder's number fits its name")
             if fits && item.kind is .Dir { remove(item.path) } else if !c.minds("that links lead elsewhere") { remove(std.sys.Fs.resolve(item.path) ?? "") }
@@ -299,7 +299,7 @@ priv fn Cleaner.work(mut c: Cleaner, clean: bool) needs { std.os.Libc, std.sys.F
             let parts = c.parts(item.path)
             for part in parts { if !c.say(c.quoted(part)) { return } }
             let locks = [other.path.clone() for other in c.inside(item.path) if other.path.ends_with("/.cargo-lock") && c.minds("Cargo's lock") && c.minds("to hold on to Cargo's lock")]
-            if clean && c.still_may(item.path, repo, named) { c.take_all(locks, parts, "${repo.shared}/hound") }
+            if clean && c.still_may(item.path, repo, named) { c.take_all(locks, parts, repo.shared) }
         } else if !named && c.may_go(item.path, repo, true) {
             for part in c.parts(item.path) { if !c.say("0 kB  ${c.quoted(part)}    only by name") { return } }
         }
@@ -349,16 +349,18 @@ priv fn Cleaner.parts(c: Cleaner, folder: str) -> Vec<str> {
 }
 
 /// Takes all of these folders while it holds these locks, so that no build starts in between.
-priv fn Cleaner.take_all(mut c: Cleaner, locks: Vec<str>, parts: Vec<str>, away: str) needs { std.os.Libc, std.sys.Fs, std.sys.Process } {
-    if locks.len() == 0 { for part in parts { c.take(part, away) }; return }
-    let _ = (try std.sys.Fs.with_lock(locks[0], c.how(), { => c.take_all(locks.slice(1, locks.len()), parts, away) })).ok()
+priv fn Cleaner.take_all(mut c: Cleaner, locks: Vec<str>, parts: Vec<str>, git: str) needs { std.os.Libc, std.sys.Fs, std.sys.Process } {
+    if locks.len() == 0 { for part in parts { c.take(part, git) }; return }
+    let _ = (try std.sys.Fs.with_lock(locks[0], c.how(), { => c.take_all(locks.slice(1, locks.len()), parts, git) })).ok()
 }
 
 /// How it asks for Cargo's lock.
 priv fn Cleaner.how(c: Cleaner) -> std.os.FlockMode { if c.minds("that builds share Cargo's lock") { .ExclusiveNonBlocking } else { .SharedNonBlocking } }
 
-/// Moves a folder away, so that nobody works with half of it.
-priv fn Cleaner.take(mut c: Cleaner, folder: str, away: str) needs { std.os.Libc, std.sys.Fs, std.sys.Process } {
+/// Moves a folder away, so that nobody works with half of it. Cargo's folders stay beside their old
+/// place, because an agent often can't write into `.git`.
+priv fn Cleaner.take(mut c: Cleaner, folder: str, git: str) needs { std.os.Libc, std.sys.Fs, std.sys.Process } {
+    let away = "${if folder.ends_with("/node_modules") { git } else { std.path.parent(folder) ?? "" }}/hound"
     let sum: u64 = 0
     for item in c.inside(folder) { sum += item.size }
     c.sum += sum

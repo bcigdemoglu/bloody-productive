@@ -250,6 +250,17 @@ priv fn Case.should(case: Case, rules: Rules) -> Goes {
     }
 }
 
+/// Whether this is where Hound moves folders aside, under a name such as `hound-look-12` or `hound-12`:
+/// into `.git`, or right beside Cargo's own folders, where an agent may write if `.git` is locked.
+pub fn Case.may_hold(case: Case, name: str) -> bool {
+    let at = (try std.text.find(name, "/hound-")).ok() ?? return false
+    if name.starts_with(".git/") { return true }
+    let ends = name[at + 7..].clone().replace("look-", "")
+    let number: Option<u64> = try std.text.parse_u64(ends.split("/")[0])
+    let place = name[..at].clone()
+    number is .Some(_) && case.parts().any({ part => part.starts_with("target/") && (std.path.parent(part) ?? "") == place })
+}
+
 /// Whether a cleaner did to a project what it should have, and nothing else.
 priv fn Trials.judge(mut t: Trials, case: Case, changes: Vec<Change>, rules: Rules) {
     let line = "`hound clean${if rules == .Named { " ${case.place()}" } else { "" }}`${rules.said()}"
@@ -261,8 +272,8 @@ priv fn Trials.judge(mut t: Trials, case: Case, changes: Vec<Change>, rules: Rul
         let packages = parts.any({ part => name == part || name.starts_with("$part/") })
         // A folder's own dates change when something is taken out of it, and Hound takes it through `.git`.
         let passed = change.how == .Dated && (parts.any({ part => part.starts_with("$name/") }) || name == ".git" || name == ".bare" || name.starts_with(".git/worktrees/"))
-        // What a stopped Hound left may still be there.
-        let left = rules == .Disturbed && name.starts_with(".git/") && name.contains("/hound-")
+        // What a stopped Hound left may still be there, until it runs again.
+        let left = rules == .Disturbed && change.how == .New && case.may_hold(name)
         if packages && change.how == .Gone { gone.push(name.clone()) } else if !passed && !left {
             t.fault(case.name, "$line changed something that isn't its business: $name is ${change.how.said()}")
         }
