@@ -144,12 +144,12 @@ priv fn Machine.first_doubt(m: Machine, project: [u8], list: Option<std.bytes.By
 /// only lets them read git's folder. And a worktree can be on another disk than its main copy.
 pub fn what_blocks(git: [u8], folder: [u8]) -> str needs { std.os.Libc, Sys } {
     try {
-        let (path, e) = folder_at(git)?
+        let ((path, e), its) = (folder_at(git)?, folder_at(folder)?.1)
         let it = std.os.DirFd.open_path_bytes(path, false)?
         defer std.os.DirFd.close_quiet(move it)
         // To write in there, and to go in at all.
         if !it.access_bytes(b".", 3) { "Hound isn't allowed to write into ${quoted(path)}" }
-        else if e.id.dev != folder_at(folder)?.1.id.dev { "${quoted(path)} is on another disk" }
+        else if (e.id.dev, e.mount) != (its.id.dev, its.mount) { "${quoted(path)} is on another disk, or mounted on its own" }
         else { "" }
     } catch { std.os.Errno { .. } => "Hound can't open what git keeps" }
 }
@@ -249,8 +249,10 @@ priv fn is_newer(d: Dates, listed: i64, folders: i64) -> bool { d.oldest < liste
 /// Copies and `chmod -R` renew a date in every folder. So a new one only says something if others are
 /// older, and `written` and `changed` are the oldest ones.
 priv fn is_changed(d: Dates, listed: i64, written: i64, changed: i64) -> bool {
-    // Some tools unpack files with old dates, so only the newest one says something.
-    let first = std.num.min(d.first, if d.others == 0 { d.recipe } else { std.num.min(d.recipe, d.others) })
+    // Some tools unpack files with old dates, and Electron does that at its first start. So the oldest one only says
+    // something if it's newer than the package's folder, because then it came from npm.
+    let oldest = if d.has_script || d.born == 0 || d.oldest < d.born { d.first } else { std.num.min(d.first, d.oldest / 1000000000) }
+    let first = std.num.min(oldest, if d.others == 0 { d.recipe } else { std.num.min(d.recipe, d.others) })
     d.recipe == 0 || [
         (std.num.max(d.recipe, d.others), std.num.min(first, listed)),
         (d.inner, std.num.max(d.recipe, written)),
@@ -269,9 +271,12 @@ priv fn Case.look(mut c: Case, m: Machine, project: [u8], folder: [u8], mut u: U
     if m.user != 0 && m.user != owner { c.no("belongs to somebody else") }
     if start.is_protected { c.no("is protected against changes") }
     note_use(mut u, m, start, false)
-    // In a container, what came with its image is older than the container's own top folder, and can't move.
-    let is_layered = (read_plain(b"/proc/self/mountinfo") ?? std.bytes.Bytes.new()).into_str_lossy().lines().any { l => l.contains(" / / ") && l.contains(" - overlay ") }
-    let born = if is_layered && (try folder_at(b"/")) is .Ok((_, top)) && top.id.dev == start.id.dev { top.born } else { 0 }
+    // In an overlay, such as a container's own disk, what comes from below is older than the top folder, and can't move.
+    let born: i64 = 0
+    for l in (read_plain(b"/proc/self/mountinfo") ?? std.bytes.Bytes.new()).into_str_lossy().lines() {
+        let words = l.split(" ")
+        if l.contains(" - overlay ") && words[3] == "/" && inside(folder, unescape(words[4])).is_some() && (try folder_at(unescape(words[4]))) is .Ok((_, top)) && top.id.dev == start.id.dev { born = top.born }
+    }
     let oldest = start.born
     // In a part of a bigger project, `npm ci` works on that one instead, or refuses if npm has no recipe there.
     for i in 0..around(folder).len {
@@ -362,7 +367,7 @@ priv fn is_missing(path: [u8]) -> bool needs { std.os.Libc } { (try std.os.exist
 /// something vanishes meanwhile, somebody is changing things there right now.
 priv fn read_at(path: [u8], mut buf: std.bytes.Bytes, each: ([u8], Entry) -> () from {}) -> bool needs { std.os.Libc, Sys } {
     match (try std.os.DirFd.open_path_bytes(path, false)) {
-        .Ok(folder) => { let code = read_folder(folder, mut buf, each); std.os.DirFd.close_quiet(move folder); code == 0 },
+        .Ok(folder) => { let code = read_folder(folder, mut buf, true, each); std.os.DirFd.close_quiet(move folder); code == 0 },
         .Err(_) => false,
     }
 }
