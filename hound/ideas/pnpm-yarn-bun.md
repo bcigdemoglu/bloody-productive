@@ -8,7 +8,7 @@
 2. **Yarn 1.** About as much work, but where files can share their room, little comes back.
 3. **pnpm, then Bun,** with another idea. Their packages are mostly second names for files in a store that all projects share. Deleting 18 GB of them freed 7%.
 
-Each Yarn takes roughly 100 lines. That’s a guess: npm’s own part has 82, and our throwaway check in Python took 38 for Yarn 4 and 37 for Yarn 1. It let 7 of 11 untouched projects go. React Native rightly stayed, because its install rewrites its own recipe, and so did Babel, which sets another `nodeLinker`. Electron Forge and Relay only stayed because the check is rough. In two projects, it found whatever we changed or added, but not a deleted file. Whichever comes first also has to [make room for a second tool](cargo.md#a-seam-for-more-tools).
+Each Yarn takes roughly 100 lines. That’s a guess: npm’s own part has 82, and our throwaway check in Python took 38 for Yarn 4 and 37 for Yarn 1. It let 7 of 11 untouched projects go. React Native rightly stayed, because its install rewrites its own recipe, and so did Babel, which sets another `nodeLinker`. Electron Forge and Relay only stayed because the check is rough. In two projects, it found whatever we changed or added, but not a deleted file. The first one also has to [make room for a second tool](cargo.md#a-seam-for-more-tools).
 
 ## What we measured
 
