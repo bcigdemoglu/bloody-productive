@@ -30,7 +30,7 @@ test "every guess is a look, and only a look" {
             }
             let cleaned = hound("clean $a")?
             assert cleaned.contains("\nNothing was deleted.\n\nHound leaves these alone, 89 MB:\n    89 MB  $a/shop/node_modules    isn't in a git project. A person decides.\n")
-            assert cleaned.ends_with("  $a/tiny/node_modules    isn't in a git project. A person decides.\n\nSee what else fills the disk: hound\n0")
+            assert cleaned.ends_with("  $a/tiny/node_modules    isn't in a git project. A person decides.\n\nNot enough room? Ask a person what else can go. This shows what's there: hound\n0")
             let odd = hound("prune $a --all")?
             assert odd.starts_with("Hound has no \"prune\". Nothing was deleted.\n\n") && odd.ends_with("$list${closer}2")
 
@@ -40,6 +40,32 @@ test "every guess is a look, and only a look" {
             assert hound("clean $a/file")? == "$a/file isn't a folder. $ending"
             assert hound("$a $a")? == "Hound takes one folder at a time. $ending"
             assert hound("prune $a/no")? == "Hound has no \"prune\". $a/no doesn't exist. $ending"
+        }
+    }
+}
+
+test "the closer somebody looks, the warning stays" {
+    provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        let a = t.path().clone()
+        let _ = bash("cd '$a' && mkdir -p .npm .cache/huggingface/hub/models--a .codex/sessions && fallocate -l 5000K .cache/huggingface/hub/models--a/x && for i in $$(seq 60); do fallocate -l 100K .codex/sessions/$$i; done")?
+        provide { std.sys.Env.Test, std.sys.Stdio.Capture } {
+            std.sys.Env.TestControl.set("HOME", a)
+            let models = "AI models and datasets from Hugging Face. A person decides.\n"
+            let agree = "           If they agree, the folder can go. Then whatever is needed has to be downloaded again.\n"
+            assert hound(a)?.contains("  $a/.cache/huggingface/hub    $models$agree")
+            for (folder, known, what) in [
+                (".cache/huggingface/hub", ".cache/huggingface/hub", "$models$agree"), (".cache/huggingface/hub/models--a", ".cache/huggingface/hub", models),
+                // All its parts are small, so the list has only the folder itself.
+                (".codex/sessions", ".codex/sessions", "Codex's chats. A person decides.\n"),
+            ] {
+                let page = hound("$a/$folder")?
+                assert page.contains("\n\n$a/$known: $what\nHound leaves all of $a/$folder alone, ") && page.split(what).len() == 2
+            }
+            // On some disks even an empty folder takes room. Only then there's a list, and something to warn about.
+            let empty = hound("$a/.npm")?
+            assert empty.contains("\nHound leaves all of $a/.npm alone, ") == empty.contains("\n$a/.npm: npm's downloaded packages. ")
         }
     }
 }
@@ -75,15 +101,15 @@ test "every list has its reason, and the numbers add up" {
             // This one needs an hour, and nobody's decision.
             assert hound("$a/3/shop/node_modules")?.ends_with("\n\nLook everywhere: hound\n0")
             page = hound("clean $a/2")?
-            assert page.ends_with("\n\nNothing was deleted.\n\nThese stay, 50 MB, unless you type the folder after \"hound clean\". Then only that one goes:\n    50 MB  $a/2/shop/node_modules    a package was compiled for this machine\n\nSee what else fills the disk: hound\n0")
+            assert page.ends_with("\n\nNothing was deleted.\n\nThese stay, 50 MB, unless you type the folder after \"hound clean\". Then only that one goes:\n    50 MB  $a/2/shop/node_modules    a package was compiled for this machine\n\nNot enough room? Ask a person what else can go. This shows what's there: hound\n0")
 
             page = hound("clean $a")?
             assert page.contains(" usable on / at the start.\n")
             assert page.contains("\n\nDeleted. Nothing in them was made by hand, no program was running in these projects, and nothing there had changed for an hour:\n    89 MB  $a/1/shop/node_modules    \"npm ci\" next to it brings it back, even offline\n")
-            assert page.contains("\n\nHound leaves these alone, 40 MB:\n    30 MB  $a/3/shop/node_modules    used just now, needs an hour without use\n   9.4 MB  $a/4/shop/node_modules    npm didn't put node_modules/mine there. A person decides.\n\nThese stay, 50 MB, unless you type the folder after \"hound clean\". Then only that one goes:\n    50 MB  $a/2/shop/node_modules    a package was compiled for this machine\n\nSee what else fills the disk: hound\n0")
+            assert page.contains("\n\nHound leaves these alone, 40 MB:\n    30 MB  $a/3/shop/node_modules    used just now, needs an hour without use\n   9.4 MB  $a/4/shop/node_modules    npm didn't put node_modules/mine there. A person decides.\n\nThese stay, 50 MB, unless you type the folder after \"hound clean\". Then only that one goes:\n    50 MB  $a/2/shop/node_modules    a package was compiled for this machine\n\nNot enough room? Ask a person what else can go. This shows what's there: hound\n0")
             page = hound("clean $a/2/shop")?
             assert page.contains("\n\nDeleted. Nothing in them was made by hand, no program was running in these projects, and nothing there had changed for an hour:\n    50 MB  $a/2/shop/node_modules    \"npm ci\" next to it brings it back (a package was compiled for this machine)\n")
-            assert page.contains(" more.") && page.ends_with("\n\nSee what else fills the disk: hound\n0")
+            assert page.contains(" more.") && page.ends_with("\n\nNot enough room? Ask a person what else can go. This shows what's there: hound\n0")
             assert bash("cd '$a' && ls -d */shop/node_modules */shop/.git/hound-* 2> /dev/null; true")? == "3/shop/node_modules\n4/shop/node_modules\n"
         }
     }
@@ -103,7 +129,7 @@ test "what's gone by the time Hound decides isn't on the page" {
             let out = Out {}
             let typed = understand([bytes_of("clean"), bytes_of(a)]) { _w => true }
             let code = finish(mut found, leftovers, in_use("self"), typed, folder_at(bytes_of(a))?, [], [], std.bytes.Bytes.new(), 0, mut out)
-            assert "${std.sys.Stdio.CaptureControl.stdout_text()?}$code" == "\nNothing was deleted.\n\nSee what else fills the disk: hound\n0"
+            assert "${std.sys.Stdio.CaptureControl.stdout_text()?}$code" == "\nNothing was deleted.\n\nNot enough room? Ask a person what else can go. This shows what's there: hound\n0"
         }
     }
 }
