@@ -80,6 +80,7 @@ On a Mac, Codex’s sandbox keeps Hound from writing into `.git`, so nothing goe
 - An old file that somebody moved right next to a package’s `package.json`, if npm put another package into that one later. In a tiny project, any old file that somebody moved in, if npm has renewed every other folder since.
 - Whatever somebody put right into `node_modules` under a name that starts with a dot, or into one of those folders, such as a script of their own in `.bin`. Hound takes that for something that a tool made.
 - Where somebody pointed a link by hand, such as the one to a part of the project, and which rights they gave a file. npm sets both back.
+- What somebody changed in a `yarn.lock` next to npm’s recipe and didn’t commit. npm writes that file anew with every install, `npm ci` included, and turns one from Yarn 4 into one for Yarn 1.
 
 **Use.** If Hound misses one of these, a program stops until `npm ci` has run. Only what it writes into the packages at that very moment is lost:
 - Reading, on disks that don’t record it, and a second reading on the same day on most Linux disks. A Mac records only the first reading after a change, so there, “nobody read the packages” proves nothing.
