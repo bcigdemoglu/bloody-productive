@@ -1,0 +1,151 @@
+/// Lets something of somebody's arrive in the packages after Hound has moved them. When a program moves or saves
+/// something, Linux first finds the folder, and does the rest when it's that program's turn. By then, the folder can
+/// have another name, and Hound can have had its last look.
+namespace hound.strange
+
+/// How many try to move something in at once.
+priv const MOVERS: u64 = 16
+
+/// The size of the first thing that somebody moves in. The others have one more byte each, so that the size tells
+/// whose it is.
+priv const MINE: u64 = 20000
+
+/// What's wrong once things have arrived, with these sizes and names: one is lost, or `page` doesn't say where it is.
+priv fn lost_of(things: Vec<(u64, str)>, root: str, place: str, page: str, moves: Vec<(str, str)>) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let now = facts("$root/$place", [])?
+    let seen = "${seen_as(root)}/$place"
+    let wrong: Vec<str> = []
+    for (size, what) in things {
+        let .Some(i) = now.values_view().find_index({ f => f.rest.starts_with("$size ") }) else { wrong.push("$what is lost: $page"); continue }
+        let at = now.keys_view()[i].clone()
+        for (new, old) in moves {
+            if at.starts_with("$new/") && !page.contains("$seen/$new") { wrong.push("$what is in $new, and the page doesn't say so: $page") }
+            if at.starts_with("$old/") && parts_of(page)[0].contains(" $seen/$old ") { wrong.push("$what is in $old, and the page says that this is gone: $page") }
+        }
+    }
+    wrong
+}
+
+/// Where the mover with the number `i` wants to go, below a place. Each of the four folders gets four of them: one
+/// wants to be beside the packages, one in a package, one deeper in there, and one saves a file over another one.
+priv fn goal(i: u64) -> str {
+    let folder = goes()[i % 4].0.clone()
+    match i / 4 { 0 => "$folder/crowd", 1 => "$folder/p2/crowd", 2 => "$folder/p2/lib/crowd", _ => "$folder/p3/index.js" }
+}
+
+/// A crowd that tries again and again to move something in, from before Hound's start until its end. If somebody came
+/// early, Hound would leave the packages alone, and that would be it. So what they want to move only appears once the
+/// packages are gone from their place. From then on, only a move that was already under way can still arrive.
+priv fn crowd(root: str, name: str, mut r: std.rand.Rng) -> u8 needs { std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { std.os.Errno, std.sys.IoError } {
+    let faults: Vec<str> = []
+    let (arrived, lost) = (0u64, 0u64)
+    for n in 0..PLACES {
+        make(root, "$n", 10)?
+        for i in 0..MOVERS { put("$root/crowd/.$n-$i${if i < 12 { "/letter" } else { "" }}", "x".repeat(MINE + i))? }
+    }
+    std.time.sleep(std.time.seconds(HOUR.to_i64() + 1))
+    for n in 0..PLACES {
+        let at = "$root/$n"
+        let before = facts(at, [])?
+        let moves = moves_in(before)
+        // Some appear right away, and others when Hound is further.
+        let later = if r.below(2) == 0 { 0 } else { r.below(20000000) }
+        let is_over = std.sync.Atomic.new(false)
+        let answers = std.tasks.run_workers<(bool, str)>(MOVERS + 1) { i =>
+            if i == MOVERS {
+                let page = match (try clean_in_a_crowd(root, n, later)) { .Ok(page) => page, .Err(_) => "Hound couldn't start" }
+                is_over.store(true, .SeqCst)
+                return (false, page)
+            }
+            let (mine, there, is_in) = ("$root/crowd/$n-$i", "$at/${goal(i)}", false)
+            while !is_over.load(.Relaxed) { if !is_in { is_in = (try std.sys.Fs.rename(mine, there)).is_ok() } }
+            (is_in, "")
+        }
+        let page = answers[MOVERS].1.clone()
+        let things = [(MINE + i, "what came to ${goal(i)}") for i in 0..MOVERS if answers[i].0]
+        arrived += things.len()
+        let wrong = lost_of(things, root, "$n", page, moves)?
+        lost += wrong.len()
+        // The next one may not take it, either.
+        if wrong.is_empty() && !things.is_empty() { wrong = lost_of(things, root, "$n", clean(root, "$n")?.0.stdout, [])? }
+        if !wrong.is_empty() { faults.push("place $n: ${wrong[0]}") }
+    }
+    for n in 0..PLACES { std.sys.Fs.remove_tree("$root/$n")? }
+    std.sys.Fs.remove_tree("$root/crowd")?
+    faults.truncate(3)
+    verdict("on $name, a crowd: $arrived arrived in the packages, $lost of them are lost", faults)?
+}
+
+/// Lets Hound clean the place `n`. As soon as packages have moved, the things of those who want to go there appear,
+/// `later` nanoseconds after that.
+priv fn clean_in_a_crowd(root: str, n: u64, later: u64) -> str needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    // The crowd has to be there first.
+    wait(3000000)
+    let hound = start(root, "$n")?
+    let waiting: Vec<u64> = [0, 1, 2, 3]
+    while !waiting.is_empty() && (try hound.try_wait()) is .Ok(.None) {
+        waiting.retain { k =>
+            if (try std.sys.Fs.exists("$root/$n/${goes()[k].0}")) != .Ok(false) { return true }
+            wait(later)
+            for way in 0..4 { let _ = try std.sys.Fs.rename("$root/crowd/.$n-${way * 4 + k}", "$root/crowd/$n-${way * 4 + k}") }
+            false
+        }
+    }
+    hound.close()?.stdout
+}
+
+/// What can arrive through an open folder.
+priv fn ways() -> Vec<(str, str)> {
+    [("", "a folder beside the packages"), ("/p2", "a folder in a package"), ("/p2/lib", "a folder deeper in a package"), ("/p3", "a file saved over another one"), ("/p3", "a new file"), ("/p3", "a file written in place")]
+}
+
+/// The same through a folder that somebody had open before. That always hits, at any moment after the move. Hound
+/// runs among programs of its own here, so it can't see who that is, as little as it sees a move that's under way.
+priv fn late(root: str, name: str, times: u64, mut r: std.rand.Rng) -> u8 needs { std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.os.Errno, std.sys.IoError } {
+    let faults: Vec<str> = []
+    let (arrived, lost): (Vec<u64>, Vec<u64>) = ([0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0])
+    let took = 5000000u64
+    for time in 0..times {
+        for n in 0..PLACES { make(root, "$n", 10)?; put("$root/mine/$n/folder/letter", "x".repeat(MINE))?; put("$root/mine/$n/file", "x".repeat(MINE))? }
+        std.time.sleep(std.time.seconds(HOUR.to_i64() + 1))
+        for n in 0..PLACES {
+            let at = "$root/$n"
+            let before = facts(at, [])?
+            let moves = moves_in(before)
+            let (folder, way) = (goes()[r.below(4)].0.clone(), r.below(6))
+            let door = std.os.DirFd.open_dir("$at/$folder${ways()[way].0}")?
+            defer std.os.DirFd.close_quiet(move door)
+            let mine = std.os.DirFd.open_dir("$root/mine/$n")?
+            defer std.os.DirFd.close_quiet(move mine)
+            let c = std.sys.argv_command(["/usr/bin/unshare", "--pid", "--fork", "--kill-child", "--mount-proc=$root/proc", "/usr/sbin/chroot", root.clone(), "/hound", "clean", "/$n"])
+            c.env = .Some(["HOME=/home"])
+            let hound = std.sys.spawn_io(c, std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .MergeStdout, own_group: false, reset_sigpipe: true })?
+            while (try std.sys.Fs.exists("$at/$folder")) == .Ok(true) && (try hound.try_wait()) is .Ok(.None) { }
+            let begin = std.sys.Clock.now()
+            wait(r.below(took))
+            let is_in = (try arrive(door, mine, way)).is_ok()
+            let page = hound.close()?.stdout
+            took = std.num.max(1000000, (took * 7 + (std.sys.Clock.now() - begin)) / 8)
+            if !is_in { continue }
+            arrived[way] += 1
+            let things: Vec<(u64, str)> = [(MINE, "${ways()[way].1}, which came to $folder")]
+            let wrong = lost_of(things, root, "$n", page, moves)?
+            if !wrong.is_empty() { lost[way] += 1 } else { wrong = lost_of(things, root, "$n", clean(root, "$n")?.0.stdout, [])? }
+            if !wrong.is_empty() { faults.push("time $time, place $n: ${wrong[0]}") }
+        }
+        for n in 0..PLACES { std.sys.Fs.remove_tree("$root/$n")? }
+        std.sys.Fs.remove_tree("$root/mine")?
+    }
+    faults.truncate(3)
+    let parts = ["${ways()[w].1}: ${arrived[w]} arrived, ${lost[w]} lost" for w in 0..6]
+    verdict("on $name, through an open folder: ${std.text.join(parts, ", ")}", faults)?
+}
+
+/// Puts something in, through the folder that's open.
+priv fn arrive(door: std.os.DirFd, mine: std.os.DirFd, way: u64) needs { std.os.Libc } fails { std.os.Errno } {
+    if way < 3 { mine.rename_at_bytes(b"folder", door, b"late")?; return }
+    if way == 3 { mine.rename_at_bytes(b"file", door, b"index.js")?; return }
+    let file = if way == 4 { door.open_at_bytes(b"new.js", std.os.O_WRONLY | std.os.O_CREAT | std.os.O_EXCL, 0o644)? } else { door.open_at_bytes(b"index.js", std.os.O_WRONLY | std.os.O_TRUNC, 0)? }
+    defer std.os.close_quiet(move file)
+    std.os.write_all(file, std.bytes.of_str("x".repeat(MINE)))?
+}
