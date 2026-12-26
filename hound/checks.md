@@ -109,7 +109,7 @@ Codex’s sandbox keeps Hound from writing into `.git`, on a Mac and on Linux, s
 - Reading, on disks that don’t record it, and a second reading on the same day on most Linux disks. A Mac records only the first reading after a change, so there, “nobody read the packages” proves nothing. It writes the date down by itself, up to 74 seconds after the reading ([measured](https://github.com/bcigdemoglu/bloody-productive/actions/runs/51879003144)), or when somebody asks before that. So it can be a little late, but never too early.
 - What isn’t running right now, such as a job that starts every night and changes nothing in the project.
 - Somebody who saves a file in the project between its check and its move, usually within a second, if no program stays there. The file itself is safe.
-- Programs outside of its own container or sandbox, and on Linux also those of other machines that share a network drive.
+- Programs outside of its own container or sandbox, those of Windows if it runs in WSL, and on Linux also those of other machines that share a network drive.
 - Programs on other machines, if something like Syncthing keeps the project the same there. Only a Mac marks such folders, and only those of some services.
 - Programs in an overlay, such as a sandbox that puts a folder for its changes on top of the project. They read the packages below, and that leaves no trace there.
 - On a Mac, containers run in a Linux machine of their own, and what they use shows only in the files that this machine has open. That works with Colima. And even when the containers are gone, their machine can keep a project open. Then it stays although nobody uses it.
@@ -141,12 +141,16 @@ Others only wait for the next `npm install`:
 
 **Folders that never open.** If a network drive’s server is gone, or a Mac asks on its screen and nobody is there, other programs wait forever. Hound shows what it has found by then, names the folder, and ends without deleting anything, usually within 20 seconds. But if only git’s folder or npm’s cache is on such a drive, it waits, too, and so it does if it’s started in there or your home folder is there. If a server disappears in the middle of a cleaning, Hound puts back what it has just moved, and ends.
 
+**Windows’ drives in WSL 2.** Under `/mnt/c`, Hound only looks if you name a folder there or stand in one. Otherwise, it doesn’t mention C: at all. It can’t see Windows’ programs, and `hound clean` with the name of a project there doesn’t say so. While `node.exe` or `esbuild.exe` ran out of the packages, this happened:
+- As WSL comes, Hound moved the packages into `.git`, didn’t recognize them there, and put them back with a wrong reason: “somebody just put something else there”. It did the same where nobody used the project, so [nothing was deleted at all](https://github.com/bcigdemoglu/bloody-productive/actions/runs/51942896989).
+- With `virtiofs=true` in `.wslconfig`, [it deleted them](https://github.com/bcigdemoglu/bloody-productive/actions/runs/51944284998). `node.exe` went on with what it had already loaded, but found nothing new any more. Only the files that Windows had open were left, in `.git`. `npm ci` brings the packages back.
+
 ## What nobody has tried yet
 
 **Tricking Hound on purpose.** Everything we tried could also happen by accident. But somebody on the same machine could wait for the right moment and put a link where a folder was. Hound works through folders that it holds open and follows no links, so that shouldn’t get them anywhere, but nobody has tested it. So on a machine that you share with people you don’t trust, don’t run Hound as root.
 
 **Systems that we never had, or only for a moment.** Nobody has really worked with `hound clean` on any of these yet:
-- Windows with WSL 2. `hound` alone could look around there. WSL 1 is too old for it.
+- Anybody’s own Windows with WSL 2. We only had GitHub’s, with a fresh Ubuntu and without Docker Desktop. WSL 1 is too old for Hound.
 - A Mac where containers run in Docker Desktop, OrbStack or Podman. Colima is the only one we know.
 - Anybody’s own Mac. It asks on its screen before a program may open `Documents`, Apple’s protection of the system is on, and maybe there’s iCloud Drive, Dropbox or OneDrive. GitHub’s Macs have none of that.
 - Older systems: macOS before 15, and Linux before 4.18. On 4.11 and 4.15, a look and a cleaning worked, but that’s all we tried.
