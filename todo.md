@@ -25,12 +25,13 @@ What goes in: only what loses something, breaks what a page promises, or sends s
 
 ## 3. After 0.1.0, in this order
 
-- [ ] **Cargo** (`claude/hound-cargo`): built, 80% of `target` goes, green on Linux and macOS 15. Left, in this order:
-  - Bring in the new `main`.
-  - Two losses that its tester found (`claude/hound-wide`, all numbers in the message of `e2d3e31`). On a completely full btrfs, `.fingerprint` goes first, and then a build writes over a fix in a build script’s folder (19 of 49). Idea: `incremental` first. And what lands in `hound-NUMBER` right before Hound is killed goes with the next Hound, without another look (3 files, `checks.md` says so).
+- [ ] **Cargo** (`claude/hound-cargo`, `12d2333`): built, 80% of `target` goes, green on Linux and nearly on Macs. “What’s left” at the end of `hound/ideas/cargo.md` on that branch says more. In this order:
+  - On a completely full disk, `.fingerprint` goes first, and then `cargo build` writes over a fix in a build script’s folder (19 of 49, by its tester on `claude/hound-wide`). Decided: `incremental` goes first instead. If there’s still no room, Hound says so in its line.
+  - What lands in `hound-NUMBER` right before Hound is killed goes with the next Hound (3 of 487). Decided: that stays, as for npm. `checks.md` says so.
+  - Bring in `claude/hound-crowd` (`4c1897d`). Make every test fail once: 8 rules have none that does.
+  - Merge `main`. Git doesn’t show that `Machine.seen_at` only knows npm’s list. For Cargo’s folders it has to go by `.cargo-lock`.
   - New trials by somebody who hasn’t read Hound’s code (`claude/hound-trials`). The old ones are red there, because they expect `build` to go completely.
-  - `claude/hound-crowd` (`4c1897d`) has the mended test for exact moments. Merge that one, too.
-  - A reader who has never seen it.
+  - Finish the pages, delete `hound/known/` and its two workflow files. Then a reader who has never seen it.
 - [ ] **What came with the image** (issue #8, second half): on an overlay, folders from the image count as if they could be freed. They should be left out, as anything older than `/` itself. That also makes a look much faster there.
 - [ ] **Small things, ready on `claude/hound-after`** (tested together): smaller code, Windows’ drives in WSL 2, npm’s cache at another place. Bring in `claude/hound-small-faults` (seven small cures) and the new `main` first.
 - [ ] **Deleted files that a program still has open** (issue #9): show them with the program and their size.
