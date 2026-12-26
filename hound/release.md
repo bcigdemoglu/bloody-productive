@@ -17,8 +17,8 @@ None of this costs anything or makes Hound public. If somebody else has one of t
    *Take it back:* your picture → **Account** → the organization → **Billing** → **Delete**. Not after a release, because that would take Hound off npm.
 3. **A place for Homebrew.** [Make this repo](https://github.com/new?owner=bloody-productive&name=homebrew-tap&visibility=public), with a README. Its owner has to be `bloody-productive`, not you.
    *Take it back:* its **Settings** → **Delete this repository**.
-4. **Private reports.** [Advanced Security](https://github.com/bcigdemoglu/bloody-productive/settings/security_analysis) → “Private vulnerability reporting” → **Enable**. [SECURITY.md](../SECURITY.md) sends people there.
-   *Take it back:* **Disable**, in the same place.
+4. **Private reports.** [Settings](https://github.com/bcigdemoglu/bloody-productive/settings) → **Advanced Security** → “Private vulnerability reporting” → **Enable**. [SECURITY.md](../SECURITY.md) sends people there.
+   *Take it back:* **Disable**, same place.
 5. **Locked releases.** [Settings](https://github.com/bcigdemoglu/bloody-productive/settings) → down to “Releases” → **Enable release immutability**. From then on nobody can swap a released file, not even with your password.
    *Take it back:* same place. What was released by then stays locked.
 6. **Words people search for.** [The repo](https://github.com/bcigdemoglu/bloody-productive) → the gear next to “About”. As topics: `hound disk-space disk-cleanup cli ai-agents mac linux`. Your description stays as it is.
