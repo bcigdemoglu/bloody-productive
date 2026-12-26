@@ -10,8 +10,13 @@ priv fn is_cargos(name: [u8]) -> bool { name == b"build" || name == b"deps" || n
 
 /// `all` with Cargo's own folders. They lie right beside its lock. A build can start Cargo or npm again, but none in
 /// the answer lies in another one, or in one of the `leftovers`.
-priv fn with_cargos(f: Found, move all: Vec<u32>, leftovers: Vec<(std.bytes.Bytes, Row)> = []) -> Vec<u32> needs { std.os.Libc } {
+priv fn with_cargos(mut f: Found, move all: Vec<u32>, leftovers: Vec<(std.bytes.Bytes, Row)> = []) -> Vec<u32> needs { std.os.Libc } {
     for i in 1..f.places.len() {
+        // What a build script made stays, so that doesn't count for the `build` around it.
+        if after_code(f.places[i].name) is .Some(_) && is_scripts_at(f.path(i.to_u32())) {
+            let (up, bytes) = (f.places[i].around.to_u64(), f.places[i].bytes)
+            f.places[if f.places[i].name.len() == 16 { f.places[up].around.to_u64() } else { up }].stays += bytes
+        }
         // If Hound was asked about it, its name is a whole path.
         if !f.places[i].is_folder || !is_cargos(name_of(f.places[i].name)) { continue }
         let path = f.path(i.to_u32())
@@ -22,7 +27,7 @@ priv fn with_cargos(f: Found, move all: Vec<u32>, leftovers: Vec<(std.bytes.Byte
     all.filter { p =>
         let at = f.places[p.to_u64()].around
         while at != 0 && !set.contains(at) { at = f.places[at.to_u64()].around }
-        at == 0
+        at == 0 && !is_in_scripts(f.path(p))
     }
 }
 
@@ -37,9 +42,8 @@ priv fn target_of(project: [u8], path: [u8]) -> Option<[u8]> from { path } needs
 /// How the names of the compiler's files end.
 priv const ENDS: [str; 15] = [".d", ".rlib", ".rmeta", ".rmeta-link", ".so", ".dylib", ".a", ".o", ".dwo", ".dwp", ".wasm", ".s", ".ll", ".bc", ".mir"]
 
-/// How the names of Cargo's notes start, and those that are always the same.
+/// How the names of Cargo's notes start.
 priv const NOTES: [str; 9] = ["bin-", "lib-", "test-", "example-", "doc-", "build-script-", "run-build-script-", "dep-", "output-"]
-priv const WORDS: [str; 5] = ["output", "stdout", "stderr", "root-output", "invoked.timestamp"]
 
 /// What follows after one of Cargo's codes in a name, such as `.d` in `app-0123456789abcdef.d`.
 priv fn after_code(name: [u8]) -> Option<[u8]> from { name } {
@@ -68,8 +72,8 @@ priv fn cargo_doubt(path: [u8], has: ([u8]) -> bool) -> Option<str> {
     // It deletes these itself, unless somebody stops it.
     else if here.len == 11 && (here.starts_with(b"rustc") || here.starts_with(b"rmeta")) || here.ends_with(b".temp-archive") { is_compilers(name) || name == b"list" }
     else if after_code(name) is .Some(end) { end.is_empty() || is_compilers(end) }
-    else if WORDS.any({ w => name == std.bytes.of_str(w) }) || NOTES.any({ n => name.starts_with(std.bytes.of_str(n)) }) && (name.ends_with(b".json") || dot == name.len) {
-        after_code(if here == b"fingerprint" || here == b"run" { name_of(around(around(path))) } else { here }) is .Some(_)
+    else if name == b"invoked.timestamp" || NOTES.any({ n => name.starts_with(std.bytes.of_str(n)) }) && (name.ends_with(b".json") || dot == name.len) {
+        after_code(if here == b"fingerprint" { name_of(around(around(path))) } else { here }) is .Some(_)
     }
     // A few programs and libraries have no code. But for each, there's a list of what it's made of, such as `app.d`.
     else {
@@ -82,29 +86,69 @@ priv fn cargo_doubt(path: [u8], has: ([u8]) -> bool) -> Option<str> {
 
 priv fn not_cargos(path: [u8]) -> str { "Cargo may not have made ${quoted(path)}" }
 
-/// When the build script was done that has `out` for itself, or 0 if none has. Cargo notes its start and its end beside
-/// that, and since version 1.100 in a folder called `run`. If somebody stopped it, only the start is there.
-priv fn script_end(out: [u8]) -> i64 needs { std.os.Libc } {
-    let its = around(out)
-    if name_of(out) != b"out" || after_code(name_of(its)) is .None { return 0 }
-    for notes in ["", "run/"] {
-        if kind(under(its, std.bytes.of_str("${notes}invoked.timestamp"))) != PLAIN { continue }
-        return if (try std.os.lstat_bytes(under(its, std.bytes.of_str("${notes}root-output")))) is .Ok(s) { std.sys.stat_mtime(s).sec } else { i64.MAX }
-    }
-    0
+/// Whether a build script ran in this folder of `build`, going by its `name` and what it `has`. Up to version 1.99, only
+/// those have an `out`, and since then, only those have a `run`. They stay, whatever is in there.
+priv fn is_scripts(name: [u8], has: ([u8]) -> bool) -> bool { after_code(name) == .Some(b"") && if name.len == 16 { has(b"run") } else { has(b"out") } }
+
+priv fn is_scripts_at(path: [u8]) -> bool needs { std.os.Libc } {
+    name_of(around(if name_of(path).len == 16 { around(path) } else { path })) == b"build" && is_scripts(name_of(path), { inner => !is_missing(under(path, inner)) })
 }
+
+/// Whether what's at `path` is in one of those. A script can start Cargo or npm.
+priv fn is_in_scripts(path: [u8]) -> bool needs { std.os.Libc } { path.len > 1 && (is_scripts_at(path) || is_in_scripts(around(path))) }
 
 /// Goes through what Cargo put into `folder`, and also notes who used it.
 pub fn Case.look_cargo(mut c: Case, m: Machine, project: [u8], folder: [u8], mut u: Use) needs { std.os.Libc, Sys } {
+    let (has_scripts, has_more, moved) = (false, false, u.moved)
     let .Some(start) = c.begin(m, project, folder, mut u) else { return }
     c.walk(m, folder, start, [(std.bytes.Bytes.from_vec(folder.to_vec()), .Between(0))], mut u) { path, e, at =>
-        let (short, name, end) = (path[beside(folder).len..path.len], name_of(path), if at is .Between(done) { done } else { 0 })
-        if e.is_folder { (.None, if end == 0 && short.starts_with(b"build/") { .Between(script_end(path)) } else { at }) }
-        else if end == 0 { (cargo_doubt(short, { other => kind(under(around(path), other)) == PLAIN }), at) }
-        // A build script may give any name. But what's newer isn't its own, unless it's called by its checksum. That's how
-        // Tauri's macros add something later.
-        else { (if e.written <= end || name.len >= 64 && name[0..64].all({ b => std.enc.is_lower_hex_byte(b) }) { .None } else { .Some(not_cargos(short)) }, at) }
+        if at is .Kept || e.is_folder && is_scripts_at(path) { has_scripts = true; (.None, .Kept) }
+        else if e.is_folder { (.None, at) }
+        else { has_more = true; (cargo_doubt(path[beside(folder).len..path.len], { other => kind(under(around(path), other)) == PLAIN }), at) }
     }
+    // That's how Hound leaves a `build`, and its new date says nothing about the rest of the project.
+    if has_scripts && !has_more { u.moved = moved; c.no(NOTHING) }
+}
+
+/// Notes what's newer in the folder at `path` than the build script that ran there, if one did. If that runs again, it can
+/// write over it.
+pub fn Use.note_newer(mut u: Use, path: [u8]) needs { std.os.Libc, Sys } {
+    let last_note = under(path, std.bytes.of_str(if name_of(path).len == 16 { "run/root-output" } else { "root-output" }))
+    let (written, changed) = (date_at(last_note, true), date_at(last_note, false))
+    if changed == i64.MIN { return }
+    // In a copy, everything has changed since, and the dates of writing are as they were. What changed long after that did
+    // so in the copy.
+    let is_copy = changed.saturating_sub(written) > 10000000
+    if is_copy { note_after(mut u, under(path, b"out"), written, true) }
+    note_after(mut u, under(path, b"out"), if is_copy { changed.saturating_add(MINUTE) } else { changed }, false)
+}
+
+priv const MINUTE: i64 = 60000000000
+
+/// Notes what in the folder `out`, or that something there, was `written` or changed after `end`.
+priv fn note_after(mut u: Use, move out: std.bytes.Bytes, end: i64, written: bool) needs { std.os.Libc, Sys } {
+    let waiting: Vec<std.bytes.Bytes> = [out]
+    while waiting.try_pop() is .Some(here) {
+        let last = end
+        let _ = read_at(here, mut std.bytes.Bytes.new()) { name, e =>
+            let its = under(here, name)
+            let date = date_at(its, written)
+            // Tauri's macros add something later, call it by its checksum, and give it an old date of writing.
+            let is_tauris = name.len >= 64 && name[0..64].all({ b => std.enc.is_lower_hex_byte(b) })
+            last = if is_tauris && written { i64.MAX } else { std.num.max(last, date) }
+            if e.is_folder { waiting.push(its) } else if date > end && !is_tauris { u.newer = its }
+        }
+        // Whatever comes into a folder is as new as that. So something has left this one.
+        if date_at(here, written) > last { u.newer = here }
+    }
+}
+
+/// When anything about what's at `path` changed, or when it was `written`, in nanoseconds. Before everything else if there's
+/// nothing, because on some disks each date is 0.
+priv fn date_at(path: [u8], written: bool) -> i64 needs { std.os.Libc } {
+    let .Ok(s) = (try std.os.lstat_bytes(path)) else { return i64.MIN }
+    let date = if written { std.sys.stat_mtime(s) } else { std.sys.stat_ctime(s) }
+    in_nanos(date.sec, date.nsec)
 }
 
 /// Whether Hound has the lock at `path` for itself alone, or can have it right now. Cargo shares `.cargo-lock` with others

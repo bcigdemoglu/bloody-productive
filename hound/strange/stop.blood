@@ -162,9 +162,12 @@ priv fn write(root: str, place: str, size: u64) needs { std.os.Libc, std.sys.Fs 
         put("$at/package-lock.json", "{\"packages\":{\"\":{},$list}}\n")?
         put("$at/package.json", "{}\n")?
     }
-    // What Cargo made, both before version 1.100 and since then. The finished program is the same file as one of those.
+    // What Cargo made, both before version 1.100 and since then, with a build script of each kind. The finished program is
+    // the same file as one of those.
     let (made, code) = ("$me/tool/target/debug", "4b46ee53813a05a7")
-    for file in ["deps/tool-$code", "incremental/tool-3ogfon4jvr4mw/s-hpevryk0tc-06ttjpx-working/x.o", ".fingerprint/tool-$code/bin-tool", "build/tool-$code/invoked.timestamp", "build/tool-$code/out/x", "build/tool/$code/out/tool-$code"] { put("$made/$file", big)? }
+    let files: Vec<str> = ["deps/tool-$code", "incremental/tool-3ogfon4jvr4mw/s-hpevryk0tc-06ttjpx-working/x.o", ".fingerprint/tool-$code/bin-tool", "build/tool-$code/out/x", "build/tool-$code/root-output", "build/tool/$code/out/x", "build/tool/$code/run/root-output"]
+    for n in 0..10 { for file in ["fingerprint/lib-p$n", "out/libp$n-$code.rlib"] { files.push("build/p$n/$code/$file") } }
+    for file in files { put("$made/$file", big)? }
     // And folders like those of a package, so that whatever wants to go into one can go here, too.
     for name in ["deps", "incremental", ".fingerprint", "build"] {
         for n in 0..20 { put("${inner("$made/$name")}/p2/lib/$n-$code.o", "{}\n")? }
@@ -258,10 +261,14 @@ priv fn signal(mut hound: std.sys.IoChild, what: i32) -> bool needs { std.sys.Pr
     hound.pid() > 0 && (try std.sys.Process.kill(hound.pid().to_u64(), what)).is_ok()
 }
 
-/// What's wrong with what the next Hound does in `place`. It has to finish everything. Or if it `may_leave`
-/// something, that has to be on its page.
+/// What's wrong with what the next Hound does in `place`. It has to finish everything, and the rest of a `build` an hour
+/// later. Or if it `may_leave` something, that has to be on its page.
 priv fn finish(root: str, place: str, before: Map<str, Fact>, moves: Vec<(str, str)>, may_leave: bool) -> Vec<str> needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
     let (out, _) = clean(root, place)?
+    if out.stdout.contains(WAITS) {
+        std.time.sleep(std.time.seconds(HOUR.to_i64() + 1))
+        out = clean(root, place)?.0
+    }
     let told = parts_of(out.stdout)
     let seen = "${seen_as(root)}/$place"
     let may_stay = if may_leave && told.len() == 2 { moves.filter({ m => told[1].contains(" $seen/${m.0} ") || told[1].contains(" $seen/${m.1} ") }).map({ m => m.1.clone() }) } else { [] }
@@ -332,13 +339,13 @@ priv fn while_one_runs(root: str, place: str, before: Map<str, Fact>) -> Vec<str
 
 /// Gets in Hound's way in `place`, and lets the next one finish. Says what it did, and adds what's wrong.
 priv fn get_in_the_way(root: str, place: str, pace: Pace, before: Map<str, Fact>, moves: Vec<(str, str)>, mut r: std.rand.Rng, mut wrong: Vec<str>) -> str needs { std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
-    let at = "$root/$place"
+    let (at, scripts) = ("$root/$place", scripts_in(before))
     let way = r.below(10)
     let what = ""
     if way < 4 {
         kill_somewhere(root, place, pace, mut r)?
         let now = facts(at, moves)?
-        what = if goes().all({ g => now.get_view(g.0) is .Some(f) && !f.is_moved }) { "killed before the first move" } else if goes().any({ g => now.contains(g.0) }) { "killed in the middle" } else { "killed at the end" }
+        what = if goes().all({ g => now.get_view(g.0) is .Some(f) && !f.is_moved }) { "killed before the first move" } else if now.keys_view().any({ path => goes_with(path, scripts) is .Some(_) }) { "killed in the middle" } else { "killed at the end" }
     } else if way < 6 {
         // Sometimes one of the two is killed.
         let first = start(root, place)?
@@ -349,7 +356,7 @@ priv fn get_in_the_way(root: str, place: str, pace: Pace, before: Map<str, Fact>
         let (one, two) = (try first.close(), try second.close())
         for page in [one?.stdout, two?.stdout] {
             let told = parts_of(page)[0].clone()
-            for (folder, _) in goes() { if told.contains(" ${seen_as(root)}/$place/$folder ") && std.sys.Fs.exists("$at/$folder")? { wrong.push("one of two says that $folder is gone") } }
+            for path in facts(at, [])?.keys_view() { if goes_with(path, scripts) is .Some(folder) && told.contains(" ${seen_as(root)}/$place/$folder ") { wrong.push("one of two says that $folder is gone, and $path is still there"); break } }
         }
         what = "two at once"
     } else if way < 9 {
@@ -363,12 +370,14 @@ priv fn get_in_the_way(root: str, place: str, pace: Pace, before: Map<str, Fact>
         let out = hound.close()?
         let page = out.stdout.clone()
         if is_in {
-            // On a busy machine, it can still arrive while Hound deletes. Then it stays with the rest, and Hound says so.
-            let is_late = page.contains("/$place/$folder    Parts of it are gone")
-            if is_late && out.status != .Code(1) { wrong.push("parts of $folder are gone, and Hound's exit code doesn't say so: $page") }
+            // On a busy machine, it can still arrive while Hound deletes. Then it stays with the rest, and Hound says so. But
+            // if it's with a script, or right in `build`, the rest can go.
+            let has_parts = page.contains("/$place/$folder    Parts of it are gone")
+            let is_late = has_parts || folder == BUILD && parts_of(page)[0].contains("/$place/$folder ")
+            if has_parts && out.status != .Code(1) { wrong.push("parts of $folder are gone, and Hound's exit code doesn't say so: $page") }
             for _ in 0..2 {
                 let now = facts(at, [])?
-                for path in before.keys_view() { if !is_late && (path == folder || path.starts_with("$folder/")) && !now.contains_str(path) { wrong.push("something moved into $there, and $path is gone: $page"); break } }
+                for path in before.keys_view() { if path.starts_with(folder) && !(is_late && goes_with(path, scripts) is .Some(_)) && !now.contains_str(path) { wrong.push("something moved into $there, and $path is gone: $page"); break } }
                 if !now.contains("$there/letter") { wrong.push("$there is lost: $page") }
                 page = clean(root, place)?.0.stdout
             }
@@ -459,7 +468,7 @@ priv fn on_copies(dir: str, is_full: bool, times: u64, mut r: std.rand.Rng) -> b
         }
     }
     let before = facts("$root/place", [])?
-    let moves = moves_in(before)
+    let (moves, scripts) = (moves_in(before), scripts_in(before))
     detach(root)?
     std.time.sleep(std.time.seconds(HOUR.to_i64() + 1))
     let faults: Vec<str> = []
@@ -480,7 +489,7 @@ priv fn on_copies(dir: str, is_full: bool, times: u64, mut r: std.rand.Rng) -> b
         let after = facts("$root/place", moves)?
         let wrong = compare(before, after, is_full, mut half)
         if !half.is_empty() { halves += 1 }
-        if goes().any({ g => after.contains(g.0) }) { middle += 1 }
+        if after.keys_view().any({ path => goes_with(path, scripts) is .Some(_) }) { middle += 1 }
         // After a power cut, a folder on a Mac can have its new name and still its old dates. Then Hound can't
         // know what happened to it since, and a person decides.
         wrong.append_move(finish(root, "place", before, moves, is_full || is_mac())?)

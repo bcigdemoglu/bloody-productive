@@ -37,6 +37,8 @@ pub struct Machine {
 priv struct Use {
     /// When somebody changed a file in there, or read one of its packages.
     priv last: i64 = 0,
+    /// When something came into one of Cargo's folders or left it, if only that folder tells.
+    priv moved: i64 = 0,
     /// When git wrote its list of files. Just typing `git status` can do that.
     priv index: i64 = 0,
     /// A program that works in there, apart from Hound and what started it.
@@ -47,6 +49,8 @@ priv struct Use {
     priv is_locked: bool = false,
     /// Everything in there. Of the packages it's only the folders, with the date of their last change.
     priv all: Map<FileId, i64> = Map.new(),
+    /// What's newer than the build script that made the rest of its folder.
+    priv newer: std.bytes.Bytes = std.bytes.Bytes.new(),
     priv saw_all: bool = true,
 }
 
@@ -112,10 +116,13 @@ pub fn Machine.check(m: Machine, project: [u8], folders: Vec<std.bytes.Bytes>) -
         if !u.saw_all { reasons.push("Hound can't see everything that uses it") }
         if is_in_the_cloud(project) { reasons.push("the cloud would delete it on other machines, too") }
     }
-    let (age, quiet) = (m.now.saturating_sub(u.last), m.now.saturating_sub(std.num.max(u.last, u.index)))
+    let last = std.num.max(u.last, u.moved)
+    let (age, quiet) = (m.now.saturating_sub(last), m.now.saturating_sub(std.num.max(last, u.index)))
+    // A stopped Hound leaves no other trace, and before that, nobody had been there for an hour.
+    let used = if u.moved - u.last < HOUR { "used ${ago(age)}" } else { "changed ${ago(age)}, such as by a stopped \"hound clean\"" }
     let is_full = (try folder_at(project)) is .Ok((_, e)) && m.full.contains(e.id.dev)
     // After a quiet week, whoever wanted the lock is gone, too.
-    if quiet < (if is_full && !u.is_locked { HOUR } else { WEEK }) { reasons.push("${if quiet < age { "git was used there" } else { "used" }} ${ago(quiet)}${if u.is_locked { ", and git has locked a copy" } else { "" }}") }
+    if quiet < (if is_full && !u.is_locked { HOUR } else { WEEK }) { reasons.push("${if quiet < age { "git was used there ${ago(quiet)}" } else { used }}${if u.is_locked { ", and git has locked a copy" } else { "" }}") }
     let verdicts: Vec<Verdict> = []
     for i in 0..cases.len() {
         let c = cases[i]
@@ -125,8 +132,10 @@ pub fn Machine.check(m: Machine, project: [u8], folders: Vec<std.bytes.Bytes>) -
         let why = std.text.join(all, ", ")
         // Whoever would wait for an hour wants to know first if that can't help.
         verdicts.push(if !c.doubt.is_empty() { .Stays(c.doubt.clone()) }
+            // Without any of the others, Cargo runs that script again.
+            else if !u.newer.is_empty() && !is_npms(folders[i]) && name_of(folders[i]) != b"incremental" { .Stays("${quoted(inside(u.newer, project) ?? u.newer)} is newer than its build script's last full run") }
             else if !u.program.is_empty() { .InUse("${u.program} is running in there. A person decides.") }
-            else if age < HOUR { .InUse("used ${ago(age)}, needs an hour without use") }
+            else if age < HOUR { .InUse("$used, needs an hour without use") }
             else if why.is_empty() { .Goes(if is_npms(folders[i]) { "$back from npm's cache" } else { back }) }
             else if project == m.named { .Goes("$back ($why)") }
             else { .ByName(why) })
@@ -179,6 +188,7 @@ priv fn Use.look(mut u: Use, m: Machine, folder: [u8], seen: [std.bytes.Bytes]) 
     let waiting: Vec<(std.bytes.Bytes, bool, bool)> = [(top, false, false)]
     while waiting.try_pop() is .Some((here, is_git, is_cargos)) {
         if m.is_guarded(here) { u.saw_all = false; continue }
+        if is_cargos { u.note_newer(here) }
         let saw_all = read_at(here, mut buf) { name, e =>
             if is_git && name == b"locked" { u.is_locked = true }
             if is_git && name == b"logs" { waiting.push((under(here, name), true, false)) }
@@ -207,10 +217,10 @@ priv fn note_use(mut u: Use, m: Machine, e: Entry, is_package: bool, is_index: b
         let changed = if is_cargos && !e.is_folder { e.written } else { e.changed }
         // A date that's missing or still to come can stand for right now.
         let last = std.num.min(m.now, if e.changed == 0 { m.now } else if is_package { std.num.max(changed, e.read) } else { changed })
-        if is_index { u.index = std.num.max(u.index, last) } else { u.last = std.num.max(u.last, last) }
+        if is_index { u.index = std.num.max(u.index, last) } else if e.is_folder && is_cargos { u.moved = std.num.max(u.moved, last) } else { u.last = std.num.max(u.last, last) }
     }
     // Names don't tell everything that isn't Cargo's. But whoever moves an old file in there renews the date of a folder.
-    else if is_package && is_cargos { u.last = std.num.max(u.last, e.written) }
+    else if is_package && is_cargos { u.moved = std.num.max(u.moved, e.written) }
     if m.using.get_view(e.id) is .Some(who) { if who.is_empty() { u.is_ours = true } else { u.program = who.to_owned() } }
 }
 
@@ -242,11 +252,15 @@ pub fn Case.walk(mut c: Case, m: Machine, folder: [u8], start: Entry, move waiti
     let oldest = start.born
     let buf = std.bytes.Bytes.new()
     while waiting.try_pop() is .Some((here, at)) {
+        if !is_npms(folder) { u.note_newer(here) }
         let saw_all = read_at(here, mut buf) { name, e =>
             let path = under(here, name)
             let short = path.view_range(beside(folder).len, path.len())
             // Hound itself reads npm's list.
             note_use(mut u, m, e, name != LIST, false, !is_npms(folder))
+            let (doubt, next) = each(path, e, at)
+            // What a build script made stays anyway.
+            if next is .Kept && !is_npms(folder) { if e.is_folder { waiting.push((path, next)) }; return }
             // Such as an agent that was installed there. Even if it names the folder, it would break.
             if m.using.get_view(e.id) is .Some(who) && who.is_empty() { c.no("something in there is running Hound right now") }
             if e.owner != start.owner { c.no("${quoted(short)} belongs to somebody else") }
@@ -258,7 +272,6 @@ pub fn Case.walk(mut c: Case, m: Machine, folder: [u8], start: Entry, move waiti
             if e.is_folder { oldest = std.num.min(oldest, e.born) }
             // One without files has these two instead.
             if name == b".git" || (name == b"HEAD" && kind(under(here, b"objects")) == FOLDER) { c.no("${quoted(around(short))} is a git project of its own") }
-            let (doubt, next) = each(path, e, at)
             if doubt is .Some(why) { c.no(why) }
             if e.is_folder { waiting.push((path, next)) }
         }
@@ -285,6 +298,8 @@ priv fn ago(seconds: i64) -> str {
     "$n $unit${if n == 1 { "" } else { "s" }} ago"
 }
 
+/// A `build` that has nothing but build scripts' folders isn't worth a line.
+priv const NOTHING: str = "nothing in it can go"
 priv const TEN_MINUTES: i64 = 600
 priv const HOUR: i64 = 3600
 priv const WEEK: i64 = 604800
