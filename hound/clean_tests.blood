@@ -360,8 +360,25 @@ test "if there's no room for a new name, packages go one by one until there is" 
 
 test "Hound waits for who's running as long as it's getting somewhere" {
     provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
-        // That always takes longer than a microsecond.
-        assert with_programs({ using => if using.is_some() { 7 } else { 1 } }, 1000) == 7
+        // Each program counts. There are at least this one and whatever started it.
+        let steps = std.sync.Atomic.new(0u64)
+        assert in_use("self", steps).is_some() && steps.load(.Relaxed) > 1
+        // The first question takes more than two seconds, but it's never quiet for a whole one. The second one gets
+        // stuck, and comes back only after Hound has given up.
+        for (number, period) in [(25u64, 1000000000u64), (1, 200000000)] {
+            let (is_back, is_over, steps) = (std.sync.WaitFlag.new(), std.sync.WaitFlag.new(), std.sync.Atomic.new(0u64))
+            scope {
+                let question = fork {
+                    for _n in 0..number { let _ = is_over.wait_timeout(100000000); let _ = steps.fetch_add(1, .Relaxed) }
+                    if number == 1 { let _ = is_over.wait_timeout(20000000000) }
+                    is_back.notify_all()
+                }
+                assert comes_back(is_back, steps, period) == (number > 1)
+                is_over.notify_all()
+                std.tasks.Task.join_ok(move question)
+            }
+            std.sync.WaitFlag.close(move is_back); std.sync.WaitFlag.close(move is_over)
+        }
     }
 }
 
