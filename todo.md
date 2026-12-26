@@ -2,7 +2,7 @@
 
 For whoever takes over: one line per piece of work, the most urgent first. The newest version is always on the branch `claude/hound-next` (`git show origin/claude/hound-next:todo.md`). Whoever finishes, starts or drops something changes its line. Read `AGENTS.md` and `diary.md` first.
 
-**As of December 26, 2026, 22:35 UTC.** Hound 0.1.0 is built and tested, but nothing is published. Only the owner publishes, makes accounts or allows money to be spent.
+**As of December 26, 2026, 22:49 UTC.** Hound 0.1.0 is built and tested, but nothing is published. Only the owner publishes, makes accounts or allows money to be spent.
 
 ## 1. Now: the last changes for 0.1.0, on `claude/hound-next`
 
@@ -17,11 +17,11 @@ What goes in: only what loses something, breaks what a page promises, or sends s
 - [x] A program in a container that names its script by its whole path, such as `node /app/server.js`: Hound only looked for that in its own `/`. It didn’t see it if the container got a folder further up.
 - [x] **Issue #13, a hole:** if somebody had changed `package.json` but not `package-lock.json`, `npm ci` failed, but Hound still deleted. Now such a project waits, and Hound says that `npm install` fixes it. Tried on 785 projects from GitHub: 14 rightly wait, 2 for no reason.
 - [x] **Issue #13, our words:** corrected, row by row (`e965541`).
-- [x] **The race has a fair row,** `rm -rf` on exactly the folders that Hound deletes: 9.3 seconds from a cold disk, Hound 6.2. Right after a look, it’s 3.1 and 3.6 (run 51997880520).
+- [x] **The race has a fair row,** `rm -rf` on exactly the folders that Hound deletes: 6.8 seconds from a cold disk, Hound 6.0. Right after a look, it’s 2.9 and 3.5. That’s the middle of two races on twelve machines (runs 51997880520 and 52011781383).
 - [x] Issue #11, one word: Hound knows `/opt/ms-playwright` now, and `/opt/pw-browsers`, too, both with Playwright’s command.
 - [ ] **Frozen at `2d5f0e7`.** Nothing new goes in any more, unless somebody loses work or Hound says that nobody uses something, and somebody does. A second pair of eyes has checked `11db1bb`: it holds. After that, only the test machines changed (`fc8a695`). The slow round 52010813023 is green on seven Linux versions, macOS 15 and 27; macOS 26 is still waiting for a machine.
 - [x] A riddle in the first try of that round, on Linux 4.19: `hound clean` in a container left packages alone for no reason. Two projects had the same date down to the last digit, and if one of them is mounted on its own from an overlay, `seen_at` in `check.blood` takes the other one for it. Nothing gets lost, but about 1 in 50 trials is red for nothing. Being cured on `claude/hound-same-date`: compare only the disk numbers.
-- [ ] **Folder numbers that don’t last:** if `/` is an overlay whose layers are on two disks (Fly, Jules, the machine in issue #8), a folder gets a new number once it drops out of Linux’s cache. Then `hound clean` can say “somebody else just moved or deleted it” and leave it. The reviewer is trying whether it can also miss a program that uses the packages. By reading, it can’t, because it opens and locks them first and asks again then. Idea for the cure: open them before their number is read.
+- [ ] **Folder numbers that don’t last:** if `/` is an overlay whose layers are on two disks (Fly, Jules, the machine in issue #8), a folder gets a new number once it drops out of Linux’s cache. By force, `hound clean` then deleted packages that another project used through a link to one of them (1 in 340 cleanings, up to 32 in 300). All other ways held, if the program was there before Hound. Being cured on `claude/hound-by-name`: go by the path as well as by the number, and either one is enough. `main` has the same gap. **It has to be closed before anybody publishes.**
 - [ ] **Pull request 15** brings all that to `main`, with a merge commit, no squash, once macOS 26 is green. The two cures above come right after it, in a pull request of their own. Then the rehearsal of the release (`hound-release.yml` by hand on `claude/stoic-keller-llmhqb`), then renew `claude/hound-released`. If macOS gets no machine within 15 minutes, run the failed job again.
 
 ## 2. Waiting for the owner
