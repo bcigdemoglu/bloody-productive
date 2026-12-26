@@ -1,6 +1,6 @@
-/// Cleans real npm projects on a real Mac: in the sandboxes that agents work in, by a path in other letters,
-/// and beside a build that starts programs all the time. What goes has to come back with `npm ci` and
-/// without the internet, and nothing else may change.
+/// Cleans real npm projects and a Rust project on a real Mac: in the sandboxes that agents work in, by a path in other
+/// letters, and beside a build that starts programs all the time. What goes has to come back with `npm ci` or
+/// `cargo build`, without the internet, and nothing else may change.
 ///
 /// Nobody can choose the date of a change. So this turns back the Mac's clock while it makes the projects,
 /// and that's only for machines that get thrown away.
@@ -25,6 +25,7 @@ pub fn clean_a_mac(hound: str) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys
     let locked = "Hound isn't allowed to write into $all/codex/.git. A person decides."
     let is_good = [
         tell("real projects go, and come back the same without the internet", real_projects(hound, all)?)?,
+        tell("what Cargo made goes, also where nobody may write into git's folder, and comes back", rust_projects(hound, all)?)?,
         tell("copies, whatever made them", copies(hound, "$all/copies")?)?,
         tell("Codex's sandbox, where nobody may write into git's folder", clean_there("$all/codex", "codex sandbox -c sandbox_mode=\"workspace-write\" -- $hound clean $all/codex", [], [locked])?)?,
         tell("a sandbox that hides who's running", clean_there("$all/codex", "sandbox-exec -f $all/hidden $hound clean $all/codex", [], [NOBODY])?)?,
@@ -60,6 +61,10 @@ priv fn make_projects(home: str, all: str) needs { std.sys.Clock, std.sys.Fs, st
         std.sys.write_text("$all/$name/.gitignore", "node_modules\n")?
         for line in ["touch package.json package-lock.json", "npm ci --offline --no-fund --no-audit", "git init --quiet", "git add .", "git -c user.name=a -c user.email=a@b commit --quiet --message one"] { run("$all/$name", line)? }
     }
+    std.sys.Fs.make_dir_all("$all/tool/src")?
+    for (file, text) in [("Cargo.toml", CARGO_TOML), ("build.rs", BUILD_RS), ("src/main.rs", MAIN_RS), (".gitignore", "target")] { std.sys.write_text("$all/tool/$file", text)? }
+    build("$all/tool")?
+    for line in ["git init --quiet", "git add .", "git -c user.name=a -c user.email=a@b commit --quiet --message one"] { run("$all/tool", line)? }
     turn_clock(3)?
     let shop = "$all/shop"
     for name in ["patched", "locked", "busy", "../whole"] { run(shop, "cp -cR web $name")? }
@@ -77,6 +82,7 @@ priv fn make_projects(home: str, all: str) needs { std.sys.Clock, std.sys.Fs, st
     run(shop, "cp -cR web/node_modules tree")?
     std.sys.Fs.make_dir_all("$all/cloud")?
     for name in ["claude", "upper", "root", "apart", "busy", "cloud/shop"] { run(all, "cp -cR codex $name")? }
+    run(all, "cp -cpR tool boxed")?
     // Agents often work in a worktree somewhere else, while the project itself is in here.
     let documents = "$home/Documents/${std.path.file_name(all) ?? ""}"
     std.sys.Fs.make_dir_all("$home/Documents")?
@@ -114,6 +120,26 @@ priv fn real_projects(hound: str, all: str) -> Vec<str> needs { std.sys.Fs, std.
         run("$shop/$name", "npm ci --offline --no-fund --no-audit")?
         faults.append_move(differences(whole, all_in("$shop/$name/node_modules", true)?))
     }
+    faults
+}
+
+/// Builds a Rust project and runs it, with both kinds of Cargo. GitHub's Macs tell Cargo to do without `incremental`.
+priv fn build(tool: str) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let says = ""
+    for version in ["1.99.0", "1.101.0"] {
+        run(tool, "env CARGO_INCREMENTAL=1 cargo +$version build --offline")?
+        says.push(ask(tool, "$tool/target/debug/tool")?)
+    }
+    says
+}
+
+priv fn rust_projects(hound: str, all: str) -> Vec<str> needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let made = ["target/debug/$name" for name in ["build", "deps", "incremental", ".fingerprint"]]
+    let faults = clean_there("$all/tool", "$hound clean $all/tool", made, ["  $all/tool/$path    \"cargo build\" makes it again\n" for path in made])?
+    let says = build("$all/tool")?
+    if says.trim() != MADE { faults.push("after that, a build says: $says") }
+    let boxed = clean_there("$all/boxed", "codex sandbox -c sandbox_mode=\"workspace-write\" -- $hound clean $all/boxed", made, ["\nDeleted. "])?
+    faults.append_move(boxed)
     faults
 }
 
