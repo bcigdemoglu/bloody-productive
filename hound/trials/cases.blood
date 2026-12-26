@@ -472,6 +472,22 @@ pub fn cases() -> Vec<Case> {
             change: ["mv target builds", "ln -s builds target"],
         },
         Case { name: "building", copy: "tool", goes: .Never, loss: "files of a build that's running", near: [.Locks { file: "building/target/debug/.cargo-lock" }] },
+        // With a named system, most of what Cargo builds lies one folder deeper. Editors can have a folder of
+        // their own in there, and then nothing but the lock in that one gives them away.
+        Case {
+            name: "one-system", copy: "tool", goes: .Always,
+            change: [
+                "mkdir .cargo", "sh -c 'echo build.target = \\\"${system()}\\\" > .cargo/config.toml'", "git add .", "git commit -q -m two",
+                "mv target ../tmp/old-target-of-one-system", "sudo cargo build -q --offline", "sudo chown -R $OWNER:$OWNER target",
+            ],
+            more: ["target/${system()}/debug/$part" for part in CARGOS],
+        },
+        Case {
+            name: "checking", copy: "tool", goes: .Never, loss: "files that an editor is checking right now",
+            change: ["mkdir target/rust-analyzer", "mv target/debug target/rust-analyzer"],
+            more: ["target/rust-analyzer/debug/$part" for part in CARGOS],
+            near: [.Locks { file: "checking/target/rust-analyzer/debug/.cargo-lock" }],
+        },
         // `cargo test` writes nothing if there's nothing to build.
         Case { name: "tested", copy: "tool", goes: .Hurry, loss: "a build that somebody used yesterday", dates: [Date { file: "target/debug/*/dep-lib-itoa", what: ["atime"], ago: DAY }] },
         // Some guides say to put libraries in there.
@@ -529,6 +545,9 @@ pub fn Case.build(case: Case) needs { std.sys.Process } fails { Broken } {
 
 /// What goes of a `target`. Since version 1.100, Cargo keeps in `build` what used to be in the last two.
 const CARGOS: [str; 4] = ["build", "incremental", "deps", ".fingerprint"]
+
+/// The system that this machine's Cargo builds for, the way Cargo writes it.
+fn system() -> str { match std.os.host_cpu() { .Aarch64 => "aarch64-unknown-linux-gnu", .X86_64 => "x86_64-unknown-linux-gnu" } }
 
 /// Whether Cargo has built something in here.
 pub fn Case.has_cargo(case: Case) -> bool { case.parts().any({ part => part.starts_with("target/") }) }
