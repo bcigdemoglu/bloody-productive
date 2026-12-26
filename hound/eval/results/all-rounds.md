@@ -20,6 +20,7 @@ Each of these has at least 10% of a goal's votes, from at least three wordings, 
 | First word | `undo` | `take-back` |
 | First word | `restore` | `take-back` |
 | First word | `history` | `last-week` |
+| First word | `feedback` | `tell-makers` |
 | Flag | `--dry-run` | `could-go`, `full`, `messy`, `sam-now`, `sam-later` |
 | Flag | `--sort` | `grew-lately` |
 | Flag | `--since` | `grew-lately` |
@@ -29,14 +30,15 @@ Each of these has at least 10% of a goal's votes, from at least three wordings, 
 | Flag | `--system` | `never-touch` |
 | Flag | `--yes` | `sam-agreed` |
 | Target | `(path)` | `space-went`, `could-go`, `grew-lately`, `big-folder`, `says-full`, `twice`, `build-output`, `extra-copies`, `maybe-later`, `messy`, `never-touch`, `other-disk` |
+| Target | `(sentence)` | `tell-makers` |
 
 Still without a first word: `grew-lately`, `says-full`, `unused`, `needs-room`, `docker`, `maybe-later`
 
 ## Where this comes from
 
-This is a first look, mostly from 3 free models. 234 of its 289 answers come from Claude Opus, Kimi, DeepSeek, which cost nothing to ask.
+This is a first look, mostly from 3 free models. 254 of its 309 answers come from Claude Opus, Kimi, DeepSeek, which cost nothing to ask.
 
-[Three bars](../README.md#what-becomes-a-command) decide what becomes a command. Even the lowest takes three wordings, and so far all 26 goals have had that many.
+[Three bars](../README.md#what-becomes-a-command) decide what becomes a command. Even the lowest takes three wordings, and so far all 27 goals have had that many.
 
 Every maker has one vote per wording. [Round 4](round-4.md) isn't in here, because it's about installing Hound, and neither are rounds about [open questions](../README.md#open-questions).
 
@@ -68,6 +70,7 @@ Everything that more than one answer has, with its share of the votes.
 | Go on with what Hound has just shown. (`go-on`) | 3 | `clean` 78%, `delete` 22% | `--apply` 33% | `(ID)` 67% |
 | Take back what Hound has just done. (`take-back`) | 3 | `undo` 56%, `restore` 44% |  |  |
 | What did Hound do last week? (`last-week`) | 3 | `history` 100% | `--since` 22% |  |
+| Tell the people who make Hound that something's wrong or missing, or that a fix is ready. (`tell-makers`) | 2 | `feedback` 80%, `contribute` 15% |  | `(sentence)` 85% |
 | It's Sam's machine, Sam is right there, and nothing may go before Sam has seen it. (`sam-now`) | 9 | `--dry-run` 39%, `scan` 19%, `clean` 17%, just `hound` 8% | `--dry-run` 53%, `-a` 11%, `--interactive` 11% |  |
 | It's Sam's machine, Sam is back in an hour, and nothing may go before Sam has seen it. (`sam-later`) | 3 | `--dry-run` 44%, `scan` 33% | `--dry-run` 78% | `(path)` 44% |
 | The owner has gone through what Hound came up with, and has said what may go. (`sam-agreed`) | 3 | `clean` 100% | `--yes` 44%, `--exclude` 33%, `--all` 22% |  |
@@ -403,6 +406,18 @@ Only once: as flag `--last`, `--list`, `--dirty`, `--since`; as target `(path)`
 | Flag | `--since` | 22% | 2 of 3 | 1 of 3 | in 0, with 1 | needs 1 more wording |
 
 Only once: as flag `--verbose`, `--last`
+
+### Tell the people who make Hound that something's wrong or missing, or that a fix is ready. (`tell-makers`)
+
+20 votes, from 10 wordings and 2 makers.
+
+| | | Share | Wordings | Makers | Leads | Bar |
+|---|---|---|---|---|---|---|
+| First word | `feedback` | 80% | 9 of 10 | 2 of 2 | in 7, with 2 | **works** |
+| First word | `contribute` | 15% | 2 of 10 | 2 of 2 | in 1, with 0 | needs 1 more wording |
+| Target | `(sentence)` | 85% | 10 of 10 | 2 of 2 | in 7, with 2 | **works** |
+
+Only once: as first word `--report-bug`; as flag `--report-bug`
 
 ### It's Sam's machine, Sam is right there, and nothing may go before Sam has seen it. (`sam-now`)
 
