@@ -8,7 +8,7 @@
 - **Safe** enough to run with nobody watching.
 - **Universal** enough for personal computers, containers and cloud machines.
 
-We’re building it right now. It isn’t released yet.
+So far, it shows what fills a disk, and deletes npm’s packages if they can come back and nobody uses them. It isn’t released yet.
 
 ## The bigger plan
 

@@ -15,8 +15,11 @@ pub fn Price.worst_case(p: Price, question_bytes: u64, limit: u64) -> u64 {
     rounded_up((question_bytes + HIDDEN_TOKENS) * p.input + limit * p.output)
 }
 
-/// What a call cost, thinking included. Cached input has prices of its own, but providers don't
-/// cache questions this short.
+/// Whether a model costs nothing at all today.
+pub fn Price.is_free(p: Price) -> bool { p.input == 0 && p.output == 0 }
+
+/// The most that a call can have cost, thinking included. Providers may keep long questions for a while,
+/// and what they read again from there costs less. We don't count on that.
 pub fn Price.cost(p: Price, used: Usage) -> u64 {
     rounded_up(used.prompt_tokens * p.input + used.written() * p.output)
 }
@@ -35,7 +38,7 @@ priv struct PricedModel { cost: Option<ListPrice> }
 
 /// In dollars per million tokens. Models that don't write text have no price for it.
 @derive(std.Json)
-priv struct ListPrice { input: Option<f64>, output: Option<f64> }
+priv struct ListPrice { input: Option<f64>, output: Option<f64>, cache_write: Option<f64> }
 
 /// Today's price of a model isn't known. Without it, no cap could hold.
 pub struct NoPrice { pub id: str }
@@ -60,6 +63,8 @@ priv fn PricedModel.price(m: PricedModel) -> Option<Price> {
     let cost = m.cost ?? return .None
     let input = cost.input ?? return .None
     let output = cost.output ?? return .None
-    if !(input >= 0.0 && output >= 0.0) { return .None }
-    .Some(Price { input: (input * 1_000.0).ceil().to_u64(), output: (output * 1_000.0).ceil().to_u64() })
+    // Some charge more for a question that they keep, and they may keep any.
+    let kept = cost.cache_write ?? input
+    if !(input >= 0.0 && output >= 0.0 && kept >= 0.0) { return .None }
+    .Some(Price { input: (std.num.max(input, kept) * 1_000.0).ceil().to_u64(), output: (output * 1_000.0).ceil().to_u64() })
 }

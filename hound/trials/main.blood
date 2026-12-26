@@ -27,7 +27,7 @@ pub fn main() -> u8 {
                 "inside" => hold(rest[0], rest.get_cloned(1))?,
                 "try" => { std.sys.Stdio.write_out(try_one(rest[0], rest[1], std.text.parse_u64(rest[2]) ?? OWNER)?)?; 0 },
                 // On the machine, `bash` and `tmux` are this program too, and only wait.
-                _ => match std.path.file_name(std.sys.Process.self_path()?) ?? "" { "bash" | "tmux" => { wait()?; 0 }, _ => begin(words.get_cloned(0))? },
+                _ => match std.path.file_name(std.sys.Process.self_path()?) ?? "" { "bash" | "tmux" => { wait()?; 0 }, _ => provide { std.sys.ProcSys } { begin(words.get_cloned(0))? } },
             }
         } catch {
             Broken { what } => complain(what),
@@ -44,9 +44,14 @@ priv fn complain(problem: str) -> u8 needs { std.sys.Stdio } {
 
 /// Starts over with programs and mounts of its own. Whatever gets started or mounted from then on
 /// ends with this program, however it ends.
-priv fn begin(hound: Option<str>) -> u8 needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
-    let .Ok(me) = (try std.os.lstat("/proc/self")) else { return complain("this only works on Linux") }
-    if std.sys.stat_uid(me) != 0 { return complain("only root can put a machine in a box, so start it with sudo") }
+priv fn begin(hound: Option<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Stdio } fails { std.os.Errno, std.sys.IoError } {
+    if !std.os.linux() { return complain("this only works on Linux") }
+    if std.os.current_euid() != .Some(0) {
+        // Only root can put a machine in a box. The tools are still those of whoever asks.
+        let words: Vec<str> = ["sudo", "--preserve-env=HOME,RUSTUP_HOME,RUSTUP_TOOLCHAIN", "env", "PATH=${std.sys.Env.var("PATH") ?? ""}", std.sys.Process.self_path()?]
+        if hound is .Some(path) { words.push(path.clone()) }
+        std.sys.exec_replace("/usr/bin/sudo", words, std.sys.Env.snapshot())?
+    }
     if !std.sys.Fs.exists("projects")? { return complain("start it in the folder hound/trials, because its projects are there") }
     let dir = "${std.sys.Env.var("TMPDIR") ?? "/tmp"}/hound-trials-${std.sys.Process.pid()}"
     std.sys.Fs.create_dir_mode(dir, 0o700)?

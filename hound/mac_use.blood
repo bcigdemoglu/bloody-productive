@@ -33,9 +33,11 @@ pub fn mac_in_use(hound: i32) -> Option<Map<FileId, str>> needs { MacSys } {
     let all: Map<FileId, str> = Map.new()
     let outputs: Vec<u64> = []
     let far = volumes()
+    // Zero is macOS itself.
     let known: Set<i32> = Set.new()
-    // Again until nobody is new, as on Linux.
-    for _n in 0..50 {
+    let _ = known.insert(0)
+    // Again until nobody is new, as on Linux. For about a second, because in a sandbox, some may stay hidden.
+    for _n in 0..1000 {
         let count = std.num.max(MacSys.proc_listallpids(mut list, 65536), 0).to_u64()
         let others = list[0..count].to_vec()
         // This program is running, so it has to be there. And if the list is full, there can be more.
@@ -45,9 +47,8 @@ pub fn mac_in_use(hound: i32) -> Option<Map<FileId, str>> needs { MacSys } {
         others.sort()
         let numbers: Vec<i32> = [hound]
         numbers.append_copy(others)
-        // Zero is macOS itself.
-        let news = numbers.filter({ number => number != 0 && known.insert(number) })
-        if news.is_empty() { break }
+        let news = numbers.filter({ number => !known.contains(number) })
+        if news.is_empty() { return .Some(all) }
         for number in news {
             // What it was started with comes first, because that takes the longest to be there.
             let words = started_with(number, mut buf)
@@ -56,12 +57,15 @@ pub fn mac_in_use(hound: i32) -> Option<Map<FileId, str>> needs { MacSys } {
             let folder = if has_folder { text_at(buf, 152).to_vec() } else { [] }
             let is_known = says(number, 13, 64, mut buf)
             let is_mine = me == 0 || std.bytes.load_u32_le(buf, 36) == me
+            let is_ending = std.bytes.load_u32_le(buf, 32) & 4 != 0
             let name = std.text.from_utf8_lossy(text_at(buf.view_range(0, 32), 16))
-            if !is_known || (is_mine && (!has_folder || words.is_none())) {
-                // If it's gone by now, whatever it started is on the next list.
-                if (try MacSys.getpgid(number)) is .Err(std.os.Errno { code: 3 }) { continue }
-                return .None
+            if !is_known || (is_mine && !is_ending && (!has_folder || words.is_none())) {
+                // A program that's just starting is complete in a moment, and one that's gone isn't on the next list.
+                let _ = std.sync.Latch.new(1).wait_timeout(std.time.millis(1))
+                break
             }
+            let _ = known.insert(number)
+            if is_ending { continue }
             let reads = pipe_of(number, 0, mut buf).0
             let is_ours = ours.contains(number) || (reads != 0 && outputs.contains(reads))
             if is_ours { outputs.push(pipe_of(number, 1, mut buf).1) }
@@ -75,7 +79,7 @@ pub fn mac_in_use(hound: i32) -> Option<Map<FileId, str>> needs { MacSys } {
             note(mut all, name, "$number", is_ours, words ?? std.bytes.Bytes.new(), folder, used) { path => if path.is_empty() { id } else { id_at(under(folder, path), far) } }
         }
     }
-    .Some(all)
+    .None
 }
 
 /// What's at `path` after all links, or zeros. Nobody waits for a server that's gone.
@@ -85,10 +89,11 @@ priv fn id_at(path: [u8], far: Vec<Volume>) -> FileId needs { MacSys } {
 }
 
 /// Puts what macOS says about a program into `buf`: 13 for its numbers and its name, 9 for the
-/// folder it works in. Answers whether that's all there.
+/// folder it works in. Answers whether that's all there. The 1 is for programs that have ended while whoever
+/// started them hasn't noticed, because they're on the list, too.
 priv fn says(number: i32, what: i32, size: u64, mut buf: std.bytes.Bytes) -> bool needs { MacSys } {
     let answer: [u8] = buf.slice_mut(0, size)
-    MacSys.proc_pidinfo(number, what, 0, mut answer) == size.to_i32()
+    MacSys.proc_pidinfo(number, what, 1, mut answer) == size.to_i32()
 }
 
 /// The files and folders that a program has open. For a container on a Mac, that's the only sign: its
@@ -113,17 +118,11 @@ priv fn opened_by(number: i32, mut buf: std.bytes.Bytes) -> Vec<FileId> needs { 
 
 /// The words that a program was started with, each with a zero after it.
 priv fn started_with(number: i32, mut buf: std.bytes.Bytes) -> Option<std.bytes.Bytes> needs { MacSys } {
-    for _i in 0..100 {
-        let name: [i32; 3] = [1, 49, number]
-        let len = buf.len()
-        let all: [u8] = buf.slice_mut(0, len)
-        match (try MacSys.sysctl(mut name, mut all, mut len, 0, 0)) {
-            .Ok(_) => return .Some(std.bytes.Bytes.from_vec(words_in(buf.view_range(0, len)).to_vec())),
-            // A program that's just starting has none yet, for less than a millisecond.
-            .Err(e) => if e.code == std.os.EIO { let _ = std.sync.Latch.new(1).wait_timeout(std.time.millis(1)) } else { break },
-        }
-    }
-    .None
+    let name: [i32; 3] = [1, 49, number]
+    let len = buf.len()
+    let all: [u8] = buf.slice_mut(0, len)
+    if (try MacSys.sysctl(mut name, mut all, mut len, 0, 0)) is .Err(_) { return .None }
+    .Some(std.bytes.Bytes.from_vec(words_in(buf.view_range(0, len)).to_vec()))
 }
 
 /// First comes how many words there are, then the file, then zeros, then the words.

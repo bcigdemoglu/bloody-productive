@@ -1,0 +1,93 @@
+/// What our workflows do, so that those files hold no code. Anybody can type the same lines in the main
+/// folder of this repo:
+///
+///     blood run .github/steps.blood -- check hound
+///     blood run .github/steps.blood -- build hound out/hound
+namespace steps
+
+/// Why a step failed.
+priv struct Broken { priv what: str }
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let words = std.os.args()
+        try {
+            match words.get(0) ?? "" {
+                "check" => for package in words[1..] { check(package)? },
+                "build" if words.len() == 3 => build(words[1], words[2])?,
+                "look" if words.len() == 2 => look(words[1])?,
+                "look-locked" if words.len() == 2 => look_locked(words[1])?,
+                _ => fail Broken { what: "say what to do, see .github/steps.blood" },
+            }
+            0
+        } catch {
+            Broken { what } => { std.sys.Stdio.eprintln("steps: $what"); 1 },
+            std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("steps: $path: $kind"); 1 },
+        }
+    }
+}
+
+/// Starts a program in a folder and waits for it. If it fails, so does the step.
+priv fn start(folder: str, words: Vec<str>) needs { std.sys.Process, std.sys.Stdio } fails { Broken, std.sys.IoError } {
+    let _ = hear(folder, words, .Inherit)?
+}
+
+/// The same, and hands over what it printed. Everybody else sees that only at its end.
+priv fn hear(folder: str, words: Vec<str>, move stdout: std.sys.Stream = .Capture) -> str needs { std.sys.Process, std.sys.Stdio } fails { Broken, std.sys.IoError } {
+    let line = std.text.join(words, " ")
+    std.sys.Stdio.eprintln("$$ $line")
+    let command = std.sys.argv_command(words)
+    command.cwd = folder.clone()
+    command.stdout = stdout
+    command.stderr = .Inherit
+    let out = std.sys.Process.run_status(command)?
+    std.sys.Stdio.eprintln("${out.stdout}(${out.elapsed_ms} ms)")
+    if out.status != .Code(0) { fail Broken { what: "this failed: $line" } }
+    out.stdout
+}
+
+/// Lints a package, and tests it if it has tests.
+priv fn check(package: str) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Broken, std.sys.IoError } {
+    if std.sys.Fs.exists("$package/package.lock")? { start(package, ["blood", "pkg", "fetch"])? }
+    let files = [file.name.clone() for file in std.sys.Fs.list(package)? if file.kind is .File && file.name.ends_with(".blood")]
+    let has_tests = files.any({ name => name.ends_with("_tests.blood") })
+    // Without names, it would also read the packages of others.
+    let lint: Vec<str> = ["blood", "lint"]
+    lint.append_move(files)
+    // Blood lets advice pass, and we don't.
+    if hear(package, lint)? != "ok: 0 lint findings\n" { fail Broken { what: "there are lint findings in $package" } }
+    if has_tests { start(package, ["blood", "test"])? }
+}
+
+/// Builds a package for this kind of machine, as one file that needs nothing else.
+priv fn build(package: str, file: str) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Broken, std.sys.IoError } {
+    let whole = "${std.sys.Fs.resolve(".")?}/$file"
+    std.sys.Fs.make_dir_all(std.path.parent(whole) ?? ".")?
+    // Otherwise it would only run on newer processors, and with each LLVM, another file would come out.
+    let words: Vec<str> = ["env", "BLOOD_CPU=generic", "BLOOD_RELEASE_CC=clang", "blood", "build", "--opt", "z", "-o", whole]
+    if std.os.linux() { words.append_move(["--target", "${hear(".", ["uname", "-m"])?.trim()}-unknown-linux-musl"]) }
+    start(package, words)?
+    if std.os.linux() {
+        // This only says which compilers were there, down to their last update.
+        start(".", ["strip", "--remove-section=.comment", file.clone()])?
+    } else if hear(".", ["otool", "-L", file.clone()])?.trim().lines().len() != 2 {
+        // First comes its own name, then what it needs, and that's one thing.
+        fail Broken { what: "$file needs more than macOS" }
+    }
+    start(".", ["ls", "-l", file.clone()])?
+    start(".", ["shasum", "-a", "256", file.clone()])?
+}
+
+/// Lets Hound look at this machine. Nearly everything on GitHub's can be seen, so Hound has to find it.
+priv fn look(hound: str) needs { std.sys.Process, std.sys.Stdio } fails { Broken, std.sys.IoError } {
+    start(".", ["df", "-h", "/"])?
+    if hear(".", [hound.clone()])?.contains("more are in use") { fail Broken { what: "Hound didn't find everything" } }
+}
+
+/// Lets Hound look at a container that has nothing but Hound, and in which nobody can write anything.
+priv fn look_locked(hound: str) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Broken, std.sys.IoError } {
+    let folder = std.path.parent(hound) ?? "."
+    std.sys.write_text("$folder/Dockerfile", "FROM scratch\nCOPY ${std.path.file_name(hound) ?? ""} /hound\n")?
+    start(folder, ["docker", "build", "--quiet", "--tag", "hound", "."])?
+    if !hear(".", ["timeout", "60", "docker", "run", "--rm", "--read-only", "hound", "/hound"])?.lines().any({ line => line.starts_with("/ is read-only") }) { fail Broken { what: "Hound doesn't say that / is read-only" } }
+}
