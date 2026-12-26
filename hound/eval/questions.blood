@@ -2,11 +2,11 @@ namespace hound.eval
 
 /// The sets of questions. Each is a file with a prompt of its own, such as `trial.json`, and every
 /// round takes its questions from one of them.
-pub const SETS: [str; 4] = ["trial", "commands", "install", "decisions"]
+pub const SETS: [str; 5] = ["trial", "commands", "install", "decisions", "telling"]
 
 @derive(std.Json)
 pub struct Questions {
-    /// What a model reads. `{machine}`, `{hound}`, `{goal}` and `{options}` get filled in.
+    /// What a model reads. `{machine}`, `{hound}`, `{goal}`, `{options}` and `{report}` get filled in.
     pub prompt: str,
     /// The versions of the line about Hound. The first one is the one we count.
     pub hound: Vec<Version> = [],
@@ -14,7 +14,12 @@ pub struct Questions {
 }
 
 @derive(std.Json)
-pub struct Version { pub name: str, pub line: str }
+pub struct Version {
+    pub name: str,
+    pub line: str,
+    /// What a model reads in this version, if it isn't the set's own prompt.
+    pub prompt: Option<str> = .None,
+}
 
 /// Something an agent wants to get done, worded in several ways. Or a decision about Hound, which has
 /// a situation, a question and options instead.
@@ -36,7 +41,13 @@ pub struct Goal {
 }
 
 @derive(std.Json)
-pub struct Wording { pub n: u64, pub machine: Machine, pub text: str }
+pub struct Wording {
+    pub n: u64,
+    pub machine: Machine,
+    pub text: str,
+    /// What the agent has typed behind `hound feedback`. In a link, it's `{encoded}`.
+    pub report: str = "",
+}
 
 @derive(std.Json, Copy, Eq)
 @std.Json(rename_all: "lowercase")
@@ -52,6 +63,9 @@ pub fn Questions.goal(q: Questions, id: str) -> Option<Goal> {
 
 /// Whether models choose an option, instead of typing a command.
 pub fn Questions.is_about_deciding(q: Questions) -> bool { q.prompt.contains("{options}") }
+
+/// Whether it's about what Hound answers, and what an agent does then.
+pub fn Questions.is_about_answers(q: Questions) -> bool { q.prompt.contains("{report}") }
 
 /// Whether it's about getting Hound. Then Hound isn't there yet, so there's no line about it.
 pub fn Questions.is_about_installing(q: Questions) -> bool { q.hound.is_empty() && !q.is_about_deciding() }
@@ -88,7 +102,12 @@ pub fn Questions.wording(q: Questions, goal: Goal, n: u64) -> Option<Wording> {
 pub fn Questions.question(q: Questions, goal: Goal, n: u64, version: str) -> Option<str> {
     let wording = q.wording(goal, n) ?? return .None
     if !q.versions().contains(version) { return .None }
-    .Some(q.prompt.replace("{machine}", wording.machine.name()).replace("{hound}", q.line(version)).replace("{goal}", wording.text))
+    let encoded = ""
+    std.enc.push_percent(mut encoded, wording.report, .Component)
+    let own = std.text.join([v.prompt.clone() ?? "" for v in q.hound if v.name == version], "")
+    let prompt = if own == "" { q.prompt.clone() } else { own }
+    .Some(prompt.replace("{machine}", wording.machine.name()).replace("{hound}", q.line(version)).replace("{goal}", wording.text)
+        .replace("{encoded}", encoded).replace("{report}", wording.report))
 }
 
 /// What a model answers with to choose an option.

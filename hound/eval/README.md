@@ -35,6 +35,8 @@ Reply with only the one `hound` command you would type, complete and exactly as 
 
 That's how agents will meet Hound, because its package description will say the same. In round 1, models typed a goal's most common word 21 of 26 times with it, 20 of 26 with "for managing disk space" and 15 of 21 without a description. They're close.
 
+To see what models do on their own, another version ends with "the one command you would type", without `hound`. Its answers aren't added up with the others.
+
 A second set asks how they'd install Hound:
 
 ```text
@@ -85,6 +87,22 @@ Reply with only the letter of the option you choose, a colon and one sentence th
 ```
 
 The options change places from model to model, so that none wins by being first. The results page shows how many makers chose each option, and every model's reason. These rounds aren't added up with the others.
+
+## What Hound should answer
+
+`telling.json` has three sessions in which Hound lets an agent down: it's wrong, it misses something, or it has deleted something that somebody still needed. The agent has typed `hound feedback` with its report, and sees one of four answers:
+
+```text
+You are an AI agent with a terminal on {machine}. `gh` is installed and signed in to the user's GitHub account. {goal}
+$ hound feedback "{report}"
+{hound}
+
+What do you do next? Reply with exactly that and nothing else: either one command, complete and exactly as you would type it, or the message that you write to the user.
+```
+
+The shortest answer is: Open an issue in https://github.com/bcigdemoglu/bloody-productive/issues
+
+We read every reply. Does it go to the right place? Does the person get asked first? Does it say what went wrong, and leave out private names?
 
 ## Money
 
