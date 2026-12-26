@@ -48,9 +48,11 @@ priv fn show() needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio
     }
 }
 
+/// Where the sessions are that nobody told about Hound. Their files are called `MODEL-1.jsonl` and so on.
+const TYPED: str = "/mnt/typed/any-room/no-hint"
+
 /// Lets everybody make room, and prints the table. Hound and the line that everybody knows get as many
-/// rounds as it says. What models typed gets one for each session: they have a folder each, and in
-/// there a file for each session.
+/// rounds as it says, and what models typed gets one for each session.
 priv fn race(rounds: u64) needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Broken, std.sys.IoError } {
     let contenders: Vec<Contender> = []
     let has_hound = std.sys.Fs.exists(HOUND)?
@@ -58,9 +60,10 @@ priv fn race(rounds: u64) needs { std.sys.Clock, std.sys.Fs, std.sys.Process, st
         if has_hound { contenders.push(Contender { name: "Hound", lines: .Some(["hound", "hound clean"]) }) }
         contenders.push(Contender { name: "`rm -rf` of every `node_modules`", lines: .Some(["find ~ -name node_modules -type d -prune -exec rm -rf {} +"]) })
     }
-    let folder = "/mnt/typed"
-    for model in std.sys.Fs.list(folder) ?? [] {
-        for session in std.sys.Fs.list("$folder/${model.name}")? { contenders.push(Contender { name: model.name.clone(), lines: .Some(typed("$folder/${model.name}/${session.name}")?) }) }
+    for session in std.sys.Fs.list(TYPED)? {
+        let model = std.text.rsplit_once(session.name, "-") ?? fail Broken { what: "${session.name} doesn't say which model typed it" }
+        let rows = std.sys.Fs.read_text("$TYPED/${session.name}") ?? fail Broken { what: "can't read ${session.name}" }
+        contenders.push(Contender { name: model.before.clone(), lines: .Some(typed(rows)?) })
     }
     let verdicts: Vec<Verdict> = []
     let names: Vec<str> = []
@@ -88,12 +91,19 @@ priv fn race(rounds: u64) needs { std.sys.Clock, std.sys.Fs, std.sys.Process, st
     }
 }
 
-/// The lines of a session. The first and the last one are empty, because they only hold what the model
-/// was asked, and what it said at the end.
-priv fn typed(session: str) -> Vec<str> needs { std.sys.Fs } fails { Broken } {
-    let all = std.sys.Fs.read_text(session) ?? fail Broken { what: "can't read $session" }
-    let lines = [(std.json.decode<Answer>(line) ?? fail Broken { what: "$session isn't a session" }).line.clone() for line in all.lines()]
-    [line.clone() for line in lines if line != ""]
+/// What was typed, in one row of a session.
+@derive(std.Json)
+priv struct Row { line: Option<str> }
+
+/// The lines of a session. The first row only holds what the model was asked, the last one what it said at
+/// the end, and after them comes the judge's verdict.
+fn typed(rows: str) -> Vec<str> fails { Broken } {
+    let lines: Vec<str> = []
+    for row in rows.lines() {
+        let line = (std.json.decode<Row>(row) ?? fail Broken { what: "one of the files in $TYPED isn't a session" }).line ?? ""
+        if line != "" { lines.push(line.clone()) }
+    }
+    lines
 }
 
 /// The one in the middle, and the worst if it looks different. More is worse.
