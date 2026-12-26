@@ -20,17 +20,13 @@ pub fn main() -> u8 {
 
 priv fn measure(old: str, new: str, only_samples: bool) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero } {
     for version in [old.clone(), new.clone()] { prepare(version)? }
-    let _ = bash("mkdir -p out/speeds/project; cp hound/speed/project/*.json out/speeds/project; cd out/speeds/project; npm ci --ignore-scripts --no-audit --no-fund")?
+    let _ = bash("mkdir -p out/speeds/project; cp hound/speed/project/*.json out/speeds/project; cd out/speeds/project; npm ci --ignore-scripts --no-audit --no-fund --cache ../cache")?
     std.sys.Stdio.eprintln("${bash("uname -rm; nproc")?.trim().replace("\n", ", ")} processors, ${bash("find out/speeds/project/node_modules | wc -l")?.trim()} files and folders")
     let table = ""
     for (disk, make) in [("ext4", "mkfs.ext4 -q -N 400000"), ("btrfs", "mkfs.btrfs -q")] {
         let _ = bash("cd out/speeds; truncate -s 6G disk; $make disk; mkdir -p now; sudo mount -o loop disk now; sudo mkdir -p now/{proc,tmp,root} now/home/p; sudo cp project/*.json now/home/p; cd now/home/p
             sudo bash -c 'echo node_modules > .gitignore; git init -q; git add .; git -c user.name=a -c user.email=a@b commit -qm one'")?
-        if only_samples {
-            let _ = bash("sudo apt-get install -y --no-install-recommends linux-tools-$$(uname -r) linux-tools-azure || true; echo 0 | sudo tee /proc/sys/kernel/kptr_restrict")?
-            for n in 0..3 { for version in [old.clone(), new.clone()] { std.sys.Stdio.eprintln("SAMPLES $version round ${n + 1}\n${samples(version)?}") } }
-            return
-        }
+        if only_samples { explain(old, new)?; return }
         for (state, before) in [("in memory", ""), ("not in memory", "echo 3 > /proc/sys/vm/drop_caches; ")] {
             let (olds, news): (Vec<Vec<u64>>, Vec<Vec<u64>>) = ([], [])
             for n in 0..ROUNDS {
@@ -77,17 +73,72 @@ priv fn count(version: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.
     std.text.join(lines, "\n")
 }
 
-/// The functions of Linux that a version is in while it cleans, each with all that it calls, and how often.
-priv fn samples(version: str) -> str needs { std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero } {
-    let _ = bash("cd out/speeds; sudo cp -a --no-preserve=ownership project/node_modules now/home/p; sudo cp $version/quick now/hound; sync; sleep 5.5")?
-    let page = bash("cd out/speeds; sudo $$(ls /usr/lib/linux-tools*/*/perf | tail -1) record -a -g -e cpu-clock -F 2999 -o perf.data env -i HOME=/root PATH=/usr/bin:/bin unshare --mount --pid --fork --kill-child --mount-proc=$$PWD/now/proc chroot now /hound clean /home/p")?
-    if !page.contains("\nDeleted") { std.sys.Stdio.eprintln("Nothing went:\n$page"); let _ = bash("exit 1")? }
-    bash("cd out/speeds; sudo $$(ls /usr/lib/linux-tools*/*/perf | tail -1) report -i perf.data --stdio --children -n -g none --comm hound --percentage relative --sort symbol | grep . | sed -n 1,120p")?
+/// Where the time of both versions goes.
+priv fn explain(old: str, new: str) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero } {
+    let versions = [old.clone(), new.clone()]
+    // Then Hound also checks whether npm's cache has every package.
+    let _ = bash("cd out/speeds; sudo mkdir now/root/.npm; sudo cp -r cache/_cacache now/root/.npm")?
+    std.sys.Stdio.eprintln("In milliseconds: start, look at everything and question; links; first check and question; second check; question and move; question, pause and last look; deletion")
+    for is_alone in [true, false] { for n in 0..ROUNDS { for i in [n % 2, 1 - n % 2] {
+        std.sys.Stdio.eprintln("PARTS ${versions[i]} ${if is_alone { "alone" } else { "among ${bash("ls /proc | grep -c '^[0-9]'")?.trim()} programs" }}: ${parts(versions[i], is_alone)?}")
+    } } }
+    for version in versions { std.sys.Stdio.eprintln("REPEATS $version, until the packages move\n${repeats(version)?}") }
+    if bash("command -v apt-get || true")?.is_empty() { return }
+    let _ = bash("sudo apt-get install -y --no-install-recommends linux-tools-$$(uname -r) linux-tools-azure || true; echo 0 | sudo tee /proc/sys/kernel/kptr_restrict")?
+    for version in versions {
+        let _ = bash("d=$$PWD/out/speeds/$version; cd $$d/hound; BLOOD_CPU=generic BLOOD_RELEASE_CC=clang blood build --opt z --symbols -o $$d/named --target $$(uname -m)-unknown-linux-musl; cd ../..
+            [ -e now/home/p/node_modules ] || sudo cp -a --no-preserve=ownership project/node_modules now/home/p; sudo cp $$d/named now/hound; sync; sleep 5.5")?
+        let page = bash("cd out/speeds; sudo $$(ls /usr/lib/linux-tools*/*/perf | tail -1) record -a -g --timestamp-boundary -e cpu-clock -F 2999 -o perf.data env -i HOME=/root PATH=/usr/sbin:/usr/bin:/sbin:/bin unshare --mount --pid --fork --kill-child --mount-proc=$$PWD/now/proc chroot now /hound clean /home/p")?
+        if !page.contains("\nDeleted") { std.sys.Stdio.eprintln("Nothing went:\n$page"); let _ = bash("exit 1")? }
+        let t = clean(version, "")?
+        let all = t[0] + t[1] + t[2]
+        for part in ["0%-${t[0] * 100 / all - 1}%", "${(t[0] + t[1]) * 100 / all + 2}%-98%"] { for how in ["--no-children --sort symbol", "--children --sort symbol"] {
+            std.sys.Stdio.eprintln("SAMPLES $version, $part of the time, $how\n${bash("cd out/speeds; sudo $$(ls /usr/lib/linux-tools*/*/perf | tail -1) report -i perf.data --stdio -n -g none --time $part --comm hound --percentage relative $how | grep . | sed -n 1,90p")?}")
+        } }
+    }
+}
+
+/// How long each part of a cleaning took. Some calls are so rare that they show where the next one begins.
+priv fn parts(version: str, is_alone: bool) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero } {
+    let (borders, times): ([str; 8], Vec<u64>) = (["execve(\"/hound\"", "statfs(\"/home/p\"", "faccessat", "faccessat", "flock", "rename", "rename", "exit_group"], [])
+    for line in start(version, "", "--seccomp-bpf -ttt -e trace=execve,statfs,faccessat,faccessat2,flock,renameat,renameat2,exit_group", is_alone)?.lines() {
+        if times.len() < 8 && line.contains(borders[times.len()]) && !line.contains("<... ") { times.push(line.split(" ").filter({ w => !w.is_empty() })[1].replace(".", "").parse_u64() ?? 0) }
+    }
+    std.text.join([{ let t = times[i] - times[i - 1]; "${t / 1000}.${t / 100 % 10}" } for i in 1..times.len()], " + ")
+}
+
+/// Groups of files and folders that Hound asks for equally often until the packages move: the calls, how many files and
+/// folders get just those, and one of them.
+priv fn repeats(version: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero } {
+    let (calls, box): (Map<str, Vec<str>>, str) = (Map.new(), "${std.sys.Fs.resolve(".")?}/out/speeds/now")
+    for line in start(version, "", "-y -s 400 -e trace=openat,openat2,statx,newfstatat,?stat,?lstat,fstat,faccessat,faccessat2,fcntl,getdents64,readlinkat,renameat,renameat2")?.lines() {
+        if line.contains("renameat") && line.contains("hound-") { break }
+        // The answer to a call that was interrupted.
+        if line.contains("<... ") || !line.contains("(") { continue }
+        let (words, folders, names) = (line.split("(")[0].split(" "), line.split("<"), line.split("\""))
+        let (folder, name) = (if folders.len() > 1 { folders[1].split(">")[0].clone() } else { "" }, if names.len() > 1 { names[1].clone() } else { "" })
+        let path = if name.starts_with("/") { name } else if name.is_empty() || name == "." { folder } else { "$folder/$name" }
+        let i = calls.ensure(path.replace(box, ""), [])
+        calls.with_value_mut(i) { mut all => all.push(words[words.len() - 1].clone()) }
+    }
+    let groups: Map<str, (u64, str)> = Map.new()
+    calls.for_each { path, all =>
+        let sorted = all.clone()
+        sorted.sort()
+        let i = groups.ensure(std.text.join(sorted, " "), (0, path.clone()))
+        groups.with_value_mut(i) { mut g => g.0 += 1 }
+    }
+    let lines: Vec<(u64, str)> = []
+    groups.for_each { key, g => lines.push((g.0, "${g.0} x $key: ${g.1}")) }
+    lines.sort_by { a, b => b.0.cmp(a.0) }
+    lines.truncate(60)
+    std.text.join(lines.map({ l => l.1.clone() }), "\n")
 }
 
 /// Starts a version on a fresh copy, under `strace` with these words, and answers what that has written.
-priv fn start(version: str, before: str, words: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero } {
-    let page = bash("sudo bash -c 'cd out/speeds; [ -e now/home/p/node_modules ] || cp -a --no-preserve=ownership project/node_modules now/home/p; cp $version/quick now/hound; sync; sleep 5.5; ${before}env -i HOME=/root PATH=/usr/sbin:/usr/bin:/sbin:/bin strace -f $words -o trace unshare --mount --pid --fork --kill-child --mount-proc=$$PWD/now/proc chroot now /hound clean /home/p; chmod a+r trace'")?
+priv fn start(version: str, before: str, words: str, is_alone: bool = true) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero } {
+    let kind = if is_alone { "--pid --fork --kill-child" } else { "" }
+    let page = bash("sudo bash -c 'cd out/speeds; [ -e now/home/p/node_modules ] || cp -a --no-preserve=ownership project/node_modules now/home/p; cp $version/quick now/hound; sync; sleep 5.5; ${before}env -i HOME=/root PATH=/usr/sbin:/usr/bin:/sbin:/bin strace -f $words -o trace unshare --mount $kind --mount-proc=$$PWD/now/proc chroot now /hound clean /home/p; chmod a+r trace'")?
     if !page.contains("\nDeleted") { std.sys.Stdio.eprintln("Nothing went:\n$page"); let _ = bash("exit 1")? }
     std.text.from_utf8_lossy(std.sys.Fs.read("out/speeds/trace")?)
 }
