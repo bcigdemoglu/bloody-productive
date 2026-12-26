@@ -38,6 +38,7 @@ What goes in: only what loses something, breaks what a page promises, or sends s
   - New trials by somebody who hasn’t read Hound’s code (`claude/hound-trials`). The old ones are red there, because they expect `build` to go completely.
   - Finish the pages, delete `hound/known/` and its two workflow files. Then a reader who has never seen it.
 - [ ] **Small things, ready on `claude/hound-after`** (tested together): smaller code, Windows’ drives in WSL 2, npm’s cache at another place. Bring in `claude/hound-small-faults` (seven small cures) and the new `main` first.
+- [ ] **Long command lines in containers, ready on `claude/hound-names`** (`c8b0dea`, tested on its own): one line more, so Hound follows as many names of a program in a sandbox or of another user as of any other. `7eeabfb` next to it is only for two strange machines.
 - [ ] In a container, `hound clean` lists up to ten packages from the image among those that stay, though deleting them frees nothing.
 - [ ] **Deleted files that a program still has open** (issue #9): show them with the program and their size.
 - [ ] **“Look closer” leads into caches that say nothing** (issue #11), such as npm’s.
