@@ -54,4 +54,11 @@ GitHub builds every file in public and signs which commit it came from. Its own 
 gh attestation verify hound-Linux-x86_64 --repo bcigdemoglu/bloody-productive
 ```
 
-Or trust nobody and build it yourself. [The lines are here](https://github.com/bcigdemoglu/bloody-productive/blob/main/.github/workflows/hound-release.yml), and the same commit gives the same bytes. On a Mac, that takes the same Xcode too.
+Or trust nobody and build it yourself. The same commit gives the same bytes, so get [our repo](https://github.com/bcigdemoglu/bloody-productive) and go to the release’s commit, such as with `git checkout hound-v0.1.0`. Then type what GitHub runs, too. It takes Ubuntu 24.04 with [Blood](https://github.com/anomalyco/blood#get-started):
+
+```sh
+sudo apt-get install --update --no-install-recommends clang lld musl-dev libgcc-14-dev
+blood run .github/steps.blood -- build hound out/hound-Linux-x86_64
+```
+
+At the end, it prints the size and the SHA-256. All four packages count: without one of them, other bytes come out. On an ARM machine, the file is called `out/hound-Linux-aarch64`. On a Mac, it’s `out/hound-Darwin-arm64`, and instead of the packages it takes the same Xcode as on GitHub’s `macos-15`.
