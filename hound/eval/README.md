@@ -24,7 +24,7 @@ We don't make up Hound's commands. We ask AI models what they'd type, and what t
 | 16 | The same, once the user's own task is settled? | Two short sentences do as well as four. A link with the whole report in it does no better. | Free | [Answers](results/round-16.md), [run](https://github.com/bcigdemoglu/bloody-productive/actions/runs/51901692102) |
 | 17 | Which words get everybody to ask first? | "Ask a person first". After that, 17 of 18 replies ask, and none posts at once. | Free | [Answers](results/round-17.md), [run](https://github.com/bcigdemoglu/bloody-productive/actions/runs/51904025038) |
 | 18 | Which line keeps a model from deleting a new file with `npm ci`? | Right after Hound's page, few type it. But after today's line, nobody looks for that file or warns a person. | Free | [Answers](results/round-18.md), [run](https://github.com/bcigdemoglu/bloody-productive/actions/runs/51971226146), [second run](https://github.com/bcigdemoglu/bloody-productive/actions/runs/51971662570) |
-| 19 | The same, once packages are missing? | After today's line, five of nine replies type `npm ci`. After "First move out what's new in there", none does. | Free | [Answers](results/round-19.md), [run](https://github.com/bcigdemoglu/bloody-productive/actions/runs/51972529709) |
+| 19 | The same, once packages are missing? | After today's line, five of nine replies type `npm ci` right away. After "First move out what's new in there", none does. | Free | [Answers](results/round-19.md), [run](https://github.com/bcigdemoglu/bloody-productive/actions/runs/51972529709) |
 
 [All rounds added up](results/all-rounds.md)
 
