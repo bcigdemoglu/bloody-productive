@@ -130,7 +130,8 @@ priv fn asks_nobody(hound: str, home: str, all: str) -> Vec<str> needs { std.sys
     let rules = "(version 1) (allow default) (deny file-write*) (deny file-read-data (subpath \"/Library/Application Support/com.apple.TCC\"))"
     let folders = [
         "Desktop", "Documents", "Downloads", "Library/Mobile Documents", "Library/CloudStorage", "Library/Containers", "Library/Group Containers", "Library/Photos",
-        "Library/Calendars", "Library/Reminders", "Library/Application Support/AddressBook", "Music/Music", "Movies/TV", "Pictures/Some.photoslibrary", "Pictures/Photo Booth Library",
+        "Library/Calendars", "Library/Reminders", "Library/Application Support/AddressBook", "Music", "Movies/TV", "Pictures/Some.photoslibrary", "Pictures/Photo Booth Library",
+        "Library/Caches/com.apple.Music", "Library/Caches/com.apple.nobody", "Library/Application Support/com.apple.avfoundation",
     ]
     for folder in folders {
         std.sys.Fs.make_dir_all("$home/$folder")?
@@ -142,7 +143,13 @@ priv fn asks_nobody(hound: str, home: str, all: str) -> Vec<str> needs { std.sys
     for (line, last) in [("$hound", "\nNext: "), ("$hound clean", "\nNot enough room? Ask a person what else can go. This shows what's there: hound\n")] {
         let page = say("/", "sandbox-exec -f $all/asks $line")?
         if !page.contains(last) { faults.push("$line doesn't get to the end:\n$page") }
-        if line == hound { for folder in folders { if !page.contains("$home/$folder") { faults.push("the page doesn't say that it left out $home/$folder") } } }
+        if line != hound { continue }
+        for folder in folders {
+            // Everybody has dozens of Apple's own ones, so those in the same place share an entry.
+            let parts = folder.split("com.apple.")
+            let shown = if parts.len() > 1 { "${parts[0]}com.apple.*" } else { folder.clone() }
+            if !page.replace("'", "").contains("$home/$shown") || (shown != folder && page.contains(folder)) { faults.push("the page doesn't say as it should that it left out $home/$folder") }
+        }
     }
     let far = clean_there("$all/far", "sandbox-exec -f $all/asks $hound clean $all/far", [], ["Hound can't read what git has. A person decides."])?
     faults.append_move(far)
@@ -178,7 +185,16 @@ priv fn dead_drive(hound: str, home: str, all: str) -> Vec<str> needs { std.sys.
     for line in ["sudo nfsd stop", "sudo nfsd disable", "sudo pkill -9 nfsd"] { let _ = say("/", line)? }
     // For a while, macOS still answers by itself.
     std.time.sleep(std.time.seconds(70))
+    // Some people keep these on another disk, and a link leads there.
+    for name in ["Music", "Movies", "Pictures"] {
+        // Otherwise, nobody may move them.
+        for line in ["chmod -N $home/$name", "mv $home/$name $all/$name", "ln -s $drive $home/$name"] { run("/", line)? }
+    }
     let faults = clean_there("$all/codex", "$hound clean $all/codex", [], [NOBODY])?
+    for line in ["$hound", "$hound clean", "$hound $all/codex"] {
+        let page = say("/", line)?
+        if !page.contains("Hound couldn't find out which programs are running") { faults.push("$line doesn't get to the end:\n$page") }
+    }
     let page = say("/", "$hound $drive")?
     if !page.contains("Hound gave up, because $drive didn't open.") { faults.push("somebody names it:\n$page") }
     let _ = say("/", "sudo umount -f $drive")?
