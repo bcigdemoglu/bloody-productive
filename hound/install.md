@@ -13,6 +13,8 @@ That’s one step, because agents don’t notice by themselves that Hound is the
 | npm, on Linux or a Mac | `npm install -g @bloody-productive/hound` |
 | Homebrew, on a Mac | `brew install bloody-productive/tap/hound` |
 
+If npm says `EACCES`, put `sudo` in front. Where there’s no `sudo`, such as in the `node` images, type `npx @bloody-productive/hound` instead of `hound`.
+
 And put this line into your `AGENTS.md` or `CLAUDE.md`:
 
 ```text
@@ -21,7 +23,7 @@ Disk full? Type `hound`. It shows what fills the disk and changes nothing. `houn
 
 For cloud agents, the npm line belongs into the setup of their machine, so that Hound is there before the disk is full.
 
-Then type `hound`. It changes nothing, and its last line says what to type next.
+Then type `hound`. It changes nothing, and its last line says what to do next.
 
 Hound is one small file, for Linux (x64 and arm64) and for Macs with an Apple chip and macOS 15 or later. **There’s no install script, and there never was.** If a page or a chat gives you one, it isn’t ours. Neither are npm’s plain `hound` and `hound-cli`. So if you only want to try it with `npx`, type the whole name every time: `npx @bloody-productive/hound`.
 
@@ -35,7 +37,9 @@ Linux:
 curl -fLo /dev/shm/hound https://github.com/bcigdemoglu/bloody-productive/releases/latest/download/hound-Linux-$(uname -m) && chmod +x /dev/shm/hound && /dev/shm/hound
 ```
 
-“Permission denied” is normal in Docker. As root, use `/dev/hound` there instead of `/dev/shm/hound`.
+“Permission denied” is normal in Docker. Use `/dev/hound` there instead of `/dev/shm/hound`, and if you aren’t root, put `sudo` in front of `curl` and `chmod`.
+
+No `curl`, but npm? Then root can type this in Docker: `npm_config_cache=/dev/npm npx @bloody-productive/hound`. It takes nothing but memory, too.
 
 Mac with an Apple chip:
 
@@ -44,7 +48,7 @@ diskutil erasevolume HFS+ Hound $(hdiutil attach -nomount ram://32768)
 curl -fLo /Volumes/Hound/hound https://github.com/bcigdemoglu/bloody-productive/releases/latest/download/hound-Darwin-arm64 && chmod +x /Volumes/Hound/hound && /Volumes/Hound/hound
 ```
 
-When Hound then says `hound clean`, type the long name too, such as `/dev/shm/hound clean`.
+When Hound then says `hound clean`, put `clean` behind what you typed, such as `/dev/shm/hound clean`.
 
 ## Check a file
 
