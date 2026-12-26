@@ -293,12 +293,17 @@ priv fn in_folders(root: str, name: str, times: u64, mut r: std.rand.Rng) -> boo
         }
         for n in 0..PLACES { std.sys.Fs.remove_tree("$root/$n")? }
     }
+    // That takes a break of 50 ms at the wrong moment. On GitHub's ARM machines, it happened twice in 33,412 times. Twice in
+    // here means that Hound doesn't take a last look any more.
+    if (tally.get(LATE) ?? 0) > 1 { faults.push("this happened more than once: $LATE") }
     // Whoever always comes too early or too late has tried nothing.
     for what in ["killed in the middle", "something moved in", "two at once", "one asleep while another one came"] { if !tally.contains(what) { faults.push("this never happened: $what") } }
     let parts: Vec<str> = []
     for i in 0..tally.len() { parts.push("${tally.values_view()[i]} × ${tally.keys_view()[i]}") }
     tell("on $name, where Hound takes ${(pace.early + pace.late) / 1000000} ms: ${std.text.join(parts, ", ")}", faults)?
 }
+
+priv const LATE: str = "something moved in while it deleted"
 
 /// A program that comes with a package, and the project around it.
 priv const PROGRAM: str = "home/me/shop/node_modules/p2/esbuild"
@@ -348,15 +353,19 @@ priv fn get_in_the_way(root: str, place: str, pace: Pace, before: Map<str, Fact>
         let hound = start(root, place)?
         wait(r.below(pace.early))
         let is_in = (try std.sys.Fs.rename("$root/old/$place", "$at/$there")).is_ok()
-        let page = hound.close()?.stdout
+        let out = hound.close()?
+        let page = out.stdout.clone()
         if is_in {
+            // On a busy machine, it can still arrive while Hound deletes. Then it stays with the rest, and Hound says so.
+            let is_late = page.contains("/$place/$folder    Parts of it are gone")
+            if is_late && out.status != .Code(1) { wrong.push("parts of $folder are gone, and Hound's exit code doesn't say so: $page") }
             for _ in 0..2 {
                 let now = facts(at, [])?
-                for path in before.keys_view() { if (path == folder || path.starts_with("$folder/")) && !now.contains_str(path) { wrong.push("something moved into $there, and $path is gone: $page"); break } }
+                for path in before.keys_view() { if !is_late && (path == folder || path.starts_with("$folder/")) && !now.contains_str(path) { wrong.push("something moved into $there, and $path is gone: $page"); break } }
                 if !now.contains("$there/letter") { wrong.push("$there is lost: $page") }
                 page = clean(root, place)?.0.stdout
             }
-            return "something moved in"
+            return if is_late { LATE } else { "something moved in" }
         }
         what = "something came too late for that"
     } else {

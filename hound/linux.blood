@@ -36,13 +36,13 @@ priv fn disks_in(list: str) -> Vec<Disk> needs { std.os.Libc, Sys } {
         let folders: Vec<(std.bytes.Bytes, Entry)> = []
         for part in mounts { if part.disk == m.disk { folders.push((part.path.clone(), part.entry)) } }
         let room = room_at(m.path)
-        found.push(Disk { path: m.path.clone(), room, is_minor: m.path != b"/" && (m.is_memory || room.usable.saturating_add(room.used) < 2 << 30), folders })
+        found.push(Disk { path: m.path.clone(), room, is_minor: m.path != b"/" && (m.is_memory || room.usable.saturating_add(room.used) < 2 << 30), folders, is_windows: m.is_windows })
     }
     found
 }
 
 /// A folder where programs find a disk, or a part of one.
-priv struct Mount { priv disk: str, priv path: std.bytes.Bytes, priv entry: Entry, priv is_memory: bool, priv can_write: bool }
+priv struct Mount { priv disk: str, priv path: std.bytes.Bytes, priv entry: Entry, priv is_memory: bool, priv is_windows: bool, priv can_write: bool }
 
 /// Makes sense of a line in `/proc/self/mountinfo`, such as this one:
 /// `36 35 98:0 /root /path rw,noatime shared:1 - ext4 /dev/sda1 rw`
@@ -57,7 +57,9 @@ priv fn mount_in(line: str, others: Vec<Mount>) -> Option<Mount> needs { std.os.
     let is_disk = (source.starts_with("/dev/") && (!kind.starts_with("fuse") || kind == "fuseblk")) || kind == "zfs"
     // A container's own disk has any name, and a sandbox in there has parts of it at their own places.
     let is_own = path == b"/" || others.any { m => m.disk == words[2] }
-    if !(is_memory || is_disk || is_own) { return .None }
+    // With virtiofs, all drives share one number, and one more mount has them all. So this is only for 9p.
+    let is_windows = line.contains("aname=drvfs")
+    if !(is_memory || is_disk || is_own || is_windows) { return .None }
     let s = try { std.os.lstat_bytes(path)? } catch { std.os.Errno { .. } => return .None }
     // A single file isn't a place to look into.
     if (std.sys.stat_mode(s) & 0xF000) != 0x4000 { return .None }
@@ -65,7 +67,7 @@ priv fn mount_in(line: str, others: Vec<Mount>) -> Option<Mount> needs { std.os.
     let entry = Entry { is_folder: true, is_elsewhere: false, bytes: std.sys.stat_blocks(s).to_u64() * 512, links: std.sys.stat_nlink(s), id, room: id.ino }
     // All parts of a ZFS pool share the same room.
     let disk = if kind == "zfs" { source.split("/")[0].clone() } else { words[2].clone() }
-    .Some(Mount { disk, path, entry, is_memory, can_write: words[5].starts_with("rw") && words[dash + 3].starts_with("rw") })
+    .Some(Mount { disk, path, entry, is_memory, is_windows, can_write: words[5].starts_with("rw") && words[dash + 3].starts_with("rw") })
 }
 
 /// That file writes a space as `\040`, and some others the same way.

@@ -7,6 +7,7 @@ priv fn shown(disks: Vec<Disk>) -> str {
         text.push(" ${quoted(d.path)}:")
         for (path, _) in d.folders { text.push(" ${quoted(path)}") }
         if d.is_minor { text.push(" minor") }
+        if d.is_windows { text.push(" windows") }
     }
     text.trim().clone()
 }
@@ -37,6 +38,7 @@ test "every disk is found once, with all its parts" {
             ("20 1 0:50 / T/a rw - fuse.sshfs me@server:/a rw", ""), ("20 1 0:50 / T/a rw - fuse.portal /dev/fuse rw", ""), ("20 1 8:1 / T/gone rw - ext4 /dev/vda1 rw", ""),
             ("20 1 0:50 / T/a rw - cifs //server/a rw", ""),
             ("20 1 0:50 / T/a rw - 9p none rw", ""),
+            ("20 1 8:1 / T/b rw - ext4 /dev/sdd rw\\n21 1 0:70 / T/a rw,noatime - 9p C:\\134 rw,aname=drvfs;path=C:\\;uid=1000", "T/b: T/b T/a: T/a windows"),
             ("20 1 0:50 / T/a rw - tmpfs tmpfs rw", "T/a: T/a minor"), ("20 1 0:6 / T/a rw - devtmpfs dev rw", "T/a: T/a minor"), ("20 1 0:50 /home T/a rw - zfs tank/home rw", "T/a: T/a"),
             ("", ""), ("20 1 8:1 / \\\\\\x\\9 rw - ext4 /dev/vda1 rw", ""), ("nonsense", ""), ("20 1 8:1 / T/a rw -", ""), ("- - - - - - -", ""),
         ] {
@@ -46,6 +48,17 @@ test "every disk is found once, with all its parts" {
         // What a container has for its root counts, even if it comes from a program, as in Podman.
         assert shown(disks_in("20 1 0:50 / / rw - fuse.fuse-overlayfs fuse-overlayfs rw")) == "/: /"
     }
+}
+
+test "in WSL, Windows' drives count as such, and nothing else does" {
+    // Copied from WSL 3.0.5, first as it comes, then with `virtiofs=true`. The last one is from gVisor.
+    let as_it_comes = "85 75 8:48 / / rw,relatime shared:1 - ext4 /dev/sdd rw,discard\n136 85 0:70 / /mnt/c rw,noatime - 9p C:\\134 rw,aname=drvfs;path=C:\\;uid=1000;gid=1000;symlinkroot=/mnt/,cache=0x5,access=client,msize=65536,trans=fd,rfd=8,wfd=8"
+    let virtiofs = "85 75 8:48 / / rw,relatime shared:1 - ext4 /dev/sdd rw,discard\n137 85 0:67 /706aa684-93e4-4556-86cc-ab01fb617d95 /mnt/c rw,noatime shared:27 - virtiofs drvfsa rw"
+    for list in [as_it_comes, virtiofs] {
+        assert is_on_windows(list, b"/mnt/c/Users/me/shop/node_modules") && is_on_windows(list, b"/mnt/c")
+        assert !is_on_windows(list, b"/home/me/shop/node_modules") && !is_on_windows(list, b"/mnt/cd/shop")
+    }
+    assert !is_on_windows("1 0 0:12 / / rw - 9p none rw,trans=fd,rfdno=4,wfdno=4,aname=/,dfltuid=4294967294,dfltgid=4294967294,dcache=1000,cache=remote_revalidating,disable_fifo_open,overlayfs_stale_read,directfs", b"/workspace/shop/node_modules")
 }
 
 @target(os: "linux")
