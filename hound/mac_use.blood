@@ -10,7 +10,15 @@ pub fn mac_mounts() -> Option<Vec<std.bytes.Bytes>> needs { MacSys } {
 
 /// Other machines can use what's on a network drive. Sticks with FAT or ExFAT don't have the numbers that
 /// Hound goes by. And on HFS+, nothing gets a new date when somebody moves it.
-pub fn mac_can_tell_use(path: [u8]) -> bool needs { MacSys } { text_at(volume_with(path), 72) == b"apfs" }
+///
+/// Before macOS says that a program stands in a folder, it checks whether Hound may know that folder's path.
+/// `fsgetpath` does the same check. So if it says the path, no program can stand there unseen.
+pub fn mac_can_tell_use(path: [u8]) -> bool needs { MacSys } {
+    let volume = volume_with(path)
+    let answer = [0u8; 4096]
+    let len = try { MacSys.fsgetpath(mut answer, volume.view_range(48, 56), facts_about(path, 0)?.1.id.ino)? } catch { std.os.Errno { .. } => 0 }
+    len > 0 && text_at(volume, 72) == b"apfs"
+}
 
 /// Every file and folder that a program stands in, runs, was started with or has open, and which
 /// program, much as `in_use` says it on Linux. `None` if macOS hides something, as it can in a sandbox,
@@ -55,11 +63,15 @@ pub fn mac_in_use(hound: i32) -> Option<Map<FileId, str>> needs { MacSys } {
             let has_folder = says(number, 9, 2352, mut buf)
             let id = if has_folder { FileId { dev: std.bytes.load_u32_le(buf, 0).to_u64(), ino: std.bytes.load_u64_le(buf, 8) } } else { FileId { dev: 0, ino: 0 } }
             let folder = if has_folder { text_at(buf, 152).to_vec() } else { [] }
+            // Of a few programs, macOS says everything but the folder, because it protects that one from Hound.
+            // `mac_can_tell_use` knows that it isn't in the project. But if this goes for whoever started Hound,
+            // macOS hides them all.
+            let is_apart = !has_folder && says(number, 4, 96, mut buf) && (ours.get(1) ?? 0) != number
             let is_known = says(number, 13, 64, mut buf)
             let is_mine = me == 0 || std.bytes.load_u32_le(buf, 36) == me
             let is_ending = std.bytes.load_u32_le(buf, 32) & 4 != 0
             let name = std.text.from_utf8_lossy(text_at(buf.view_range(0, 32), 16))
-            if !is_known || (is_mine && !is_ending && (!has_folder || words.is_none())) {
+            if !is_known || (is_mine && !is_ending && (words.is_none() || !(has_folder || is_apart))) {
                 // A program that's just starting is complete in a moment, and one that's gone isn't on the next list.
                 let _ = std.sync.Latch.new(1).wait_timeout(std.time.millis(1))
                 break
