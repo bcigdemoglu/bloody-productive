@@ -1,0 +1,56 @@
+# Breaks what each of our checks looks at, to see that it turns red. Only here until we know.
+name: Try our checks on broken things
+
+on:
+  push:
+    branches: ["**"]
+    paths:
+      - .github/workflows/hound-try-red.yml
+
+permissions:
+  contents: read
+
+jobs:
+  red:
+    name: Broken things (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The source of the last release that the old lines built (run 51867715145).
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: 43eff8ac415df610bd53a068e55ba34d5700a49f
+          path: out/before
+      - run: sh .github/install-blood.sh
+      - run: sudo apt-get install --update --yes --no-install-recommends musl-dev libgcc-14-dev
+        if: runner.os == 'Linux'
+      # These have to pass, and the file has to be the same as in that run.
+      - run: blood run ../../.github/steps.blood -- build hound out/hound-Darwin-arm64
+        if: runner.os == 'macOS'
+        working-directory: out/before
+      - run: blood run ../../.github/steps.blood -- build hound out/hound-Linux-x86_64
+        if: runner.os == 'Linux'
+        working-directory: out/before
+      # All of these have to fail, each for its own reason.
+      - run: blood run .github/steps.blood -- check .github/red/lint
+        if: always()
+      - run: blood run .github/steps.blood -- check .github/red/failing
+        if: always()
+      - run: blood run .github/steps.blood -- build .github/red/library out/library
+        if: always() && runner.os == 'macOS'
+      - run: sudo fallocate --length 20G /root/hidden
+        if: always() && runner.os == 'Linux'
+      - run: blood run .github/steps.blood -- look out/before/out/hound-Linux-x86_64
+        if: always() && runner.os == 'Linux'
+      - run: sed -i "s/\"--read-only\", //" .github/steps.blood
+        if: always() && runner.os == 'Linux'
+      - run: blood run .github/steps.blood -- look-locked out/before/out/hound-Linux-x86_64
+        if: always() && runner.os == 'Linux'
