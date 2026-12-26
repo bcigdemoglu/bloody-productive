@@ -105,8 +105,9 @@ priv struct Work {
     priv shared: Map<FileId, Shared>,
     /// What somebody left to the others.
     priv waiting: Vec<Next>,
-    /// Where workers are reading right now, or in a folder in there. More work can still come from them.
-    priv reading: Vec<std.bytes.Bytes>,
+    /// The folder that each busy worker opened last: its name, and the place around it. More work can still
+    /// come from them.
+    priv open: Map<u64, (u32, std.bytes.Bytes)>,
 }
 
 /// What each of them has to know.
@@ -155,7 +156,7 @@ pub fn look(disks: Vec<Disk>, so_far: str = "", home: std.bytes.Bytes = std.byte
     let plan = Plan { skipped, workers, deep, ready: std.sync.Semaphore.new(if waiting.is_empty() { workers } else { waiting.len() }), steps: std.sync.Atomic.new(0) }
     let everything = Found { places: [], closed: [] }
     let _ = everything.add(0, b"", true, 0)
-    let work = std.sync.Mutex.new(Work { found: everything, shared: Map.new(), waiting: move waiting, reading: [] })
+    let work = std.sync.Mutex.new(Work { found: everything, shared: Map.new(), waiting: move waiting, open: Map.new() })
     let all_here = std.sync.Latch.new(workers)
     let over = std.sync.WaitFlag.new()
     let _ = std.tasks.run_workers<bool>(workers + 1) { i =>
@@ -163,9 +164,10 @@ pub fn look(disks: Vec<Disk>, so_far: str = "", home: std.bytes.Bytes = std.byte
             if !over.wait_timeout(SOON) {
                 let (found, shared) = work.with { mut w => (w.found.clone(), w.shared.clone()) }
                 tell(sum(move found, shared), so_far, home)
-                if !comes_back(over, plan.steps, 10000000000) {
-                    let (found, shared, reading) = work.with { mut w => (w.found.clone(), w.shared.clone(), w.reading.clone()) }
-                    give_up(sum(move found, shared).so_far(so_far, home), "something in ${one_of(reading)}")
+                while !comes_back(over, plan.steps, 10000000000) {
+                    let (found, shared, open) = work.with { mut w => (w.found.clone(), w.shared.clone(), w.open.clone()) }
+                    let paths = [{ let path = found.path(o.0); go(mut path, o.1); path } for o in open.values_view()]
+                    if !paths.is_empty() { give_up(sum(move found, shared).so_far(so_far, home), one_of(paths)) }
                 }
             }
             return true
@@ -174,7 +176,7 @@ pub fn look(disks: Vec<Disk>, so_far: str = "", home: std.bytes.Bytes = std.byte
         // for each other, but not for long, because some containers allow only a few.
         all_here.count_down()
         if !all_here.wait_timeout(std.time.millis(50)) { all_here.count_down_by(workers) }
-        help(work, plan)
+        help(work, plan, i)
         over.notify_all()
         true
     }
@@ -208,31 +210,31 @@ priv fn sum(move found: Found, shared: Map<FileId, Shared>) -> Found {
 }
 
 /// Reads what's waiting until there's nothing left.
-priv fn help(work: std.sync.Mutex<Work>, plan: Plan) needs { std.os.Libc, Sys } {
+priv fn help(work: std.sync.Mutex<Work>, plan: Plan, worker: u64) needs { std.os.Libc, Sys } {
     let buf = std.bytes.Bytes.new()
     while true {
         plan.ready.acquire(1)
-        let .Some((next, path)) = work.with { mut w => w.take() } else { return }
+        let .Some((next, path)) = work.with { mut w => w.take(worker) } else { return }
         try {
             let folder = std.os.DirFd.open_path_bytes(path, false)?
             defer std.os.DirFd.close_quiet(move folder)
             // Meanwhile, a folder around it can have become a link that leads somewhere else.
             if path_of(folder) is .Some(real) && real != path.view_of() { fail std.os.Errno { code: std.os.ELOOP } }
-            let _ = visit(work, plan, folder, next, 0, mut buf)
+            let _ = visit(work, plan, worker, folder, next, 0, mut buf)
         } catch { std.os.Errno { code } => work.with { mut w => w.miss(next, code) } }
         work.with { mut w =>
-            w.reading.retain { at => at.view_of() != path.view_of() }
+            let _ = w.open.remove(worker)
             // That was the last one, so nobody has to wait any more.
-            if w.reading.is_empty() && w.waiting.is_empty() { plan.ready.release(plan.workers) }
+            if w.open.is_empty() && w.waiting.is_empty() { plan.ready.release(plan.workers) }
         }
     }
 }
 
-priv fn Work.take(mut w: Work) -> Option<(Next, std.bytes.Bytes)> {
+priv fn Work.take(mut w: Work, worker: u64) -> Option<(Next, std.bytes.Bytes)> {
     let next = w.waiting.try_pop()?
     let path = w.found.path(next.around)
     go(mut path, next.name)
-    w.reading.push(path.clone())
+    let _ = w.open.insert(worker, (next.around, next.name.clone()))
     .Some((move next, path))
 }
 
@@ -240,14 +242,18 @@ priv fn Work.take(mut w: Work) -> Option<(Next, std.bytes.Bytes)> {
 priv fn Work.miss(mut w: Work, it: Next, code: i32) { if is_closed(code) { w.found.closed.push(w.found.add(it.around, it.name, true, it.entry.bytes)) } }
 
 /// Reads `folder` and everything in it. Answers whether another worker has nothing to do.
-priv fn visit(work: std.sync.Mutex<Work>, plan: Plan, folder: std.os.DirFd, it: Next, depth: u64, mut buf: std.bytes.Bytes) -> bool needs { std.os.Libc, Sys } {
+priv fn visit(work: std.sync.Mutex<Work>, plan: Plan, worker: u64, folder: std.os.DirFd, it: Next, depth: u64, mut buf: std.bytes.Bytes) -> bool needs { std.os.Libc, Sys } {
     let bytes = it.entry.bytes
     let is_project = false
     let folders: Vec<(std.bytes.Bytes, Entry)> = []
     let files: Vec<(std.bytes.Bytes, Entry)> = []
     let apart: Vec<(std.bytes.Bytes, Entry)> = []
+    let _ = plan.steps.fetch_add(1, .Relaxed)
+    let names = 0u64
     let code = read_folder(folder, mut buf) { name, e =>
-        let _ = plan.steps.fetch_add(1, .Relaxed)
+        // A big folder on a slow disk takes a while. But counting each name would cost a tenth of the time.
+        names += 1
+        if names % 100 == 0 { let _ = plan.steps.fetch_add(1, .Relaxed) }
         // These parts of a btrfs aren't mounted anywhere, and each can be a snapshot of another one.
         if e.is_folder && e.id.ino == 256 && e.id.dev != it.entry.id.dev && !plan.skipped.contains(e.id) { apart.push((std.bytes.Bytes.from_vec(name.to_vec()), e.clone())) }
         // In a container, a file can name another disk than the folder it's in. Folders don't.
@@ -271,7 +277,7 @@ priv fn visit(work: std.sync.Mutex<Work>, plan: Plan, folder: std.os.DirFd, it: 
         if !saw_all { w.found.closed.push(place) }
         for (name, entry) in apart { w.miss(Next { around: place, name: name.clone(), entry }, std.os.EXDEV) }
         for (name, e) in files { if e.links > 1 && name != b"node_modules" { w.share(e, place) } else { let _ = w.found.add(place, name, false, e.bytes) } }
-        w.reading.len() < plan.workers && w.waiting.is_empty()
+        w.open.len() < plan.workers && w.waiting.is_empty()
     }
     while !folders.is_empty() {
         if (help_wanted && folders.len() > 1) || depth == plan.deep {
@@ -282,8 +288,9 @@ priv fn visit(work: std.sync.Mutex<Work>, plan: Plan, folder: std.os.DirFd, it: 
         }
         if folders.try_pop() is .Some((name, entry)) {
             let next = Next { around: place, name: move name, entry }
+            work.with { mut w => let _ = w.open.insert(worker, (place, next.name.clone())) }
             match (try folder.open_dir_at_nofollow_bytes(next.name)) {
-                .Ok(f) => { help_wanted = visit(work, plan, f, next, depth + 1, mut buf); std.os.DirFd.close_quiet(move f) },
+                .Ok(f) => { help_wanted = visit(work, plan, worker, f, next, depth + 1, mut buf); std.os.DirFd.close_quiet(move f) },
                 .Err(e) => work.with { mut w => w.miss(next, e.code) },
             }
         }
