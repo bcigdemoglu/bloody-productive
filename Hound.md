@@ -91,7 +91,7 @@ Four AI agents that had never seen our work each designed such a tool, and all f
 
 1. **What Cargo builds.** We [tried it by hand](hound/ideas/cargo.md) on 12 known Rust projects: 82% of `target` could go, and all 12 came back without the internet.
 2. **What Yarn, pnpm and Bun install.** We [tried them by hand](hound/ideas/pnpm-yarn-bun.md), too. Yarn 4 comes first, because nearly everything becomes free there. With pnpm and Bun, only 6 to 7% does, because all projects share one store.
-3. **Duplicates and messy folders,** on people’s own computers. Each gets its own round of guesses first.
+3. **Duplicates and messy folders,** on people’s own computers. We [looked into duplicates](hound/ideas/duplicates.md): much of what looks like a copy isn’t one, so Hound would only show them. Messy folders get their own round of guesses first.
 4. **A disk map** to look at.
 
 Screenshots get a tool of their own, named after another animal.
