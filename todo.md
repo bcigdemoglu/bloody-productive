@@ -10,7 +10,7 @@ What goes in: only what loses something, breaks what a page promises, or sends s
 
 - [x] Words, pages and commands that can be followed to the letter. Services’ folders in `/var/lib` under other names. Folders of another system (OrbStack). Workspaces.
 - [x] **Issue #8, first half:** where `/` is an overlay, its layer can be seen a second time (Fly, Jules, AgentCore, and exactly the machine in the issue). Cured up to `5427711`, with a strange machine for each. Docker and BuildKit without root, Docker on a Synology, and disks that a cluster shares are in there, too.
-- [ ] **Issue #8, second half:** what came with the image counts as if it could be freed. On an overlay, whatever is older than `/` itself gets left out. Being built, as a commit of its own. If it isn’t green in time, it waits for the next version.
+- [x] **Issue #8, second half:** what came with the image counted as if it could be freed. If `/` is an overlay, whatever is older than that gets left out now, and `hound` says so.
 - [x] **Issue #10:** programs that have only mapped a file, and a place with a broken name in the mount list.
 - [ ] **Issue #13, a hole:** if somebody changed `package.json` but not `package-lock.json`, `npm ci` fails, but Hound still deletes. Being closed on `claude/hound-recipe`.
 - [x] **Issue #13, our words:** corrected, row by row (`e965541`).

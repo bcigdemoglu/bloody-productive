@@ -143,3 +143,19 @@ test "Hound knows where something is mounted" {
         assert all.any { m => m.2 == b"/" } && all.any { m => m.2 == b"/proc" }
     }
 }
+
+@target(os: "linux")
+test "the top folder of an overlay tells since when things are made in there" {
+    provide { std.sys.Host, std.os.Libc, Sys } {
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        let (top, e) = folder_at(std.bytes.of_str(t.path()))?
+        for (kind, part, place, dev, date) in [
+            ("0:45 overlay", "/", top.clone(), e.id.dev, e.born),
+            // Somebody may have moved older things into a part of one. Other disks have nothing below them.
+            ("0:45 overlay", "/a", top.clone(), e.id.dev, 0i64), ("8:1 ext4", "/", top.clone(), e.id.dev, 0),
+            // It's beside this one. Or something else is mounted where that was.
+            ("0:45 overlay", "/", under(top, b"b"), e.id.dev, 0), ("0:45 overlay", "/", top.clone(), e.id.dev + 1, 0),
+        ] { assert layer_date(under(top, b"a"), dev, [(kind.clone(), std.bytes.of_str(part), place.clone().into_vec())]) == date }
+    }
+}
