@@ -21,6 +21,9 @@ pub struct Case {
     pub words: str = "",
 }
 
+/// How a machine gets a project with packages from npm.
+priv const MAKE: str = "make() { mkdir -p $$1/node_modules/a; (cd $$1; echo '{\"packages\":{\"node_modules/a\":{\"version\":\"1\",\"integrity\":\"sha1-x\"}}}' | tee package.json package-lock.json node_modules/.package-lock.json > node_modules/a/package.json; git init -q; git add package*); }";
+
 pub fn cases() -> Vec<Case> {
     [
         Case {
@@ -97,14 +100,41 @@ pub fn cases() -> Vec<Case> {
         },
         Case {
             about: "a project that root gave to a container, and somebody who can't look into that",
-            build: "mkdir -p home/me/shop/node_modules; cd home/me/shop; echo '{\"packages\":{}}' | tee package.json package-lock.json > node_modules/.package-lock.json; git init -q; git add package*; chown -R 1000:1000 .",
-            limit: "unshare --mount bash -c 'mount --bind home/me/shop /mnt; cd /; exec sleep 99' & sleep 0.3;",
-            looks: "", shows: ["sleep (2) is running in there."], at: "/home/me/shop", user: 1000, words: ".",
+            build: "mkdir box; mount -t tmpfs tmpfs box; cp /proc/$$PPID/exe box/node; mkdir -p home/me/shop/node_modules; cd home/me/shop; echo '{\"packages\":{}}' | tee package.json package-lock.json > node_modules/.package-lock.json; git init -q; git add package*; chown -R 1000:1000 .",
+            // And what else hides doesn't keep everything, such as an `ssh-agent`, or Node in another container.
+            limit: "unshare --mount bash -c 'mount --bind home/me/shop /mnt; cd /; exec sleep 99' & setpriv --reuid=1000 --regid=2000 --clear-groups sleep 99 & unshare --mount --root=box --setgid=2000 --setuid=1000 /node rest & sleep 0.3;",
+            looks: "", shows: ["sleep (process 2) is running in there."], at: "/home/me/shop", user: 1000, words: ".",
+        },
+        Case {
+            about: "a container whose root may not look into what others run, as in Docker, and somebody's program in a project",
+            build: "$MAKE; make home/me/shop", limit: "(cd home/me/shop; exec setpriv --reuid=1000 --regid=1000 --clear-groups sleep 99) & sleep 0.3; setpriv --bounding-set=-sys_ptrace",
+            looks: "", shows: ["sleep (process 2) is running in there."], words: "/home/me/shop",
+        },
+        Case {
+            about: "somebody's own Node that hides from them, because it was started with another group",
+            build: "$MAKE; make home/me/shop; chown -R 1000:1000 home/me; cp /bin/sleep node", limit: "setpriv --reuid=1000 --regid=2000 --clear-groups ./node 99 & sleep 0.3;",
+            looks: "", shows: ["Nothing can go, because Hound couldn't find out which programs are running."], user: 1000, words: "/home/me/shop",
+        },
+        Case {
+            about: "two thousand mounts of one disk, and ten services that each have a list of their own",
+            build: "mkdir -p src/{1..32} data/{1..38}; for i in {1..32}; do mount --bind src/$$i data/$$i; done; for i in {33..38}; do mount --rbind data data/$$i; done; cp /proc/$$PPID/exe rest; fallocate -l 1G home/me/mine",
+            limit: "for i in {1..10}; do unshare --mount --root=. /rest rest & done; sleep 1;",
+            looks: "", shows: ["/home/me/mine"], hides: ["couldn't"], words: "/home/me",
+        },
+        Case {
+            about: "a container that got a worktree and the .git of its main copy as two mounts",
+            // Before version 5.8, Linux only tells disks apart.
+            build: "$MAKE; mkdir tree; case $$(uname -r) in 4.*|5.[0-7].*) mount -t tmpfs tmpfs tree ;; esac; make tree; mkdir -p shop/.git/worktrees; mv tree/.git shop/.git/worktrees/tree; echo 'gitdir: /shop/.git/worktrees/tree' > tree/.git; for i in tree shop/.git; do mount --bind $$i $$i; done",
+            looks: "", shows: ["/tree/node_modules    /shop/.git/worktrees/tree is on another disk, or mounted on its own. A person decides."], words: "/tree",
+        },
+        Case {
+            about: "a sandbox that puts a layer for its changes on top of a home folder, with packages from before and from inside",
+            build: "$MAKE; make home/me/old; sleep 0.1; mkdir tmp/top tmp/work; mount -t overlay overlay -o lowerdir=home/me,upperdir=tmp/top,workdir=tmp/work home/me; make home/me/new",
+            looks: "", shows: ["/home/me/old/node_modules    came with this container's image, and deleting that frees nothing. A person decides.", "/home/me/new/node_modules    used just now, needs an hour without use"], words: "/home/me",
         },
         Case {
             about: "a container with packages from its image, in one of which a tool keeps something since then",
-            build: "make() { mkdir -p $$1/node_modules/a; (cd $$1; echo '{\"packages\":{\"node_modules/a\":{\"version\":\"1\",\"integrity\":\"sha1-x\"}}}' | tee package.json package-lock.json node_modules/.package-lock.json > node_modules/a/package.json; git init -q; git add package*); }
-                disk 60G ../host; cp -r . ../host/low; cd ../host; make low/home/me/old; sleep 0.1; mkdir top work; mount -t overlay overlay -o lowerdir=low,upperdir=top,workdir=work ../root; cd ../root; make home/me/new; for p in old new; do mkdir home/me/$$p/node_modules/.cache; fallocate -l 1G home/me/$$p/node_modules/.cache/x; done",
+            build: "$MAKE; disk 60G ../host; cp -r . ../host/low; cd ../host; make low/home/me/old; sleep 0.1; mkdir top work; mount -t overlay overlay -o lowerdir=low,upperdir=top,workdir=work ../root; cd ../root; make home/me/new; for p in old new; do mkdir home/me/$$p/node_modules/.cache; fallocate -l 1G home/me/$$p/node_modules/.cache/x; done",
             looks: "", shows: ["/home/me/old/node_modules    came with this container's image, and deleting that frees nothing. A person decides.", "/home/me/new/node_modules    used just now, needs an hour without use"],
         },
         Case {
