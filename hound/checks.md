@@ -72,6 +72,8 @@ On such a completely full disk, three things can be lost:
 - Hound looks at each package right before it deletes it. What somebody saves in there between the two is gone.
 - If two packages share a file, such as esbuild’s program, deleting one of them gives the file a new date. So after that, Hound only goes by the date of what’s in a file. What somebody overwrites with something older right then, such as with `cp -p`, is gone.
 
+On Linux 5.4, a completely full btrfs sometimes can’t delete either. There, `rm -rf` stops halfway with “No space left on device”, and so can Hound. It says so, and `npm ci` brings back what’s missing.
+
 On a Mac, Codex’s sandbox keeps Hound from writing into `.git`, so nothing goes there. Claude Code’s lets it, but guards a few names such as `.vscode`. A package that has one stays behind in `.git` until `hound clean` runs outside of the sandbox.
 
 ## What it can’t see
