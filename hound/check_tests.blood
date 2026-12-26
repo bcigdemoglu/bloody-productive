@@ -67,10 +67,11 @@ test "a folder goes if nothing speaks against it, and one thing is enough to kee
             // Both, and then a copy that keeps the dates. Of those, only the one of npm's list tells.
             ("find node_modules -type f -exec touch -t 202001010000 {} +; touch node_modules/ms/*.js*", "node_modules/ms was changed after npm put it there"),
             ("touch -m -t 203001010000 node_modules/.cache/tool/* node_modules/.package-lock.json", "goes"),
-            // Somebody moved an old file into a package or a folder of it, and later, npm installed something. It only renews these folders for packages of its own.
+            // Somebody moved an old file into a package or a folder of it, and later, npm installed something. It only renews a package's own folder, and only for another package.
             ("touch -t 203001010000 node_modules/@types/node; touch -t 203101010000 node_modules/.package-lock.json", "node_modules/@types/node was changed after npm put it there"),
             ("mkdir node_modules/ms/lib; touch -t 203001010000 node_modules/ms/lib", "node_modules/ms was changed after npm put it there"),
             ("touch -t 203001010000 node_modules/ms/node_modules/deep", "node_modules/ms/node_modules/deep was changed after npm put it there"),
+            ("mkdir node_modules/ms/lib; touch -t 203001010000 node_modules/ms/lib; touch -t 203101010000 node_modules/ms{,/node_modules}", "node_modules/ms was changed after npm put it there"),
             ("touch -t 203001010000 node_modules/ms node_modules/ms/node_modules", "goes"), ("touch -t 203001010000 node_modules/ms/node_modules{/deep,}", "goes"),
             // On a Mac, `cp -cR` gives every folder a new date, and files keep theirs. What the project's parts have can be older.
             ("find node_modules -type d -exec touch -t 203001010000 {} +", "goes"), ("mkdir node_modules/ms/lib; find node_modules -type d ! -name lib -exec touch -t 203001010000 {} +", "node_modules/@types/node was changed after npm put it there"),
@@ -185,28 +186,34 @@ test "only root can take a file from somebody, so only root can test it" {
 
 test "dates tell whether somebody changed a package after npm put it there" {
     let day: i64 = 86400
-    for (recipe, others, first, written, changed, npm, listed, oldest_written, oldest_changed, answer) in [
-        // An install that took nine minutes, and another package a day later.
-        (0i64, 540i64, 0i64, 540i64, 540i64, 0i64, 560i64, 0i64, 0i64, false), (0, 540, 0, 540, 540, 0, day, 0, 0, false),
-        // A day later, npm put a package into this one, or another version around it.
-        (0, 540, 0, day, day, day, day, 0, 0, false),
+    for (recipe, others, first, changed, written, npm, inner, listed, oldest_written, oldest_changed, answer) in [
+        // An install that took nine minutes, the same after npm installed another package a day later, and that one.
+        (0i64, 540i64, 0i64, 540i64, 540i64, 0i64, 540i64, 560i64, 0i64, 0i64, false), (0, 540, 0, 540, 540, 0, 540, day, 0, 0, false), (day, day, day, day, day, 0, day, day, 0, 0, false),
+        // A day later, npm put a package into this one, or another version around it. The second time, somebody had moved an old file into a folder inside before that.
+        (0, 540, 0, day, day, day, 540, day, 0, 0, false), (0, 540, 0, 2 * day, 2 * day, 2 * day, day, 2 * day, 0, 0, true),
         // Somebody changed something, or everything. After that came another install.
-        (0, 700, 0, 0, 0, 0, 5, 0, 0, true), (day, 0, 0, 0, 0, 0, 5, 0, 0, true), (day, day, 0, 0, 0, 0, 2 * day, 0, 0, true),
+        (0, 700, 0, 0, 0, 0, 0, 5, 0, 0, true), (day, 0, 0, 0, 0, 0, 0, 5, 0, 0, true), (day, day, 0, 0, 0, 0, 0, 2 * day, 0, 0, true),
         // Somebody changed something, everything or nothing, and then came a copy that keeps the dates.
-        (0, day, 3 * day, 0, 3 * day, 0, 70, 0, 3 * day, true), (day, day, 3 * day, 0, 3 * day, 0, 70, 0, 3 * day, true), (0, 60, 3 * day, 60, 3 * day, 0, 70, 0, 3 * day, false),
+        (0, day, 3 * day, 3 * day, 0, 0, 0, 70, 0, 3 * day, true), (day, day, 3 * day, 3 * day, 0, 0, 0, 70, 0, 3 * day, true), (0, 60, 3 * day, 3 * day, 60, 0, 60, 70, 0, 3 * day, false),
         // Another tool put the same package there again.
-        (2 * day, 2 * day, 2 * day, 2 * day, 2 * day, 0, 0, 0, 0, true),
+        (2 * day, 2 * day, 2 * day, 2 * day, 2 * day, 0, 2 * day, 0, 0, 0, true),
         // Somebody moved an old file into it. After that came nothing, another install, a `chmod -R`, or a copy that keeps the dates.
-        (0, 0, 0, day, day, 0, 5, 0, 0, true), (0, 0, 0, day, day, 0, 2 * day, 0, 0, true), (0, 0, 3 * day, day, 3 * day, 0, 5, 0, 3 * day, true),
+        (0, 0, 0, day, day, 0, 0, 5, 0, 0, true), (0, 0, 0, day, day, 0, 0, 2 * day, 0, 0, true), (0, 0, 3 * day, 3 * day, day, 0, 0, 5, 0, 3 * day, true),
         // The same in a copy by `cp -al`. When another copy goes, all its files get a new date.
-        (0, 0, 3 * day, 0, 3 * day, 0, 5, 0, 3 * day, false), (0, 0, 3 * day, 4 * day, 4 * day, 0, 5, 0, 3 * day, true),
+        (0, 0, 3 * day, 3 * day, 0, 0, 0, 5, 0, 3 * day, false), (0, 0, 3 * day, 4 * day, 4 * day, 0, 0, 5, 0, 3 * day, true),
         // Somebody moved a whole package there, a year old.
-        (-365 * day, -365 * day, -365 * day, -365 * day, day, 0, 5, -365 * day, 0, true),
+        (-365 * day, -365 * day, -365 * day, day, -365 * day, 0, -365 * day, 5, -365 * day, 0, true),
         // On a Mac, `cp -cR` keeps the dates of files, but not of folders. Before that, somebody had changed a file, or nothing.
-        (0, day, 3 * day, 3 * day, 3 * day, 0, 5, 3 * day, 3 * day, true), (0, 0, 3 * day, 3 * day, 3 * day, 0, 5, 3 * day, 3 * day, false),
+        (0, day, 3 * day, 3 * day, 3 * day, 0, 3 * day, 5, 3 * day, 3 * day, true), (0, 0, 3 * day, 3 * day, 3 * day, 0, 3 * day, 5, 3 * day, 3 * day, false),
     ] {
         let start = 20000 * day
-        let d = Dates { path: std.bytes.Bytes.new(), recipe: start + recipe, others: start + others, first: start + first, written: start + written, changed: start + changed, npm: start + npm }
+        let d = Dates { path: std.bytes.Bytes.new(), recipe: start + recipe, others: start + others, first: start + first, changed: start + changed, written: start + written, npm: start + npm, inner: start + inner }
         assert is_changed(d, start + listed, start + oldest_written, start + oldest_changed) == answer
+    }
+    // A file, a folder, and a link. npm 9 leaves one to Python in what it compiles, and after a `chmod -R`, only links keep their old date.
+    for (is_folder, read, changed, answer) in [(false, 1i64, 1i64, (1i64, 5i64)), (true, 1, 9, (5, 9)), (false, 0, 1, (5, 5))] {
+        let d = Dates { path: std.bytes.Bytes.new(), first: 5, changed: 5, written: 0, npm: 0 }
+        note_dates(mut d, Entry { is_folder, is_elsewhere: false, bytes: 0, links: 1, id: FileId { dev: 1, ino: 1 }, room: 1, written: 1, changed, read }, false)
+        assert (d.first, d.changed) == answer
     }
 }

@@ -15,7 +15,7 @@ This page belongs to [Hound](../Hound.md), which clears npm’s `node_modules` s
 | The same holds for the `node_modules` of the project’s parts (its `workspaces`) and of the libraries inside it (`file:./lib`), and none of those is a link. The project isn’t a part of a bigger one itself. | `npm ci` in the project renews them too. A package made by hand in a part was lost, also behind a link, and so was a change in a library. npm reported success. Typed in a part, `npm ci` emptied the main `node_modules` instead. If the bigger project had no recipe from npm, it refused. |
 | Every package in the list has the same checksum in `package-lock.json`, for the same place, and none comes from a local file. Links to the project’s own parts need none. What’s marked as `extraneous` there doesn’t count, because npm hasn’t installed it since version 11. | A package added with `npm install --no-save` was lost. One from a local file that was gone came back only from npm’s cache. |
 | In each package, `package.json` and the newest other file are at most 10 minutes apart, and nothing was written more than 10 minutes after the first file got there, or after npm’s list. | Changes made by hand would be lost. After a `chmod -R`, everything looks as if it had just got there, and only the date of that list still gave two changed files away. After normal installs, the two were never more than 139 seconds apart, even on a slow line. |
-| No folder of a package is more than 10 minutes newer than the package itself, unless npm put or moved something there, or every folder in `node_modules` is new. | An old file that somebody moved into a package only shows in the date of its folder. After another `npm install`, after a `chmod -R`, or once another linked copy (`cp -al`) was gone, Hound didn’t see it any more. And on a Mac, the quick copy with `cp -cR` gives every folder a new date, though nobody changed anything. An `npm install` that failed can look like a change, too, because npm moves some packages away and back. Then the folder stays. |
+| Neither a package’s folder nor one inside it is more than 10 minutes newer than the package itself, unless every folder in `node_modules` is new. Only the package’s own folder may be, if npm put or moved something there. | An old file that somebody moved into a package only shows in the date of its folder. After another `npm install`, after a `chmod -R`, or once another linked copy (`cp -al`) was gone, Hound didn’t see it any more. And on a Mac, the quick copy with `cp -cR` gives every folder a new date, though nobody changed anything. An `npm install` that failed can look like a change, too, because npm moves some packages away and back. Then the folder stays. We tried 19 known projects, each with at least two versions of npm, and that only happened to Eleventy with npm 10. |
 
 It goes by itself only if this holds too. Otherwise it goes when you name the project:
 
@@ -76,7 +76,10 @@ On a Mac, Codex’s sandbox keeps Hound from writing into `.git`, so nothing goe
 **Changes**, which would be lost:
 - One made within ten minutes after npm put the package there, or one written right into a file that kept its old date, such as with `cp -p`.
 - One in a folder that was copied later without its dates, such as with `cp -r`. Then every file looks equally new. `cp -cR` on a Mac only does that to folders, so there it’s an old file that somebody had moved in.
-- A whole package that somebody replaced by hand, if another `npm install`, a `chmod -R` or a copy came later, or less than ten minutes before. Then npm’s list still names the published one. The same goes for an old file in a project’s only package, if that has no folders.
+- A whole package that somebody replaced by hand, if another `npm install`, a `chmod -R`, a `chown -R` or a copy came later, or less than ten minutes before. Then npm’s list still names the published one.
+- An old file that somebody moved right next to a package’s `package.json`, if npm put another package into that one later. In a tiny project, any old file that somebody moved in, if npm has renewed every other folder since.
+- Whatever somebody put right into `node_modules` under a name that starts with a dot, or into one of those folders, such as a script of their own in `.bin`. Hound takes that for something that a tool made.
+- Where somebody pointed a link by hand, such as the one to a part of the project, and which rights they gave a file. npm sets both back.
 
 **Use.** If Hound misses one of these, a program stops until `npm ci` has run. Only what it writes into the packages at that very moment is lost:
 - Reading, on disks that don’t record it, and a second reading on the same day on most Linux disks. A Mac records only the first reading after a change, so there, “nobody read the packages” proves nothing.
@@ -91,9 +94,14 @@ On a Mac, Codex’s sandbox keeps Hound from writing into `.git`, so nothing goe
 - A link to the packages from somewhere else, if you only ask about one folder and no program stands there. After `npm link`, it then doesn’t even see a running one.
 - That the project’s own server runs the agent, if the agent names that project.
 
-**Whether `npm ci` works:**
+**Whether `npm ci` brings everything back.** Nobody’s work is lost here, but it can take one more line. We tried each of these with real packages, though not with every version of npm:
 - What a package’s own install script wants from the internet. 13 of 18 well-known projects had such a package when we looked, mostly `esbuild`.
+- Whether the files in npm’s cache are whole. If one isn’t, npm needs the internet.
 - Whether the recipe still fits. If `npm ci` refuses because `package.json` was changed since, `npm install` helps.
+- Whether npm accepts what it has installed itself. If two packages want different versions of a third one, `npm ci` can refuse with `ERESOLVE`, in December 2026 even right after `npm install typescript ts-jest`. `npm ci --force` brings back exactly what was there. With `--legacy-peer-deps`, Jest was missing.
+- What install scripts have made, such as Prisma’s client or the program of `bcrypt` 5. Hound only knows what was compiled into `build/Release`. npm 12 runs no script that nobody has approved, but names it and says how. With `ignore-scripts=true`, none run, and npm says nothing. Then `npx prisma generate` helps, or `npm rebuild bcrypt --ignore-scripts=false`.
+- Where somebody types it, and with which npm. Packages for a container with Alpine only come back in there. With `NODE_ENV=production`, those for development don’t. npm 12 refuses packages from an address (`EALLOWREMOTE`). Older ones leave out what `npm patch` has changed, and if there’s an `npm-shrinkwrap.json`, they go by that instead.
+- Whose command it is, if two packages have one with the same name. Afterwards, `.bin` can lead to the other one.
 
 If a network drive’s server is gone and git’s folder or npm’s cache is on there, Hound waits, as every other program does.
 
