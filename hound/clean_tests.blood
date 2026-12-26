@@ -317,30 +317,6 @@ test "what isn't the folder that was checked goes back, and what's gone is nobod
     }
 }
 
-/// As soon as Hound says that the first folder is gone, somebody takes the second one out of git's folder.
-priv layer Rescuer(a: str): std.sys.Stdio needs { std.sys.Stdio, std.sys.Process } {
-    fn write_out(bytes: [u8]) fails { std.sys.IoError } {
-        let _: Option<str> = try act("$a/2/shop", "mv .git/hound-* mine")
-        std.sys.Stdio.write_out(bytes)?
-    }
-    ..
-}
-
-test "whoever takes packages back before it's their turn gets all of them" {
-    provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
-        let t = std.r#test.TempDir.with_prefix("hound")?
-        defer { std.r#test.TempDir.close_quiet(move t) }
-        let a = t.path().clone()
-        for project in ["1", "2"] { put("$a/$project/x", 1)?; make_shop("$a/$project", "")? }
-        let (all, ids) = (names_in(a, "2/shop/node_modules")?, [id_of("$a/1/shop/node_modules")?, id_of("$a/2/shop/node_modules")?])
-        let (m, c, held) = (quiet_machine(a, 200), Cleaning { seen: [Map.new()], ..new_cleaning() }, Vec.new_linear<Held>())
-        for i in 0..2 { if (try hold("$a/${i + 1}/shop", ids[i], m.now, "hound-look-${ids[i].ino}")) is .Ok(it) { held.push_linear(move it) } }
-        provide { std.sys.Stdio.Capture, Rescuer(a) } { for _n in 0..2 { held = c.go_on(m, move held) } }
-        for it in move held { close(move it) }
-        assert c.failed.is_empty() && c.kept.map({ k => k.note.clone() }) == [GONE] && names_in(a, "2/shop/mine")? == all
-    }
-}
-
 /// As soon as Hound says that the first folder is gone, somebody does something in each of the others. They've had
 /// their last look by then.
 priv layer Latecomer(a: str, acts: Vec<str>): std.sys.Stdio needs { std.sys.Stdio, std.sys.Process } {
@@ -349,6 +325,26 @@ priv layer Latecomer(a: str, acts: Vec<str>): std.sys.Stdio needs { std.sys.Stdi
         std.sys.Stdio.write_out(bytes)?
     }
     ..
+}
+
+test "whoever takes packages back before it's their turn gets all of them, and what nobody can see isn't gone" {
+    provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        let a = t.path().clone()
+        for i in 0..3 { put("$a/$i/x", 1)?; make_shop("$a/$i", "")? }
+        let (all, ids) = (names_in(a, "1/shop/node_modules")?, [id_of("$a/$i/shop/node_modules")? for i in 0..3])
+        let (m, c, held) = (quiet_machine(a, 200), Cleaning { seen: [Map.new()], ..new_cleaning() }, Vec.new_linear<Held>())
+        for i in 0..3 { if (try hold("$a/$i/shop", ids[i], m.now, "hound-look-${ids[i].ino}")) is .Ok(it) { held.push_linear(move it) } }
+        provide { std.sys.Stdio.Capture, Latecomer(a, ["", "mv $$there shop/mine", "chmod 0 shop/.git"]) } { for _n in 0..2 { held = c.go_on(m, move held) } }
+        for it in move held { close(move it) }
+        let _ = bash("chmod 755 '$a/2/shop/.git'")?
+        // Nothing keeps root from looking, so there the last ones go.
+        let (there, is_root) = ("2/shop/.git/hound-look-${ids[2].ino}", std.os.current_euid() == .Some(0))
+        let (kept, failed) = (std.text.join(c.kept.map({ k => k.note.clone() }), ", "), std.text.join(c.failed.map({ f => f.note.clone() }), ", "))
+        assert "$kept; $failed" == "$GONE; ${if is_root { "" } else { "$UNSEEN, and it can't go back. It's in $a/$there now. A person decides." }}"
+        assert names_in(a, "1/shop/mine")? == all && (is_root || names_in(a, there)? == all)
+    }
 }
 
 test "whatever somebody does after the last look comes back, too" {
