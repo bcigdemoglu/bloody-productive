@@ -2,7 +2,7 @@
 
 For whoever takes over: one line per piece of work, the most urgent first. The newest version is always on the branch `claude/hound-next` (`git show origin/claude/hound-next:todo.md`). Whoever finishes, starts or drops something changes its line. Read `AGENTS.md` and `diary.md` first.
 
-**As of December 26, 2026, 19:35 UTC.** Hound 0.1.0 is built and tested, but nothing is published. Only the owner publishes, makes accounts or allows money to be spent.
+**As of December 26, 2026, 19:40 UTC.** Hound 0.1.0 is built and tested, but nothing is published. Only the owner publishes, makes accounts or allows money to be spent.
 
 ## 1. Now: the last changes for 0.1.0, on `claude/hound-next`
 
@@ -25,12 +25,20 @@ What goes in: only what loses something, breaks what a page promises, or sends s
 
 ## 3. After 0.1.0, in this order
 
-- [ ] **Cargo** (`claude/hound-cargo`): built, 80% of `target` goes, green on Linux and macOS 15. Left: bring in the new `main`, a reader who has never seen it, and new trials (`claude/hound-trials`, by somebody who hasn’t read Hound’s code). Its tester works on `claude/hound-wide`.
+- [ ] **Cargo** (`claude/hound-cargo`): built, 80% of `target` goes, green on Linux and macOS 15. Left, in this order:
+  - Bring in the new `main`.
+  - Two losses that its tester found (`claude/hound-wide`, all numbers in the message of `e2d3e31`). On a completely full btrfs, `.fingerprint` goes first, and then a build writes over a fix in a build script’s folder (19 of 49). Idea: `incremental` first. And what lands in `hound-NUMBER` right before Hound is killed goes with the next Hound, without another look (3 files, `checks.md` says so).
+  - New trials by somebody who hasn’t read Hound’s code (`claude/hound-trials`). The old ones are red there, because they expect `build` to go completely.
+  - `claude/hound-crowd` (`4c1897d`) has the mended test for exact moments. Merge that one, too.
+  - A reader who has never seen it.
 - [ ] **What came with the image** (issue #8, second half): on an overlay, folders from the image count as if they could be freed. They should be left out, as anything older than `/` itself. That also makes a look much faster there.
 - [ ] **Small things, ready on `claude/hound-after`** (tested together): smaller code, Windows’ drives in WSL 2, npm’s cache at another place. Bring in `claude/hound-small-faults` (seven small cures) and the new `main` first.
 - [ ] **Deleted files that a program still has open** (issue #9): show them with the program and their size.
 - [ ] **“Look closer” leads into caches that say nothing** (issue #11), such as npm’s.
-- [ ] **Yarn 4** (`claude/hound-yarn`, contains Cargo): built, all eleven known projects measured. Left: pages, then somebody new who attacks it.
+- [ ] **Yarn 4** (`claude/hound-yarn`, `28acaa8`, contains Cargo): built, with pages. 9 of 11 known projects go and come back without the internet. Left, in this order:
+  - The last round over the known projects judges changes with `hound`, but only `hound clean` looks closely enough. Let `change_things` in `hound/known-yarn/main.blood` ask `hound clean`, as `copy_it` does, and put the new run’s link into `checks.md` and `ideas/pnpm-yarn-bun.md`. Then delete `hound/known-yarn/` and its two workflow files.
+  - After “Parts of it are gone”, use the same words as for npm, with `yarn install --immutable`. In `Hound.md`, “under 900 KB” is no longer true with Yarn.
+  - Somebody new attacks it: changes that keep a file’s size, within ten seconds after the install or in a project that several programs copied at once. To decide: compare every file with Yarn’s archives? Surer and shorter, but reading 249 MB took 1.8 to 3.2 seconds.
 - [ ] npm: an edit within ten minutes after its package was installed can get lost if another `npm install` follows (issue #13). The sure cure is comparing with npm’s archive.
 - [ ] npm: a change that was made before the project was copied with `cp -r`. Yarn’s part has a trick for it.
 - [ ] Homebrew on Linux, `.deb` files and a container image (issue #12): see `hound/ideas/distribution.md`.
