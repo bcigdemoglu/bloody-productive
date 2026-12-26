@@ -25,7 +25,7 @@ Match the scope to a GitHub account we own: `@bcigdemoglu/hound`, or `@bloody-pr
 
 [Round 4](../eval/results/round-4.md) asked three models. On Macs, 10 of 16 answers went to Homebrew. Linux had no favorite; 7 of 14 would install a guess.
 
-- **Some look it up.** Claude always looked first, 5 of 12 times [on GitHub](https://docs.github.com/en/search-github/searching-on-github/searching-for-repositories). Every search word must match, so our repo’s description and `main`’s README need “hound”, “disk”, “space”, “cleanup”, “mac” and “agent”. Neither mentions Hound today.
+- **Some look it up.** Claude always looked first, 5 of 12 times [on GitHub](https://docs.github.com/en/search-github/searching-on-github/searching-for-repositories). Every search word must match, so our repo’s topics and `main`’s README need “hound”, “disk”, “space”, “cleanup”, “mac” and “agent”.
 - **Some read project files.** Give people one exact line for `AGENTS.md` and each setup file, once the name is ours: agents will run it.
 - **Some invent an install script.** Say beside every install line that there’s none, though agents that guess first won’t read it. We can’t own every address: [GitHub](https://docs.github.com/en/site-policy/other-site-policies/github-username-policy) and npm forbid holding names, and `hound.dev` is [taken](https://pubapi.registry.google/rdap/domain/hound.dev).
 
