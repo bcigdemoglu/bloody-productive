@@ -43,7 +43,7 @@ work() { local v=$$1 at=$$2; shift 2; case $$at in app) (cd $$app; exec timeout 
 change() { [ $$2 = 1 ] && return; echo \"fn main() { println!(\\\"{} $$2\\\", app::all()) }\" > $$app/../$$1/src/main.rs; [ $$(($$2 % 2)) = 0 ] || echo \"// $$2\" >> $$app/../$$1/part/src/lib.rs; }
 works() { local w out; for w in 'build -q' 'run -q' 'test -q'; do out=$$(work $$1 $$2 $$w) || { echo \"$$1 can't $$w in $$2: $$out\"; return; }; if [ \"$$w\" = 'run -q' ] && [ \"$${out##*$$'\\n'}\" != \"21 $$3\" ]; then echo \"$$1 says $$out and not 21 $$3\"; return; fi; done; echo fine; }
 choose() { t=$$app/target/$$1 f=$$2; id=$$(stat -c %i $$t/$$f); sub=$$(cd $$t/$$f; find . -type d | sort | shuf -n 1 --random-source=<(yes $$4)); other=$$(stat -c %i $$t/$$3); }
-arrive() { local d; for d in $$t/$$f $$t/hound-look-$$id $$t/hound-$$id; do { echo mine > $$d/$$sub/mine-$$((++n)).txt; } 2> /dev/null && echo $${d##*/}/$$sub && return; done; echo nobody; }
+arrive() { local d; n=$$((n + 1)); for d in $$t/$$f $$t/hound-look-$$id $$t/hound-$$id; do { echo mine $$n > $$d/$$sub/mine-$$n.txt; } 2> /dev/null && echo $$n in $${d##*/}/$$sub && return; done; echo nobody; }
 move() { while [ -e /proc/$$1 ] && [ -d $$app/target/debug/deps ] && [ -d $$app/target/debug/incremental ] && [ -d $$app/target/release/incremental ]; do :; done; }
 delete() { while [ -e /proc/$$1 ] && ! [ -e $$t/hound-$$id ]; do :; done; }"
 
@@ -122,7 +122,7 @@ pub fn builds_on(dir: str, hound: str, seed: u64, kind: str, minutes: u64) -> u8
             // Cargo believes what `.fingerprint` says about `build`. So it matters if only one of the two stays.
             let other = if name == "build" { ".fingerprint" } else { ["deps", "build", "incremental", ".fingerprint"][r.below(4)].clone() }
             let first = if r.below(2) == 0 { "move $$hound; f=$other id=$$other sub=. arrive; " } else { "" }
-            script = "$RUST; $WORK; choose ${["debug", "release"][r.below(2)]} $name $other ${r.below(100000)}; clean exec > page & hound=$$!; $first$wait; arrive; wait; echo ----; list; (cd now; find home/me/app/target -name 'mine-*.txt'); echo ----; cat page; echo ----; change app $number; works $version app $number"
+            script = "$RUST; $WORK; choose ${["debug", "release"][r.below(2)]} $name $other ${r.below(100000)}; clean exec > page & hound=$$!; $first$wait; arrive; wait; echo ----; list; (cd now; find home/me/app/target -name 'mine-*.txt' -exec grep -H . {} +); echo ----; cat page; echo ----; change app $number; works $version app $number"
         } else {
             // Only who works in the project itself may test it, because nobody else shows that a test comes next.
             words = ["build", "check", "run", "build --release", "clean", "test", "test --test t"][r.below(if place == "app" { 7 } else { 5 })].clone()
@@ -146,7 +146,11 @@ pub fn builds_on(dir: str, hound: str, seed: u64, kind: str, minutes: u64) -> u8
         } else if way < 6 {
             wrong = changed(before, facts_in(answer[1], []), "")
             let (came, found, page) = (answer[0].trim().split("\n").filter({ l => l != "nobody" }), answer[2].trim().split("\n").filter({ l => !l.is_empty() }), answer[3].clone())
-            if found.len() < came.len() { wrong.push("something that landed in ${std.text.join(came, " or ")} is lost") }
+            // Each one has a name and a text of its own, so that none can hide another one.
+            for one in came {
+                let n = one.split(" ")[0]
+                if !found.any({ f => f.ends_with("/mine-$n.txt:mine $n") }) { wrong.push("what landed as number $one is lost") }
+            }
             // Either it's back where Cargo looks for it, or the page says where it is.
             if found.any({ f => f.contains("/hound-") }) && !page.contains("/hound-") { wrong.push("${std.text.join(found, " or ")} isn't on the page") }
             let halves = page.lines().filter({ l => l.contains("Parts of it are gone") })
