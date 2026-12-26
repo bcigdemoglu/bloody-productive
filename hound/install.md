@@ -33,7 +33,7 @@ For cloud agents, the npm line belongs into the setup of their machine, so that 
 
 Then type `hound`. It changes nothing, and its last line says what to do next.
 
-Hound is one small file, for Linux (x64 and arm64) and for Macs with an Apple chip and macOS 15 or later. **There’s no install script, and there never was.** If a page or a chat gives you one, it isn’t ours. Neither are npm’s plain `hound` and `hound-cli`. So if you only want to try it with `npx`, type the whole name every time: `npx @bloody-productive/hound`.
+Hound is one small file, for Linux 4.18 or later (x64 and arm64) and for Macs with an Apple chip and macOS 15 or later. **There’s no install script, and there never was.** If a page or a chat gives you one, it isn’t ours. Neither are npm’s plain `hound` and `hound-cli`. So if you only want to try it with `npx`, type the whole name every time: `npx @bloody-productive/hound`.
 
 ## When the disk is already full
 

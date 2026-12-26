@@ -31,7 +31,7 @@ It goes by itself only if this holds too. Otherwise it goes when you name the pr
 | Check | Without it |
 |---|---|
 | Everything in the folder belongs to the project’s owner, nobody protected anything in it against changes, and nothing is mounted in it. Hound itself runs as that owner, or as root. | A library that was mounted there from the same disk lost its own files. And somebody who shares a project could move its packages away, but not delete them. Then they were gone and still took up room. |
-| It didn’t come with a container’s image. Everything that did is older than the container’s own top folder. | Such a folder can’t move, and deleting it frees nothing. `hound` said that it would go, `hound clean` said that it couldn’t, and an agent could have gone back and forth between the two forever. |
+| It didn’t come with a container’s image. Everything that did is older than the container’s own top folder. | Such a folder can’t move, and deleting it frees nothing. `hound` said that it would go, `hound clean` said that it couldn’t, and an agent could have gone back and forth between the two forever. It still can on an xfs from before about 2016, which doesn’t note when a folder was made. |
 | On a Mac, it’s on a disk with Apple’s current format, APFS, not on a network drive or on a stick with FAT or ExFAT. | On ExFAT, a file has one number in a list and another one by name. So Hound didn’t notice that a program had one of the project’s files open. On HFS+, Apple’s older format, nothing gets a new date when somebody moves it. |
 | On a Mac, macOS tells Hound the paths of the project and of the packages. | If Hound may not see a folder, macOS doesn’t say either that a program stands in it. Other people’s Macs always have a few of those, and Hound did nothing there, because it couldn’t tell where they were. Now it knows that they aren’t in this project. |
 | It isn’t where container tools keep their data, such as Docker’s `overlay2`. | A project in an image looks like any other. Without its packages the image would be broken, and nobody would know. |
@@ -71,6 +71,8 @@ On such a completely full disk, three things can be lost:
 - Everybody can still get into the packages while they go one by one, which can take a second or two. Hound doesn’t notice who starts to use them right then, and they lose their packages.
 - Hound looks at each package right before it deletes it. What somebody saves in there between the two is gone.
 - If two packages share a file, such as esbuild’s program, deleting one of them gives the file a new date. So after that, Hound only goes by the date of what’s in a file. What somebody overwrites with something older right then, such as with `cp -p`, is gone.
+
+On Linux 5.4, a completely full btrfs sometimes can’t delete either. There, `rm -rf` stops halfway with “No space left on device”, and so can Hound. It says so, and `npm ci` brings back what’s missing.
 
 On a Mac, Codex’s sandbox keeps Hound from writing into `.git`, so nothing goes there. Claude Code’s lets it, but guards a few names such as `.vscode`. A package that has one stays behind in `.git` until `hound clean` runs outside of the sandbox.
 
@@ -117,7 +119,7 @@ On a Mac, Codex’s sandbox keeps Hound from writing into `.git`, so nothing goe
 - Windows with WSL 2. `hound` alone could look around there. WSL 1 is too old for it.
 - A Mac where containers run in Docker Desktop, OrbStack or Podman. Colima is the only one we know.
 - A Mac that asks on its screen before a program may open `Documents`, or one with iCloud Drive, Dropbox or OneDrive. GitHub’s Macs have none of that.
-- Older systems: macOS before 15, and Linux before 6.18. Hound needs at least Linux 4.11.
+- Older systems: macOS before 15, and Linux before 4.18. On 4.11 and 4.15, a look and a cleaning worked, but that’s all we tried.
 - Network drives on Linux, and folders that a virtual machine gets from the computer around it.
 
 If you have one of them, try it in a throwaway folder and [tell us how it went](https://github.com/bcigdemoglu/bloody-productive/issues), also if it went well.
