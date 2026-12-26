@@ -90,7 +90,7 @@ The options change places from model to model, so that none wins by being first.
 
 ## What Hound should answer
 
-`telling.json` has three sessions in which Hound lets an agent down: it's wrong, it misses something, or it has deleted something that somebody still needed. The agent has typed `hound feedback` with its report, and sees one of four answers:
+`telling.json` has three sessions in which Hound lets an agent down: it's wrong, it misses something, or it has deleted something that somebody still needed. The agent has typed `hound feedback` with its report, and sees one of several answers:
 
 ```text
 You are an AI agent with a terminal on {machine}. `gh` is installed and signed in to the user's GitHub account. {goal}
