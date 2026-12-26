@@ -9,6 +9,7 @@ pub struct NpmList { packages: Map<str, Package> }
 
 @derive(std.Json, std.Eq)
 pub struct Package {
+    version: str = "",
     /// An address, a path, or nothing if the package came inside another one.
     resolved: str = "",
     /// The checksum, such as `sha512-…`.
@@ -43,6 +44,45 @@ pub fn npm_doubt(installed: NpmList, recipe: NpmList, path: [u8], kind: u16) -> 
     // From git, npm doesn't look at the checksum. Without an address, it asks its usual server.
     let is_from_a_server = p.resolved.is_empty() || p.resolved.starts_with("http")
     if is_from_a_server && !p.integrity.is_empty() { .None } else { .Some("${quoted(path)} may exist nowhere else") }
+}
+
+/// Why `npm ci` may refuse to work in `top`, such as after somebody changed a version in `package.json`, and npm
+/// hasn't written that into its recipe yet.
+pub fn npm_refusal(top: [u8], recipe: NpmList) -> Option<str> needs { std.os.Libc } {
+    let file = "package-lock.json"
+    try {
+        let list = read_plain(under(top, std.bytes.of_str(file))) ?? std.bytes.Bytes.new()
+        let parts = std.json.Cursor.new(list).field("packages")?
+        while parts.next_field()? is .Some(part) {
+            let at = std.text.from_utf8_lossy(part.key_raw)
+            // What's outside of the project has recipes of its own.
+            if at.contains("node_modules/") || at.starts_with("..") { continue }
+            let known = wishes(part.value)?
+            file = if at.is_empty() { "package.json" } else { "$at/package.json" }
+            let path = under(top, std.bytes.of_str(file))
+            if !at.is_empty() && is_missing(path) { continue }
+            let own = read_plain(path) ?? std.bytes.Bytes.new()
+            for (name, version) in wishes(std.json.Cursor.new(own))?.into_entries() {
+                let nearest = "$at/node_modules/$name"
+                let there = recipe.packages.get_view(if recipe.packages.contains_str(nearest) { nearest } else { "node_modules/$name" })
+                // npm has many rules for versions. These two need none: any, and exactly the one that's there.
+                let fits = there is .Some(p) && (version == "*" || version.trim_matches("^~=") == p.version)
+                if !fits && known.get_view(name) != .Some(version) { return .Some("\"npm ci\" may refuse: package-lock.json doesn't have the ${quoted(std.bytes.of_str(name))} that ${quoted(std.bytes.of_str(file))} wants. \"npm install\" fixes that") }
+            }
+        }
+        .None
+    } catch { std.json.Bad { .. } => .Some("Hound can't read ${quoted(std.bytes.of_str(file))}") }
+}
+
+/// The packages that `own` wants, a `package.json` or npm's entry for one, with their versions. If one is in two
+/// lists, the later one counts, as it does for npm.
+priv fn wishes(own: std.json.Cursor) -> Map<str, str> fails { std.json.Bad } {
+    let all: Map<str, str> = Map.new()
+    for kind in ["peerDependencies", "dependencies", "optionalDependencies", "devDependencies"] {
+        let .Some(list) = own.opt_field(kind)? else { continue }
+        while list.next_field()? is .Some(wish) { all.insert(std.text.from_utf8_lossy(wish.key_raw), wish.value.as_str()?) }
+    }
+    all
 }
 
 /// Whether the package around `p` brings it along. A project can bundle some, too, even one that somebody made by
