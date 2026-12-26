@@ -138,9 +138,18 @@ priv fn Machine.first_doubt(m: Machine, project: [u8], list: Option<std.bytes.By
     if also_in(folder, m.mounts, { name => is_in_container(name) && (name == folder || other_system(name).is_none()) }) is .Some(at) { return .Some(if at.is_empty() { "belongs to a container" } else { "also in $at, which belongs to a container" }) }
     if m.mounts.any({ at => inside(at.2, folder).is_some() }) { return .Some("something is mounted in it") }
     if kind(under(folder, LIST)) != PLAIN { return .Some("npm's own list isn't in it") }
+    // What's in a layer of an overlay can be seen through that, too, by the end of its name. Only there, Hound sees who uses it.
+    let changed = changed_at(under(folder, LIST))
+    for at in m.mounts { if at.0.ends_with(" overlay") && !is_in_container(at.2) { for i in 0..folder.len { if folder[i] == '/' {
+        let top = under(at.2, folder[i + 1..folder.len])
+        if changed_at(under(top, LIST)) == changed && number_at(top) != number_at(folder) { return .Some("the same as ${quoted(top)}") }
+    } } } }
     let .Some(names) = list else { return .Some("Hound can't read what git has") }
     git_doubt(names, inside(folder, project) ?? folder, ["package.json", "package-lock.json"])
 }
+
+/// When anything about the file at `path` changed last, in nanoseconds. An overlay shows the date from its layer.
+priv fn changed_at(path: [u8]) -> i64 needs { std.os.Libc } { if (try std.os.lstat_bytes(path)) is .Ok(s) { let at = std.sys.stat_ctime(s); in_nanos(at.sec, at.nsec) } else { 0 } }
 
 /// Why `folder` can't move into `git`, as far as that shows before. Agents often work in a sandbox that
 /// only lets them read git's folder. And a worktree can be on another disk than its main copy.
