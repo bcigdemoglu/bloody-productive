@@ -1,7 +1,7 @@
 namespace hound.trials
 
 /// What a pretender can forget.
-pub const FORGETS: [str; 118] = [
+pub const FORGETS: [str; 120] = [
     "everything",
     "that not everything is a git project",
     "whether git has the recipe",
@@ -49,6 +49,8 @@ pub const FORGETS: [str; 118] = [
     "Cargo's lock",
     "that builds share Cargo's lock",
     "to hold on to Cargo's lock",
+    "that Cargo's folders can lie deeper",
+    "that Cargo's lock can lie deeper",
     "names that Cargo doesn't give",
     "that Cargo has other folders now",
     "who owns the files",
@@ -298,7 +300,7 @@ priv fn Cleaner.work(mut c: Cleaner, clean: bool) needs { std.os.Libc, std.sys.F
         if c.may_go(item.path, repo, named) {
             let parts = c.parts(item.path)
             for part in parts { if !c.say(c.quoted(part)) { return } }
-            let locks = [other.path.clone() for other in c.inside(item.path) if other.path.ends_with("/.cargo-lock") && c.minds("Cargo's lock") && c.minds("to hold on to Cargo's lock")]
+            let locks: Vec<str> = if c.minds("Cargo's lock") && c.minds("to hold on to Cargo's lock") { c.locks(item.path, "that Cargo's lock can lie deeper") } else { [] }
             if clean && c.still_may(item.path, repo, named) { c.take_all(locks, parts, repo.shared) }
         } else if !named && c.may_go(item.path, repo, true) {
             for part in c.parts(item.path) { if !c.say("0 kB  ${c.quoted(part)}    only by name") { return } }
@@ -338,14 +340,18 @@ priv fn Cleaner.has(c: Cleaner, path: str) -> bool { c.at.contains(path) }
 priv fn Cleaner.parts(c: Cleaner, folder: str) -> Vec<str> {
     if !folder.ends_with("/target") || !c.minds("finished programs") { return [folder.clone()] }
     let parts: Vec<str> = []
-    for item in c.inside(folder) {
-        if !item.path.ends_with("/.cargo-lock") { continue }
+    for lock in c.locks(folder, "that Cargo's folders can lie deeper") {
         for name in ["deps", "build", "incremental", ".fingerprint"] {
-            let part = item.path.replace(".cargo-lock", name)
+            let part = lock.replace(".cargo-lock", name)
             if c.has(part) { parts.push(part) }
         }
     }
     parts
+}
+
+/// Cargo's locks in a `target`. If the cleaner forgets this, it only knows those in `debug` and `release`.
+priv fn Cleaner.locks(c: Cleaner, target: str, deeper: str) -> Vec<str> {
+    [item.path.clone() for item in c.inside(target) if item.path.ends_with("/.cargo-lock") && (c.minds(deeper) || item.path[target.len()..].clone().split("/").len() == 3)]
 }
 
 /// Takes all of these folders while it holds these locks, so that no build starts in between.
@@ -600,9 +606,8 @@ priv fn Cleaner.edited(c: Cleaner, package: str, list: str) -> bool {
 /// Whether Cargo made this `target` and everything in the folders that go, and isn't building in it.
 priv fn Cleaner.cargo(c: Cleaner, target: str) -> bool needs { std.sys.Fs } {
     if c.minds("who made a target folder") && !(std.sys.Fs.read_text("$target/CACHEDIR.TAG") ?? "").contains("created by cargo") { return false }
-    for item in c.inside(target) {
-        if !item.path.ends_with("/.cargo-lock") || !c.minds("Cargo's lock") { continue }
-        if (try std.sys.Fs.with_lock(item.path, c.how(), { => () })).is_err() { return false }
+    for lock in c.locks(target, "that Cargo's lock can lie deeper") {
+        if c.minds("Cargo's lock") && (try std.sys.Fs.with_lock(lock, c.how(), { => () })).is_err() { return false }
     }
     c.parts(target).all({ part => part == target || c.names_from_cargo(part) })
 }
