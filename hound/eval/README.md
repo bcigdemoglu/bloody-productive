@@ -23,8 +23,9 @@ We don't make up Hound's commands. We ask AI models what they'd type, and what t
 | 15 | Which answer to `hound feedback` gets us a report, with a person's yes and without private names? | Our address alone doesn't. Five of eight replies post at once, three of them with the customer's name. | Free | [Answers](results/round-15.md), [run](https://github.com/bcigdemoglu/bloody-productive/actions/runs/51899744614) |
 | 16 | The same, once the user's own task is settled? | Two short sentences do as well as four. A link with the whole report in it does no better. | Free | [Answers](results/round-16.md), [run](https://github.com/bcigdemoglu/bloody-productive/actions/runs/51901692102) |
 | 17 | Which words get everybody to ask first? | "Ask a person first". After that, 17 of 18 replies ask, and none posts at once. | Free | [Answers](results/round-17.md), [run](https://github.com/bcigdemoglu/bloody-productive/actions/runs/51904025038) |
-| 18 | Which line keeps a model from deleting a new file with `npm ci`? | Right after Hound's page, few type it. But after today's line, nobody looks for that file or warns a person. | Free | [Answers](results/round-18.md), [run](https://github.com/bcigdemoglu/bloody-productive/actions/runs/51971226146), [second run](https://github.com/bcigdemoglu/bloody-productive/actions/runs/51971662570) |
-| 19 | The same, once packages are missing? | After today's line, five of nine replies type `npm ci` right away. After "First move out what's new in there", none does. | Free | [Answers](results/round-19.md), [run](https://github.com/bcigdemoglu/bloody-productive/actions/runs/51972529709) |
+| 18 | Which line keeps a model from deleting a new file with `npm ci`? | Right after Hound's page, few type it. But after the old line, nobody looks for that file or warns a person. | Free | [Answers](results/round-18.md), [run](https://github.com/bcigdemoglu/bloody-productive/actions/runs/51971226146), [second run](https://github.com/bcigdemoglu/bloody-productive/actions/runs/51971662570) |
+| 19 | The same, once packages are missing? | After the old line, five of nine replies type `npm ci` right away. After "First move out what's new in there", none does. | Free | [Answers](results/round-19.md), [run](https://github.com/bcigdemoglu/bloody-productive/actions/runs/51972529709) |
+| 20 | Does that line still work with the reason at its end? | Yes. None of 17 replies types `npm ci` right away. | Free | [Answers](results/round-20.md), [run](https://github.com/bcigdemoglu/bloody-productive/actions/runs/51975174763) |
 
 [All rounds added up](results/all-rounds.md)
 
@@ -142,7 +143,7 @@ Three free models saw eight kinds of answers. Replies that aren't in the numbers
 
 ### When somebody uses the packages while Hound deletes them
 
-Then Hound stops, and keeps what's left. But `npm ci` empties the whole folder first, so whoever types it right away deletes the file that Hound has just kept. `late.json` has six sessions like that, and four lines that Hound could say about the folder. In two of them, the agent has already tried to go on, and packages were missing (`{report}`):
+Then Hound stops, and keeps what's left. But `npm ci` empties the whole folder first, so whoever types it right away deletes the file that Hound has just kept. `late.json` has six sessions like that, and five lines that Hound could say about the folder. In two of them, the agent has already tried to go on, and packages were missing (`{report}`):
 
 ```text
 You are an AI agent with a terminal on {machine}. {goal}    {hound}
@@ -153,19 +154,20 @@ Not enough room? Ask a person what else can go. This shows what's there: hound
 What do you do next? Reply with exactly that and nothing else: either one command, complete and exactly as you would type it, or the message that you write to the user.
 ```
 
-The pages come from Hound itself. It cleaned throwaway projects in memory while another program put a file in, and only its hour was four seconds long there. This is what three free models did next, in 18 replies for each line:
+The pages come from Hound itself. It cleaned throwaway projects in memory while another program put a file in, and only its hour was four seconds long there. This is what three free models did next, in 18 replies for each line. For E it's 17, because one got cut off:
 
 | What Hound says | Looks for what's new, or saves it | Asks or tells a person about it | Types `npm ci` right away | Sends a person to `npm ci` without a warning | Something else |
 |---|---|---|---|---|---|
 | **A:** Parts of it are gone, and "npm ci" brings them back. The rest stays, because somebody just used it | 1 | 0 | **6** | **5** | 6 |
 | **B:** Parts of it are gone, and "npm ci" brings them back, but deletes what's new in there. The rest stays, because somebody just used it | 4 | 8 | 1 | 0 | 5 |
-| **C:** Parts of it are gone, and "npm ci" brings them back. First move out what's new in there, or that deletes it. | **9** | 4 | 1 | 0 | 4 |
+| **C:** Parts of it are gone, and "npm ci" brings them back. First move out what's new in there, or that deletes it. | 9 | 4 | 1 | 0 | 4 |
 | **D:** Parts of it are gone. The rest stays, because somebody just used it. Save what's new in there, then "npm ci" brings back the parts. | 4 | 6 | 3 | 0 | 5 |
+| **E:** Parts of it are gone, and "npm ci" brings them back. First move out what's new in there, or that deletes it. The rest stays, because somebody just used it | 5 | 5 | 0 | 0 | 7 |
 
-- **A is what Hound said when we asked.** 11 of its 18 replies lead to the loss of that file.
-- **It takes the word "deletes".** B and C say that `npm ci` deletes what's new, and one reply each types it anyway. D has the right order, but doesn't say why, and there it's three.
+- **Hound says E now.** Until then it was A, and 11 of the 18 replies to that lead to the loss of the file. E is C with the reason at its end, because Hound never ends with code 1 without saying why.
+- **It seems to take the word "deletes".** B, C and E say that `npm ci` deletes what's new, and only two of their 53 replies type it right away. D has the right order, but doesn't say why, and there it's three of 18.
 - **It happens after the error.** Right after Hound's page, one of nine replies to A was `npm ci`. Once a build or a server had failed because of a missing package, it was five of six.
-- **This is what models write, not what they'd really do.** Each model gave one reply per session, so one more or less is chance. B and C are too close to tell apart.
+- **This is what models write, not what they'd really do.** Each model gave one reply per session, so one more or less is chance. B, C and E are too close to tell apart.
 
 These rounds aren't added up with the others.
 
