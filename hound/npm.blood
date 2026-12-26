@@ -91,13 +91,28 @@ pub fn Case.look_npm(mut c: Case, m: Machine, project: [u8], folder: [u8], mut u
         let (up, has_parts) = (folder[0..i], folder[i] == '/' && read_plain(under(folder[0..i], b"package.json")) is .Some(own) && std.text.from_utf8_lossy(own).contains("\"workspaces\""))
         if has_parts && !(npm_list(under(up, b"package-lock.json")) is .Some(all) && all.packages.values_view().all({ p => !p.link || under(up, std.bytes.of_str(p.resolved)) != around(folder) })) { c.no("\"npm ci\" in there may work on ${quoted(up)} instead") }
     }
+    // With `sudo`, that's the cache of somebody else.
+    let has_all = (try folder_at(m.npm_cache)) is .Ok((_, cache)) && cache.owner == start.owner && is_in_npm_cache(m.npm_cache, recipe, around(folder))
+    if !has_all { c.reasons.push("needs the internet to come back") }
+    c.look_packages(m, folder, start, recipe.packages, mut u, "npm", LIST) { path, kind, _ =>
+        (npm_doubt(installed, recipe, path, kind), installed.packages.get_view(std.text.from_utf8_lossy(path)) is .Some(p) && p.has_script, .None)
+    }
+    // npm writes that file anew with every install. Whatever git doesn't have of it would be lost.
+    if !is_missing(under(around(folder), b"yarn.lock")) { c.reasons.push("\"npm ci\" would also rewrite its yarn.lock") }
+}
+
+/// Goes through the packages that `tool` put into `folder`, and also notes who used them. It wrote its `list` last.
+/// `about` gets the path and kind of each, and what the disk says about it. It answers with what speaks against it,
+/// whether a script of its own writes some of its files, and how many things it has if nobody touched it. Without
+/// that number, only the dates can tell.
+pub fn Case.look_packages(mut c: Case, m: Machine, folder: [u8], start: Entry, recipe: Map<str, Package>, mut u: Use, tool: str, list_name: [u8], about: ([u8], u16, Entry) -> (Option<str>, bool, Option<u64>) from {}) needs { std.os.Libc, Sys } {
     let packages: Vec<Dates> = []
     let list = start.clone()
     let (written, changed, folders) = (start.written, start.changed, start.nanos)
     let waiting: Vec<(std.bytes.Bytes, Where)> = [(std.bytes.Bytes.from_vec(folder.to_vec()), .Between(0))]
     // `npm ci` also renews what the project's own parts and libraries have. Outside of it, only parts.
     let has_no_parts = read_plain(under(around(folder), b"package.json")) is .Some(own) && !std.text.from_utf8_lossy(own).contains("\"workspaces\"")
-    for p in recipe.packages.values_view() {
+    for p in recipe.values_view() {
         if !p.link || p.resolved.is_empty() || (has_no_parts && p.resolved.starts_with("..")) { continue }
         let its = std.bytes.Bytes.from_vec(beside(folder).to_vec())
         its.push_bytes(std.bytes.of_str("${p.resolved}/node_modules"))
@@ -105,23 +120,24 @@ pub fn Case.look_npm(mut c: Case, m: Machine, project: [u8], folder: [u8], mut u
         if !is_missing(its) { waiting.push((its, .Between(0))) }
     }
     c.walk(m, folder, start, move waiting, mut u) { path, e, at =>
-        // In npm's lists, names start beside the folder.
+        // In the tools' lists, names start beside the folder.
         let (short, name) = (path[beside(folder).len..path.len], path[beside(path).len..path.len])
         if e.is_folder && inside(path, folder).is_some() { written = std.num.min(written, e.written); folders = std.num.min(folders, e.nanos) }
         let doubt: Option<str> = .None
         let next = at
         match at {
-            .Between(since) => if short == b"node_modules/.package-lock.json" { list = e.clone() }
+            .Between(since) => if name == list_name && around(path) == folder { list = e.clone() }
                 else if name[0] == '.' { next = .Kept }
                 // A folder such as `@types` only has packages in it.
                 else if !e.is_folder || name[0] != '@' {
-                    doubt = npm_doubt(installed, recipe, short, if e.is_folder { FOLDER } else { kind(path) })
+                    let (why, has_script, things) = about(short, if e.is_folder { FOLDER } else { kind(path) }, e)
+                    doubt = why
                     next = .In(packages.len(), true)
-                    if e.is_folder { packages.push(Dates { path: std.bytes.Bytes.from_vec(path.to_vec()), first: e.changed, written: e.written, changed: e.changed, npm: since, born: e.born, folder: e.nanos, has_script: installed.packages.get_view(std.text.from_utf8_lossy(short)) is .Some(p) && p.has_script }) }
+                    if e.is_folder { packages.push(Dates { path: std.bytes.Bytes.from_vec(path.to_vec()), first: e.changed, written: e.written, changed: e.changed, npm: since, born: e.born, folder: e.nanos, has_script, things }) }
                 },
             .In(i, is_top) => {
                 next = .In(i, false)
-                // npm puts packages into others, and moves them when the one around them gets another version.
+                // The tools put packages into others, and move them when the one around them gets another version.
                 if e.is_folder && is_top && name == b"node_modules" { next = .Between(e.written); packages[i].npm = std.num.max(packages[i].npm, e.written) }
                 else { note_dates(mut packages[i], e, is_top && name == b"package.json") }
             },
@@ -141,14 +157,10 @@ pub fn Case.look_npm(mut c: Case, m: Machine, project: [u8], folder: [u8], mut u
         // until then can't have a newer file either, unless somebody changed it before the next install. A newer folder
         // can also have another package from npm in it. And `npm rebuild` lets a package's own script write again.
         let is_touched = !p.has_script && (is_newer(p, list.nanos, folders) || (p.born < list.born && is_newer(p, list.born, i64.MAX)))
-        if is_touched || is_changed(p, list.written, written, changed) { c.no("${quoted(p.path.view_range(beside(folder).len, p.path.len()))} was changed after npm put it there") }
+        let is_same = if p.things is .Some(n) { p.count == n } else { !is_touched && !is_changed(p, list.written, written, changed) }
+        if !is_same { c.no("${quoted(p.path.view_range(beside(folder).len, p.path.len()))} was changed after $tool put it there") }
     }
-    // With `sudo`, that's the cache of somebody else.
-    let has_all = (try folder_at(m.npm_cache)) is .Ok((_, cache)) && cache.owner == start.owner && is_in_npm_cache(m.npm_cache, recipe, around(folder))
-    if !has_all { c.reasons.push("needs the internet to come back") }
     if packages.any({ p => kind(under(p.path, b"build/Release")) != 0 }) { c.reasons.push("a package was compiled for this machine") }
-    // npm writes that file anew with every install. Whatever git doesn't have of it would be lost.
-    if !is_missing(under(around(folder), b"yarn.lock")) { c.reasons.push("\"npm ci\" would also rewrite its yarn.lock") }
 }
 
 /// Where something lies in a `node_modules`: between the packages, in one of them and maybe right at
@@ -179,10 +191,14 @@ priv struct Dates {
     priv folder: i64,
     /// Whether a script of its own writes some of its files.
     priv has_script: bool = false,
+    /// How many files, folders and links it has, without the packages in it, and how many it should have.
+    priv count: u64 = 0,
+    priv things: Option<u64> = .None,
 }
 
 /// Notes the dates of something in there. Its `package.json` is the recipe.
 priv fn note_dates(mut d: Dates, e: Entry, is_recipe: bool) {
+    d.count += 1
     if e.is_folder { d.inner = std.num.max(d.inner, e.written); d.changed = std.num.max(d.changed, e.changed); d.folder = std.num.max(d.folder, e.nanos); return }
     // Only links have no date for reading. `chmod -R` leaves them out, so they can be older. Some
     // copies give them a new date, but not the files.
