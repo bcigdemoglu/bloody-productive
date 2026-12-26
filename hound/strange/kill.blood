@@ -8,9 +8,11 @@ priv const BUILD_RS: str = "fn main() { println!(\"cargo:rerun-if-changed=build.
 priv const MAIN_RS: str = "include!(concat!(env!(\"OUT_DIR\"), \"/seven.rs\")); fn main() { println!(\"{SEVEN}\") }"
 
 /// `build` makes it in the current folder and runs it, first the way Cargo did before version 1.100, and then the way it
-/// does since then. Rust belongs to whoever typed `sudo`.
+/// does since then. Only after a `change` in the code does it need everything again, and the compiler its notes about the
+/// last time. Rust belongs to whoever typed `sudo`.
 priv const RUST: str = "home=$$(eval echo ~$$SUDO_USER); export PATH=$$home/.cargo/bin:$$PATH RUSTUP_HOME=$${RUSTUP_HOME:-$$home/.rustup} CARGO_HOME=$$PWD/cargo CARGO_INCREMENTAL=1
-build() { for v in 1.99.0 1.101.0; do cargo +$$v build -q --offline 2>&1 && target/debug/tool; done; }"
+build() { for v in 1.99.0 1.101.0; do cargo +$$v build -q --offline 2>&1 && target/debug/tool; done; }
+change() { echo | tee -a build.rs >> src/main.rs; }"
 
 /// What `build` prints if all is well.
 priv const MADE: str = "7\n7"
@@ -42,7 +44,9 @@ echo 'gitdir: /home/me/shop/.git/worktrees/tree' > ../tree/.git; echo /home/me/t
 cd ../tree; install 10 30; cd ../other; install 10 30; save; cd ../native; install 5 10; mkdir -p node_modules/p2/build/Release; save
 # Beside small projects, this one would make all the room. Another one shares what Cargo makes there.
 if [ -z \"$$big\" ]; then mkdir -p ../tool/src; ln -s ../tool/target ../other/target; cd ../tool; echo \"$CARGO_TOML\" > Cargo.toml; echo '$BUILD_RS' > build.rs; echo '$MAIN_RS' > src/main.rs; echo target > .gitignore; [ \"$$(build)\" = \"$MADE\" ]; save; fi
-cd ../../..; ago='60 days ago'; find . -xdev -exec touch -h -d \"$$ago\" {} +; find . -xdev -printf \"set_inode_field <%i> ctime $$(date -u -d \"$$ago\" +%Y%m%d%H%M%S)\\n\" > ../dates
+# The Rust project looks like a copy: an hour after it was written, everything in it changed.
+cd ../../..; ago=$$(date -d '60 days ago' '+%F %T'); changed() { date -u -d \"$$ago $$1\" '+set_inode_field <%%i> ctime %Y%m%d%H%M%S\\n'; }
+find . -xdev -exec touch -h -d \"$$ago\" {} +; find . -xdev \\( -path './home/me/tool/*' -printf \"$$(changed '1 hour')\" -o -printf \"$$(changed)\" \\) > ../dates
 cd ..; umount now; debugfs -w -f dates old.img &> /dev/null"
 
 /// The same on a btrfs that's so full that nothing can be moved any more.
@@ -159,8 +163,8 @@ priv fn kill_often(dir: str, image: str, times: u64, mut faults: Vec<str>) -> st
         let at = took * n / times
         let kill = "$BEGIN; while [ $$(($${EPOCHREALTIME/[.,]} - s)) -lt $at ]; do :; done; kill -KILL $$!; wait"
         if n % 10 == 5 && before.contains_str("home/me/tool") {
-            let says = on_a_copy(dir, image, "$kill; find now/home/me -maxdepth 1 -name 'rest*' -delete; $RUST; (cd now/home/me/tool; build)")?[0].trim()
-            if says != MADE { faults.push("killed after $at of $took microseconds, and then somebody built: $says") }
+            let says = on_a_copy(dir, image, "$kill; find now/home/me -maxdepth 1 -name 'rest*' -delete; $RUST; (cd now/home/me/tool; build; change; build)")?[0].trim()
+            if says != "$MADE\n$MADE" { faults.push("killed after $at of $took microseconds, and then somebody built: $says") }
             builds += 1
         }
         let answer = on_a_copy(dir, image, "$kill; list; clean; echo code $$?; echo ----; list")?
@@ -199,17 +203,19 @@ priv fn kill_after_each(dir: str, mut faults: Vec<str>) -> str needs { std.sys.P
         let clean = "words=/home/me/tool; clean taskset -c 0 strace -f -qq -o calls -e trace=renameat,unlinkat $more"
         let calls = on_a_copy(dir, "old.img", "$clean > /dev/null; grep $call calls")?[0].trim().lines().map { line => line.ends_with(" = 0") }
         let moments = [n + 1 for n in 1..calls.len() if calls[n - 1]]
-        // Four at once, each in a folder of its own.
+        // Four at once, each in a folder of its own. It takes the place of the one where the project was built, because
+        // elsewhere, the compiler doesn't believe what it has noted in `incremental`.
         let says = std.tasks.par_map_dynamic([0u64, 1, 2, 3], 1) { hand =>
+            let here = "$dir; mount --bind hand$hand .; cd $dir"
             let wrong: Vec<str> = []
             for i in 0..moments.len() {
                 if i % 4 != hand { continue }
                 let kill = "$clean -e inject=$call:signal=KILL:when=${moments[i]} > /dev/null; [ $$? = 137 ] || echo it is still alive"
                 let fault = try {
-                    let says = on_a_copy("$dir/hand$hand", "old.img", "$kill; $RUST; (cd now/home/me/tool; build)")?[0].trim().clone()
-                    let later = on_a_copy("$dir/hand$hand", "old.img", "$kill; $LATER; clean; echo ----; list")?
+                    let says = on_a_copy(here, "old.img", "$kill; $RUST; (cd now/home/me/tool; build; change; build)")?[0].trim().clone()
+                    let later = on_a_copy(here, "old.img", "$kill; $LATER; clean; echo ----; list")?
                     let stays = what_stays(before, facts_in(later[1], moves), others)
-                    if says != MADE { "and then somebody built: $says" } else if !stays.is_empty() { "and two hours later, ${stays[0]}: ${later[0]}" } else { "" }
+                    if says != "$MADE\n$MADE" { "and then somebody built: $says" } else if !stays.is_empty() { "and two hours later, ${stays[0]}: ${later[0]}" } else { "" }
                 } catch { std.sys.IoError { path, kind } => "$path: $kind", std.sys.Nonzero { output } => output.stderr.clone() }
                 if !fault.is_empty() { wrong.push("killed before the ${moments[i]}th $call, $fault") }
             }
@@ -228,11 +234,18 @@ priv fn build_meanwhile(dir: str, times: u64, mut faults: Vec<str>) -> str needs
     let left = 0u64
     for n in 0..times {
         let at = took * n / times
-        let answer = on_a_copy(dir, "old.img", "$RUST; s=$${EPOCHREALTIME/[.,]}; clean > page & while [ $$(($${EPOCHREALTIME/[.,]} - s)) -lt $at ]; do :; done; (cd now/home/me/tool; build; echo ----; build); echo ----; wait; cat page")?
+        let answer = on_a_copy(dir, "old.img", "$RUST; s=$${EPOCHREALTIME/[.,]}; clean > page & while [ $$(($${EPOCHREALTIME/[.,]} - s)) -lt $at ]; do :; done; (cd now/home/me/tool; build; echo ----; change; build); echo ----; wait; cat page")?
         if answer[0].trim() != MADE || answer[1].trim() != MADE { faults.push("built after $at of $took microseconds: ${answer[0]}${answer[1]}${answer[2]}") }
         if parts_of(answer[2]).len() == 2 { left += 1 }
     }
     "$times builds while Hound cleans, and $left times it left something alone because of that"
+}
+
+/// What's wrong if somebody has brought back an old file that a build script made, long after the project was copied. That
+/// file's date of writing doesn't tell.
+priv fn check_old_file(dir: str) -> Vec<str> needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let page = on_a_copy(dir, "old.img", "touch -d '70 days ago' now/home/me/tool/target/debug/build/tool-*/out/seven.rs; words=/home/me/tool; clean")?[0].clone()
+    if page.contains("/out/seven.rs is newer than its build script's last full run. A person decides.\n") { [] } else { [page] }
 }
 
 /// What a page says has gone, and then what it says about the rest, if there's any.
