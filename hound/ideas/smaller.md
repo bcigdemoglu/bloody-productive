@@ -16,6 +16,7 @@ One of its cuts is done: Hound no longer asks whether each waiting folder has be
 
 - **The makers’ commands** in `known.blood`. Agents know them: of 27 sessions in which nobody mentioned Hound, 11 typed `npm cache clean` by themselves. But with a line that begins “If they agree”, one model asked first in 10 of 10 sessions, and without it in 5 of 10. So the line is worth more than the command in it.
 - **`gone_packages`** in `main.blood`. Without it, an agent that repeats a line that was cut off reads “doesn’t exist” and thinks it’s done, while the rest still fills the disk.
+- **The second check of a single project** in `clean.blood`. It follows right after the first one and learns nothing new. But leaving it out takes about 15 more lines and saves 0.13 of 1.03 seconds (49,399 files and folders on ext4), so it’s not worth it.
 - **Git’s lock, “Look closer”, the four words for looking, files with several names, the five ways to cut a command line, and the dates of folders in packages.** The [diary](../../diary.md) and [the checks](../checks.md) say why.
 
 ## Right, but hard to read
