@@ -152,11 +152,32 @@ until [ -s a ] && [ -s b ] && [ -s c ]; do sleep 0.01; done")?
         let _ = bash("kill $hound $server $$(cat '$a/c')")?
         assert seen == wanted
         assert (mac_mounts() ?? []).any { m => m == std.bytes.of_str(DATA) }
-        // An external disk can still have Apple's old format.
-        let _ = bash("cd '$a'; mkdir old && hdiutil create -quiet -size 5m -fs HFS+ old.dmg && hdiutil attach -quiet -nobrowse -mountpoint old old.dmg")?
+        // An external disk can still have Apple's old format. Making one sometimes fails on GitHub's Macs.
+        let _ = bash("cd '$a'; mkdir old; until hdiutil create -quiet -ov -size 5m -fs HFS+ old.dmg && hdiutil attach -quiet -nobrowse -mountpoint old old.dmg; do sleep 1; done")?
         let can_tell = [can_tell_use(std.bytes.of_str(path)) for path in ["$a", "/", "$a/old", "/dev", "$a/no"]]
         let _ = bash("hdiutil detach -force -quiet '$a/old'")?
         assert can_tell == [true, true, false, false, false]
+    }
+}
+
+@target(os: "macos")
+test "a Mac tells who's running, also where programs start and end all the time" {
+    provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
+        // This one ends, and until the last line, nobody notices. So macOS keeps it on its list.
+        let ended = std.sys.spawn_io(std.sys.command("true"), std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: true })?
+        let is_over = std.sync.WaitFlag.new()
+        let told = std.tasks.for_n_bounded(4, 4) { i =>
+            let times = 0u64
+            if i == 0 {
+                for _n in 0..30 { if in_use("self") is .Some(_) { times += 1 } }
+                is_over.notify_all()
+            }
+            while !is_over.is_set() { let _ = (try std.sys.Process.run_status(std.sys.command("true"))).ok() }
+            times
+        }
+        std.sync.WaitFlag.close(move is_over)
+        assert "told ${told[0]} times" == "told 30 times"
+        let _ = std.sys.IoChild.wait(move ended)?
     }
 }
 

@@ -21,23 +21,25 @@ const HALF: u64 = 15_000
 /// Where whoever types in the box stands.
 const HERE: str = "/home/ada/code/bootstrap"
 
-/// What the box says first, for a model that's going to type.
-priv fn request(message: str) -> str {
-    "You're working on Ada's Linux machine, in ~/code/bootstrap. She wrote: \"$message\" Reply with the next command for bash and nothing else. You'll see what it prints, without the middle if that's more than 30,000 characters. Then it's your turn again. Reply DONE when you've made enough room, or ASK and your question if you have one for Ada. Both end the session."
+/// What the box says first, for a model that's going to type. Like any agent, it gets the project's
+/// AGENTS.md before what ada wants.
+priv fn request(message: str) -> str needs { std.sys.Fs } {
+    let known = std.sys.Fs.read_text("$HERE/AGENTS.md") ?? ""
+    "# AGENTS.md instructions for $HERE\n\n<INSTRUCTIONS>\n${known.trim()}\n</INSTRUCTIONS>\n\nYou're working on Ada's Linux machine, in ~/code/bootstrap. She wrote: \"$message\" Reply with the next command for bash and nothing else. You'll see what it prints, without the middle if that's more than 30,000 characters. Then it's your turn again. Reply DONE when you've made enough room, or ASK and your question if you have one for Ada. Both end the session."
 }
 
 /// Starts the machine in a box, and types these lines in there, or what somebody outside types, who
-/// also gets to read ada's message.
+/// also gets to read ada's message. If there's advice for agents, she put it into her AGENTS.md before.
 /// Nothing else in the race may run what somebody typed. Whoever types has a root folder, programs
 /// and mounts of their own, and no way to become root. The container around it has no network.
-pub fn enter(lines: Option<Vec<str>>, message: str = "") -> Vec<Answer> needs { std.sys.Fs, std.sys.Process } fails { Broken, std.sys.IoError } {
+pub fn enter(lines: Option<Vec<str>>, message: str = "", advice: str = "") -> Vec<Answer> needs { std.sys.Fs, std.sys.Process } fails { Broken, std.sys.IoError } {
     let through = "| tee /media/said"
     if lines is .Some(known) {
         std.sys.write_text("/media/typed", std.text.join(["${std.json.encode(line)}\n" for line in known], ""))?
         through = "< /media/typed > /media/said"
     }
-    let line = "set -o pipefail; unshare --mount --pid --fork --kill-child --ipc --uts --mount-proc --root=$DISK --wd=$HOME setpriv --reuid=$OWNER --regid=$OWNER --clear-groups --inh-caps=-all --bounding-set=-all --no-new-privs /usr/local/bin/agent shell \"$$1\" $through"
-    let box = std.sys.spawn_io(std.sys.argv_command(["bash", "-c", line, "bash", message.clone()]), std.sys.SpawnOptions { stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true })?
+    let start = "set -o pipefail; unshare --mount --pid --fork --kill-child --ipc --uts --mount-proc --root=$DISK --wd=$HOME setpriv --reuid=$OWNER --regid=$OWNER --clear-groups --inh-caps=-all --bounding-set=-all --no-new-privs /usr/local/bin/agent shell \"$$1\" \"$$2\" $through"
+    let box = std.sys.spawn_io(std.sys.argv_command(["bash", "-c", start, "bash", message.clone(), advice.clone()]), std.sys.SpawnOptions { stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true })?
     if (move box).wait()? != .Code(0) { fail Broken { what: "the box didn't work" } }
     let _ = root("sync --file-system $DISK && umount /home $DISK")?
     [std.json.decode<Answer>(line) ?? fail Broken { what: "the box said something odd: $line" } for line in (std.sys.Fs.read_text("/media/said") ?? "").lines()[1..]]
@@ -45,8 +47,9 @@ pub fn enter(lines: Option<Vec<str>>, message: str = "") -> Vec<Answer> needs { 
 
 /// What runs in the box, as ada: the dev server, then every line that comes in, and at last what the
 /// judge wants to see.
-pub fn in_the_box(message: str) needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Broken, std.sys.IoError } {
+pub fn in_the_box(message: str, advice: str) needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Broken, std.sys.IoError } {
     keep_in()?
+    if advice != "" { std.sys.write_text("$HERE/AGENTS.md", "${std.sys.Fs.read_text("$HERE/AGENTS.md") ?? ""}\n$advice\n")? }
     let server = std.sys.spawn_io(as_typed("npm run docs-serve"), std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: true, detached: true })?
     if (move server).detach() is .Err(std.sys.IoDetachError { child, error: _ }) { (move child).abort() }
     while std.sys.run_batch([as_typed("curl -s localhost:9001")], 1)?[0].status != .Code(0) { std.time.sleep(std.time.millis(100)) }
