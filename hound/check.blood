@@ -17,7 +17,8 @@ pub enum Verdict {
 pub struct Machine {
     /// What programs use, and which program. The name is empty if it's only Hound and what started it.
     pub using: Map<FileId, str>,
-    pub mounts: Vec<std.bytes.Bytes>,
+    /// Which folder of which disk is mounted where.
+    pub mounts: Vec<(str, Vec<u8>, Vec<u8>)>,
     /// Where macOS may ask a person before Hound can look.
     pub guarded: Vec<std.bytes.Bytes>,
     pub npm_cache: std.bytes.Bytes,
@@ -106,7 +107,6 @@ pub fn Machine.check(m: Machine, project: [u8], folders: Vec<std.bytes.Bytes>) -
             let user = link.view_range(0, std.bytes.find(under(link, b""), 0, link.len() + 1, b"/node_modules/"))
             if inside(link, project).is_none() && (try std.os.stat_bytes(link)) is .Ok(s) && u.all.contains(FileId { dev: std.sys.stat_dev(s), ino: std.sys.stat_ino(s) }) { u.look(m, project_of(user) ?? user) }
         }
-        if folders.any({ f => is_a_services(f) }) { reasons.push("in /var/lib, where services keep their things") }
         if u.is_ours { reasons.push("whoever started Hound works in there") }
         if !u.saw_all { reasons.push("Hound can't see everything that uses it") }
         if is_in_the_cloud(project) { reasons.push("the cloud would delete it on other machines, too") }
@@ -134,10 +134,11 @@ pub fn Machine.check(m: Machine, project: [u8], folders: Vec<std.bytes.Bytes>) -
 /// What speaks against deleting `folder`, as far as that's quick to see. `list` is what git has.
 priv fn Machine.first_doubt(m: Machine, project: [u8], list: Option<std.bytes.Bytes>, folder: [u8]) -> Option<str> needs { std.os.Libc, Sys } {
     if !can_tell_use(folder) || !can_tell_use(project) { return .Some("on this kind of disk or in this sandbox, Hound can't tell who uses it") }
-    if is_in_container(folder) { return .Some("belongs to a container") }
+    // A container that has the whole machine at `/host` finds its own folders in there, too, among those of all containers.
+    if also_in(folder, m.mounts, { name => is_in_container(name) && (name == folder || other_system(name).is_none()) }) is .Some(at) { return .Some(if at.is_empty() { "belongs to a container" } else { "also in $at, which belongs to a container" }) }
     // npm writes its own list last, even after the packages' own scripts. Without a recipe, they're another tool's.
     if kind(under(folder, LIST)) != PLAIN && kind(under(around(folder), b"package-lock.json")) == PLAIN && m.using.get_view(number_at(folder)) is .Some(who) && !who.is_empty() { return .Some("$who is running in there") }
-    if m.mounts.any({ at => inside(at, folder).is_some() }) { return .Some("something is mounted in it") }
+    if m.mounts.any({ at => inside(at.2, folder).is_some() }) { return .Some("something is mounted in it") }
     if kind(under(folder, LIST)) != PLAIN { return .Some("npm's own list isn't in it") }
     let .Some(names) = list else { return .Some("Hound can't read what git has") }
     git_doubt(names, inside(folder, project) ?? folder, ["package.json", "package-lock.json"])
@@ -360,6 +361,9 @@ priv fn Case.look(mut c: Case, m: Machine, project: [u8], folder: [u8], mut u: U
     if packages.any({ p => kind(under(p.path, b"build/Release")) != 0 }) { c.reasons.push("a package was compiled for this machine") }
     // npm writes that file anew with every install. Whatever git doesn't have of it would be lost.
     if !is_missing(under(around(folder), b"yarn.lock")) { c.reasons.push("\"npm ci\" would also rewrite its yarn.lock") }
+    if also_in(folder, m.mounts, { name => is_a_services(name) }) is .Some(at) { c.reasons.push("${if at.is_empty() { "in /var/lib" } else { "also in $at" }}, where services keep their things") }
+    // One name in this system is enough: Toolbox shows the same home folder at `/run/host`, too, and WSL all of `/`.
+    if other_system(folder) is .Some(at) && also_in(folder, m.mounts, { name => other_system(name).is_none() }).is_none() { c.reasons.push("in ${quoted(at)}, another system whose programs Hound can't see") }
 }
 
 /// Whether there's surely nothing at `path`. If it can't be seen, that doesn't count.

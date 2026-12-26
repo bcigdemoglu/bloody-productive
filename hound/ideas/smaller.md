@@ -27,9 +27,4 @@ One of its cuts is done: Hound no longer asks whether each waiting folder has be
 
 ## Known, for after 0.1.0
 
-**Nobody loses work with any of these.** Worst first, each with the smallest cure that we see. None is built.
-
-- **Packages in some containers can go by themselves**, if npm’s cache has them all. Outside of `/var/lib`, and in a folder that a user has there, `is_in_container` doesn’t know BuildKit’s and LXC’s folders of a user without root (`~/.local/share/buildkit`, `~/.local/share/lxc`), LXD as a snap, or Proxmox’s `subvol-…`. Nor does Hound know that it’s in `/var/lib` if a whole data disk is mounted there, but somewhere else first. We only tried made-up projects there, and nobody has reported it.
-  - **Cure:** a name for each, once somebody has the problem. LXC needs two, because its copies are in `overlay/delta`. For the disk, look at all places where it’s mounted. Just taking the last place instead of the first would be wrong, because that can be all of `/` again, but read-only.
-- **The commands of pip, uv, Go, Bun and Yarn can empty another folder than the one on the page.** These tools go by variables such as `UV_CACHE_DIR`. npm did, too, so its line now ends with `--cache ~/.npm`.
-  - **Cure:** name the folder in these lines as well, once somebody has the problem.
+**Packages in a layer of BuildKit without root can go by themselves**, if npm’s cache has them all. Nobody loses work then, but the next build lacks them. `is_in_container` doesn’t know that folder (`~/.local/share/buildkit`), and a layer has no `etc/os-release` of its own, because it only holds what one step changed. We only tried a made-up project there, and nobody has reported it. Once somebody has the problem, a name for it is the cure.

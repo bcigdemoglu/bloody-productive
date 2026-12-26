@@ -13,7 +13,7 @@ Do both, because agents don’t notice by themselves that Hound is there. First,
 | npm, on Linux, in WSL 2 or on a Mac with an Apple chip | `npm install -g @bloody-productive/hound` |
 | Homebrew, on a Mac with an Apple chip | `brew install bloody-productive/tap/hound` |
 
-If npm says `EACCES`, put `sudo` in front. Where there’s no `sudo`, such as in the `node` images, type `npx @bloody-productive/hound` instead of `hound`.
+If npm says `EACCES`, put `sudo -H` in front. The `-H` keeps root’s files out of your npm cache. Where there’s no `sudo`, such as in the `node` images, type `npx @bloody-productive/hound` instead of `hound`.
 
 Then put this line into your `AGENTS.md` or `CLAUDE.md`. If you need `npx`, write `npx @bloody-productive/hound` both times instead of `hound`:
 
@@ -33,7 +33,7 @@ What AI models did on the same messy machine, with Hound and without it, is in [
 
 Hound is one small file, for Linux 4.18 or later (x64 and arm64) and for Macs with an Apple chip and macOS 15 or later. Nobody has tried `hound clean` on a Mac of their own yet, only on GitHub’s. **There’s no install script, and there never was.** If a page or a chat gives you one, it isn’t ours. Neither are npm’s plain `hound` and `hound-cli`. So if you only want to try it with `npx`, type the whole name every time: `npx @bloody-productive/hound`.
 
-**On Windows, Hound works in WSL 2,** on Linux’s own disk ([tried on GitHub’s Windows](https://github.com/bcigdemoglu/bloody-productive/actions/runs/51942896989)). The free space that it shows there is Linux’s, usually about a terabyte, [even if C: has less](https://learn.microsoft.com/en-us/windows/wsl/disk-space). And what it deletes only makes room on C: once you’ve typed `wsl --shutdown` in Windows, and then [`compact vdisk`](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/compact-vdisk) in `diskpart`, for WSL’s [disk file](https://learn.microsoft.com/en-us/windows/wsl/disk-space#how-to-locate-the-vhdx-file-and-disk-path-for-your-linux-distribution). [When we tried that](https://github.com/bcigdemoglu/bloody-productive/actions/runs/51944284998), C: got it all back. Don’t use `hound clean` for anything under `/mnt/c`: Hound [can’t see Windows’ programs](https://github.com/bcigdemoglu/bloody-productive/blob/main/hound/checks.md#what-it-cant-see), so it could delete packages that one of them is using.
+**On Windows, Hound works in WSL 2,** on Linux’s own disk ([tried on GitHub’s Windows](https://github.com/bcigdemoglu/bloody-productive/actions/runs/51942896989)). The free space that it shows there is Linux’s, usually about a terabyte, [even if C: has less](https://learn.microsoft.com/en-us/windows/wsl/disk-space). And what it deletes only makes room on C: once you’ve typed `wsl --shutdown` in Windows, which also ends everything that’s running in there, and then [`compact vdisk`](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/compact-vdisk) in `diskpart`, for WSL’s [disk file](https://learn.microsoft.com/en-us/windows/wsl/disk-space#how-to-locate-the-vhdx-file-and-disk-path-for-your-linux-distribution). [When we tried that](https://github.com/bcigdemoglu/bloody-productive/actions/runs/51944284998), C: got it all back. Don’t use `hound clean` for anything under `/mnt/c`: Hound [can’t see Windows’ programs](https://github.com/bcigdemoglu/bloody-productive/blob/main/hound/checks.md#what-it-cant-see), so it could delete packages that one of them is using.
 
 ## When the disk is already full
 
