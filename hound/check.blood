@@ -102,7 +102,8 @@ pub fn Machine.check(m: Machine, project: [u8], folders: Vec<std.bytes.Bytes>) -
         u.look(m, project)
         // Copies for agents often share the packages of another one.
         for link in m.links {
-            let user = link.view_range(0, std.bytes.find(link, 0, link.len(), b"/node_modules"))
+            // Not a folder around it that's only called similar, such as `node_modules_old`.
+            let user = link.view_range(0, std.bytes.find(under(link, b""), 0, link.len() + 1, b"/node_modules/"))
             if inside(link, project).is_none() && (try std.os.stat_bytes(link)) is .Ok(s) && u.all.contains(FileId { dev: std.sys.stat_dev(s), ino: std.sys.stat_ino(s) }) { u.look(m, project_of(user) ?? user) }
         }
         if u.is_ours { reasons.push("whoever started Hound works in there") }
@@ -219,10 +220,13 @@ priv struct Dates {
     priv written: i64,
     priv npm: i64,
     priv inner: i64 = 0,
-    /// Its oldest file, its newest one, and its newest folder, in nanoseconds.
+    /// When its own folder was made, its oldest file, its newest one, and its newest folder, in nanoseconds.
+    priv born: i64 = 0,
     priv oldest: i64 = i64.MAX,
     priv newest: i64 = 0,
     priv folder: i64,
+    /// Whether a script of its own writes some of its files.
+    priv has_script: bool = false,
 }
 
 /// Notes the dates of something in there. Its `package.json` is the recipe.
@@ -316,7 +320,7 @@ priv fn Case.look(mut c: Case, m: Machine, project: [u8], folder: [u8], mut u: U
                     else if !e.is_folder || name[0] != '@' {
                         if npm_doubt(installed, recipe, short, if e.is_folder { FOLDER } else { kind(path) }) is .Some(why) { c.no(why) }
                         next = .In(packages.len(), true)
-                        if e.is_folder { packages.push(Dates { path: path.clone(), first: e.changed, written: e.written, changed: e.changed, npm: since, folder: e.nanos }) }
+                        if e.is_folder { packages.push(Dates { path: path.clone(), first: e.changed, written: e.written, changed: e.changed, npm: since, born: e.born, folder: e.nanos, has_script: installed.packages.get_view(std.text.from_utf8_lossy(short)) is .Some(p) && p.has_script }) }
                     },
                 .In(i, is_top) => {
                     next = .In(i, false)
@@ -331,9 +335,20 @@ priv fn Case.look(mut c: Case, m: Machine, project: [u8], folder: [u8], mut u: U
         if !saw_all { c.no(UNSEEN) }
     }
     if oldest < born { c.no("came with this container's image, and deleting that frees nothing") }
+    // If somebody moves something old in there, everything beside it looks new, too. Hound names the first one that it
+    // finds, so what changed last comes first.
+    let last: u64 = 0
+    for i in 0..packages.len() { if packages[i].changed > packages[last].changed { last = i } }
+    if last > 0 { packages.swap(0, last) }
     // Without the project's parts, because a copy or a `chmod -R` may have left them out.
     for p in packages { if inside(p.path, folder).is_some() { changed = std.num.min(changed, p.first) } }
-    for p in packages { if is_newer(p, list.nanos, folders) || is_changed(p, list.written, written, changed) { c.no("${quoted(p.path.view_range(beside(folder).len, p.path.len()))} was changed after npm put it there") } }
+    for p in packages {
+        // npm always writes its list into the same file, so that was made when the first install was done. What had come
+        // until then can't have a newer file either, unless somebody changed it before the next install. A newer folder
+        // can also have another package from npm in it. And `npm rebuild` lets a package's own script write again.
+        let is_touched = !p.has_script && (is_newer(p, list.nanos, folders) || (p.born < list.born && is_newer(p, list.born, i64.MAX)))
+        if is_touched || is_changed(p, list.written, written, changed) { c.no("${quoted(p.path.view_range(beside(folder).len, p.path.len()))} was changed after npm put it there") }
+    }
     // With `sudo`, that's the cache of somebody else.
     let has_all = (try folder_at(m.npm_cache)) is .Ok((_, cache)) && cache.owner == owner && is_in_npm_cache(m.npm_cache, recipe, around(folder))
     if !has_all { c.reasons.push("needs the internet to come back") }
