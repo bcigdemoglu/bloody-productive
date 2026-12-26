@@ -39,5 +39,3 @@ One of its cuts is done: Hound no longer asks whether each waiting folder has be
   - **Cure:** if the list isn’t there, `first_doubt` in `check.blood` looks whether the folder still is, and then which program runs in the project.
 - **As root, a folder in somebody’s home that’s also a Docker volume “belongs to a container”.** Hound starts in every mounted folder (`disks_in` in `linux.blood`), so it finds this one under the volume’s name.
   - **Cure:** don’t start in a mounted folder if its whole disk is mounted, too.
-- **A database can be on the first page without a warning**, if `/var/lib/docker/volumes` is a disk of its own and nearly full. A line only gets a note if it’s exactly a known folder (`about` in `known.blood`).
-  - **Cure:** look at the folders around it, too, as `warning` does.
