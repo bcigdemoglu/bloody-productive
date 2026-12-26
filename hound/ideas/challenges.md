@@ -1,6 +1,6 @@
 # What the challengers changed
 
-**Before building Hound, we gave the idea to people who had no stake in it: fresh agents that knew nothing of our work, and models from nine makers.** We changed the plan after each group and gave it to the next, until nobody found anything that would change what gets built first.
+**Before building Hound, we gave the idea to others who had no stake in it: AI agents that knew nothing of our work, and models from nine makers.** We changed the plan after each group and gave it to the next, until nobody found anything that would change what gets built first.
 
 ## Four designers
 
