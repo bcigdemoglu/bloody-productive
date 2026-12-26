@@ -44,7 +44,8 @@ while sync; mv now/home/me/rest0 now/home/me/rest && mv now/home/me/rest now/hom
 /// build. `change` lets the program print another number. Half of the time, its library is new, too, and sometimes the
 /// script. `choose` takes one of Cargo's folders, one somewhere in there, and another one of the four, and `arrive` puts
 /// a file into such a folder, wherever Hound has moved it. Only `build` never moves. `move` waits until Hound moves
-/// something, and `delete` until it deletes that folder, or something in `build`.
+/// something, and `delete` until it deletes that folder, or something in `build`. `mend` changes what a script has written,
+/// and `mended` tells whether that lives through the next build.
 priv const WORK: str = "app=$$PWD/now/home/me/app; pause() { local s=$${EPOCHREALTIME/[.,]}; while [ $$(($${EPOCHREALTIME/[.,]} - s)) -lt $$1 ]; do :; done; }
 work() { local v=$$1 at=$$2; shift 2; case $$at in app) (cd $$app; exec timeout -s KILL 100 cargo +$$v \"$$@\" --offline);; wt) (cd $$app/../wt; CARGO_TARGET_DIR=$$app/target exec timeout -s KILL 100 cargo +$$v \"$$@\" --offline);; *) (cd /; exec timeout -s KILL 100 cargo +$$v \"$$@\" --offline --manifest-path $$app/Cargo.toml);; esac 2>&1; }
 change() { [ $$2 = 1 ] && return; echo \"fn main() { println!(\\\"{} $$2\\\", app::all()) }\" > $$app/../$$1/src/main.rs; [ $$(($$2 % 2)) = 0 ] || echo \"// $$2\" >> $$app/../$$1/part/src/lib.rs; [ $$(($$2 % 5)) != 0 ] || echo \"// $$2\" >> $$app/../$$1/part/build.rs; }
@@ -54,7 +55,9 @@ choose() { local sub; t=$$app/target/$$1 f=$$2 unit=.; sub=$$(cd $$t/$$f; find .
 rest=$${sub#$$unit}; id=$$(stat -c %i $$t/$$f/$$unit); other=$$(stat -c %i $$t/$$3); }
 arrive() { local d; n=$$((n + 1)); for d in $$t/$$f/$$unit $$t/hound-look-$$id $$t/hound-$$id; do { echo mine $$n > $$d$$rest/mine-$$n.txt; } 2> /dev/null && echo $$n in $${d##*/}$$rest && return; done; echo nobody; }
 move() { while [ -e /proc/$$1 ] && [ -d $$app/target/debug/deps ] && [ -d $$app/target/debug/incremental ] && [ -d $$app/target/release/incremental ]; do :; done; }
-delete() { local all last=; while [ -e /proc/$$1 ] && ! [ -e $$t/hound-$$id ]; do if [ $$f = build ]; then all=($$t/build/*); [ $${#all[@]} -lt $${last:=$${#all[@]}} ] && break; fi; done; }"
+delete() { local all last=; while [ -e /proc/$$1 ] && ! [ -e $$t/hound-$$id ]; do if [ $$f = build ]; then all=($$t/build/*); [ $${#all[@]} -lt $${last:=$${#all[@]}} ] && break; fi; done; }
+mend() { local f; for f in $$mine; do echo '/* mine */' >> $$f; done; }
+mended() { local v f; for v in 1.99.0 1.101.0; do work $$v app build -q || echo \"$$v can't build it\"; done; echo fine; for f in $$mine; do grep -q mine $$f || echo \"the next build writes over $$f\"; done; }"
 
 /// The folders in which a build script ran. They always stay where they are, with all that's in there.
 priv fn where_scripts_ran(all: Map<str, Fact>) -> Vec<str> {
@@ -129,20 +132,22 @@ pub fn builds_on(dir: str, hound: str, seed: u64, kind: str, minutes: u64) -> u8
         let (number, place) = (if r.below(2) == 0 { 1 } else { round + 1 }, ["app", "app", "wt", "elsewhere"][r.below(4)].clone())
         let project = if place == "wt" { "wt" } else { "app" }
         let kill = if r.below(2) == 0 { "pause ${r.below(times[0])}" } else { "move $$hound; pause ${r.below(times[1] - times[0] + 1000)}" }
-        let (script, what, words) = ("", "", "")
+        let (script, what, words, mends) = ("", "", "", false)
         if way < 6 {
             // It's killed, or something lands in Cargo's folders, or first that and then it's killed.
+            // Or somebody mends something in a script's folder right after Hound has moved the first of Cargo's folders.
             let (is_killed, lands) = (way < 4, way > 1)
+            mends = way == 5 && r.below(2) == 0
             let name = ["deps", "build", "incremental", ".fingerprint", "build", "build"][r.below(6)].clone()
             let wait = match r.below(6) { 0 => "pause ${r.below(times[1])}", 1 => "move $$hound; pause ${r.below(times[1] - times[0] + 1000)}", 2 => "delete $$hound", _ => "delete $$hound; pause ${r.below(1500)}" }
             // Cargo believes what `.fingerprint` says about `build`. So it matters if only one of the two stays.
             let other = if name == "build" { ".fingerprint" } else { ["deps", "build", "incremental", ".fingerprint"][r.below(4)].clone() }
             let first = if r.below(2) == 0 { "move $$hound; f=$other id=$$other unit=. rest=; arrive; " } else { "" }
-            let comes = if lands { "$first$wait; arrive; " } else { "" }
+            let comes = if mends { "move $$hound; pause ${r.below(60000)}; mend; " } else if lands { "$first$wait; arrive; " } else { "" }
             let stop = if !is_killed { "" } else if lands { "pause ${r.below(times[1])}; kill -KILL $$hound; " } else { "$kill; kill -KILL $$hound; " }
             // The next one cleans up right away, or only after a build.
             let next = if is_killed && r.below(2) == 0 { "clean > page; echo code $$? >> page" } else if is_killed { "echo nobody > page" } else { ":" }
-            script = "$RUST; $WORK; choose ${["debug", "release"][r.below(2)]} $name $other ${r.below(100000)}; clean exec > page & hound=$$!; $comes${stop}wait; echo ----; list; $next; list; (cd now; find home/me/app/target -name 'mine-*.txt' -exec grep -H . {} +); echo ----; cat page; echo ----; rm -rf now/home/me/rest*; change app $number; works $version app $number; fixed"
+            script = "$RUST; $WORK; choose ${["debug", "release"][r.below(2)]} $name $other ${r.below(100000)}; mine=$$(find $$t/build -name c7.c); clean exec > page & hound=$$!; $comes${stop}wait; echo ----; list; $next; list; (cd now; find home/me/app/target -name 'mine-*.txt' -exec grep -H . {} +); echo ----; cat page; echo ----; rm -rf now/home/me/rest*; ${if mends { "mended" } else { "change app $number; works $version app $number; fixed" }}"
             what = if next == ":" { "" } else if next.starts_with("clean") { "killed, then another Hound, then a build" } else { "killed, then a build" }
         } else {
             // Only who works in the project itself may test it, because nobody else shows that a test comes next.
@@ -175,7 +180,13 @@ pub fn builds_on(dir: str, hound: str, seed: u64, kind: str, minutes: u64) -> u8
             let halves = page.lines().filter({ l => l.contains("Parts of it are gone") })
             let names = [n.clone() for n in ["deps", "build", "incremental", ".fingerprint"] if halves.any({ l => l.contains("/$n ") })]
             what = "${if way > 1 { "${came.len()} files landed" } else { "nothing landed" }}$what${if names.is_empty() { "" } else { ", and parts of ${std.text.join(names, " and ")} are gone" }}"
-            if answer[5].trim() != "fine" { wrong.push(answer[5].clone()) }
+            if mends {
+                // Once Hound has had its last look, it can't know. But what it has noticed has to live.
+                wrong.retain { w => !w.contains("/c7.c ") }
+                let is_noticed = page.lines().any({ l => l.contains("/app/target/") && l.contains("/build ") && l.contains("somebody just used it") })
+                what = if is_noticed { "a fix came in time" } else if answer[5].contains("writes over") { "a fix came after the last look" } else { "a fix came, and it lives" }
+                if is_noticed && answer[5].trim() != "fine" || !answer[5].trim().starts_with("fine") { wrong.push(answer[5].clone()) }
+            } else if answer[5].trim() != "fine" { wrong.push(answer[5].clone()) }
         } else {
             let said = answer[0].trim().clone()
             let is_fine = said == "0" || said.starts_with("0 ") && (words != "run" || said == "0 21 $number")
