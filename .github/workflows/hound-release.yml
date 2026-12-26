@@ -9,7 +9,7 @@ on:
   push:
     branches-ignore: [main]
     paths:
-      - .github/install-blood.sh
+      - .github/*.*
       - .github/workflows/hound-release.yml
       - hound/hound.rb
       - hound/npm/**
@@ -23,76 +23,39 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15]
+        # Named after what `uname` says there, so that one download line fits every machine.
+        include:
+          - { os: ubuntu-24.04, file: hound-Linux-x86_64 }
+          - { os: ubuntu-24.04-arm, file: hound-Linux-aarch64 }
+          - { os: macos-15, file: hound-Darwin-arm64 }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
-    env:
-      # Otherwise the file would only run on newer processors.
-      BLOOD_CPU: generic
-      # Otherwise Blood takes the newest LLVM on the machine, and each one makes another file.
-      BLOOD_RELEASE_CC: clang
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Install Blood
-        run: |
-          sh .github/install-blood.sh
-          # Named after what `uname` says there, so that one download line fits every machine.
-          echo "FILE=hound-$(uname -s)-$(uname -m)" >> "$GITHUB_ENV"
-          echo "VERSION=$(sed -n 's/.*version: "\(.*\)".*/\1/p' hound/package.blood)" >> "$GITHUB_ENV"
-      - name: Test
-        working-directory: hound
-        run: |
-          blood lint | tee "$RUNNER_TEMP/lint"
-          grep -q "^ok: 0 lint findings" "$RUNNER_TEMP/lint"
-          blood test
-      - name: Build for any Linux
+      - run: sh .github/install-blood.sh
+      - run: blood run .github/steps.blood -- check hound
+      # A little of the newest GCC on the machine ends up in the file, so everyone needs the same one.
+      - run: sudo apt-get install --update --yes --no-install-recommends musl-dev libgcc-14-dev strace
         if: runner.os == 'Linux'
-        working-directory: hound
-        run: |
-          sudo apt-get update
-          # A little of the newest GCC on the machine ends up in the file, so everyone needs the same one.
-          sudo apt-get install --yes --no-install-recommends musl-dev libgcc-14-dev
-          blood build --target "$(uname -m)-unknown-linux-musl" --opt z -o "../$FILE"
-          # Only says which compilers were there, down to their last update.
-          strip --remove-section=.comment "../$FILE"
-      - name: Build for Macs
-        if: runner.os == 'macOS'
-        working-directory: hound
-        run: blood build --opt z -o "../$FILE"
-      - name: Try it
-        run: |
-          "./$FILE" --help | grep "^Hound $VERSION "
-          "./$FILE" hound
-          ls -l "$FILE"
-          shasum -a 256 "$FILE"
-      - name: Try it on a machine with nothing else on it
+      - run: blood run .github/steps.blood -- build hound out/${{ matrix.file }}
+      - run: out/${{ matrix.file }} hound
+      # A machine with nothing else on it.
+      - run: sudo chroot out /${{ matrix.file }}
         if: runner.os == 'Linux'
-        run: |
-          mkdir empty
-          cp "$FILE" empty/
-          sudo chroot empty "/$FILE"
-      - name: Try it with npm
-        working-directory: hound/npm
-        run: |
-          cp "../../$FILE" .
-          npm pkg set version="$VERSION"
-          npm install --global "$(npm pack)"
-          hound --help
+      - run: blood run .github/steps.blood -- pack out
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ${{ env.FILE }}
-          path: ${{ env.FILE }}
+          name: ${{ matrix.file }}
+          path: out/${{ matrix.file }}
           if-no-files-found: error
-      # Last, because it lets Hound loose as root.
-      - name: Get through the trials
+      - run: blood run .github/steps.blood -- build hound/trials out/trials
+        if: runner.os == 'Linux'
+      # Last, because they let Hound loose as root.
+      - run: ../../out/trials ../../out/${{ matrix.file }}
         if: runner.os == 'Linux'
         working-directory: hound/trials
-        run: |
-          sudo apt-get install --yes strace
-          blood build --target "$(uname -m)-unknown-linux-musl" -o "$RUNNER_TEMP/trials"
-          sudo env "PATH=$PATH" "RUSTUP_HOME=$HOME/.rustup" "$RUNNER_TEMP/trials" "$GITHUB_WORKSPACE/$FILE"
 
   pack:
     name: Pack
@@ -107,30 +70,17 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          path: files
+          path: out
           merge-multiple: true
-      - name: Pack for npm and Homebrew
-        id: pack
-        run: |
-          version=$(sed -n 's/.*version: "\(.*\)".*/\1/p' hound/package.blood)
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          hash=$(sha256sum files/hound-Darwin-arm64 | cut -d " " -f 1)
-          chmod +x files/*
-          cp files/* LICENSE hound/npm/
-          sed "/released yet/d" hound/install.md > hound/npm/README.md
-          sed "s/VERSION/$version/; s/SHA256/$hash/" hound/hound.rb | tee files/hound.rb
-          cd hound/npm
-          npm pkg set version="$version"
-          npm pack --pack-destination ../../files
-      - name: Try the package
-        run: |
-          npm install --global ./files/*.tgz
-          hound --help
-          sha256sum files/*
+      - run: sh .github/install-blood.sh
+      - id: pack
+        run: blood run .github/steps.blood -- pack out
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release
-          path: files
+          path: |
+            out/*hound*
+            out/README.md
           if-no-files-found: error
 
   draft:
@@ -148,16 +98,12 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release
-      - name: Sign where the files came from
-        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+      # Signs where the files came from.
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
-          subject-path: "*"
-      - name: Prepare the draft
+          subject-path: "*hound*"
+      - run: gh release create "hound-v$VERSION" *hound* --target "$GITHUB_SHA" --draft --title "Hound $VERSION" --notes-file README.md
         env:
+          GH_REPO: ${{ github.repository }}
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.pack.outputs.version }}
-          NOTES: |
-            [How to get Hound](https://github.com/bcigdemoglu/bloody-productive/blob/main/hound/install.md)
-
-            The files: `Linux-x86_64` for most Linux machines, `Linux-aarch64` for Linux on Arm, `Darwin-arm64` for Macs with an Apple chip and macOS 15 or later. The `.tgz` is what's on npm, and `hound.rb` is what's on Homebrew.
-        run: gh release create "hound-v$VERSION" ./* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft --title "Hound $VERSION" --notes "$NOTES"
