@@ -33,7 +33,5 @@ One of its cuts is done: Hound no longer asks whether each waiting folder has be
   - **Cure:** a name for each, once somebody has the problem. LXC needs two, because its copies are in `overlay/delta`.
 - **The commands of pip, uv, Go, Bun and Yarn can empty another folder than the one on the page.** These tools go by variables such as `UV_CACHE_DIR`. npm did, too, so its line now ends with `--cache ~/.npm`.
   - **Cure:** name the folder in these lines as well, once somebody has the problem.
-- **With npm’s own `install-strategy=linked`, the page says “something else than npm put … there”.** npm links to a hidden folder then, just as pnpm and Deno do, and `npm_doubt` in `npm.blood` goes by that.
-  - **Cure:** say only what’s sure, that it’s a link to a hidden folder in there. It still stays.
 - **As root, a folder in somebody’s home that’s also a Docker volume “belongs to a container”.** Hound starts in every mounted folder (`disks_in` in `linux.blood`), so it finds this one under the volume’s name.
   - **Cure:** don’t start in a mounted folder if its whole disk is mounted, too.
