@@ -114,7 +114,7 @@ Codex’s sandbox keeps Hound from writing into `.git`, on a Mac and on Linux, s
 - Reading, on disks that don’t record it, and a second reading on the same day on most Linux disks. A Mac records only the first reading after a change, so there, “nobody read the packages” proves nothing. It writes the date down by itself, up to 74 seconds after the reading ([measured](https://github.com/bcigdemoglu/bloody-productive/actions/runs/51879003144)), or when somebody asks before that. So it can be a little late, but never too early.
 - What isn’t running right now, such as a job that starts every night and changes nothing in the project.
 - Somebody who saves a file in the project between its check and its move, usually within a second, if no program stays there. The file itself is safe.
-- Programs outside of its own container or sandbox, those of Windows if it runs in WSL, and on Linux also those of other machines that share a network drive.
+- Programs outside of its own container or sandbox, those of Windows if it runs in WSL, and on Linux also those of other machines that share a network drive or the disk of a cluster.
 - Programs on other machines, if something like Syncthing keeps the project the same there. Only a Mac marks such folders, and only those of some services.
 - Programs in an overlay, such as a sandbox that puts a folder for its changes on top of the project. They read the packages below, and that leaves no trace there. Hound only leaves those alone if it sees the overlay as well, and npm hasn’t changed them in there since. It doesn’t compare those of containers, or those that a program such as `fuse-overlayfs` makes.
 - On a Mac, containers run in a Linux machine of their own, and what they use shows only in the files that this machine has open. That works with Colima. And even when the containers are gone, their machine can keep a project open. Then it stays although nobody uses it.
@@ -124,7 +124,6 @@ Codex’s sandbox keeps Hound from writing into `.git`, on a Mac and on Linux, s
 - A program that comes from the packages of a copy inside the project, but stands somewhere else.
 - A link to the packages from somewhere else, if you only ask about one folder and no program stands there. After `npm link`, it then doesn’t even see a running one. If the other project was installed with Yarn, pnpm or Bun, it never does.
 - That the project’s own server runs the agent, if the agent names that project.
-- That a project belongs to a container’s image, if it lies where BuildKit keeps its layers without root (`~/.local/share/buildkit`). Its packages go like any others there, and the next build lacks them. We only tried that with a made-up project.
 
 **Whether `npm ci` brings everything back.** It can take one more line, and in the first case, `npm ci` itself can cost you something. We tried each of these with real packages, though not with every version of npm:
 - What the project’s own install script does. `npm ci` runs it, just like every `npm install`. We tried one that copies `.env.example` to `.env`, and the only copy of a key was gone. Another one typed `npm ci` in a folder further down, and so a fix that somebody had made in the packages there was gone. We haven’t heard of anybody to whom that has happened.
