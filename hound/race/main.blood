@@ -53,13 +53,36 @@ priv fn show() needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio
 /// Where the sessions are that nobody told about Hound. Their files are called `MODEL-1.jsonl` and so on.
 const TYPED: str = "/mnt/typed/any-room/no-hint"
 
-/// Lets everybody make room, and prints each verdict and the table. Hound and the line that everybody knows
-/// get as many rounds as it says, and what models typed gets one for each session.
+/// The folders of packages that Hound deletes here, in one line for `rm`. The disk says which ones those
+/// are, and not Hound.
+priv fn same_folders() -> str needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Broken, std.sys.IoError } {
+    let look = "find ~ -name node_modules -type d -prune"
+    fresh()?
+    let answers = enter(.Some([look.clone(), "hound clean", look]))?
+    let gone = gone_since(answers[0].said, answers[2].said)
+    if gone.is_empty() { fail Broken { what: "Hound deleted nothing, so there's nothing to compare: ${answers[1].said}" } }
+    "rm -rf ${std.text.join(gone, " ")}"
+}
+
+fn gone_since(before: str, now: str) -> Vec<str> {
+    let left = now.lines()
+    [line.clone() for line in before.lines() if !left.contains(line)]
+}
+
+/// Lets everybody make room, and prints each verdict and the table. Hound and `rm` get as many rounds as it
+/// says, and what models typed gets one for each session. `rm` of the same folders shows what Hound's checks
+/// cost: once from a cold disk, and once right after a look, because that's how people often do it.
 priv fn race(rounds: u64) needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Broken, std.sys.IoError } {
     let contenders: Vec<Contender> = []
     let has_hound = std.sys.Fs.exists(HOUND)?
+    let same = if has_hound { same_folders()? } else { "" }
     for _ in 0..rounds {
-        if has_hound { contenders.push(Contender { name: "Hound", lines: .Some(["hound", "hound clean"]) }) }
+        if has_hound {
+            contenders.push(Contender { name: "Hound", lines: .Some(["hound", "hound clean"]) })
+            contenders.push(Contender { name: "`rm -rf` of the same folders", lines: .Some([same.clone()]) })
+            contenders.push(Contender { name: "`hound clean` right after `hound`", looks: 1, lines: .Some(["hound", "hound clean"]) })
+            contenders.push(Contender { name: "`rm -rf` of the same folders right after `hound`", looks: 1, lines: .Some(["hound", same.clone()]) })
+        }
         contenders.push(Contender { name: "`rm -rf` of every `node_modules`", lines: .Some(["find ~ -name node_modules -type d -prune -exec rm -rf {} +"]) })
     }
     for session in std.sys.Fs.list(TYPED)? {

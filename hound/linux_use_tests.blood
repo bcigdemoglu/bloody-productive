@@ -17,14 +17,18 @@ test "Hound sees which program uses a file or a folder, under any name" {
         defer { std.r#test.TempDir.close_quiet(move t) }
         let a = t.path().clone()
         put("$a/new/p/src/index", 1)?
-        let _ = bash("cd '$a/new'; mkdir near; cp /bin/sleep 'p/to) ol'; ln -s p link; ln -s ../p/src/index near/linked; mkfifo pipe; mkdir p/node_modules p/hound-look-1 'p/a=\"b\", c' 'p/e=f;g'; mkdir -p near$$(printf '/%s' {1..30}); ln -s ../p/node_modules near; ln -s /bin/bash 'tmux: server'; ln -s /bin/sleep hound; ln -s hound screen; echo 'read -t 20 <> ../../pipe' > wait")?
+        let _ = bash("cd '$a/new'; mkdir near; cp /bin/sleep 'p/to) ol'; ln -s p link; ln -s ../p/src/index near/linked; mkfifo pipe; mkdir p/node_modules p/hound-look-1 'p/a=\"b\", c' 'p/e=f;g'; mkdir -p near$$(printf '/%s' {1..30}); ln -s ../p/node_modules near; ln -s /bin/bash 'tmux: server'; ln -s /bin/sleep hound; ln -s hound screen; echo 'read -t 20 <> ../../pipe' > wait; touch near/cli.js; mkdir bin lib; ln -s ../near lib/tool; ln -s ../lib/tool/cli.js bin/tool; ln -s tool bin/cli")?
         let cases = [
             ("exec sleep 20", "src", ""),
             ("cd ../p/src; exec sleep 20", "src", "sleep"),
             // People know a program by its first word, unless there's none. Some write a whole line in there.
             ("exec -a '/bin/no)de --key=x' '../p/to) ol' 20", "to) ol", "'no)de'"), ("exec '$a/p/to) ol' 20", "to) ol", "'to) ol'"), ("exec -a '' '../p/to) ol' 20", "to) ol", "'to) ol'"),
             ("exec tail -f '$a/link/src/index'", "src/index", "tail"), ("exec tail -f linked", "src/index", "tail"), ("cd ..; exec tail -f p/src/index", "src/index", "tail"),
-            ("cd .$$(printf '/%s' {1..30}); exec sleep 20", "node_modules", "sleep"),
+            ("cd .$$(printf '/%s' {1..30}); exec sleep 20", "node_modules", "sleep"), ("exec tail -f cli.js", "node_modules", "tail"),
+            // Node also looks there from a file or folder that its line names. Hound can't tell whether it's Node, or what the file is for.
+            ("cd ..; exec tail -f near/cli.js", "node_modules", "tail"), ("cd /; exec bash -c 'read -t 20 <> $a/pipe' x --prefix '$a/near'", "node_modules", "bash"),
+            // It follows links first, such as those that `npm link` makes, or `yarn global`.
+            ("cd ..; exec tail -f bin/tool", "node_modules", "tail"), ("cd /; exec tail -f '$a/bin/cli'", "node_modules", "tail"),
             ("exec bash -c 'read -t 20 <> ../pipe' x -v '$a/p/src:/app'", "src", "bash"), ("exec bash -c 'read -t 20 <> ../pipe' x --mount 'type=bind,source=$a/p/src,target=/app'", "src", "bash"),
             // Some names hold what others divide words with, some words hold a whole command, and some paths aren't there.
             ("exec bash -c 'read -t 20 <> ../pipe' x '$a/p/a=\"b\", c'", "a=\"b\", c", "bash"), ("exec bash -c 'read -t 20 <> ../pipe' x '--dir=$a/p/to) ol'", "to) ol", "bash"),
@@ -32,8 +36,8 @@ test "Hound sees which program uses a file or a folder, under any name" {
             ("exec bash -c 'read -t 20 <> ../pipe' x 'npm run clean $a/p/src/index; true'", "src/index", "bash"),
             // The second is what's left to see of `vite` when Hound has just moved its packages away.
             ("exec bash -c 'read -t 20 <> ../pipe' x '$a/p/src/*/*.js'", "src", "bash"), ("cd ..; exec bash -c 'read -t 20 <> pipe' x p/gone/.bin/vite", "", "bash"),
-            // A shell that's only open doesn't use the folder that it's in, and what holds shells uses nothing.
-            ("cd ../p/src; exec bash --rcfile '$a/p/src/gone' <> ../../pipe", "src", ""), ("cd ../p; exec bash --rcfile src/index <> ../pipe", "src/index", "bash"),
+            // A shell that's only open doesn't use the folder that it's in or the packages around that, and what holds shells uses nothing.
+            ("cd ../p/src; exec bash --rcfile '$a/p/src/gone' <> ../../pipe", "src", ""), ("cd ../p/src; exec bash --rcfile '$a/p/src/gone' <> ../../pipe", "node_modules", ""), ("cd ../p; exec bash --rcfile src/index <> ../pipe", "src/index", "bash"),
             // In the packages it does, also after Hound has moved them away for its last look.
             ("cd ../p/node_modules; exec bash --norc <> ../../pipe", "node_modules", "bash"), ("cd ../p/hound-look-1; exec bash --norc <> ../../pipe", "hound-look-1", "bash"),
             ("cd ../p/src; exec bash ../../wait", "src", "bash"), ("cd ../p/src; exec bash -c 'read -t 20 <> ../../pipe'", "src", "bash"),
@@ -63,6 +67,34 @@ test "Hound sees which program uses a file or a folder, under any name" {
             let (command, _, who) = cases[i]
             assert "$command: ${users[i]}" == "$command: ${if who.is_empty() { "-" } else { "$who (process ${numbers[i]})" }}"
         }
+    }
+}
+
+test "links that lead in a circle don't hold Hound up" {
+    provide { std.sys.Host, std.os.Libc, Sys } {
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        let _ = bash("ln -s loop '${t.path()}/loop'")?
+        let all: Map<FileId, str> = Map.new()
+        // The program sees something there, such as one in a container. Hound only sees the links.
+        note(mut all, "node", "1", false, std.bytes.of_str("node\0${t.path()}/loop"), b"/", []) { _ => FileId { dev: 1, ino: 1 } }
+        assert all.len() == 1
+    }
+}
+
+@target(os: "linux")
+test "Hound finds what a program uses that has its own /, but only root can start one" {
+    provide { std.sys.Host, std.os.Libc, Sys } {
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        let a = t.path().clone()
+        let (line, root) = if (std.os.current_euid() ?? 1) == 0 { ("chroot . /bin/tail", "") } else { ("/bin/tail", a.clone()) }
+        // With its own `/`, `shop.js` leads somewhere only in there. But what it has in memory, Linux lists as Hound sees it.
+        let number = bash("cd '$a'; mkdir -p shop/node_modules tool/node_modules; touch shop/cli.js; ln -s '$root/shop/cli.js' shop.js; cp --parents /bin/tail $$(ldd /bin/tail | grep -o '/[^ ]*') .; cp $$(grep -om1 '/.*\\.so[.0-9]*$$' /proc/self/maps) tool/node_modules/x.node
+LD_PRELOAD='$root/tool/node_modules/x.node' $line -f '$root/shop.js' > /dev/null 2>&1 & while ! grep -q x.node /proc/$$!/maps; do sleep 0.01; done; echo $$!")?.trim().clone()
+        let users = users_of(["$a/shop/node_modules", "$a/tool/node_modules/x.node"], "self")?
+        let _ = bash("kill -9 $number")?
+        assert users == ["tail (process $number)", "tail (process $number)"]
     }
 }
 
@@ -141,5 +173,21 @@ test "Hound knows where something is mounted" {
     provide { std.sys.Host, std.os.Libc, Sys } {
         let all = mounts_of("self") ?? []
         assert all.any { m => m.2 == b"/" } && all.any { m => m.2 == b"/proc" }
+    }
+}
+
+@target(os: "linux")
+test "the top folder of an overlay tells since when things are made in there" {
+    provide { std.sys.Host, std.os.Libc, Sys } {
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        let (top, e) = folder_at(std.bytes.of_str(t.path()))?
+        for (kind, part, place, dev, date) in [
+            ("0:45 overlay", "/", top.clone(), e.id.dev, e.born),
+            // Somebody may have moved older things into a part of one. Other disks have nothing below them.
+            ("0:45 overlay", "/a", top.clone(), e.id.dev, 0i64), ("8:1 ext4", "/", top.clone(), e.id.dev, 0),
+            // It's beside this one. Or something else is mounted where that was.
+            ("0:45 overlay", "/", under(top, b"b"), e.id.dev, 0), ("0:45 overlay", "/", top.clone(), e.id.dev + 1, 0),
+        ] { assert layer_date(under(top, b"a"), dev, [(kind.clone(), std.bytes.of_str(part), place.clone().into_vec())]) == date }
     }
 }

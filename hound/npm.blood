@@ -46,6 +46,66 @@ pub fn npm_doubt(installed: NpmList, recipe: NpmList, path: [u8], kind: u16) -> 
     if is_from_a_server && !p.integrity.is_empty() { .None } else { .Some("${quoted(path)} may exist nowhere else") }
 }
 
+/// Why `npm ci` may refuse to work in `top`, such as after somebody changed a version in `package.json`, and npm
+/// hasn't written that into its recipe yet.
+pub fn npm_refusal(top: [u8], recipe: NpmList) -> Option<str> needs { std.os.Libc } {
+    let list = read_text(top, "package-lock.json")
+    let text = std.bytes.of_str(list)
+    let start = 0
+    for at in recipe.packages.keys_view() {
+        // What's outside of the project has recipes of its own.
+        if at.contains("node_modules/") || at.starts_with("..") { continue }
+        let file = if at.is_empty() { "package.json" } else { "$at/package.json" }
+        if !at.is_empty() && is_missing(under(top, std.bytes.of_str(file))) { continue }
+        let own = read_text(top, file)
+        // It isn't a package from npm's list, but this says whether it's JSON.
+        if (try std.json.decode<Package>(own)) is .Err(_) { return .Some("Hound can't read ${quoted(std.bytes.of_str(file))}") }
+        // npm notes in the recipe what the project and each of its parts want, word for word.
+        start = std.bytes.find(text, start, text.len(), std.bytes.of_str("\"$at\": {"))
+        let end = std.bytes.find(text, start, text.len(), b"\"node_modules/")
+        let wishes = wishes(own)
+        for (kind, name, version) in wishes {
+            if kind == OPTIONAL || std.bytes.find(text, start, end, std.bytes.of_str("\"$name\": \"$version\"")) < end { continue }
+            let nearest = "$at/node_modules/$name"
+            let there = recipe.packages.get_view(if recipe.packages.contains_str(nearest) { nearest } else { "node_modules/$name" })
+            // npm has many rules for versions. These need none: any, such as `*` or `latest`, and exactly the one that's
+            // there. A part of the project says its version itself.
+            let exact = version.trim_matches("^~=")
+            let fits = match there {
+                .Some(p) => version.trim_matches("*abcdefghijklmnopqrstuvwxyz").is_empty() || p.resolved.ends_with("-$exact.tgz")
+                    || (p.link && read_text(top, "${p.resolved}/package.json").contains("\"version\": \"$exact\"")),
+                // npm doesn't miss an optional one that others should bring.
+                .None => kind == "peerDependencies" && wishes.any({ w => w.0 == OPTIONAL && w.1 == name }),
+            }
+            if !fits { return .Some("\"npm ci\" may refuse: package-lock.json doesn't have the ${quoted(std.bytes.of_str(name))} that ${quoted(std.bytes.of_str(file))} wants. \"npm install\" fixes that") }
+        }
+    }
+    .None
+}
+
+const OPTIONAL: str = "peerDependenciesMeta"
+
+/// The packages that a `package.json` names: in which of its lists, the name, and the version. It has to be JSON.
+/// Reading them into a struct would take 11 KB more, and fail if a list is `null`, which npm doesn't mind.
+priv fn wishes(text: str) -> Vec<(str, str, str)> {
+    let found: Vec<(str, str, str)> = []
+    let (depth, kind) = (0i64, "")
+    // Without those that belong to a word, quotes only stand around words. So every second piece is one.
+    let words = text.replace("\\\\", "").replace("\\\"", "").replace("\\/", "/").split("\"")
+    for i in 0..words.len() {
+        if i % 2 == 0 {
+            for b in std.bytes.of_str(words[i]) { if b == '{' || b == '[' { depth += 1 } else if b == '}' || b == ']' { depth -= 1 } }
+        } else if depth == 1 {
+            kind = words[i].clone()
+        } else if words[i + 1].contains(":") && ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies", OPTIONAL].any({ k => k == kind }) {
+            found.push((kind.clone(), words[i].clone(), if words[i + 1].trim() == ":" { words[i + 2].clone() } else { "?" }))
+        }
+    }
+    found
+}
+
+priv fn read_text(top: [u8], file: str) -> str needs { std.os.Libc } { (read_plain(under(top, std.bytes.of_str(file))) ?? std.bytes.Bytes.new()).into_str_lossy() }
+
 /// Whether the package around `p` brings it along. A project can bundle some, too, even one that somebody made by
 /// hand. npm marks those the same way, but then nothing is around them, or a package that has the mark and an address.
 priv fn NpmList.brings_along(list: NpmList, p: Package, path: str) -> bool {

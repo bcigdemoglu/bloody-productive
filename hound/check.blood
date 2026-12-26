@@ -281,18 +281,13 @@ priv fn is_changed(d: Dates, listed: i64, written: i64, changed: i64) -> bool {
 priv fn Case.look(mut c: Case, m: Machine, project: [u8], folder: [u8], mut u: Use) needs { std.os.Libc, Sys } {
     let .Some(installed) = npm_list(under(folder, LIST)) else { c.no("Hound can't read npm's own list"); return }
     let .Some(recipe) = npm_list(under(around(folder), b"package-lock.json")) else { c.no("Hound can't read its package-lock.json"); return }
+    if npm_refusal(around(folder), recipe) is .Some(why) { c.no(why) }
     let (start, owner) = try { (folder_at(folder)?.1, folder_at(project)?.1.owner) } catch { std.os.Errno { .. } => { c.no("Hound can't open it"); return } }
     if start.owner != owner { c.no("belongs to somebody else than its project") }
     // Anybody who shares the project could move it, but only its owner and root can delete what's in it.
     if m.user != 0 && m.user != owner { c.no("belongs to somebody else") }
     if start.is_protected { c.no("is protected against changes") }
     note_use(mut u, m, start, false)
-    // In an overlay, such as a container's own disk, what comes from below is older than the top folder, and can't move.
-    let born: i64 = 0
-    for l in (mount_list("self") ?? "").lines() {
-        let words = l.split(" ")
-        if l.contains(" - overlay ") && words[3] == "/" && inside(folder, unescape(words[4])).is_some() && (try folder_at(unescape(words[4]))) is .Ok((_, top)) && top.id.dev == start.id.dev { born = top.born }
-    }
     let oldest = start.born
     // In a part of a bigger project, `npm ci` works on that one instead, or refuses if npm has no recipe there.
     for i in 0..around(folder).len {
@@ -354,7 +349,7 @@ priv fn Case.look(mut c: Case, m: Machine, project: [u8], folder: [u8], mut u: U
         }
         if !saw_all { c.no(UNSEEN) }
     }
-    if oldest < born { c.no("came with this container's image, and deleting that frees nothing") }
+    if oldest < layer_date(folder, start.id.dev, m.mounts) { c.no("is at least partly older than this container, and that part frees nothing") }
     // If somebody moves something old in there, everything beside it looks new, too. Hound names the first one that it
     // finds, so what changed last comes first.
     let last: u64 = 0
