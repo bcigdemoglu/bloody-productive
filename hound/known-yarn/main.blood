@@ -96,7 +96,7 @@ priv fn World.try_one(w: World, name: str, address: str, commit: str, folders: V
         for other in differences(before[i], state(places[i])?) { std.sys.Stdio.eprintln("$name: after another install without any cleaning, $other") }
     }
     let (noticed, archives): (str, Vec<str>) = ("-", [])
-    if stays.is_empty() { let (n, a) = w.change_things(places[0], before[0], tops[0..folders.len()].to_vec(), mut faults)?; noticed = n; archives = a }
+    if stays.is_empty() { let (n, a) = w.change_things(places[0], before[0], tops[0..folders.len()].to_vec(), mut faults)?; noticed = "$n${w.copy_it(places[0], before[0], tops[0..folders.len()].to_vec(), mut faults)?}"; archives = a }
 
     let last = [state(place)? for place in places]
     let clean = w.later(8, "clean ${w.all}")?
@@ -157,6 +157,7 @@ priv fn World.change_things(w: World, at: str, before: Map<str, str>, tops: Vec<
     if own == "Yarn didn't put node_modules/mine there. A person decides." { noticed += 1 } else { wrong(mut faults, "a new package came, and Hound says: $own") }
     // And at last, Yarn's cache lacks one. If the project has a cache of its own, one of two copies is enough.
     let archives: Vec<str> = []
+    let key = std.text.from_utf8_lossy(std.sys.Fs.read("$at/yarn.lock")?).split("\n  cacheKey: ")[1].split("\n")[0].clone()
     while archives.is_empty() {
         let words = files[r.below(files.len())].split("/")
         if words.len() != 3 || words[0] != "node_modules" || words[2] != "package.json" { continue }
@@ -164,7 +165,7 @@ priv fn World.change_things(w: World, at: str, before: Map<str, str>, tops: Vec<
         if version.len() < 2 { continue }
         for cache in ["$at/.yarn/cache", "${w.home}/.yarn/berry/cache"] {
             if !std.sys.Fs.exists(cache)? { continue }
-            for e in std.sys.Fs.list(cache)? { if e.name.starts_with("${words[1]}-npm-${version[1].split("\"")[0]}-") { archives.push("$cache/${e.name}") } }
+            for e in std.sys.Fs.list(cache)? { if e.name.starts_with("${words[1]}-npm-${version[1].split("\"")[0]}-") && (cache.starts_with(at) || e.name.ends_with("-$key.zip")) { archives.push("$cache/${e.name}") } }
         }
     }
     all += 1
@@ -184,6 +185,35 @@ priv fn World.change_things(w: World, at: str, before: Map<str, str>, tops: Vec<
     for top in tops { if note(page, top) != GOES { wrong(mut faults, "everything is as it was, and Hound says about $top: ${note(page, top)}") } }
     std.sys.Stdio.eprintln("$noticed of $all changes noticed. The last one was that ${std.text.join(archives, " and ")} was missing")
     ("$noticed of $all", archives)
+}
+
+/// Copies a project without its dates, once as it is, and once right after another letter came into a package. The first copy has to
+/// go, and the second one has to stay.
+priv fn World.copy_it(w: World, at: str, before: Map<str, str>, tops: Vec<str>, mut faults: Vec<str>) -> str needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero } {
+    let r = std.rand.seeded(2)
+    let files = [path.clone() for path in files_of(before) if !path.contains("node_modules/.")]
+    let (copy, file, text) = ("$at-copy", "", std.sys.Fs.read("$at/package.json")?)
+    while file.is_empty() || text.is_empty() { file = files[r.below(files.len())].clone(); text = std.sys.Fs.read("$at/$file")? }
+    let around = ""
+    for top in tops { let its = std.path.parent(top) ?? ""; if "$at/$file".starts_with("$its/") && its.len() > around.len() { around = its.clone() } }
+    let is_fine = true
+    for is_changed in [false, true] {
+        if is_changed { let (other, n) = (text.clone(), r.below(text.len())); other[n] = other[n] ^ 1; std.sys.Fs.write("$at/$file", other)? }
+        let took = w.ask("/", "cp -R $at $copy")?.elapsed_ms
+        if is_changed { std.sys.Fs.write("$at/$file", text)? }
+        let page = w.later(8, copy)?
+        for top in tops {
+            let says = note(page.stdout, "$copy${top[at.len()..]}")
+            let is_there = is_changed && top == "$around/node_modules"
+            if if is_there { !says.ends_with(CHANGED) || !"$at/$file".starts_with("$around/${says.split(CHANGED)[0]}/") } else { says != GOES } {
+                is_fine = false
+                wrong(mut faults, "in a copy${if is_changed { " where $file has another letter" } else { "" }}, Hound says about $top: $says")
+            }
+        }
+        std.sys.Stdio.eprintln("Copied in $took ms${if is_changed { ", with another letter in $file" } else { "" }}, and Hound looked at that for ${page.elapsed_ms} ms")
+        std.sys.Fs.remove_tree(copy)?
+    }
+    if is_fine { ", and in a copy" } else { ", but not in a copy" }
 }
 
 /// Kills Hound right after Yarn's list has gone, lets something new come in at that moment, and lets the disk be full. After
@@ -316,6 +346,9 @@ priv fn state(at: str) -> Map<str, str> needs { std.sys.Fs } fails { std.sys.IoE
                 .Symlink => "to ${std.sys.Fs.read_link(path)?}",
                 _ => "${s.mode} ${std.enc.hex_32(std.crypto.sha256(std.sys.Fs.read(path)?))}",
             })
+            // A Mac writes down that somebody has read a file when it's asked for that, and then it says: just now. So this asks
+            // while the clock is still right.
+            if is_mac() { let _ = std.sys.Fs.lstat(path)? }
         }
     }
     all
