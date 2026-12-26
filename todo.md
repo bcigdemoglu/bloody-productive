@@ -2,7 +2,7 @@
 
 For whoever takes over: one line per piece of work, the most urgent first. The newest version is always on the branch `claude/hound-next` (`git show origin/claude/hound-next:todo.md`). Whoever finishes, starts or drops something changes its line. Read `AGENTS.md` and `diary.md` first.
 
-**As of December 26, 2026, 19:50 UTC.** Hound 0.1.0 is built and tested, but nothing is published. Only the owner publishes, makes accounts or allows money to be spent.
+**As of December 26, 2026, 21:12 UTC.** Hound 0.1.0 is built and tested, but nothing is published. Only the owner publishes, makes accounts or allows money to be spent.
 
 ## 1. Now: the last changes for 0.1.0, on `claude/hound-next`
 
@@ -14,17 +14,18 @@ What goes in: only what loses something, breaks what a page promises, or sends s
 - [x] **Issue #10:** programs that have only mapped a file, and a place with a broken name in the mount list.
 - [x] A tool that was started with its path, and that has only a link to another project’s packages: `hound clean` on that project deleted them under it.
 - [x] A program in a container that names its script by its whole path, such as `node /app/server.js`: Hound only looked for that in its own `/`. It didn’t see it if the container got a folder further up.
-- [ ] **Issue #13, a hole:** if somebody changed `package.json` but not `package-lock.json`, `npm ci` fails, but Hound still deletes. Being closed on `claude/hound-recipe`.
+- [x] **Issue #13, a hole:** if somebody had changed `package.json` but not `package-lock.json`, `npm ci` failed, but Hound still deleted. Now such a project waits, and Hound says that `npm install` fixes it. Tried on 785 projects from GitHub: 14 rightly wait, 2 for no reason.
 - [x] **Issue #13, our words:** corrected, row by row (`e965541`).
-- [ ] The race gets a fair row, `rm -rf` on exactly the folders that Hound deletes: run 51997880520, on `claude/hound-race-same`. Its author puts the numbers into `hound/race/README.md`.
+- [x] **The race has a fair row,** `rm -rf` on exactly the folders that Hound deletes: 9.3 seconds from a cold disk, Hound 6.2. Right after a look, it’s 3.1 and 3.6 (run 51997880520).
 - [x] Issue #11, one word: Hound knows `/opt/ms-playwright` now, and `/opt/pw-browsers`, too, both with Playwright’s command.
-- [ ] Then: slow round (`hound-slow-checks.yml` by hand on that branch), all green. macOS 26 often gets no machine within 15 minutes: run the failed job again. Then a pull request to `main`, with a merge commit, no squash. Rehearsal of the release (`hound-release.yml`), then renew `claude/hound-released`.
+- [ ] **Frozen since 21:11 UTC (`8662e51`).** Nothing new goes in any more, unless somebody loses work. Being checked: `11db1bb`, by a second pair of eyes, and the slow round 52009303097.
+- [ ] Then: a pull request to `main`, with a merge commit, no squash. Rehearsal of the release (`hound-release.yml` by hand on `claude/stoic-keller-llmhqb`), then renew `claude/hound-released`. If macOS gets no machine within 15 minutes, run the failed job again.
 
 ## 2. Waiting for the owner
 
 - [ ] Publish 0.1.0: every step is in `hound/release.md`. Before that, all of part 1 should be on `main`.
 - [ ] Right after publishing: merge `claude/hound-released` (the pages without “not released yet”), and change the two sentences about it in `AGENTS.md`.
-- [ ] Delete finished branches. We aren’t allowed to: `claude/hound-mac`, `-mac-pages`, `-mac-try`, `-mac-wide`, `-npm`, `-pause`, `-race-try`, `-speed`, `-wide-arm`, `-wsl-pages`, `-wsl-room`, `-wsl-room-2`, `-wsl-try`, `hound-ci-try`, `hound-try-stops`.
+- [ ] Delete finished branches. We aren’t allowed to. `git branch -r --merged origin/main` lists those whose work is all on `main`. These were only for trying something: `claude/hound-mac-try`, `-mac-wide`, `-race-try`, `-speed`, `-wide-arm`, `-wsl-room`, `-wsl-room-2`, `-wsl-try`, `hound-ci-try`.
 
 ## 3. After 0.1.0, in this order
 
