@@ -1,0 +1,40 @@
+/// Measures whether Hound really pauses before its last look. Only on a throwaway branch.
+namespace hound.strange
+
+/// Cleans one small project 40 times, in turns with the Hound from `source` and with the same one without its pause.
+pub fn pause(source: str) -> u8 needs { std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Broken, std.os.Errno, std.sys.IoError, std.sys.Nonzero } {
+    let root = "${std.sys.Fs.resolve(".")?}/out/pause"
+    let line = "    let _ = std.sync.Latch.new(1).wait_timeout(std.time.millis(50))\n"
+    std.sys.Fs.remove_tree(root)?
+    std.sys.Fs.make_dir_all("$root/still")?
+    for file in std.sys.Fs.list(source)? {
+        if !(file.kind is .File) || !file.name.ends_with(".blood") || file.name.ends_with("_tests.blood") { continue }
+        let text = std.text.from_utf8_lossy(std.sys.Fs.read("$source/${file.name}")?)
+        if file.name == "clean.blood" && !text.contains(line) { fail Broken { what: "the pause isn't in clean.blood any more" } }
+        std.sys.write_text("$root/still/${file.name}", text.replace(line, ""))?
+    }
+    for (name, from) in [("without", "$root/still"), ("with", source.clone())] {
+        let dir = make_quick(from)?
+        let _ = std.sys.Fs.copy_file("$dir/quick", "$root/$name")?
+    }
+    put("$root/home/.npm/_cacache/content-v2/sha1/32/b7/8f5244dd70591c2b10e5273f7e604ab4d817", "hound\n")?
+    for n in 0..PLACES { make(root, "$n", 10)? }
+    std.time.sleep(std.time.seconds(HOUR.to_i64() + 1))
+    let (without, with): (Vec<u64>, Vec<u64>) = ([], [])
+    for n in 0..PLACES {
+        let at = "$root/$n/home/me/other"
+        let c = std.sys.argv_command(["$root/${if n % 2 == 0 { "without" } else { "with" }}", "clean", at.clone()])
+        c.env = .Some(["HOME=$root/home"])
+        let begin = std.sys.Clock.now()
+        let page = std.sys.Process.run(c)?.stdout
+        let took = (std.sys.Clock.now() - begin) / 1000
+        if std.sys.Fs.exists("$at/node_modules")? { fail Broken { what: "$at/node_modules had to go: $page" } }
+        if n % 2 == 0 { without.push(took) } else { with.push(took) }
+    }
+    without.sort()
+    with.sort()
+    let middle = without.len() / 2
+    let (longer, least) = (with[middle].to_i64() - without[middle].to_i64(), with[0].to_i64() - without[0].to_i64())
+    let words = "one small project takes ${without[0]} to ${without[without.len() - 1]} µs without the pause, half of them under ${without[middle]}, and with it ${with[0]} to ${with[with.len() - 1]}, half under ${with[middle]}. That's $longer more in the middle, and $least for the quickest ones"
+    if tell(words, if longer < 45000 || least < 45000 { ["Hound doesn't pause for 50 ms"] } else { [] })? { 0 } else { 1 }
+}
