@@ -14,8 +14,18 @@ priv fn mounts_of(number: str) -> Option<Vec<(str, Vec<u8>, Vec<u8>)>> needs { s
     .Some(list.lines().map({ line => let words = line.split(" "); (words[2].clone(), unescape(words[3]).into_vec(), unescape(words[4]).into_vec()) }))
 }
 
-/// Whether Hound can tell who uses what's at `path`. On a Mac, that depends on the disk.
-pub fn can_tell_use(path: [u8]) -> bool needs { Sys } { if std.os.target() is .MacOs { mac_can_tell_use(path) } else { true } }
+/// Whether Hound can tell who uses what's at `path`. On a Mac, that depends on the disk. In WSL, Windows' own programs
+/// use its drives, too, and Linux doesn't show them.
+pub fn can_tell_use(path: [u8]) -> bool needs { std.os.Libc, Sys } {
+    if std.os.target() is .MacOs { return mac_can_tell_use(path) }
+    !is_on_windows((read_plain(b"/proc/self/mountinfo") ?? std.bytes.Bytes.new()).into_str_lossy(), path)
+}
+
+/// Whether `path` is on one of Windows' drives, going by `list` from `/proc/self/mountinfo`. WSL 2 gets to them by 9p, or
+/// by virtiofs if somebody has turned that on. Cloud sandboxes use both as well, gVisor even for `/`, but without `drvfs`.
+pub fn is_on_windows(list: str, path: [u8]) -> bool {
+    list.lines().any { l => (l.contains("aname=drvfs") || l.contains(" - virtiofs drvfs")) && inside(path, unescape(l.split(" ")[4])).is_some() }
+}
 
 /// Whether a service keeps this folder the same on several machines, as far as the system says so.
 pub fn is_in_the_cloud(path: [u8]) -> bool needs { Sys } { std.os.target() is .MacOs && mac_is_in_the_cloud(path) }
