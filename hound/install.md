@@ -77,4 +77,4 @@ sudo apt-get install --update --no-install-recommends clang lld musl-dev libgcc-
 blood run .github/steps.blood -- build hound out/hound-Linux-x86_64
 ```
 
-At the end, it prints the size and the SHA-256. The release’s page shows both, too. All four packages count: without one of them, other bytes can come out. On an ARM machine, the file is called `out/hound-Linux-aarch64`. On a Mac, it’s `out/hound-Darwin-arm64`, and instead of the packages it takes the same Xcode as on GitHub’s `macos-15`.
+At the end, it prints the size and the SHA-256. The release’s page shows both, too. All four packages count, and so does a fresh copy of the repo: otherwise, other bytes can come out. On an ARM machine, the file is called `out/hound-Linux-aarch64`. On a Mac, it’s `out/hound-Darwin-arm64`, and instead of the packages it takes the same Xcode as on GitHub’s `macos-15`.
