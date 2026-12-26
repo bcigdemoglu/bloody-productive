@@ -87,6 +87,8 @@ priv fn unescape(word: str) -> std.bytes.Bytes {
 
 priv shareable extern service LinuxSys {
     fn statvfs(@ptr path: [u8], mut room: Statvfs) -> i32 fails { std.os.Errno } = "statvfs";
+    @target(os: "linux") fn setfsuid(user: u32) -> u32 = "setfsuid";
+    @target(os: "linux") fn setfsgid(group: u32) -> u32 = "setfsgid";
 }
 
 @repr(C)
@@ -139,6 +141,8 @@ priv fn entry_of(s: std.os.StatxBuf) -> Entry {
         changed: s.ctime_sec,
         read: if (s.mode & 0xF000) == LINK { 0 } else { s.atime_sec },
         born: if (s.mask & 0x800) != 0 { in_nanos(s.btime_sec, s.btime_nsec.to_i64()) } else { 0 },
+        // Since version 5.8.
+        mount: s.spare[0],
     }
 }
 
@@ -163,8 +167,9 @@ pub fn path_of(folder: std.os.DirFd) -> Option<std.bytes.Bytes> needs { std.os.L
 }
 
 /// Hands every name in `folder` to `each`. Answers with an error, or 0 if it could see all of them. If
-/// only names were missing that have just vanished, that's `ENOENT`.
-pub fn read_folder(folder: std.os.DirFd, mut buf: std.bytes.Bytes, each: ([u8], Entry) -> () from {}) -> i32 needs { std.os.Libc, Sys } {
+/// only names were missing that have just vanished, that's `ENOENT`. If it `asks`, it also sees what other
+/// machines have just changed on a network drive.
+pub fn read_folder(folder: std.os.DirFd, mut buf: std.bytes.Bytes, asks: bool, each: ([u8], Entry) -> () from {}) -> i32 needs { std.os.Libc, Sys } {
     if std.os.target() is .MacOs { return mac_read_folder(folder, mut buf, each) }
     let s = std.os.zero_statx()
     let names = std.os.DirCursor.new()
@@ -174,7 +179,7 @@ pub fn read_folder(folder: std.os.DirFd, mut buf: std.bytes.Bytes, each: ([u8], 
     try {
         while names.next(folder, mut buf, BUFFER)? is .Some(e) {
             try {
-                folder.statx_in(buf, e.name_off, e.name_len, NO_SURPRISES, WANTED, mut s)?
+                folder.statx_in(buf, e.name_off, e.name_len, manner(asks), WANTED, mut s)?
                 each(buf.view_range(e.name_off, e.name_off + e.name_len), entry_of(s))
             } catch { std.os.Errno { code } => if !is_closed(worst) { worst = code } }
         }
@@ -187,9 +192,10 @@ pub fn read_folder(folder: std.os.DirFd, mut buf: std.bytes.Bytes, each: ([u8], 
 pub fn is_closed(code: i32) -> bool { code != 0 && code != std.os.ENOENT && code != std.os.ENOTDIR && code != std.os.ELOOP }
 
 priv const BUFFER: u64 = 65536;
-/// All the usual facts, and when it was made.
-priv const WANTED: u32 = 0xFFF;
+/// All the usual facts, when it was made, and through which mount.
+priv const WANTED: u32 = 0x1FFF;
 /// Don't renew the date of the last reading.
 priv const NO_TRACE: i32 = 0x40000;
-/// Follow no link, mount nothing by looking at it, and don't wait for a server.
-priv const NO_SURPRISES: i32 = 0x100 | 0x800 | 0x4000;
+/// How to look at something: follow no link, and mount nothing by that. Unless Hound `asks`, what this machine
+/// remembers of a network drive is enough, however old that is.
+priv fn manner(asks: bool) -> i32 { 0x900 | (if asks { 0 } else { std.os.AT_STATX_DONT_SYNC }) }

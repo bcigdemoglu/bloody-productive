@@ -59,8 +59,8 @@ Four designers who had never seen our work came up with `hound` and `hound clean
 ## Later
 
 1. **What Cargo builds.** We [tried it by hand](hound/ideas/cargo.md) on 12 known Rust projects: 82% of `target` could go, and all 12 came back without the internet.
-2. **What Yarn 1 installs.** It [came back the same](hound/checks.md) when we tried it by hand. But Yarn has a recipe and a cache of its own, and Hound has to learn both. And on disks where files can share their room, such as btrfs, [much less comes back](hound/ideas/cargo.md) than the folder’s size. Yarn 4 puts no packages into a project by default.
-3. **What pnpm and Bun install.** Deleting that frees only 4 to 15% of its size, because the files live on in a store that all projects share. So Hound would have to look at all of them together.
+2. **What Yarn installs.** We [tried it by hand](hound/ideas/pnpm-yarn-bun.md) on 13 known projects, and all of them came back without the internet. Yarn 4 comes first, where a project lets it fill `node_modules`: nearly everything becomes free on each disk we tried. With Yarn 1, only 4 to 25% does on disks where files can share their room, such as btrfs.
+3. **What pnpm and Bun install.** Deleting that freed only 7% of its size with pnpm and 6% with Bun, because the files live on in a store that all projects share. So Hound would have to look at all of them together.
 4. **Duplicates and messy folders,** on people’s own computers. Each gets its own round of guesses first.
 5. **A disk map** to look at.
 
