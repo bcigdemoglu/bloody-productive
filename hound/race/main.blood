@@ -7,16 +7,18 @@ pub fn main() -> u8 {
         let words = std.os.args()
         let word = words.get(0) ?? ""
         try {
-            // Only the container of the race has its own dot file at the top, and the box has nothing to lose.
-            if word != "shell" && !std.sys.Fs.exists("/.dockerenv")? { fail Broken { what: "this only works in a container, see README.md" } }
+            // Only the container of the race has its own dot file at the top. The box has nothing to lose, and the
+            // table only needs files.
+            if word != "shell" && word != "table" && !std.sys.Fs.exists("/.dockerenv")? { fail Broken { what: "this only works in a container, see README.md" } }
             match word {
                 "build" => build()?,
                 "prove" => prove()?,
                 "show" => show()?,
                 "race" => race(std.text.parse_u64(words.get(1) ?? "") ?? 1)?,
+                "table" => std.sys.Stdio.write_out(table(verdicts_in(words.get(1) ?? "")?))?,
                 "talk" => { let verdict = judge(guest(words.get(1) ?? "", words.get_cloned(2) ?? "")?)?; std.sys.Stdio.write_out("${std.json.encode(verdict)}\n")? },
                 "shell" => in_the_box(words.get(1) ?? "", words.get(2) ?? "")?,
-                _ => fail Broken { what: "say `build`, `prove`, `show`, `race` or `talk`, see README.md" },
+                _ => fail Broken { what: "say `build`, `prove`, `show`, `race`, `table` or `talk`, see README.md" },
             }
             0
         } catch {
@@ -51,8 +53,8 @@ priv fn show() needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio
 /// Where the sessions are that nobody told about Hound. Their files are called `MODEL-1.jsonl` and so on.
 const TYPED: str = "/mnt/typed/any-room/no-hint"
 
-/// Lets everybody make room, and prints the table. Hound and the line that everybody knows get as many
-/// rounds as it says, and what models typed gets one for each session.
+/// Lets everybody make room, and prints each verdict and the table. Hound and the line that everybody knows
+/// get as many rounds as it says, and what models typed gets one for each session.
 priv fn race(rounds: u64) needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Broken, std.sys.IoError } {
     let contenders: Vec<Contender> = []
     let has_hound = std.sys.Fs.exists(HOUND)?
@@ -66,20 +68,36 @@ priv fn race(rounds: u64) needs { std.sys.Clock, std.sys.Fs, std.sys.Process, st
         contenders.push(Contender { name: model.before.clone(), lines: .Some(typed(rows)?) })
     }
     let verdicts: Vec<Verdict> = []
-    let names: Vec<str> = []
     for who in contenders {
-        let verdict = judge(who)?
-        std.sys.Stdio.write_out("${std.json.encode(verdict)}\n")?
-        verdicts.push(verdict)
-        if !names.contains(who.name) { names.push(who.name.clone()) }
+        verdicts.push(judge(who)?)
+        std.sys.Stdio.write_out("${std.json.encode(verdicts[verdicts.len() - 1])}\n")?
     }
-    std.sys.Stdio.write_out("\n| | Room | Lost | To download again | Projects that don't come back offline | Time | Lines typed | Characters to read |\n|---|---|---|---|---|---|---|---|\n")?
+    std.sys.Stdio.write_out("\n${table(verdicts)}")?
+}
+
+/// What several races said, one verdict in each line. Every machine is as fast as it likes, so one race
+/// alone says little.
+priv fn verdicts_in(folder: str) -> Vec<Verdict> needs { std.sys.Fs } fails { Broken, std.sys.IoError } {
+    let verdicts: Vec<Verdict> = []
+    for file in std.sys.Fs.list(folder)? {
+        for line in (std.sys.Fs.read_text("$folder/${file.name}") ?? "").lines() {
+            verdicts.push(std.json.decode<Verdict>(line) ?? fail Broken { what: "${file.name} has a line that isn't a verdict" })
+        }
+    }
+    verdicts
+}
+
+/// One row for everybody who made room.
+fn table(verdicts: Vec<Verdict>) -> str {
+    let names: Vec<str> = []
+    for verdict in verdicts { if !names.contains(verdict.name) { names.push(verdict.name.clone()) } }
+    let rows = "| | Room | Lost | To download again | Projects that don't come back offline | Time | Lines typed | Characters to read |\n|---|---|---|---|---|---|---|---|\n"
     for name in names {
         let mine = [verdict.clone() for verdict in verdicts if verdict.name == name]
         let cells: Vec<str> = [
             name.clone(),
             // As big as a GB of `df -h`.
-            middle([-verdict.room for verdict in mine]) { room => tenths(-room, 107_374_182, "GB") },
+            middle([verdict.room for verdict in mine]) { room => tenths(room, 107_374_182, "GB") },
             often([verdict.lost.clone() for verdict in mine]),
             often([verdict.again.clone() for verdict in mine]),
             middle([verdict.broken.len().to_i64() for verdict in mine]) { projects => "$projects" },
@@ -87,8 +105,9 @@ priv fn race(rounds: u64) needs { std.sys.Clock, std.sys.Fs, std.sys.Process, st
             middle([verdict.lines.to_i64() for verdict in mine]) { lines => "$lines" },
             middle([verdict.characters.to_i64() for verdict in mine]) { characters => "$characters" },
         ]
-        std.sys.Stdio.write_out("| ${std.text.join(cells, " | ")} |\n")?
+        rows.push("| ${std.text.join(cells, " | ")} |\n")
     }
+    rows
 }
 
 /// What was typed, in one row of a session.
@@ -106,13 +125,14 @@ fn typed(rows: str) -> Vec<str> fails { Broken } {
     lines
 }
 
-/// The one in the middle, and the worst if it looks different. More is worse.
+/// The one in the middle, and from the least to the most if those look different.
 fn middle(numbers: Vec<i64>, say: i64 -> str) -> str {
     let all = numbers.clone()
     all.sort()
-    let worst = say(all[all.len() - 1])
     let middle = say(all[all.len() / 2])
-    if middle == worst { middle } else { "$middle, at worst $worst" }
+    let least = say(all[0])
+    let most = say(all[all.len() - 1])
+    if least == most { middle } else { "$middle ($least to $most)" }
 }
 
 /// Everything that's on any of these lists, and on how many of them if it isn't on all.
