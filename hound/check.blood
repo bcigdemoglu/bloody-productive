@@ -28,8 +28,8 @@ pub struct Machine {
     pub full: Set<u64>,
     /// The project that somebody named, or nothing.
     pub named: std.bytes.Bytes,
-    /// Links that can lead to another project: those called `node_modules`, and those among packages.
-    pub links: Vec<std.bytes.Bytes>,
+    /// Links that can lead to another project, and where they do: those called `node_modules`, and those among packages.
+    pub links: Vec<(std.bytes.Bytes, std.bytes.Bytes)>,
     /// Who runs Hound.
     pub user: u32,
 }
@@ -77,12 +77,18 @@ pub fn Machine.decide(mut m: Machine, folders: Vec<std.bytes.Bytes>) -> Vec<Verd
     // After `npm link`, a package is a link to the project it's made in, which has packages of its own.
     let waiting = folders.filter { f => kind(under(f, LIST)) == PLAIN }
     while waiting.try_pop() is .Some(here) {
-        let _ = read_at(here, mut std.bytes.Bytes.new()) { name, e => if !e.is_folder { m.links.push(under(here, name)) } else if name[0] == '@' { waiting.push(under(here, name)) } }
+        let _ = read_at(here, mut std.bytes.Bytes.new()) { name, e => if !e.is_folder { m.links.push(link_at(under(here, name))) } else if name[0] == '@' { waiting.push(under(here, name)) } }
     }
     let all = projects.values_view()
     let answers = std.tasks.par_map_dynamic(all, 1) { p => m.check(p.path, p.folders).0 }
     for i in 0..all.len() { for k in 0..all[i].places.len() { verdicts[all[i].places[k]] = answers[i][k].clone() } }
     verdicts
+}
+
+/// The link at `path`, and which folder it leads to. On a Mac, numbers last, and opening that folder could put up a question.
+pub fn link_at(move path: std.bytes.Bytes) -> (std.bytes.Bytes, std.bytes.Bytes) needs { std.os.Libc, Sys } {
+    let goal = if std.os.target() is .Linux && (try folder_at(path)) is .Ok((it, _)) { it } else { std.bytes.Bytes.new() }
+    (path, goal)
 }
 
 /// Decides about some `folders` in `project`. Also answers the numbers of everything in there, because a
@@ -102,10 +108,10 @@ pub fn Machine.check(m: Machine, project: [u8], folders: Vec<std.bytes.Bytes>) -
     if cases.any({ c => c.doubt.is_empty() }) {
         u.look(m, project)
         // Copies for agents often share the packages of another one.
-        for link in m.links {
+        for (link, goal) in m.links {
             // Not a folder around it that's only called similar, such as `node_modules_old`.
             let user = link.view_range(0, std.bytes.find(under(link, b""), 0, link.len() + 1, b"/node_modules/"))
-            if inside(link, project).is_none() && (try std.os.stat_bytes(link)) is .Ok(s) && u.all.contains(FileId { dev: std.sys.stat_dev(s), ino: std.sys.stat_ino(s) }) { u.look(m, project_of(user) ?? user) }
+            if inside(link, project).is_none() && (inside(goal, project).is_some() || (try std.os.stat_bytes(link)) is .Ok(s) && u.all.contains(FileId { dev: std.sys.stat_dev(s), ino: std.sys.stat_ino(s) })) { u.look(m, project_of(user) ?? user) }
         }
         if u.is_ours { reasons.push("whoever started Hound works in there") }
         if !u.saw_all { reasons.push("Hound can't see everything that uses it") }
@@ -176,6 +182,7 @@ priv fn Use.look(mut u: Use, m: Machine, folder: [u8]) needs { std.os.Libc, Sys 
     let .Ok((top, start)) = (try folder_at(folder)) else { u.saw_all = false; return }
     if !can_tell_use(top) { u.saw_all = false }
     note_use(mut u, m, start, false)
+    note_use(mut u, m, Entry { id: named(top), ..start.clone() }, false)
     let buf = std.bytes.Bytes.new()
     // The second one says whether it's git's.
     let waiting: Vec<(std.bytes.Bytes, bool)> = [(top, false)]
@@ -189,7 +196,7 @@ priv fn Use.look(mut u: Use, m: Machine, folder: [u8]) needs { std.os.Libc, Sys 
             note_use(mut u, m, e, false, is_git && name == b"index")
             // Often, a copy that an agent made in a container points to a folder that's only there.
             if name == b".git" { if git_folder(here) is .Some(git) && !is_missing(git) { waiting.push((git, true)) }; return }
-            // A copy with packages of its own doesn't need others.
+            // Whoever works in a copy in there counts, even if it has packages of its own. Only what's in those doesn't.
             if !e.is_folder || (name == b"node_modules" && kind(under(under(here, name), LIST)) == PLAIN) { return }
             // Another disk can be far away.
             if e.is_elsewhere || e.id.dev != start.id.dev { u.saw_all = false } else { waiting.push((under(here, name), false)) }

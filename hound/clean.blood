@@ -102,6 +102,9 @@ pub fn Machine.right_now(m: Machine, using: Option<Map<FileId, str>>, asked: Fil
 /// Checks these `folders` of a `project` once more, and holds those that may still go.
 pub fn Cleaning.check(mut c: Cleaning, m: Machine, project: [u8], folders: Vec<(std.bytes.Bytes, Row)>, mut held: Vec<Held>) needs { std.os.Libc, Sys } {
     let paths = folders.map { f => f.0.clone() }
+    // As long as they're open, they keep their numbers, also on an overlay that would give them new ones.
+    let open = Vec.new_linear<std.os.DirFd>()
+    for p in paths { if (try std.os.DirFd.open_path_bytes(p, false)) is .Ok(it) { open.push_linear(move it) } }
     // The numbers come first. So if somebody puts another folder there from now on, it stays.
     let ids = paths.map { p => number_at(p) }
     let (verdicts, seen) = m.check(project, paths)
@@ -121,6 +124,7 @@ pub fn Cleaning.check(mut c: Cleaning, m: Machine, project: [u8], folders: Vec<(
             .Stays(why) => c.keep(move row, "$why. $DECIDES"),
         }
     }
+    for it in move open { std.os.DirFd.close_quiet(move it) }
 }
 
 pub fn number_at(folder: [u8]) -> FileId needs { std.os.Libc, Sys } { match (try folder_at(folder)) { .Ok((_, e)) => e.id, .Err(_) => FileId { dev: 0, ino: 0 } } }
@@ -382,9 +386,11 @@ pub fn Found.leftovers(mut f: Found) -> Vec<(std.bytes.Bytes, Row)> needs { std.
         // If Hound was asked about it, its name is a whole path.
         if !f.places[i].is_folder || std.bytes.find(f.places[i].name, 0, f.places[i].name.len(), HOUND) == f.places[i].name.len() { continue }
         let path = f.path(i.to_u32())
-        // Every folder of git's has a HEAD. Whoever takes something out of there wants to keep it.
-        if all.any({ l => inside(path, l.0).is_some() }) || kind(under(around(path), b"HEAD")) == 0 { continue }
-        if is_ours(name_of(path), number_at(path)) { all.push((path.clone(), Row { needs_line: true, ..f.take(i.to_u32(), "") })) }
+        // Git keeps its list of files there, too. Whoever takes something out of there wants to keep it.
+        if all.any({ l => inside(path, l.0).is_some() }) || kind(under(around(path), b"index")) == 0 { continue }
+        // In a copy and on some overlays, the folder has another number by now. Then a person decides.
+        let number: Option<u64> = try { std.text.from_utf8_lossy(name_of(path)).rsplit_once("-")?.after.parse_u64()? }
+        if number is .Some(ino) && is_ours(name_of(path), FileId { dev: 0, ino }) { all.push((path.clone(), Row { needs_line: true, ..f.take(i.to_u32(), "") })) }
     }
     all
 }

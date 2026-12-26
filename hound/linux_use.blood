@@ -102,7 +102,12 @@ priv fn look_into(mut all: Map<FileId, str>, mut outputs: Vec<FileId>, mut seen:
     let used: Vec<FileId> = [at(proc, std.bytes.of_str("$number/exe")).0]
     // What a Hound has open is only what it's looking at.
     let open = if p.0 == ours[0] || p.1 == "hound" { [] } else { std.os.list_dir("/proc/$number/fd") catch { std.os.Errno { .. } => [] } }
-    for o in open { let (id, kind) = at(proc, std.bytes.of_str("$number/fd/${o.name}")); if kind is FOLDER | PLAIN { used.push(id) } }
+    let buf = [0u8; 4096]
+    for o in open {
+        let (id, kind) = at(proc, std.bytes.of_str("$number/fd/${o.name}"))
+        if kind is FOLDER | PLAIN { used.push(id) }
+        if kind == FOLDER { used.append_move(names_of(buf[0..(try std.os.readlinkat(proc, "$number/fd/${o.name}", mut buf)).unwrap_or(0)])) }
+    }
     // All programs in a container have the same list of mounts, and no other list starts with the same number. The first one is Hound's.
     let first = [0u8; 64]
     let _ = try { let list = proc.open_file_at("$number/mountinfo")?; defer std.os.close_quiet(move list); list.read(mut first)? } catch { std.os.Errno { .. } => 0 }
@@ -117,8 +122,7 @@ priv fn look_into(mut all: Map<FileId, str>, mut outputs: Vec<FileId>, mut seen:
     }
     // A container has other names for the folders that it was given.
     let theirs = if own != first && seen.insert(first.to_vec()) { mounts_of(number) ?? [] } else { [] }
-    for t in theirs { if !here.contains(t) { for o in here { if o.0 == t.0 && inside(t.1, o.1) is .Some(rest) { used.push(at(proc, under(o.2, rest)).0) } } } }
-    let buf = [0u8; 4096]
+    for t in theirs { if !here.contains(t) { for o in here { if o.0 == t.0 && inside(t.1, o.1) is .Some(rest) { let it = under(o.2, rest); used.push(at(proc, it).0); used.append_move(names_of(it)) } } } }
     let folder = (try std.os.readlinkat(proc, "$number/cwd", mut buf))
     note(mut all, p.1, p.0, is_ours, words, buf[0..folder.unwrap_or(0)], used, roots) { path => at(proc, path).0 }
     !(folder is .Err(e) && e.code == std.os.EACCES)
@@ -141,6 +145,7 @@ pub fn note(mut all: Map<FileId, str>, name: str, number: str, is_ours: bool, wo
     let stands = look(here)
     if is_ours || !(is_open || is_holder) {
         used.push(stands)
+        used.append_move(names_of(folder))
         // From there upwards, Node looks for packages. A link can lead to those of another project.
         for up in 0..std.bytes.count_byte(folder, '/') + 1 { used.push(look(under(here, std.bytes.of_str("${"../".repeat(up)}node_modules")))) }
     }
@@ -165,6 +170,7 @@ pub fn note(mut all: Map<FileId, str>, name: str, number: str, is_ours: bool, wo
                 // A shell that's only open doesn't look for packages.
                 if (id.ino != 0 || !root.is_empty()) && tried.len() < 100 { for _n in 0..40 { let .Ok(len) = (try LinuxSys.readlink(ending_in_zero(place), mut target)) else { break }; place = under(around(place), target[0..len.to_u64()], root); id = look(place) } }
                 if id != stands { used.push(id) }
+                if id.ino != 0 && !is_open { used.append_move(names_of(under(folder, path))) }
                 if id.ino != 0 && !is_open && tried.len() < 100 { for i in root.len()..place.len() + 1 { if i == place.len() || place.byte(i) == '/' { let list = under(place.view_range(0, i), b"node_modules").into_vec(); if tried.insert(list.clone()) { used.push(look(list)) } } } }
                 path = if is_ours || id.ino != 0 { b"" } else { around(path) }
             } }
@@ -174,8 +180,18 @@ pub fn note(mut all: Map<FileId, str>, name: str, number: str, is_ours: bool, wo
     // first word says more. But a program can put a whole line in there, with a password.
     let first = line.split("\0")[0]
     let known = if first.ends_with("/$name") { name } else { std.path.file_name(first.split(" ")[0]) ?? name }
-    for id in used { if !(is_ours && all.contains(id)) { all.insert(id, if is_ours { "" } else { "${quoted(std.bytes.of_str(known))} (process $number)" }) } }
+    for id in used { if !(is_ours && (id.dev == NAMED || all.contains(id))) { all.insert(id, if is_ours { "" } else { "${quoted(std.bytes.of_str(known))} (process $number)" }) } }
 }
+
+/// What stands for a folder's name instead of a disk's number. On an overlay with its layers on two disks, a folder gets a new
+/// number as soon as nobody has it open any more. So whoever uses something in a project also counts by the project's name.
+pub const NAMED: u64 = ~0
+
+/// The folder at `path`, by its name.
+pub fn named(path: [u8]) -> FileId { FileId { dev: NAMED, ino: std.hash.wyhash(path, 0) } }
+
+/// The same for everything around it, too.
+priv fn names_of(path: [u8]) -> Vec<FileId> { [named(path[0..i]) for i in 1..path.len + 1 if i == path.len || path[i] == '/'] }
 
 /// A program's number, its name, and the number of what started it.
 priv fn program(number: str) -> Option<(str, str, str)> needs { std.os.Libc } {
