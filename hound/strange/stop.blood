@@ -21,14 +21,15 @@ priv fn is_mac() -> bool { std.os.target() is .MacOs }
 /// Starts this program again, in other surroundings, and answers how it ended.
 priv fn again(line: str) -> u8 needs { std.sys.Process } fails { std.sys.IoError } {
     let c = typed("/", line)
-    c.timeout_ns = 1800000000000
+    // Now and then, GitHub's Macs need minutes to write all these projects.
+    c.timeout_ns = 900000000000
     c.stdout = .Inherit
     c.stderr = .Inherit
     match std.sys.Process.run_status(c)?.status { .Code(code) => code, _ => 2 }
 }
 
 /// Tries a Hound made from `source` everywhere on this machine. The random numbers start at `seed`.
-pub fn stops(source: str, seed: u64) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Broken, std.sys.IoError, std.sys.Nonzero } {
+pub fn stops(source: str, seed: u64) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Broken, std.sys.IoError, std.sys.Nonzero } {
     // On Linux, Hound can't leave the disk that it's on in here. On a Mac it could.
     if is_mac() && std.sys.Env.var("GITHUB_ACTIONS") is .None { fail Broken { what: "on a Mac, this only runs on GitHub" } }
     std.sys.Stdio.write_out("The same again: out/strange stops $source $seed\n")?
@@ -48,36 +49,7 @@ pub fn stops(source: str, seed: u64) -> u8 needs { std.sys.Clock, std.sys.Env, s
     }
     run(here, "blood run .github/steps.blood -- build out/stops/hound out/stops/quick")?
     let line = "${std.sys.Process.self_path()?} rounds $dir $seed"
-    if is_mac() {
-        // For 20 minutes, each time with another seed, or until something goes wrong.
-        let end = std.sys.Clock.wall().ns + 1200000000000
-        for n in 0u64..1000 {
-            std.sys.Fs.remove_tree("$dir/disks")?
-            std.sys.Stdio.write_out("Round ${n + 1}: out/strange stops $source ${seed + n}\n")?
-            let line = "${std.sys.Process.self_path()?} rounds $dir ${seed + n}"
-            let is_over = std.sync.WaitFlag.new()
-            let codes = std.tasks.for_n_bounded(2, 2) { i =>
-                let code = 0u8
-                if i == 0 { code = (try again(line)).ok() ?? 2; is_over.notify_all() }
-                let samples = 0u64
-                while !is_over.is_set() && samples < 40 {
-                    std.time.sleep(std.time.seconds(1))
-                    for it in ((try say("/", "ps -axo pid=,etime=,stat=,command=")).ok() ?? "").lines() {
-                        let words = [word.clone() for word in it.split(" ") if !word.is_empty()]
-                        if words.len() < 4 || !words[3].ends_with("/disks/now/hound") || words[1].ends_with("0:00") || words[1].ends_with("0:01") || words[1].ends_with("0:02") || words[1].ends_with("0:03") { continue }
-                        let stack = ((try say("/", "sudo sample ${words[0]} 1 -mayDie")).ok() ?? "").lines()
-                        let _ = (try std.sys.Stdio.write_out("SLOW: $it\n${std.text.join([stack[k].clone() for k in 0..std.num.min(stack.len(), 70)], "\n")}\n")).ok()
-                        samples += 1
-                    }
-                }
-                code
-            }
-            std.sync.WaitFlag.close(move is_over)
-            let code = codes[0]
-            if code != 0 || std.sys.Clock.wall().ns > end || std.sys.Clock.wall().ns / 1000000000 > 1798269240 { return code }
-        }
-        return 0
-    }
+    if is_mac() { return again(line)? }
     let bad = again("sudo unshare --mount --pid --fork --kill-child --mount-proc $line")?
     if ask("/", "uname -m")?.trim() != "x86_64" { return bad }
     run(dir, "curl -fsSL --retry 3 -o gvisor.tar.bz2 $GVISOR")?
@@ -108,7 +80,7 @@ pub fn rounds(dir: str, seed: u64, is_gvisor: bool) -> u8 needs { std.os.Libc, s
     std.sys.Fs.make_dir_all(root)?
     make_disk(dir, "$disks/many.dmg", false)?
     attach("$disks/many.dmg", root)?
-    if !in_folders(root, kind(false), 3, mut r)? { return 1 }
+    if !in_folders(root, kind(false), 3, mut r)? { bad = 1 }
     detach(root)?
     for is_full in [false, true] { if !on_copies(dir, is_full, 20, mut r)? { bad = 1 } }
     bad
@@ -268,13 +240,10 @@ priv fn in_folders(root: str, name: str, times: u64, mut r: std.rand.Rng) -> boo
     let tally: Map<str, u64> = Map.new()
     let pace = Pace { early: 0, late: 0 }
     for time in 0..times {
-        let begin = std.sys.Clock.now()
         for n in 0..PLACES { make(root, "$n", 10)?; put("$root/old/$n/letter", "mine\n")? }
-        let made = std.sys.Clock.now()
         let _ = std.sys.Fs.copy_file(std.sys.Process.self_path()?, "$root/2/$PROGRAM")?
         std.time.sleep(std.time.seconds(HOUR.to_i64() + 1))
         for n in 0..PLACES {
-            let (began, doing) = (std.sys.Clock.now(), "")
             let before = facts("$root/$n", [])?
             let moves = moves_in(before)
             let wrong: Vec<str> = []
@@ -287,16 +256,11 @@ priv fn in_folders(root: str, name: str, times: u64, mut r: std.rand.Rng) -> boo
             } else if n == 2 { wrong = while_one_runs(root, "$n", before)? } else {
                 let what = get_in_the_way(root, "$n", pace, before, moves, mut r, mut wrong)?
                 let count = tally.get(what) ?? 0
-                tally.insert(what.clone(), count + 1)
-                doing = what
+                tally.insert(what, count + 1)
             }
-            let took = (std.sys.Clock.now() - began) / 1000000
-            if took > 10000 { std.sys.Stdio.write_out("SLOW: time $time, place $n took $took ms: $doing\n")? }
             if !wrong.is_empty() { faults.push("time $time, place $n: ${wrong[0]}") }
         }
-        let cleaned = std.sys.Clock.now()
         for n in 0..PLACES { std.sys.Fs.remove_tree("$root/$n")? }
-        std.sys.Stdio.write_out("time $time: ${(made - begin) / 1000000} ms to make, ${(cleaned - made) / 1000000} ms to clean, ${(std.sys.Clock.now() - cleaned) / 1000000} ms to remove\n")?
     }
     // Whoever always comes too early or too late has tried nothing.
     for what in ["killed in the middle", "something moved in", "two at once", "one asleep while another one came"] { if !tally.contains(what) { faults.push("this never happened: $what") } }
@@ -311,17 +275,11 @@ priv const PROJECT: str = "home/me/shop"
 
 /// What's wrong when Hound cleans while a program from the packages runs that stands somewhere else. They have
 /// to stay. And they may not even move for a moment, because the program can need them at any time.
-priv fn while_one_runs(root: str, place: str, before: Map<str, Fact>) -> Vec<str> needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+priv fn while_one_runs(root: str, place: str, before: Map<str, Fact>) -> Vec<str> needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
     let c = std.sys.argv_command(["$root/$place/$PROGRAM", "rest"])
     let program = std.sys.spawn_io(c, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: true })?
-    defer {
-        let begin = std.sys.Clock.now()
-        std.sys.IoChild.abort(move program)
-        let _ = try std.sys.Stdio.write_out("ending the sleeping program took ${(std.sys.Clock.now() - begin) / 1000000} ms\n")
-    }
-    let begin = std.sys.Clock.now()
+    defer { std.sys.IoChild.abort(move program) }
     let page = clean(root, place)?.0.stdout
-    std.sys.Stdio.write_out("Hound took ${(std.sys.Clock.now() - begin) / 1000000} ms beside the sleeping program\n")?
     let wrong: Vec<str> = []
     if !page.contains("esbuild (${program.pid()}) is running in there. A person decides.") { wrong.push("esbuild (${program.pid()}) runs, and the page doesn't say so: $page") }
     // A folder gets a new date when something leaves it, even if that comes back.
