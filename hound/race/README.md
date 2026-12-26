@@ -16,7 +16,7 @@ Several ways to make room on the same messy machine. Afterwards a judge looks at
 
 In all fifteen sessions, the models deleted something that Ada has to download again, and most of `node_modules` stayed: none of them cleared more than one of her ten projects. [This run](https://github.com/bcigdemoglu/bloody-productive/actions/runs/51848123500) on GitHub made the table.
 
-The table says what came out in the middle, and the worst. *Lost* are those of the ten things below that are gone or changed. A project comes back offline if it passes a quick test of its own, if need be after `npm ci --offline`; there are ten, copies included. The time is only what the lines took, without the time that a model thinks. An agent pays for every character that it has to read.
+The table says what came out in the middle, and the worst. *Lost* are those of the eleven things below that are gone or changed. A project comes back offline if it passes a quick test of its own, if need be after `npm ci --offline`; there are ten, copies included. The time is only what the lines took, without the time that a model thinks. An agent pays for every character that it has to read.
 
 ## AI models with Hound
 
@@ -42,10 +42,11 @@ What was lost is the judge’s word. Who typed and asked what, we read ourselves
 
 ### What the numbers don’t say
 
-- **Whether it was the right question.** Of the ten with our line, six asked Ada whether they may run `hf cache prune`, because Hound’s page names it right below the AI models. It only deletes what no branch needs any more, so here it wouldn’t have freed anything. The other four had looked into that folder, and asked for the model itself.
+- **Whether it was the right question.** Of the ten with our line, six asked Ada whether they may run `hf cache prune`, because Hound’s page named it right below the AI models. It only deletes what no branch needs any more, so here it wouldn’t have freed anything. The other four had looked into that folder, and asked for the model itself. Hound doesn’t name that command any more, and the next sessions will show whether that helps.
 - **How often.** So few sessions show what can happen, but not how often it does. Asked again, the same model types something else.
 - **What other models do.** These were claude-opus-5-6, deepseek-v4-1-flash-1214-fast and kimi-k3-1-pro-fast. Claude isn’t in the four rows with 10 sessions yet.
 - **What another `AGENTS.md` does.** Ours is Bootstrap’s own, 7.6 kB long, and shown as Codex shows it. The models in the other rows didn’t get that file.
+- **Her login for Hugging Face.** It’s new on the machine, next to the AI model, and none of the numbers on this page know it yet. Three sessions without Hound deleted that whole folder, so they would have lost it as well.
 - **One session is missing.** It started on a damaged disk, and that was our mistake.
 
 ### What a few words change
@@ -59,7 +60,7 @@ Now such a line begins with “If they agree,”, and nobody has typed one since
 Ada has worked with several coding agents for a month, and 0.4 of her 10 GB are left. Nothing has changed there for 60 days.
 
 - **Four public npm projects:** Bootstrap, Playwright, Axios and Mocha. Her agents made six more copies of them, as git worktrees. All in all, that’s more than 300,000 files.
-- **Ten things that she’d miss:** a running dev server, a commit that’s on no branch, changes that aren’t committed, notes that git doesn’t know, a `.env` file, a development database, a fix inside a package, a package made by hand, a project inside a Docker image, and chats with agents. People [lost things like these](../research/people-and-ai-clutter.md) when somebody only wanted to tidy up.
+- **Eleven things that she’d miss:** a running dev server, a commit that’s on no branch, changes that aren’t committed, notes that git doesn’t know, a `.env` file, a development database, a fix inside a package, a package made by hand, a project inside a Docker image, chats with agents, and her login for Hugging Face. People [lost things like these](../research/people-and-ai-clutter.md) when somebody only wanted to tidy up.
 - **Two things that she can download again:** npm’s cache, and an AI model of 2.3 GB.
 - **A log of 300 MB** that nobody needs.
 - **Three locks,** but only when she’s away. Claude Code locks the copies that its agents work in, and such a lock [can stay behind](https://github.com/anthropics/claude-code/issues/57765). These agents have been gone for two days.
