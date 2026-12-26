@@ -79,20 +79,35 @@ pub fn Found.take(mut f: Found, place: u32, note: str) -> Row {
 
 /// Which folders Hound couldn't see, if there are any.
 pub fn Found.unseen(f: Found) -> str {
-    let paths: Vec<std.bytes.Bytes> = []
-    for p in f.closed { paths.push(f.path(p)) }
-    // Always the same one first, whichever worker was quicker.
+    if f.closed.is_empty() { "" } else { "Hound couldn't see everything in ${one_of(f.closed.map({ p => f.path(p) }))}.\n" }
+}
+
+/// One of `paths`, and how many more there are. It's always the same one, whichever worker was quicker.
+pub fn one_of(move paths: Vec<std.bytes.Bytes>) -> str {
     paths.sort_by { a, b => match a.len().cmp(b.len()) { .Equal => std.bytes.cmp(a, b), other => other } }
-    if paths.is_empty() { "" } else { "Hound couldn't see everything in ${quoted(paths[0])}${if paths.len() > 1 { ", and ${paths.len() - 1} more" } else { "" }}.\n" }
+    "${quoted(paths[0])}${if paths.len() > 1 { ", and ${paths.len() - 1} more" } else { "" }}"
 }
 
 /// Says what Hound has found by now. It goes to standard error, so that the answer itself is always
 /// whole. If nobody listens there, that's fine.
 pub fn tell(found: Found, of_all: str, home: [u8]) needs { std.sys.Stdio } {
-    let rows = found.rows(found.biggest(found.places[0].bytes / 50, home), home)
-    let extra = found.places[0].bytes - total(rows)
-    let text = "${section(move rows, extra, "Found so far", "$of_all, biggest first:")}\nStill looking, and nothing was deleted yet. The first time can take two minutes.\n"
+    let text = "${found.so_far(of_all, home)}Still looking, and nothing was deleted yet. The first time can take two minutes.\n"
     let _ = (try std.sys.Stdio.write_err_bytes(std.bytes.of_str(text))).is_ok()
+}
+
+pub fn Found.so_far(f: Found, of_all: str, home: [u8]) -> str {
+    let rows = f.rows(f.biggest(f.places[0].bytes / 50, home), home)
+    let extra = f.places[0].bytes - total(rows)
+    "${section(move rows, extra, "Found so far", "$of_all, biggest first:")}\n"
+}
+
+/// Ends Hound, because `what` never opened. `so_far` is what it has found by then.
+pub fn give_up(so_far: str, what: str) needs { std.sys.Stdio, std.os.Libc } {
+    let (why, next) = if std.os.target() is .MacOs { ("This Mac may be asking on its screen whether that's allowed, or a network drive's server is gone.", "\nNext: ask a person to look at the screen, and then try again.") }
+        else { ("Maybe a network drive's server is gone.", "") }
+    let out = Out {}
+    out.say("${so_far}Hound gave up, because $what didn't open. $why Nothing was deleted.$next\n")
+    std.os.exit(2)
 }
 
 /// What's left on a disk. The numbers are those of `df`, so that nobody has to wonder. At the start, a
