@@ -10,7 +10,7 @@ One of its cuts is done: Hound no longer asks whether each waiting folder has be
 - **Four ways to say “Hound leaves … alone”**, `rest` in `main.blood`: models were tested with them, and it’s two lines.
 - **“at the start”**, `is_start` in `page.blood`: models were tested with it, and it’s one line.
 - **The comma in “only 1,200 more files fit”**, `number` in `page.blood`: models were tested with it, and 150,000 is easier to read than 150000.
-- **The rule for `/var/lib`** in `check.blood`: names of container tools can’t replace it. With those from their makers’ pages, Hound would have cleaned 9 more of 29 projects in a box with the mounts that these tools make, such as in LXC’s copies (`overlay/delta`) and on a pod’s disk (`globalmount`), and with those from their code still 4 more. Neither saved 500 bytes.
+- **The rule for `/var/lib`**, `is_a_services` in `known.blood`: names of container tools can’t replace it. With those from their makers’ pages, Hound would have cleaned 9 more of 29 projects in a box with the mounts that these tools make, such as in LXC’s copies (`overlay/delta`) and on a pod’s disk (`globalmount`), and with those from their code still 4 more. Neither saved 500 bytes. Who owns the folder right in there tells a build machine from them without any name, so that’s part of the rule now.
 
 ## Looks superfluous, but isn’t
 
@@ -28,7 +28,7 @@ One of its cuts is done: Hound no longer asks whether each waiting folder has be
 
 **Nobody loses work with any of these.** Worst first, each with the smallest cure that we see. None is built.
 
-- **Packages in some containers can go by themselves**, if npm’s cache has them all. Outside of `/var/lib`, `is_in_container` doesn’t know BuildKit’s and LXC’s folders of a user without root (`~/.local/share/buildkit`, `~/.local/share/lxc`), LXD as a snap, or Proxmox’s `subvol-…`. We only tried made-up projects there, and nobody has reported it.
+- **Packages in some containers can go by themselves**, if npm’s cache has them all. Outside of `/var/lib`, and in a folder that a user has there, `is_in_container` doesn’t know BuildKit’s and LXC’s folders of a user without root (`~/.local/share/buildkit`, `~/.local/share/lxc`), LXD as a snap, or Proxmox’s `subvol-…`. We only tried made-up projects there, and nobody has reported it.
   - **Cure:** a name for each, once somebody has the problem. LXC needs two, because its copies are in `overlay/delta`.
 - **`npm cache clean --force` can empty another folder than the one on the page.** Hound names `~/.npm`, but npm goes by `npm_config_cache`, or by `cache=` in an `.npmrc`.
   - **Cure:** `--cache ~/.npm` at the end of that line in `known.blood`. With npm 10.9, 11.21 and 12.2, only the folder on the page was empty then, even on a full disk. pip, uv, Go, Bun and Yarn have their own variables for this, and the same problem.
