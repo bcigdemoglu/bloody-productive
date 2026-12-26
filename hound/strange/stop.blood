@@ -21,16 +21,20 @@ priv fn is_mac() -> bool { std.os.target() is .MacOs }
 /// Starts this program again, in other surroundings, and answers how it ended.
 priv fn again(line: str) -> u8 needs { std.sys.Process } fails { std.sys.IoError } {
     let c = typed("/", line)
+    // GitHub's Macs can be slow to write. 40 little projects usually took 1.5 to 3.7 seconds, but 200 and 83 twice.
+    c.timeout_ns = 900000000000
     c.stdout = .Inherit
     c.stderr = .Inherit
     match std.sys.Process.run_status(c)?.status { .Code(code) => code, _ => 2 }
 }
 
-/// Tries a Hound made from `source` everywhere on this machine. The random numbers start at `seed`.
-pub fn stops(source: str, seed: u64) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Broken, std.sys.IoError, std.sys.Nonzero } {
+/// Tries a Hound made from `source` everywhere on this machine. The random numbers start at `seed`. If `is_late`,
+/// nobody stops it, but something arrives in the packages while it deletes them.
+pub fn stops(source: str, seed: u64, is_late: bool) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Broken, std.sys.IoError, std.sys.Nonzero } {
     // On Linux, Hound can't leave the disk that it's on in here. On a Mac it could.
     if is_mac() && std.sys.Env.var("GITHUB_ACTIONS") is .None { fail Broken { what: "on a Mac, this only runs on GitHub" } }
-    std.sys.Stdio.write_out("The same again: out/strange stops $source $seed\n")?
+    if is_mac() && is_late { fail Broken { what: "only Linux can ask somebody before a folder is read" } }
+    std.sys.Stdio.write_out("The same again: out/strange ${if is_late { "late" } else { "stops" }} $source $seed\n")?
     let here = std.sys.Fs.resolve(".")?
     let dir = "$here/out/stops"
     std.sys.Fs.remove_tree(dir)?
@@ -48,8 +52,8 @@ pub fn stops(source: str, seed: u64) -> u8 needs { std.sys.Env, std.sys.Fs, std.
     run(here, "blood run .github/steps.blood -- build out/stops/hound out/stops/quick")?
     let line = "${std.sys.Process.self_path()?} rounds $dir $seed"
     if is_mac() { return again(line)? }
-    let bad = again("sudo unshare --mount --pid --fork --kill-child --mount-proc $line")?
-    if ask("/", "uname -m")?.trim() != "x86_64" { return bad }
+    let bad = again("sudo unshare --mount --pid --fork --kill-child --mount-proc $line${if is_late { " late" } else { "" }}")?
+    if is_late || ask("/", "uname -m")?.trim() != "x86_64" { return bad }
     run(dir, "curl -fsSL --retry 3 -o gvisor.tar.bz2 $GVISOR")?
     if std.enc.hex_str(std.crypto.sha512(std.sys.Fs.read("$dir/gvisor.tar.bz2")?)) != GVISOR_HASH { fail Broken { what: "that's another gVisor" } }
     run(dir, "tar -xjf gvisor.tar.bz2")?
@@ -58,11 +62,11 @@ pub fn stops(source: str, seed: u64) -> u8 needs { std.sys.Env, std.sys.Fs, std.
     std.num.max(bad, again("sudo $dir/runsc --network=none do -volume $dir/volume $line gvisor")?)
 }
 
-/// Everything that can be tried on one kind of machine.
-pub fn rounds(dir: str, seed: u64, is_gvisor: bool) -> u8 needs { std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Broken, std.os.Errno, std.sys.IoError, std.sys.Nonzero } {
+/// Everything that can be tried on one kind of machine. `what` can be "gvisor" or "late".
+pub fn rounds(dir: str, seed: u64, what: str) -> u8 needs { std.os.Libc, LinuxSys, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Broken, std.os.Errno, std.sys.IoError, std.sys.Nonzero } {
     let r = std.rand.seeded(seed)
     let bad = 0u8
-    if is_gvisor {
+    if what == "gvisor" {
         // Projects can be on the machine's disk, or in the container's own layer.
         for (root, name) in [("$dir/volume", "a volume in gVisor"), ("$dir/layer", "a container's layer in gVisor")] {
             prepare(dir, root)?
@@ -76,6 +80,16 @@ pub fn rounds(dir: str, seed: u64, is_gvisor: bool) -> u8 needs { std.os.Libc, s
     if !is_mac() { run("/", "mount -t tmpfs -o size=2G tmpfs $disks")? }
     let root = "$disks/now"
     std.sys.Fs.make_dir_all(root)?
+    if what == "late" && std.os.target() is .Linux {
+        for is_btrfs in [false, true] {
+            let image = "$disks/${kind(is_btrfs)}.img"
+            make_disk(dir, image, is_btrfs)?
+            attach(image, root)?
+            if !late(root, kind(is_btrfs), mut r)? { bad = 1 }
+            detach(root)?
+        }
+        return bad
+    }
     make_disk(dir, "$disks/many.dmg", false)?
     attach("$disks/many.dmg", root)?
     if !in_folders(root, kind(false), 3, mut r)? { bad = 1 }
@@ -105,9 +119,21 @@ priv fn put(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError }
 /// Where the disk under `root` is for Hound. On Linux, it's the whole machine.
 priv fn seen_as(root: str) -> str { if is_mac() { root.clone() } else { "" } }
 
+/// Makes the projects in `place`. For this Hound, ten minutes are two seconds. If the disk pauses for longer than that
+/// in the middle of a package, Hound rightly takes what comes then for a change. So that one is made again.
+priv fn make(root: str, place: str, size: u64) needs { std.os.Libc, std.sys.Clock, std.sys.Fs } fails { std.os.Errno, std.sys.IoError } {
+    for _ in 0..10 {
+        let begin = std.sys.Clock.now()
+        write(root, place, size)?
+        if std.sys.Clock.now() - begin < 1500000000 { return }
+        std.sys.Fs.remove_tree("$root/$place")?
+    }
+    write(root, place, size)?
+}
+
 /// Makes the projects that `goes()` names in the folder `place`, with somebody's own things beside them.
 /// Every package has a file of `size` bytes.
-priv fn make(root: str, place: str, size: u64) needs { std.os.Libc, std.sys.Fs } fails { std.os.Errno, std.sys.IoError } {
+priv fn write(root: str, place: str, size: u64) needs { std.os.Libc, std.sys.Fs } fails { std.os.Errno, std.sys.IoError } {
     let me = "$root/$place/home/me"
     let seen = "${seen_as(root)}/$place/home/me"
     put("$me/mine/notes", "mine\n")?
@@ -260,12 +286,17 @@ priv fn in_folders(root: str, name: str, times: u64, mut r: std.rand.Rng) -> boo
         }
         for n in 0..PLACES { std.sys.Fs.remove_tree("$root/$n")? }
     }
+    // That takes a break of 50 ms at the wrong moment. On GitHub's ARM machines, it happened twice in 33,412 times. Twice in
+    // here means that Hound doesn't take a last look any more.
+    if (tally.get(LATE) ?? 0) > 1 { faults.push("this happened more than once: $LATE") }
     // Whoever always comes too early or too late has tried nothing.
     for what in ["killed in the middle", "something moved in", "two at once", "one asleep while another one came"] { if !tally.contains(what) { faults.push("this never happened: $what") } }
     let parts: Vec<str> = []
     for i in 0..tally.len() { parts.push("${tally.values_view()[i]} × ${tally.keys_view()[i]}") }
     tell("on $name, where Hound takes ${(pace.early + pace.late) / 1000000} ms: ${std.text.join(parts, ", ")}", faults)?
 }
+
+priv const LATE: str = "something moved in while it deleted"
 
 /// A program that comes with a package, and the project around it.
 priv const PROGRAM: str = "home/me/shop/node_modules/p2/esbuild"
@@ -279,7 +310,7 @@ priv fn while_one_runs(root: str, place: str, before: Map<str, Fact>) -> Vec<str
     defer { std.sys.IoChild.abort(move program) }
     let page = clean(root, place)?.0.stdout
     let wrong: Vec<str> = []
-    if !page.contains("esbuild (${program.pid()}) is running in there. A person decides.") { wrong.push("esbuild (${program.pid()}) runs, and the page doesn't say so: $page") }
+    if !page.contains("esbuild (process ${program.pid()}) is running in there. A person decides.") { wrong.push("esbuild (${program.pid()}) runs, and the page doesn't say so: $page") }
     // A folder gets a new date when something leaves it, even if that comes back.
     let after = facts("$root/$place", [])?
     if !after.contains_str(PROGRAM) || !(before.get_view(PROJECT) is .Some(was) && after.get_view(PROJECT) is .Some(now) && was.rest == now.rest) { wrong.push("esbuild runs, and its packages have moved: $page") }
@@ -315,15 +346,19 @@ priv fn get_in_the_way(root: str, place: str, pace: Pace, before: Map<str, Fact>
         let hound = start(root, place)?
         wait(r.below(pace.early))
         let is_in = (try std.sys.Fs.rename("$root/old/$place", "$at/$there")).is_ok()
-        let page = hound.close()?.stdout
+        let out = hound.close()?
+        let page = out.stdout.clone()
         if is_in {
+            // On a busy machine, it can still arrive while Hound deletes. Then it stays with the rest, and Hound says so.
+            let is_late = page.contains("/$place/$folder    Parts of it are gone")
+            if is_late && out.status != .Code(1) { wrong.push("parts of $folder are gone, and Hound's exit code doesn't say so: $page") }
             for _ in 0..2 {
                 let now = facts(at, [])?
-                for path in before.keys_view() { if (path == folder || path.starts_with("$folder/")) && !now.contains_str(path) { wrong.push("something moved into $there, and $path is gone: $page"); break } }
+                for path in before.keys_view() { if !is_late && (path == folder || path.starts_with("$folder/")) && !now.contains_str(path) { wrong.push("something moved into $there, and $path is gone: $page"); break } }
                 if !now.contains("$there/letter") { wrong.push("$there is lost: $page") }
                 page = clean(root, place)?.0.stdout
             }
-            return "something moved in"
+            return if is_late { LATE } else { "something moved in" }
         }
         what = "something came too late for that"
     } else {
@@ -348,7 +383,7 @@ priv fn get_in_the_way(root: str, place: str, pace: Pace, before: Map<str, Fact>
 /// Makes a new disk in a file, with Hound on it.
 priv fn make_disk(dir: str, image: str, is_full: bool) needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
     let size: u64 = if is_full { 150 } else { 400 }
-    if is_mac() { run("/", "hdiutil create -size ${size}m -fs APFS -volname Hound $image")? }
+    if is_mac() { until_it_works("hdiutil create -size ${size}m -fs APFS -volname Hound $image")? }
     else { run("/", "truncate -s ${size}M $image")?; run("/", "${if is_full { "mkfs.btrfs -q --mixed" } else { "mkfs.ext4 -q" }} $image")? }
     attach(image, "$dir/disks/now")?
     prepare(dir, "$dir/disks/now")?
@@ -367,6 +402,15 @@ priv fn detach(root: str) needs { std.sys.Clock, std.sys.Fs, std.sys.Process } f
     let line = "${if is_mac() { "hdiutil detach -force" } else { "umount -R" }} $root"
     for _ in 0..60 {
         if std.sys.Process.run_status(typed("/", line))?.status == .Code(0) || !std.sys.Fs.exists("$root/hound")? { return }
+        std.time.sleep(std.time.millis(500))
+    }
+    run("/", line)?
+}
+
+/// About once in 75 times, a Mac says that it's busy when it should make a disk.
+priv fn until_it_works(line: str) needs { std.sys.Clock, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    for _ in 0..20 {
+        if std.sys.Process.run_status(typed("/", line))?.status == .Code(0) { return }
         std.time.sleep(std.time.millis(500))
     }
     run("/", line)?

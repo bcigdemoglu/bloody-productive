@@ -14,6 +14,8 @@ pub struct Package {
     /// The checksum, such as `sha512-…`.
     integrity: str = "",
     link: bool = false,
+    /// npm only runs a package's own script if its list says so.
+    @std.Json(rename: "hasInstallScript") has_script: bool = false,
     @std.Json(rename: "inBundle") is_inside: bool = false,
     optional: bool = false,
     extraneous: bool = false,
@@ -37,10 +39,17 @@ pub fn npm_doubt(installed: NpmList, recipe: NpmList, path: [u8], kind: u16) -> 
     if kind != (if p.link { LINK } else { FOLDER }) || p.resolved.starts_with("node_modules/") { return .Some("something else than npm put ${quoted(path)} there") }
     if recipe.packages.get_view(name) != .Some(p) { return .Some("package-lock.json doesn't have the same ${quoted(path)}") }
     // A link to a part of the project comes back, and what's inside another package comes with that.
-    if p.link || (p.is_inside && p.resolved.is_empty()) { return .None }
+    if p.link || installed.brings_along(p, name) { return .None }
     // From git, npm doesn't look at the checksum. Without an address, it asks its usual server.
     let is_from_a_server = p.resolved.is_empty() || p.resolved.starts_with("http")
     if is_from_a_server && !p.integrity.is_empty() { .None } else { .Some("${quoted(path)} may exist nowhere else") }
+}
+
+/// Whether the package around `p` brings it along. A project can bundle some, too, even one that somebody made by
+/// hand. npm marks those the same way, but then nothing is around them, or a package that has the mark and an address.
+priv fn NpmList.brings_along(list: NpmList, p: Package, path: str) -> bool {
+    let around = path[..path.rfind("/node_modules/") ?? 0]
+    p.is_inside && p.resolved.is_empty() && around.contains("node_modules/") && !(list.packages.get_view(around) is .Some(it) && it.is_inside && !it.resolved.is_empty())
 }
 
 /// Whether npm can follow the recipe in `folder` without the internet, from its cache. That's usually
@@ -50,7 +59,7 @@ pub fn is_in_npm_cache(cache: [u8], recipe: NpmList, folder: [u8]) -> bool needs
         let name = recipe.packages.keys_view()[i]
         let p = recipe.packages.values_view()[i]
         // A part of the project is there, and what's inside another package comes with that one.
-        if p.link || !name.contains("node_modules/") || (p.is_inside && p.resolved.is_empty()) { continue }
+        if p.link || !name.contains("node_modules/") || recipe.brings_along(p, name) { continue }
         // An optional one that nobody installed is for another system.
         if !(p.is_cached(cache) || (p.optional && kind(under(folder, std.bytes.of_str(name))) == 0)) { return false }
     }
@@ -59,9 +68,9 @@ pub fn is_in_npm_cache(cache: [u8], recipe: NpmList, folder: [u8]) -> bool needs
 
 priv fn Package.is_cached(p: Package, cache: [u8]) -> bool needs { std.os.Libc } {
     // Without an address, npm asks its server first. Without a checksum, it can't find the file.
-    if p.resolved.is_empty() || p.integrity.is_empty() { return false }
+    if p.resolved.is_empty() { return false }
+    let .Ok(dash) = (try p.integrity.find("-")) else { return false }
     // The file's name is the checksum, but in hex and with a slash after the first and second byte.
-    let dash = p.integrity.find("-") ?? 0
     let file = under(cache, std.bytes.of_str("_cacache/content-v2/${p.integrity[..dash]}/"))
     let sum = std.enc.base64_decode_vec(std.bytes.of_str(p.integrity[dash + 1..]), .Standard) ?? []
     for i in 0..sum.len() {

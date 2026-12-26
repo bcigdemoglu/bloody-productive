@@ -8,7 +8,7 @@ test "the volumes of a Mac are one disk with the room that df says" {
         // By the paths that people know, and nothing twice. Not everyone may open all of them.
         for (path, _) in all[0].folders { assert facts_about(path, 0)?.0 == path.view_of() }
         // Most of what people have is on another volume, but Hound finds it under `/`.
-        let top = folders_in("/")
+        let top = folders_in("/").map { f => f.0.clone() }
         for name in ["Applications", "Library", "Users", "private"] { assert top.contains(name) }
         let agrees = false
         for _n in 0..50 {
@@ -42,13 +42,20 @@ test "guarded folders are left out until somebody names them" {
         put("$a/you/Pictures/Fotos-Mediathek.photoslibrary/file", 1000)?
         put("$a/you/Library/Photos/file", 1000)?
         put("$a/you/shop/Desktop/file", 4000)?
+        // Nobody knows all names that Apple uses.
+        put("$a/me/Library/Caches/com.apple.nobody/file", 1000)?
+        put("$a/me/Library/Caches/npm/file", 1000)?
+        put("$a/you/Music/iTunes/file", 1000)?
+        // A link could lead to a server that's gone.
+        put("$a/you/shop/TV/file", 1000)?
+        std.os.symlink("shop", "$a/you/Movies")?
         let start = folder_at(std.bytes.of_str(a))?
         let disk = Disk { path: start.0.clone(), room: room_at(start.0), is_minor: false, folders: [start.clone()], left_out: guarded_in(a) }
         let names: Vec<str> = []
         for (path, _) in disk.left_out { names.push(path.clone().into_str_lossy().replace(a, "")) }
         names.sort()
-        assert names == ["/me/Documents", "/me/Library/Group Containers", "/you/Library/Photos", "/you/Pictures/Fotos-Mediathek.photoslibrary"]
-        assert look([disk.clone()]).places[0].bytes == du("$a/you/shop")?
+        assert names == ["/me/Documents", "/me/Library/Caches/com.apple.nobody", "/me/Library/Group Containers", "/you/Library/Photos", "/you/Music", "/you/Pictures/Fotos-Mediathek.photoslibrary"]
+        assert look([disk.clone()]).places[0].bytes == du("$a/you/shop")? + du("$a/me/Library/Caches/npm")?
         let documents = folder_at(std.bytes.of_str("$a/me/Documents"))?
         assert look(disks_for(documents, documents, [disk])).places[0].bytes == du("$a/me/Documents")?
     }
@@ -76,12 +83,12 @@ test "copies without any room of their own go, too, and the page says so" {
         defer { std.r#test.TempDir.close_quiet(move t) }
         let a = t.path().clone()
         put("$a/1/file", 1)?
-        make_shop("$a/1", "fallocate -l 9000K node_modules/ms/big; touch node_modules/.package-lock.json; cp -cR ../../1 ../../2")?
+        make_shop("$a/1", "fallocate -l 9000K node_modules/ms/big; first; cp -cR ../../1 ../../2")?
         let now = std.sys.Clock.wall().ns.to_u64()
         provide { std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Test } {
             std.sys.Env.TestControl.set("npm_config_cache", "$a/1/cache")
             std.sys.Clock.TestControl.advance(std.time.nanos(now + (200u64 * 3600 << 30)))
-            let back = "\"npm ci\" next to it brings it back, even offline"
+            let back = "\"npm ci\" next to it brings it back from npm's cache"
             let lines = "      0 B  $a/1/shop/node_modules    $back\n      0 B  $a/2/shop/node_modules    $back\n"
             assert hound(a)?.contains(" deletes these without asking, 0 B.") && hound(a)?.contains(lines)
             let page = hound("clean $a")?
@@ -138,7 +145,7 @@ until [ -s a ] && [ -s b ] && [ -s c ]; do sleep 0.01; done")?
         let hound = bash("cat '$a/a'")?.trim().clone()
         let server = bash("cat '$a/b'")?.trim().clone()
         // It has the pipe open, without saying so.
-        let wanted = ["", "", "", "claude ($server)", "claude ($server)", "claude ($server)", "claude ($server)", "claude ($server)", "-", "-"]
+        let wanted = ["", "", "", "claude (process $server)", "claude (process $server)", "claude (process $server)", "claude (process $server)", "claude (process $server)", "-", "-"]
         let seen: Vec<str> = []
         // It takes a moment to start.
         for _n in 0..100 {
@@ -156,7 +163,8 @@ until [ -s a ] && [ -s b ] && [ -s c ]; do sleep 0.01; done")?
         // An external disk can still have Apple's old format. Making one sometimes fails on GitHub's Macs.
         let _ = bash("cd '$a'; mkdir old; until hdiutil create -quiet -ov -size 5m -fs HFS+ old.dmg && hdiutil attach -quiet -nobrowse -mountpoint old old.dmg; do sleep 1; done")?
         let can_tell = [can_tell_use(std.bytes.of_str(path)) for path in ["$a", "/", "$a/old", "/dev", "$a/no"]]
-        let _ = bash("hdiutil detach -force -quiet '$a/old'")?
+        // Somebody else, such as Spotlight, can be busy with a new disk for a moment.
+        let _ = bash("for i in {1..60}; do hdiutil detach -force -quiet '$a/old' && break; sleep 0.5; done")?
         assert can_tell == [true, true, false, false, false]
     }
 }
