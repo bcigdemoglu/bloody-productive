@@ -23,7 +23,7 @@ Disk full? Type `hound`. It shows what fills the disk and changes nothing. `houn
 
 For cloud agents, the npm line belongs into the setup of their machine, so that Hound is there before the disk is full.
 
-Then type `hound`. It changes nothing, and its last line says what to do next.
+Then type `hound`. It changes nothing, and its last line says what to do next. If something goes wrong, `hound feedback` says where to tell us.
 
 What AI models did on the same messy machine, with Hound and without it, is in [our race](https://github.com/bcigdemoglu/bloody-productive/blob/main/hound/race/README.md), with the lines they typed.
 

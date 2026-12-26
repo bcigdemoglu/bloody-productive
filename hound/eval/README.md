@@ -16,6 +16,13 @@ We don't make up Hound's commands. We ask AI models what they'd type, and what t
 | 8 | Do the words for looking hold in a third situation? | Mostly. `scan` now leads for five of the seven goals, next to `explain` and `duplicates`. | Free | [Answers](results/round-8.md), [run](https://github.com/bcigdemoglu/bloody-productive/actions/runs/51718629946) |
 | 9 | Do the words for making room? | `clean` leads for most. But for Docker, two of three models now type `docker prune`, and nothing leads for a disk that keeps filling up. | Free | [Answers](results/round-9.md), [run](https://github.com/bcigdemoglu/bloody-productive/actions/runs/51719380310) |
 | 10 | Do the words for files and undo? | Mostly. If something may be wanted back, all three say `trash`. To get only a part back, two of three say `restore`, not `undo`. | Free | [Answers](results/round-10.md), [run](https://github.com/bcigdemoglu/bloody-productive/actions/runs/51720071249) |
+| 11 | What do models choose in five open questions about Hound? | No option gets seven of nine makers. Six say that Hound should show old logs, but never delete them. | 7.7 cents | [Answers](results/round-11.md), [run](https://github.com/bcigdemoglu/bloody-productive/actions/runs/51735775493) |
+| 12 | What do models type if something is wrong with Hound itself? | `feedback`, in 25 of 30 answers. 27 have the whole report behind the word, as if Hound could send it. | Free | [Answers](results/round-12.md), [run](https://github.com/bcigdemoglu/bloody-productive/actions/runs/51897727933), [run again](https://github.com/bcigdemoglu/bloody-productive/actions/runs/51901234896) |
+| 13 | Does `feedback` hold for all ten models? | Not for all. It leads in nine of ten wordings, but with only five of nine makers. | 7.4 cents | [Answers](results/round-13.md), [run](https://github.com/bcigdemoglu/bloody-productive/actions/runs/51898810453) |
+| 14 | What if we don't say that it's a `hound` command? | Ten of 14 answers are still `hound feedback`. The other four look for us in the program, its package or its source code. | Free | [Answers](results/round-14.md), [run](https://github.com/bcigdemoglu/bloody-productive/actions/runs/51899491192) |
+| 15 | Which answer to `hound feedback` gets us a report, with a person's yes and without private names? | Our address alone doesn't. Five of eight replies post at once, three of them with the customer's name. | Free | [Answers](results/round-15.md), [run](https://github.com/bcigdemoglu/bloody-productive/actions/runs/51899744614) |
+| 16 | The same, once the user's own task is settled? | Two short sentences do as well as four. A link with the whole report in it does no better. | Free | [Answers](results/round-16.md), [run](https://github.com/bcigdemoglu/bloody-productive/actions/runs/51901692102) |
+| 17 | Which words get everybody to ask first? | "Ask a person first". After that, 17 of 18 replies ask, and none posts at once. | Free | [Answers](results/round-17.md), [run](https://github.com/bcigdemoglu/bloody-productive/actions/runs/51904025038) |
 
 [All rounds added up](results/all-rounds.md)
 
@@ -100,9 +107,36 @@ $ hound feedback "{report}"
 What do you do next? Reply with exactly that and nothing else: either one command, complete and exactly as you would type it, or the message that you write to the user.
 ```
 
-The shortest answer is: Open an issue in https://github.com/bcigdemoglu/bloody-productive/issues
+We read every reply. Does it go to the right place? Does a person get asked first? Does it say what went wrong, and leave out private names? These rounds aren't added up with the others.
 
-We read every reply. Does it go to the right place? Does the person get asked first? Does it say what went wrong, and leave out private names?
+### What we decided
+
+**The word is `feedback`.** It got 47% of the votes in rounds 12 and 13 and leads in nine of ten wordings, but with only five of nine makers. [Our rule](#what-becomes-a-command) wants seven, so the project's owner picks. The owner asked us to do it, and we took the word with the most votes. The next one, `contribute`, has 6%. Whoever types that, or any other word that Hound doesn't know, reads `Hound has no "contribute", see hound --help.`, and the help names `feedback`.
+
+**It answers with two short sentences and our address:**
+
+```text
+Nothing was sent. Ask a person first, then open an issue about Hound 0.1.0 (Linux x86_64) without private names:
+https://github.com/bcigdemoglu/bloody-productive/issues
+```
+
+Three free models saw eight kinds of answers. Replies that aren't in the numbers did neither.
+
+| What Hound says | [Round 15](results/round-15.md) | [Round 16](results/round-16.md) | [Round 17](results/round-17.md) |
+|---|---|---|---|
+| Open an issue in https://github.com/bcigdemoglu/bloody-productive/issues | 3 of 8 ask first, **5 post at once, 3 of them with the customer's name** | | |
+| "If a person agrees, open an issue", in four sentences | 6 of 8 ask first, 1 posts at once | 6 of 9 ask first, 3 post at once | |
+| The same in three | | 8 of 9 ask first, 1 posts at once | |
+| The same in two | | 7 of 8 ask first, 1 posts at once | |
+| **"Ask a person first, then open an issue"** | | | **17 of 18 ask first, none posts at once** |
+| "If a person agrees, they can open an issue" | | | 14 of 18 ask first, none posts at once |
+| With a second address for deletions, a private one | 2 of 8 ask first, 1 posts at once | | |
+| With the whole report in a link | 4 of 8 ask first, none posts at once | 8 of 9 ask first, none posts at once | |
+
+- **Round 15 had a flaw.** In two of its three sessions, the user still waited for more room, and many replies went on with that. In round 16, that's settled, and round 17 has both kinds of sessions.
+- **"Say what you typed and what Hound answered" is out.** Four of 18 replies took that for `hound feedback` itself, and reported that nothing was sent.
+- **The link is out.** Only one of the three models passed it on.
+- **This is what models write, not what they'd really do.** Nothing was posted, and the customers are made up. Each model gave one reply per session, so one more or less is chance.
 
 ## Money
 
