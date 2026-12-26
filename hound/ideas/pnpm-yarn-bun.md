@@ -5,7 +5,7 @@
 **With Yarn, the same works. With pnpm and Bun, it’s the wrong place to look.** We’d build them in this order:
 
 1. **Yarn 4,** where a project sets `nodeLinker: node-modules`. 12 of the 14 known projects we looked up do. It’s the closest to npm, and deleting gave everything back on each disk we tried.
-2. **Yarn 1.** It’s about as much work, but where files can share their room, little comes back.
+2. **Yarn 1.** About as much work, but where files can share their room, little comes back.
 3. **pnpm, then Bun,** with another idea. Their packages are mostly second names for files in a store that all projects share. Deleting 18 GB of them freed 7%.
 
 Each Yarn takes roughly 100 lines. That’s a guess: npm’s own part has 82, and our throwaway check in Python took 38 for Yarn 4 and 37 for Yarn 1. It let 7 of 11 untouched projects go. React Native rightly stayed, because its install rewrites its own recipe, and so did Babel, which sets another `nodeLinker`. Electron Forge and Relay only stayed because the check is rough. In two projects, it found whatever we changed or added, but not a deleted file. Whichever comes first also has to [make room for a second tool](cargo.md#a-seam-for-more-tools).
@@ -45,9 +45,9 @@ On December 26, 2026, we installed 33 known projects on Linux, deleted their pac
 All of this happened in our tests:
 
 - **Yarn 4:** changes and packages made by hand. `yarn install` didn’t notice any. If a package comes from a local file (`file:`) and that’s gone, nothing comes back at all, as with pnpm.
-- **Yarn 1:** the same changes, and `yarn check --integrity` says all is well. What somebody connected with `yarn link` comes back as the published version, without a word.
+- **Yarn 1:** the same changes, and `yarn check --integrity` says all is well. What somebody connected with `yarn link` comes back as the published version.
 - **pnpm:** a half-finished `pnpm patch`, because pnpm keeps it in `node_modules/.pnpm_patches`. And without `~/.cache/pnpm`, versions 11 and 12 bring nothing back offline, even with a full store.
-- **Bun:** a half-finished `bun patch`, because that’s right in the package.
+- **Bun:** a half-finished `bun patch`, which is right in the package.
 
 With pnpm and Bun on ext4, somebody who edits a package in one project changes it in all of them. With Bun, even a new project gets the edit.
 
@@ -60,7 +60,7 @@ With pnpm and Bun on ext4, somebody who edits a package in one project changes i
 
 So pnpm and Bun fill disks where they *don’t* share. By its code, `hound` already shows that, because it counts a file with several names only once.
 
-**The idea for pnpm:** delete the packages of unused projects, then leave the store to `pnpm store prune`. With two projects, the first half left the store at 367 MB, and the prune took it to 209. The other project stayed whole, but the first now needs the internet to come back.
+**The idea for pnpm:** delete the packages of unused projects, then leave the store to `pnpm store prune`. With two projects, the first half left the store at 367 MB, and the prune took it to 209. The other project stayed whole, but the first now needs the internet.
 
 ## Not tried
 
