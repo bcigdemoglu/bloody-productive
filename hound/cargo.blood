@@ -1,0 +1,55 @@
+/// What Cargo can make again.
+namespace hound
+
+/// Whether Cargo calls a folder like this that it keeps for itself. Since version 1.100, it only uses `build` and
+/// `incremental`.
+priv fn is_cargos(name: [u8]) -> bool { name == b"build" || name == b"deps" || name == b"incremental" || name == b".fingerprint" }
+
+/// `all` with Cargo's own folders. They lie right beside its lock. A build can start Cargo or npm again, but none in
+/// the answer lies in another one, or in one of the `leftovers`.
+priv fn with_cargos(f: Found, move all: Vec<u32>, leftovers: Vec<(std.bytes.Bytes, Row)> = []) -> Vec<u32> needs { std.os.Libc } {
+    for i in 1..f.places.len() {
+        // If Hound was asked about it, its name is a whole path.
+        if !f.places[i].is_folder || !is_cargos(name_of(f.places[i].name)) { continue }
+        let path = f.path(i.to_u32())
+        if kind(under(around(path), b".cargo-lock")) == PLAIN && !leftovers.any({ l => inside(path, l.0).is_some() }) { all.push(i.to_u32()) }
+    }
+    let set: Set<u32> = Set.new()
+    for p in all { let _ = set.insert(p) }
+    all.filter { p =>
+        let at = f.places[p.to_u64()].around
+        while at != 0 && !set.contains(at) { at = f.places[at.to_u64()].around }
+        at == 0
+    }
+}
+
+/// The `target` that has `path` in it, if Cargo made it. Both are seen from the project.
+priv fn target_of(project: [u8], path: [u8]) -> Option<[u8]> from { path } needs { std.os.Libc } {
+    let end = if path.starts_with(b"target/") { 6 } else { std.bytes.find(path, 0, path.len, b"/target/") + 7 }
+    if end > path.len { return .None }
+    let note = read_plain(under(project, under(path[0..end], b"CACHEDIR.TAG")))?
+    if std.bytes.find(note, 0, note.len(), b"created by cargo") < note.len() { .Some(path[0..end]) } else { .None }
+}
+
+/// What speaks against Cargo having made the file at `path`, such as `deps/app-0123456789abcdef.d`. Cargo
+/// puts a code into every name, or into the name of a folder around it.
+priv fn cargo_doubt(path: [u8]) -> Option<str> {
+    for i in 17..path.len + 1 {
+        let is_end = i == path.len || path[i] == '.' || path[i] == '/'
+        if is_end && (path[i - 17] == '-' || path[i - 17] == '/') && path[i - 16..i].all({ b => std.enc.is_lower_hex_byte(b) }) { return .None }
+    }
+    // What the compiler keeps for the next time, and the folders that it leaves behind if somebody stops it.
+    let is_from_rustc = if path.starts_with(b"incremental/") { std.bytes.find(path, 0, path.len, b"/s-") < path.len }
+        else { (path.starts_with(b"deps/rustc") || path.starts_with(b"deps/rmeta")) && std.bytes.find_byte(path, 5, path.len, '/') == 16 }
+    if is_from_rustc { .None } else { .Some("Cargo may not have made ${quoted(path)}") }
+}
+
+/// Cargo's lock in the `folder` around its own, if Hound can have it for itself alone right now. Cargo shares it with
+/// others while it builds, and waits as long as Hound keeps it. On a network drive, Cargo doesn't ask for it, and
+/// Hound can't have it.
+priv fn cargo_lock(folder: std.os.DirFd) -> Option<std.os.Fd> needs { std.os.Libc } {
+    let .Ok(lock) = (try folder.open_file_at(".cargo-lock")) else { return .None }
+    if (try std.os.Libc.flock(lock.borrow().raw_fd(), std.os.LOCK_EX | std.os.LOCK_NB)) is .Ok(_) { return .Some(move lock) }
+    std.os.close_quiet(move lock)
+    .None
+}
