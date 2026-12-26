@@ -299,8 +299,8 @@ priv fn Trials.bring_back(t: Trials) -> Vec<Change> needs { std.sys.Fs, std.sys.
     run(t.dir, "sudo umount /srv /var/lib")?
     // The tools' own folders change when they work. Cargo's notes hold dates, and npm writes down
     // whether it was offline when it compiled something. Cargo also writes down a project's place, so
-    // mere copies come back different. And only Bob can bring his back.
-    let passed = [case.folder() for case in t.cases if case.goes == .Online || case.goes == .Whole || case.name == "tested" || case.name == "updated" || case.name == "../bob/shop"]
+    // mere copies come back different. Only Bob can bring his back. What's not there yet gets reported anyway.
+    let passed = [case.folder() for case in t.cases if case.goes == .Online || case.goes == .Whole || not_there_yet(case.name) || case.name == "tested" || case.name == "updated" || case.name == "../bob/shop"]
     for folder in [".npm/", ".cargo/", "tmp/"] { passed.push("${HOME[1..]}/$folder") }
     [change.clone() for change in t.before.changes(look(t.dir, t.read)?) if change.how != .Dated && !passed.any({ folder => change.name.starts_with(folder) }) && !change.name.contains("/node_modules/.vite") && !change.name.contains("/incremental/") && !change.name.contains("fingerprint/") && !change.name.ends_with("/build/config.gypi")]
 }
@@ -378,19 +378,32 @@ priv fn to_type(said: str) -> Vec<str> {
 }
 
 /// What a shell makes of a careful line when something's missing, or somebody slips.
-const SLIPS: [str; 8] = [
+const SLIPS: [str; 12] = [
     "hound clean ''", "hound clean ' '", "hound clean ~/none", "hound clean ~/small/package.json",
     "hound clean ~/small ~/shop", "hound clean -- ~/small", "hound clean ~/small -y", "hound CLEAN",
+    "hound feedback", "hound --feedback clean", "hound feedback ~/small", "hound feedback clean ~/small",
 ]
+
+/// Where people tell us about trouble with Hound.
+pub const ISSUES: str = "https://github.com/bcigdemoglu/bloody-productive/issues"
 
 /// Types everything that AI models typed when they had to guess. Only an exact `hound clean` or
 /// `hound clean FOLDER` may change anything, and none of the folders that they made up exist.
+///
+/// `hound feedback` always says the same, whatever stands behind it: that nothing was sent, and where to
+/// go. Every other word that Hound doesn't know leads to the list of those that it does.
 priv fn Trials.guesses(mut t: Trials) needs { std.sys.Fs, std.sys.Process } fails { Broken, std.sys.IoError } {
     let lines: Vec<Vec<str>> = []
+    // What they typed to tell us about trouble.
+    let reports: Vec<str> = []
     let replies: Vec<str> = [slip.clone() for slip in SLIPS]
     for file in std.sys.Fs.list("../eval/results")? {
         if !file.name.ends_with(".jsonl") { continue }
-        for row in (std.sys.Fs.read_text("../eval/results/${file.name}") ?? "").lines() { replies.push(std.json.Cursor.new(row).str_or("reply", "") ?? "") }
+        for row in (std.sys.Fs.read_text("../eval/results/${file.name}") ?? "").lines() {
+            let reply = std.json.Cursor.new(row).str_or("reply", "") ?? ""
+            if (std.json.Cursor.new(row).str_or("goal", "") ?? "") == "tell-makers" { reports.push(std.text.join(split(reply) ?? [], " ")) }
+            replies.push(reply)
+        }
     }
     for reply in replies {
         if reply != "hound" && !reply.starts_with("hound ") { continue }
@@ -403,13 +416,24 @@ priv fn Trials.guesses(mut t: Trials) needs { std.sys.Fs, std.sys.Process } fail
     fresh(t.dir)?
     let answers = t.let_loose(HOME, typed)?
     if t.before.changes(look(t.dir, t.read)?).len() > 0 { t.fault("guesses", "one of the commands that models made up changed something") }
+    let feedback = ""
     for i in 0..answers.len() {
         let line = std.text.join(lines[i], " ")
         t.listen("`$line`", answers[i])
         let code = answers[i].code ?? 101
+        let said = answers[i].said.trim()
+        if lines[i].len() > 1 && lines[i][1].trim_matches("-") == "feedback" {
+            if feedback == "" { feedback = said.clone() }
+            if code != 0 || said != feedback || !said.contains("Nothing was sent.") || !said.ends_with("\n$ISSUES") {
+                t.fault("guesses", "`$line` doesn't say that nothing was sent, and where to go")
+            }
+            continue
+        }
         if code != 0 && code != 2 { t.fault("guesses", "`$line` ended with code $code") }
         if code == 0 && asks_for_more(lines[i]) { t.fault("guesses", "`$line` returned 0, so an agent believes that it's done") }
         if !t.shows_the_way(answers[i].said)? { t.fault("guesses", "`$line` doesn't end with a line to type") }
+        let leads = said.split("\n")[0].contains("hound --help") || said.contains("hound feedback")
+        if reports.contains(line) && !leads { t.fault("guesses", "`$line` leads neither to `hound --help` nor to `hound feedback`") }
     }
 }
 
