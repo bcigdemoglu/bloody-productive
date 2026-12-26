@@ -59,3 +59,30 @@ jobs:
         continue-on-error: true
       # Kill it, disturb it, and cut the power, at random moments. The first line says how to repeat that.
       - run: out/strange stops hound
+
+  # Containers bring their own system, but share the kernel of the machine below. So all other machines here have
+  # nearly the same one. These two boot an official build of an old one in a virtual machine, which sees all files
+  # of this machine, but not its disk. The older one is what the install page promises.
+  old:
+    name: Check (Linux ${{ matrix.linux }})
+    strategy:
+      fail-fast: false
+      matrix:
+        linux: [v4.18, v5.10]
+    concurrency:
+      group: hound-checks-${{ matrix.linux }}-${{ github.ref }}
+      cancel-in-progress: false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: sh .github/install-blood.sh
+      - run: sudo apt-get install --update --yes --no-install-recommends musl-dev btrfs-progs virtme-ng qemu-system-x86 busybox-static
+      - run: blood run .github/steps.blood -- build hound out/hound
+      - run: blood run .github/steps.blood -- build hound/strange out/strange
+      # This machine's own `unshare` wants something that Linux only has since 5.3.
+      - run: docker create --name older ubuntu:22.04
+      - run: docker cp older:/usr/bin/unshare out/
+      - run: sudo vng --run ${{ matrix.linux }} --force-9p --user root --cpus 4 --memory 8G --network user -- env PATH=$PWD/out:$PATH $PWD/out/strange $PWD/out/hound
