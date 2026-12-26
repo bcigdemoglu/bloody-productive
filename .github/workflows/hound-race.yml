@@ -1,13 +1,14 @@
-# Compares ways to make room on the same messy machine. That machine is a disk image in a container
-# with no network, so nothing here can reach GitHub's own.
+# Compares ways to make room on the same messy machine, and lets AI models type there. That machine is a
+# disk image in a container with no network, so nothing here can reach GitHub's own.
 #
-# Only a push that changes this file starts it, and no other push stops it.
+# Only a push to claude/stoic-keller-llmhqb that changes hound/race/run.json starts it. That file says which
+# models type, and what it may cost. hound/eval/make_room.blood explains it.
 name: Hound race
 
 on:
   push:
-    branches: ["**"]
-    paths: [.github/workflows/hound-race.yml]
+    branches: [claude/stoic-keller-llmhqb]
+    paths: [hound/race/run.json]
 
 permissions:
   contents: read
@@ -15,50 +16,44 @@ permissions:
 jobs:
   race:
     name: Race
+    # Running it again never pays twice. That takes a new push.
+    if: github.run_attempt == 1 && github.repository == 'bcigdemoglu/bloody-productive'
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    environment: evals
+    timeout-minutes: 350
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Install Blood
-        run: sh .github/install-blood.sh
-      - name: Test and build the race, and build Hound
+      - run: sh .github/install-blood.sh
+      # Tests the cap before anything gets asked.
+      - run: blood run .github/steps.blood -- check hound/race hound/eval
+      - run: sudo apt-get install --update --yes --no-install-recommends musl-dev
+      - run: blood run .github/steps.blood -- build hound hound/race/hound
+      - run: blood run .github/steps.blood -- build hound/race hound/race/hound-race
+      - run: blood build hound.eval.make_room.main -o ../race/make-room
+        working-directory: hound/eval
+      - run: docker compose run --rm build
         working-directory: hound/race
+      - run: docker compose run --rm race prove
+        working-directory: hound/race
+      - run: docker compose run --rm race show
+        working-directory: hound/race
+      # What a model types never runs out here. It goes to the box, where nobody has a network, more
+      # rights than an ordinary user, or a way to this program and its key.
+      - run: ./make-room
+        working-directory: hound/race
+        # So there's time left for the rest.
+        timeout-minutes: 280
         env:
-          # Blood would make a file for newer processors only.
-          BLOOD_CPU: generic
-        run: |
-          blood lint | tee "$RUNNER_TEMP/lint"
-          grep -q "^ok: 0 lint findings" "$RUNNER_TEMP/lint"
-          blood test
-          sudo apt-get update
-          sudo apt-get install --yes --no-install-recommends musl-dev
-          blood build --target x86_64-unknown-linux-musl -o hound-race
-          cd .. && blood build --target x86_64-unknown-linux-musl --opt z -o race/hound
-      - name: Build the machine
-        working-directory: hound/race
-        run: time docker compose run --rm build
-      - name: Show that the judge sees every loss
-        working-directory: hound/race
-        run: time docker compose run --rm race prove
-      - name: Show what Hound says there
-        working-directory: hound/race
-        run: |
-          show='if .said then select(.line | startswith("hound")) | "$ \(.line)\n\(.said)" else . end'
-          printf '"hound"\n"hound clean"\n' | docker compose run --rm -T race talk | jq -r "$show" | tee "$RUNNER_TEMP/pages"
-          # And where Claude Code's agents have left their locks, so that it needs some names.
-          printf '"hound%s"\n' "" " clean" "" " clean ~/code/bootstrap/.claude/worktrees/navbar/node_modules" " clean ~/code/playwright/.claude/worktrees/fonts/node_modules" "" |
-            docker compose run --rm -T race talk "" locked | jq -r "$show" | tee -a "$RUNNER_TEMP/pages"
-      # The log can only be read after the race.
-      - name: Keep what Hound says there
+          NEON_AI_GATEWAY_BASE_URL: ${{ secrets.NEON_AI_GATEWAY_BASE_URL }}
+          NEON_AI_GATEWAY_TOKEN: ${{ secrets.NEON_AI_GATEWAY_TOKEN }}
+      # What they typed is kept, however that ended.
+      - if: '!cancelled()'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: pages
-          path: ${{ runner.temp }}/pages
-      - name: Race
+          name: sessions
+          path: hound/race/sessions
+      - if: '!cancelled()'
+        run: docker compose run --rm race race 5
         working-directory: hound/race
-        run: |
-          set -o pipefail
-          time docker compose run --rm race race 5 | tee "$RUNNER_TEMP/race"
-          grep "^|" "$RUNNER_TEMP/race" >> "$GITHUB_STEP_SUMMARY"

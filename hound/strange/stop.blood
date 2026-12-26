@@ -18,16 +18,9 @@ pub struct Broken { pub what: str }
 
 priv fn is_mac() -> bool { std.os.target() is .MacOs }
 
-/// Starts a program with its arguments, and waits for it. Says what it printed.
-priv fn run(words: Vec<str>) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
-    let c = std.sys.argv_command(words)
-    c.stdout = .Capture
-    std.sys.Process.run(c)?.stdout
-}
-
-/// Starts this program again, in another surrounding, and hands over how it ended.
-priv fn again(words: Vec<str>) -> u8 needs { std.sys.Process } fails { std.sys.IoError } {
-    let c = std.sys.argv_command(words)
+/// Starts this program again, in other surroundings, and answers how it ended.
+priv fn again(line: str) -> u8 needs { std.sys.Process } fails { std.sys.IoError } {
+    let c = typed("/", line)
     c.stdout = .Inherit
     c.stderr = .Inherit
     match std.sys.Process.run_status(c)?.status { .Code(code) => code, _ => 2 }
@@ -38,7 +31,8 @@ pub fn stops(source: str, seed: u64) -> u8 needs { std.sys.Env, std.sys.Fs, std.
     // On Linux, Hound can't leave the disk that it's on in here. On a Mac it could.
     if is_mac() && std.sys.Env.var("GITHUB_ACTIONS") is .None { fail Broken { what: "on a Mac, this only runs on GitHub" } }
     std.sys.Stdio.write_out("The same again: out/strange stops $source $seed\n")?
-    let dir = "${std.sys.Fs.resolve(".")?}/out/stops"
+    let here = std.sys.Fs.resolve(".")?
+    let dir = "$here/out/stops"
     std.sys.Fs.remove_tree(dir)?
     std.sys.Fs.make_dir_all("$dir/hound")?
     for file in std.sys.Fs.list(source)? {
@@ -51,22 +45,17 @@ pub fn stops(source: str, seed: u64) -> u8 needs { std.sys.Env, std.sys.Fs, std.
         }
         std.sys.write_text("$dir/hound/${file.name}", text)?
     }
-    let _ = run(["blood", "run", ".github/steps.blood", "--", "build", "out/stops/hound", "out/stops/quick"])?
-    let words: Vec<str> = [std.sys.Process.self_path()?, "rounds", dir.clone(), "$seed"]
-    if is_mac() { return again(words)? }
-    let alone: Vec<str> = ["sudo", "unshare", "--mount", "--pid", "--fork", "--kill-child", "--mount-proc"]
-    alone.append_move(words.clone())
-    let bad = again(alone)?
-    if run(["uname", "-m"])?.trim() != "x86_64" { return bad }
-    let _ = run(["curl", "-fsSL", "--retry", "3", "-o", "$dir/gvisor.tar.bz2", GVISOR])?
+    run(here, "blood run .github/steps.blood -- build out/stops/hound out/stops/quick")?
+    let line = "${std.sys.Process.self_path()?} rounds $dir $seed"
+    if is_mac() { return again(line)? }
+    let bad = again("sudo unshare --mount --pid --fork --kill-child --mount-proc $line")?
+    if ask("/", "uname -m")?.trim() != "x86_64" { return bad }
+    run(dir, "curl -fsSL --retry 3 -o gvisor.tar.bz2 $GVISOR")?
     if std.enc.hex_str(std.crypto.sha512(std.sys.Fs.read("$dir/gvisor.tar.bz2")?)) != GVISOR_HASH { fail Broken { what: "that's another gVisor" } }
-    let _ = run(["tar", "-xjf", "$dir/gvisor.tar.bz2", "-C", dir.clone()])?
+    run(dir, "tar -xjf gvisor.tar.bz2")?
     std.sys.Fs.make_dir_all("$dir/volume")?
     // In there, this machine's disk can only be read, except for the volume.
-    let inside: Vec<str> = ["sudo", "$dir/runsc", "--network=none", "do", "-volume", "$dir/volume"]
-    inside.append_move(words)
-    inside.push("gvisor")
-    std.num.max(bad, again(inside)?)
+    std.num.max(bad, again("sudo $dir/runsc --network=none do -volume $dir/volume $line gvisor")?)
 }
 
 /// Everything that can be tried on one kind of machine.
@@ -77,14 +66,14 @@ pub fn rounds(dir: str, seed: u64, is_gvisor: bool) -> u8 needs { std.os.Libc, s
         // Projects can be on the machine's disk, or in the container's own layer.
         for (root, name) in [("$dir/volume", "a volume in gVisor"), ("$dir/layer", "a container's layer in gVisor")] {
             prepare(dir, root)?
-            let _ = run(["mount", "-t", "proc", "proc", "$root/proc"])?
+            run("/", "mount -t proc proc $root/proc")?
             if !in_folders(root, name, 2, mut r)? { bad = 1 }
         }
         return bad
     }
     let disks = "$dir/disks"
     std.sys.Fs.make_dir_all(disks)?
-    if !is_mac() { let _ = run(["mount", "-t", "tmpfs", "-o", "size=2G", "tmpfs", disks.clone()])? }
+    if !is_mac() { run("/", "mount -t tmpfs -o size=2G tmpfs $disks")? }
     let root = "$disks/now"
     std.sys.Fs.make_dir_all(root)?
     make_disk(dir, "$disks/many.dmg", false)?
@@ -334,32 +323,29 @@ priv fn get_in_the_way(root: str, place: str, pace: Pace, before: Map<str, Fact>
 
 /// Makes a new disk in a file, with Hound on it.
 priv fn make_disk(dir: str, image: str, is_full: bool) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
-    let size = if is_full { "150m" } else { "400m" }
-    if is_mac() { let _ = run(["hdiutil", "create", "-size", size, "-fs", "APFS", "-volname", "Hound", image.clone()])? }
-    else {
-        let _ = run(["truncate", "-s", size.replace("m", "M"), image.clone()])?
-        let _ = run(if is_full { ["mkfs.btrfs", "-q", "--mixed", image.clone()] } else { ["mkfs.ext4", "-q", image.clone()] })?
-    }
+    let size: u64 = if is_full { 150 } else { 400 }
+    if is_mac() { run("/", "hdiutil create -size ${size}m -fs APFS -volname Hound $image")? }
+    else { run("/", "truncate -s ${size}M $image")?; run("/", "${if is_full { "mkfs.btrfs -q --mixed" } else { "mkfs.ext4 -q" }} $image")? }
     attach(image, "$dir/disks/now")?
     prepare(dir, "$dir/disks/now")?
     detach("$dir/disks/now")?
 }
 
 priv fn attach(image: str, root: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
-    if is_mac() { let _ = run(["hdiutil", "attach", "-nobrowse", "-owners", "on", "-mountpoint", root.clone(), image.clone()])?; return }
-    let _ = run(["mount", "-o", "loop", image.clone(), root.clone()])?
+    if is_mac() { run("/", "hdiutil attach -nobrowse -owners on -mountpoint $root $image")?; return }
+    run("/", "mount -o loop $image $root")?
     std.sys.Fs.make_dir_all("$root/proc")?
-    let _ = run(["mount", "-t", "proc", "proc", "$root/proc"])?
+    run("/", "mount -t proc proc $root/proc")?
 }
 
 priv fn detach(root: str) needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
-    let _ = run(if is_mac() { ["hdiutil", "detach", "-force", root.clone()] } else { ["umount", "-R", root.clone()] })?
+    run("/", "${if is_mac() { "hdiutil detach -force" } else { "umount -R" }} $root")?
 }
 
 /// Copies a disk that can be in use. On a Mac, that takes one moment.
 priv fn copy_disk(from: str, to: str) needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
     std.sys.Fs.remove_tree(to)?
-    let _ = run(["cp", if is_mac() { "-c" } else { "--sparse=always" }, from.clone(), to.clone()])?
+    run("/", "cp ${if is_mac() { "-c" } else { "--sparse=always" }} $from $to")?
 }
 
 /// Kills Hound on copies of a little disk. Either there's no room on it even for a new name, or the power

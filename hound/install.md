@@ -37,7 +37,7 @@ curl -fLo /dev/shm/hound https://github.com/bcigdemoglu/bloody-productive/releas
 
 “Permission denied” is normal in Docker. As root, use `/dev/hound` there instead of `/dev/shm/hound`.
 
-Mac:
+Mac with an Apple chip:
 
 ```sh
 diskutil erasevolume HFS+ Hound $(hdiutil attach -nomount ram://32768)
