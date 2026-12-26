@@ -29,6 +29,7 @@ pub fn clean_a_mac(hound: str) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys
         ("a sandbox that hides who's running", clean_there("$all/codex", "sandbox-exec -f $all/hidden $hound clean $all/codex", [], ["Hound couldn't find out which programs are running"])?),
         ("Claude Code's sandbox", clean_there("$all/claude", "srt $hound clean $all/claude", ["node_modules"], ["\nDeleted. "])?),
         ("a path in capital letters", clean_there("$all/upper", "$hound clean $in_capitals", ["node_modules"], ["\nDeleted. "])?),
+        ("a Mac that would ask a person first", asks_nobody(hound, home, all)?),
         ("a program that stands in a folder that's closed to Hound", clean_there("$all/apart", "sandbox-exec -f $all/apart.rules $hound clean $all/apart", ["node_modules"], ["\nDeleted. "])?),
         ("a program in the project itself, whatever a sandbox hides", in_sandboxes(hound, "$all/busy")?),
         ("as root, who sees everybody's programs", clean_there("$all/root", "sudo $hound clean $all/root", ["node_modules"], ["\nDeleted. "])?),
@@ -93,6 +94,30 @@ priv fn real_projects(hound: str, all: str) -> Vec<str> needs { std.sys.Fs, std.
     for name in ["web", "tree"] {
         run("$shop/$name", "npm ci --offline --no-fund --no-audit")?
         faults.append_move(differences(whole, all_in("$shop/$name/node_modules", true)?))
+    }
+    faults
+}
+
+/// On somebody's own Mac, a question comes up on the screen as soon as a program opens one of these folders, and
+/// with nobody there, that program waits for hours. GitHub's Macs don't ask. So here, macOS kills Hound as soon as
+/// it opens one, and it may write nothing.
+priv fn asks_nobody(hound: str, home: str, all: str) -> Vec<str> needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let rules = "(version 1) (allow default) (deny file-write*) (deny file-read-data (subpath \"/Library/Application Support/com.apple.TCC\"))"
+    let folders = [
+        "Desktop", "Documents", "Downloads", "Library/Mobile Documents", "Library/CloudStorage", "Library/Containers", "Library/Group Containers", "Library/Photos",
+        "Library/Calendars", "Library/Reminders", "Library/Application Support/AddressBook", "Music/Music", "Movies/TV", "Pictures/Some.photoslibrary", "Pictures/Photo Booth Library",
+    ]
+    for folder in folders {
+        std.sys.Fs.make_dir_all("$home/$folder")?
+        rules.push(" (deny file-read-data (subpath \"$home/$folder\") (with send-signal SIGKILL))")
+    }
+    std.sys.write_text("$all/asks", rules)?
+    let faults: Vec<str> = []
+    if !say("/", "sandbox-exec -f $all/asks $hound $home/Documents")?.is_empty() { faults.push("macOS kills nobody who opens one of these folders, so this proves nothing") }
+    for (line, last) in [("$hound", "\nNext: "), ("$hound clean", "\nSee what else fills the disk: hound\n")] {
+        let page = say("/", "sandbox-exec -f $all/asks $line")?
+        if !page.contains(last) { faults.push("$line doesn't get to the end:\n$page") }
+        if line == hound { for folder in folders { if !page.contains("$home/$folder") { faults.push("the page doesn't say that it left out $home/$folder") } } }
     }
     faults
 }
