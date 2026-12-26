@@ -50,7 +50,7 @@ It goes by itself only if this holds too. Otherwise it goes when you name the pr
 4. It moves the packages directly into git’s folder and names them after the number that the disk gave the folder, such as `.git/hound-look-1835021`. So the name proves that it’s the folder that was checked. Making a folder there first would fail on a completely full disk.
 5. From now on, nobody new can get in there. So Hound asks once more which programs are running. If one works in the project, the folder goes back at once, before anything else, because somebody may be waiting for it.
 6. Then comes the last look. If something in there is newer than an hour before the check, or if Hound can’t see everything, the folder goes back, too. A folder that already was that new in the check doesn’t count, such as after a tool has deleted something of its own.
-7. If all is fine, the folder gets a second name, such as `.git/hound-1835021`, and Hound deletes it, following no link and entering no other disk. If a full disk has no room for a second name, it goes under the first one.
+7. If all is fine, the folder gets a second name, such as `.git/hound-1835021`, and Hound deletes it, following no link and entering no other disk. But whatever somebody has taken out of git’s folder before its turn is theirs. If a full disk has no room for a second name, it goes under the first one.
 8. If Hound is stopped, the system unlocks what it had, and the next `hound clean` goes on. Typing the same line again is enough, even if its `node_modules` has already moved: Hound also looks into git’s folder of every project it’s asked about, wherever that is. A folder with the second name had its last look, so it goes at once. One with the first name gets its last look now. If that isn’t fine, it stays there until a person decides, because nobody knows any more what happened. Links stay, too, and everything whose number doesn’t fit its name.
 
 Hound does this with up to 20 folders at a time, because asking which programs are running takes longer than checking a small project. It checks the folders of one project together.
@@ -107,7 +107,7 @@ On a Mac, Codex’s sandbox keeps Hound from writing into `.git`, so nothing goe
 - Where somebody types it, and with which npm. Packages for a container with Alpine only come back in there. With `NODE_ENV=production`, those for development don’t. npm 12 refuses packages from an address (`EALLOWREMOTE`). Older ones leave out what `npm patch` has changed, and if there’s an `npm-shrinkwrap.json`, they go by that instead.
 - Whose command it is, if two packages have one with the same name. Afterwards, `.bin` can lead to the other one.
 
-**Folders that never open.** If a network drive’s server is gone, or a Mac asks on its screen and nobody is there, other programs wait forever. Hound shows what it has found by then, names the folder, and ends without deleting anything, usually within 20 seconds. But if only git’s folder or npm’s cache is on such a drive, it waits, too.
+**Folders that never open.** If a network drive’s server is gone, or a Mac asks on its screen and nobody is there, other programs wait forever. Hound shows what it has found by then, names the folder, and ends without deleting anything, usually within 20 seconds. But if only git’s folder or npm’s cache is on such a drive, it waits, too. If a server disappears in the middle of a cleaning, Hound puts back what it has just moved, and ends.
 
 ## What nobody has tried yet
 

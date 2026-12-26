@@ -272,6 +272,30 @@ test "what isn't the folder that was checked goes back, and what's gone is nobod
     }
 }
 
+/// As soon as Hound says that the first folder is gone, somebody takes the second one out of git's folder.
+priv layer Rescuer(a: str): std.sys.Stdio needs { std.sys.Stdio, std.sys.Process } {
+    fn write_out(bytes: [u8]) fails { std.sys.IoError } {
+        let _: Option<str> = try act("$a/2/shop", "mv .git/hound-* mine")
+        std.sys.Stdio.write_out(bytes)?
+    }
+    ..
+}
+
+test "whoever takes packages back before it's their turn gets all of them" {
+    provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        let a = t.path().clone()
+        for project in ["1", "2"] { put("$a/$project/x", 1)?; make_shop("$a/$project", "")? }
+        let (all, ids) = (names_in(a, "2/shop/node_modules")?, [id_of("$a/1/shop/node_modules")?, id_of("$a/2/shop/node_modules")?])
+        let (m, c, held) = (quiet_machine(a, 200), Cleaning { seen: [Map.new()], ..new_cleaning() }, Vec.new_linear<Held>())
+        for i in 0..2 { if (try hold("$a/${i + 1}/shop", ids[i], m.now, "hound-look-${ids[i].ino}")) is .Ok(it) { held.push_linear(move it) } }
+        provide { std.sys.Stdio.Capture, Rescuer(a) } { for _n in 0..2 { held = c.go_on(m, move held) } }
+        for it in move held { close(move it) }
+        assert c.is_well && c.kept.map({ k => k.note.clone() }) == [GONE] && names_in(a, "2/shop/mine")? == all
+    }
+}
+
 /// Puts 80 folders with 8 packages each into `$a/shop/.git`, as if Hound had been stopped there again and
 /// again. Answers how they're called.
 priv fn leave_behind(a: str) -> Vec<str> needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
@@ -298,6 +322,30 @@ test "two that delete the same don't mind each other" {
             assert std.tasks.Task.join_ok(move other) == 0
         }
         assert names_in(a, "shop/.git")? == "HEAD "
+    }
+}
+
+/// Deletes them, and answers how many it says are gone.
+priv fn count_gone(a: str, names: Vec<str>) -> u64 needs { std.sys.Clock, std.os.Libc, Sys, std.tasks.Tasks } {
+    let c = new_cleaning()
+    let leftovers = names.map { n => (bytes_of("$a/shop/.git/$n"), Row { bytes: 1, what: n.clone(), note: "" }) }
+    provide { std.sys.Stdio.Capture } { let _ = c.run(quiet_machine(a, 200), FileId { dev: 0, ino: 0 }, leftovers, [], []) }
+    let n = 0u64
+    for bytes in c.gone.values() { n += bytes }
+    n
+}
+
+test "if two find the same, only one of them says that it's gone" {
+    provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        let a = t.path().clone()
+        let names = leave_behind(a)?
+        scope {
+            let other = fork { count_gone(a, names) }
+            let mine = count_gone(a, names)
+            assert mine + std.tasks.Task.join_ok(move other) == names.len()
+        }
     }
 }
 

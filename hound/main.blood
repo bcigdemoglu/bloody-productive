@@ -66,6 +66,36 @@ priv fn answer(words: Vec<std.bytes.Bytes>) -> u8 needs { std.sys.Stdio, std.sys
     with_programs { using => finish(mut found, elsewhere, using, typed, start, disks, guarded, home, if is_all { used } else { 0 }, mut out) }
 }
 
+/// Finds out what programs use, and hands it to `then`. It's `None` if the system doesn't tell.
+@inline
+pub fn with_programs(then: Option<Map<FileId, str>> -> u8) -> u8 needs { std.os.Libc, Sys, std.tasks.Tasks } {
+    let (is_back, steps, code) = (std.sync.WaitFlag.new(), std.sync.Atomic.new(0u64), 0u8)
+    scope {
+        let programs = fork { let using = in_use("self", steps); is_back.notify_all(); using }
+        // A network drive whose server is gone can hold up that question forever. A busy machine only makes it slow:
+        // 40 seconds with 50 programs waiting for each processor.
+        let is_stuck = !comes_back(is_back, steps, 10000000000)
+        let using: Option<Map<FileId, str>> = if is_stuck { std.tasks.Task.cancel(move programs); .None } else { std.tasks.Task.join_ok(move programs) }
+        code = then(using)
+        // At the end of this block, Hound would wait for that drive, too.
+        if is_stuck { std.os.exit(code) }
+    }
+    std.sync.WaitFlag.close(move is_back)
+    code
+}
+
+/// Waits until `is_back` is set, and answers whether that happened. It gives up once `steps` doesn't go up for a
+/// whole `period`, in nanoseconds.
+priv fn comes_back(is_back: std.sync.WaitFlag, steps: std.sync.Atomic<u64>, period: u64) -> bool {
+    let before = steps.load(.Relaxed)
+    while !is_back.wait_timeout(period) {
+        let now = steps.load(.Relaxed)
+        if now == before { return false }
+        before = now
+    }
+    true
+}
+
 /// The folders for which a Mac would ask a person first, unless `named` is one or lies in one. Even a
 /// project somewhere else can have worktrees there.
 priv fn guarded_on(disks: Vec<Disk>, named: [u8]) -> Vec<std.bytes.Bytes> {
