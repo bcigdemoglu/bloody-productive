@@ -4,16 +4,12 @@ name: Try Hound on Macs
 
 on:
   push:
-    branches: ["**"]
+    branches: [claude/stoic-keller-llmhqb]
     paths:
       - .github/workflows/hound-try-mac.yml
 
 permissions:
   contents: read
-
-concurrency:
-  group: hound-compare-macs-${{ github.ref }}
-  cancel-in-progress: false
 
 jobs:
   compare:
@@ -22,6 +18,9 @@ jobs:
       fail-fast: false
       matrix:
         os: [macos-15, macos-26, xcode-27]
+    concurrency:
+      group: hound-try-${{ matrix.os }}
+      cancel-in-progress: false
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
@@ -34,14 +33,15 @@ jobs:
           persist-credentials: false
           ref: db9761f3565d48dd92d3239396d961ebaff0cb00
           path: out/before
-      # Does a Mac write down right away that a file was read, or only when somebody asks?
-      - run: cp /etc/hosts out/read
-      - run: cp /etc/hosts out/cloned
-      - run: cp /etc/hosts out/asked
+      # When does a Mac write down that a file was read, if nobody asks for a long time? And what does a copy that
+      # shares its room do to the original?
+      - run: mkdir -p out/first/in
+      - run: cp /etc/hosts out/late
+      - run: cp /etc/hosts out/first/in/file
       - run: sleep 5
-      - run: cat out/read out/asked
-      - run: cp -c out/cloned out/copy
-      - run: stat -f "%a read, %m written, %c changed, %N" out/asked
+      - run: cat out/late
+      - run: cp -cR out/first out/second
+      - run: date +%s
       # Is Apple's protection on?
       - run: csrutil status
         continue-on-error: true
@@ -49,16 +49,30 @@ jobs:
       - run: blood run .github/steps.blood -- build hound/why out/why
       - run: out/why out/why
         continue-on-error: true
-      - run: stat -f "%a read, %m written, %c changed, %N" out/read out/cloned out/asked out/copy
-      - run: blood run .github/steps.blood -- build out/before/hound out/old
-      - run: blood run .github/steps.blood -- build hound/strange out/strange
-      - run: out/strange out/old
-        continue-on-error: true
       - run: blood run .github/steps.blood -- build hound out/hound
+      - run: blood run .github/steps.blood -- build hound/strange out/strange
       - run: out/strange out/hound
         continue-on-error: true
+      # What makes the original of all those copies look as if somebody had just used it?
+      - run: find ~/strange.*/many/0 ~/strange.*/shop/web -type f \( -amin -60 -o -cmin -60 \) -exec stat -f "%a read, %m written, %c changed, %N" {} + | head -40
       - run: blood run .github/steps.blood -- check hound
         continue-on-error: true
+      # What the last changes cost on a whole Mac. The first look is slower than all others, so it doesn't count.
+      - run: blood run .github/steps.blood -- build out/before/hound out/old
+      - run: time out/hound
+      - run: time out/old > out/page
+      - run: time out/hound > out/page
+      - run: time out/old > out/page
+      - run: time out/hound > out/page
+      - run: time out/old > out/page
+      - run: time out/hound > out/page
+      # The old one never comes back from a network drive whose server is gone.
+      - run: sed -i '' '/tell("a network drive whose server is gone"/d' hound/strange/mac.blood
+      - run: blood run .github/steps.blood -- build hound/strange out/little
+      - run: out/little out/old
+        continue-on-error: true
+      - run: date +%s
+      - run: stat -f "%a read, %m written, %c changed, %N" out/late out/first/in/file out/second/in/file
       # The number for all those who clean beside a build: 1,000 projects on each Mac.
       - run: sed -i '' 's/u64 = 100$/u64 = 1000/' hound/strange/mac.blood
       - run: blood run .github/steps.blood -- build hound/strange out/many
@@ -67,4 +81,4 @@ jobs:
       # Without one of its checks, Hound deletes what somebody changed by hand. That has to turn this red.
       - run: sed -i '' '/was changed after npm put it there/d' hound/check.blood
       - run: blood run .github/steps.blood -- build hound out/broken
-      - run: out/strange out/broken
+      - run: out/little out/broken

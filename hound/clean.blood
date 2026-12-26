@@ -132,21 +132,15 @@ priv fn close(move it: Held) needs { std.os.Libc } {
 /// Notes that a folder stays, and why.
 priv fn Cleaning.keep(mut c: Cleaning, move row: Row, why: str) { c.kept.push(Row { note: why.clone(), ..row }) }
 
-/// Finds out what programs use, and hands it to `then`. It's `None` if the system doesn't tell. After each
-/// `period`, in nanoseconds, it looks whether there's still hope.
+/// Finds out what programs use, and hands it to `then`. It's `None` if the system doesn't tell.
 @inline
-pub fn with_programs(then: Option<Map<FileId, str>> -> u8, period: u64 = 10000000000) -> u8 needs { std.os.Libc, Sys, std.tasks.Tasks } {
-    let is_back = std.sync.WaitFlag.new()
-    let (code, is_stuck, worked) = (0u8, false, LinuxSys.clock())
+pub fn with_programs(then: Option<Map<FileId, str>> -> u8) -> u8 needs { std.os.Libc, Sys, std.tasks.Tasks } {
+    let (is_back, steps, code) = (std.sync.WaitFlag.new(), std.sync.Atomic.new(0u64), 0u8)
     scope {
-        let programs = fork { let using = in_use("self"); is_back.notify_all(); using }
-        // A network drive whose server is gone can hold up that question forever, and then Hound has nothing to do
-        // meanwhile. On a busy machine it only takes long: 40 seconds with 50 programs waiting for each processor.
-        while !is_stuck && !is_back.wait_timeout(period) {
-            let now = LinuxSys.clock()
-            is_stuck = now - worked < (period / 10000000).to_i64()
-            worked = now
-        }
+        let programs = fork { let using = in_use("self", steps); is_back.notify_all(); using }
+        // A network drive whose server is gone can hold up that question forever. A busy machine only makes it slow:
+        // 40 seconds with 50 programs waiting for each processor.
+        let is_stuck = !comes_back(is_back, steps, 10000000000)
         let using: Option<Map<FileId, str>> = if is_stuck { std.tasks.Task.cancel(move programs); .None } else { std.tasks.Task.join_ok(move programs) }
         code = then(using)
         // At the end of this block, Hound would wait for that drive, too.
@@ -154,6 +148,18 @@ pub fn with_programs(then: Option<Map<FileId, str>> -> u8, period: u64 = 1000000
     }
     std.sync.WaitFlag.close(move is_back)
     code
+}
+
+/// Waits until `is_back` is set, and answers whether that happened. It gives up once `steps` doesn't go up for a
+/// whole `period`, in nanoseconds.
+priv fn comes_back(is_back: std.sync.WaitFlag, steps: std.sync.Atomic<u64>, period: u64) -> bool {
+    let before = steps.load(.Relaxed)
+    while !is_back.wait_timeout(period) {
+        let now = steps.load(.Relaxed)
+        if now == before { return false }
+        before = now
+    }
+    true
 }
 
 /// The same machine as it is now, or `None` if the system doesn't tell.
