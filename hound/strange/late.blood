@@ -8,7 +8,7 @@
 /// single file would make that rarer.
 namespace hound.strange
 
-/// The size of what arrives, to find it again.
+/// The size of what arrives, to find it again. In a crowd, each one has one more byte than the one before.
 priv const MINE: u64 = 20000
 
 /// What can arrive, and in which one of the packages. Two of them belong to the kind that's counted on its own: a file
@@ -26,12 +26,12 @@ priv fn door_of(folder: str, way: u64) -> str { if ways()[way].0.is_empty() { fo
 /// The file that gets replaced there. Hound only takes names that Cargo gives.
 priv fn index(folder: str) -> str { if folder.ends_with("node_modules") { "index.js" } else { "index-4b46ee53813a05a7.o" } }
 
-/// What's wrong once `what` has arrived: it's lost, or `page` doesn't say where it is, or that parts of the packages
-/// around it are gone. `before` is what was in `place`.
-priv fn lost(root: str, before: Map<str, Fact>, place: str, what: str, page: str) -> Option<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+/// What's wrong once `what` has arrived, which has this size: it's lost, or `page` doesn't say where it is, or that
+/// parts of the packages around it are gone. `before` is what was in `place`.
+priv fn lost(root: str, before: Map<str, Fact>, place: str, size: u64, what: str, page: str) -> Option<str> needs { std.sys.Fs } fails { std.sys.IoError } {
     let now = facts("$root/$place", [])?
     let seen = "${seen_as(root)}/$place"
-    let .Some(i) = now.values_view().find_index({ f => f.rest.starts_with("$MINE ") }) else { return .Some("$what is lost: $page") }
+    let .Some(i) = now.values_view().find_index({ f => f.rest.starts_with("$size ") }) else { return .Some("$what is lost: $page") }
     let at = now.keys_view()[i].clone()
     for (new, old) in moves_in(before) {
         let (is_new, is_old) = (at.starts_with("$new/"), at.starts_with("$old/"))
@@ -94,9 +94,9 @@ priv fn late(root: str, name: str, mut r: std.rand.Rng) -> bool needs { std.os.L
         let counts = way != 7 && (way != 4 || is_listed)
         if counts { all += 1 } else { late += 1 }
         let what = "${ways()[way].1}, which came to $folder ${if is_anytime { "${later / 1000} µs after the move" } else if later == 0 { "right before read ${read + 1}" } else { "${later / 1000} µs after read ${read + 1}" }},"
-        let wrong = lost(root, before, "$n", what, page)?
+        let wrong = lost(root, before, "$n", MINE, what, page)?
         // The next one may not take it, either. But it can't tell an old file with such a name from Cargo's own.
-        if wrong is .None && way != 6 { wrong = lost(root, Map.new(), "$n", "$what and stayed until the next one,", clean(root, "$n")?.0.stdout)? }
+        if wrong is .None && way != 6 { wrong = lost(root, Map.new(), "$n", MINE, "$what and stayed until the next one,", clean(root, "$n")?.0.stdout)? }
         let .Some(fault) = wrong else { continue }
         if counts { gone += 1; faults.push("place $n: $fault") } else { late_gone += 1 }
     }
@@ -139,4 +139,115 @@ priv fn start_alone(root: str, place: str) -> std.sys.IoChild needs { std.sys.Pr
     let c = std.sys.argv_command(["/usr/bin/unshare", "--pid", "--fork", "--kill-child", "--mount-proc=$root/proc", "/usr/sbin/chroot", root.clone(), "/hound", "clean", "/$place"])
     c.env = .Some(["HOME=/home"])
     std.sys.spawn_io(c, std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .MergeStdout, own_group: false, reset_sigpipe: true })?
+}
+
+/// How many try to move something in at once.
+priv const MOVERS: u64 = 16
+
+/// The four folders in the place `n` that the crowd wants to go to: npm's or Cargo's.
+priv fn four(n: u64) -> Vec<str> { goes()[n % 2 * 4..n % 2 * 4 + 4].to_vec().map({ g => g.0.clone() }) }
+
+/// Where the one with the number `i` wants to go, below the place `n`. Each of the four folders gets four of them: one
+/// wants to be beside the packages, one in a package, one deeper in there, and one saves a file over another one.
+priv fn goal(n: u64, i: u64) -> str {
+    let folder = four(n)[i % 4].clone()
+    match i / 4 { 0 => "$folder/crowd", 1 => "${inner(folder)}/p2/crowd", 2 => "${inner(folder)}/p2/lib/crowd", _ => "${inner(folder)}/p3/${index(folder)}" }
+}
+
+/// One of the crowd, which tries until it works. Each is a program, because Blood only runs as many threads at once
+/// as there are processors. Its words don't name the packages, or else Hound would think that it uses them.
+pub fn push(root: str, place: str, i: u64) needs { std.sys.Fs } {
+    let (mine, there) = ("$root/crowd/$place-$i", "$root/$place/${goal(place.parse_u64() ?? 0, i)}")
+    while (try std.sys.Fs.rename(mine, there)).is_err() { }
+}
+
+/// A crowd that tries again and again to move something in, from before Hound's start until its end. If somebody came
+/// early, Hound would leave the packages alone, and that would be it. So what they want to move only appears once the
+/// packages are gone from their place. From then on, only a move that was already under way can still arrive.
+///
+/// Linux takes notes. For each file that took the place of another one, they tell whether Hound read its folder once
+/// more after that. If it did, it could have noticed.
+priv fn crowd(root: str, name: str, mut r: std.rand.Rng) -> bool needs { std.os.Libc, LinuxSys, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.os.Errno, std.sys.IoError } {
+    for n in 0..PLACES {
+        make(root, "$n", 10)?
+        for i in 0..MOVERS { put("$root/crowd/.$n-$i${if i < 12 { "/letter" } else { "" }}", "x".repeat(MINE + i))? }
+    }
+    std.time.sleep(std.time.seconds(HOUR.to_i64() + 1))
+    let faults: Vec<str> = []
+    let (all, gone, late, late_gone, whole, parts) = (0u64, 0u64, 0u64, 0u64, 0u64, 0u64)
+    for n in 0..PLACES {
+        let before = facts("$root/$n", [])?
+        let notes = take_notes(root, n)?
+        // Some appear right away, and others when Hound is further.
+        let page = clean_in_a_crowd(root, n, if r.below(2) == 0 { 0 } else { r.below(5000000) })?
+        for line in page.lines() { if line.contains("Parts of it are gone") { parts += 1 } else if line.contains("somebody just used it") { whole += 1 } }
+        let read = read_later(notes)
+        for i in 0..MOVERS {
+            if std.sys.Fs.exists("$root/crowd/$n-$i")? || std.sys.Fs.exists("$root/crowd/.$n-$i")? { continue }
+            let counts = i < 12 || read[i % 4]
+            if counts { all += 1 } else { late += 1 }
+            let .Some(fault) = lost(root, before, "$n", MINE + i, "what came to ${goal(n, i)}", page)? else { continue }
+            if counts { gone += 1; faults.push("place $n: $fault") } else { late_gone += 1 }
+        }
+    }
+    for n in 0..PLACES { std.sys.Fs.remove_tree("$root/$n")? }
+    std.sys.Fs.remove_tree("$root/crowd")?
+    faults.truncate(3)
+    tell("on $name, in a crowd, $all things arrived after the move, and $gone of them are lost. Of $late files that took the place of a listed one, $late_gone are, too. $whole of ${PLACES * 4} packages came back whole, and $parts in parts", faults)?
+}
+
+/// From now on, Linux writes down when the four folders `p3` in the place `n` are read, get something or lose it.
+priv fn take_notes(root: str, n: u64) -> i32 needs { LinuxSys } fails { std.os.Errno } {
+    let notes = LinuxSys.inotify_init1(0x80800)?
+    for folder in four(n) { let _ = LinuxSys.inotify_add_watch(notes, std.bytes.of_str("$root/$n/${inner(folder)}/p3\0"), 0x1000281)? }
+    notes
+}
+
+/// Whether each of the four was read after its new `index.js` had arrived, and before that was deleted.
+priv fn read_later(notes: i32) -> [bool; 4] needs { std.os.Libc } {
+    let (is_in, is_read) = ([false, false, false, false], [false, false, false, false])
+    let room = std.bytes.Bytes.zeroed(65536)
+    while true {
+        let into: [u8] = room.slice_mut(0, 65536)
+        let size = match (try std.os.Libc.read(notes, mut into)) { .Ok(size) => size.to_u64(), .Err(_) => 0 }
+        if size == 0 { break }
+        let (all, at) = (room.view_of(), 0u64)
+        while at < size {
+            let k = (std.bytes.load_i32_le(all, at) - 1).to_u64()
+            let (what, long) = (std.bytes.load_u32_le(all, at + 4), std.bytes.load_u32_le(all, at + 12).to_u64())
+            let is_index = long > 0 && all[at + 16..at + 21] == b"index"
+            if what & 0x80 != 0 && is_index { is_in[k] = true }
+            if what & 0x200 != 0 && is_index { is_in[k] = false }
+            if what & 1 != 0 && long == 0 && is_in[k] { is_read[k] = true }
+            at += 16 + long
+        }
+    }
+    std.os.close_quiet(std.os.from_raw(notes))
+    is_read
+}
+
+/// Lets Hound clean the place `n` in the middle of the crowd. As soon as packages have moved, the things of those who
+/// want to go there appear, `later` nanoseconds after that.
+priv fn clean_in_a_crowd(root: str, n: u64, later: u64) -> str needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let me = std.sys.Process.self_path()?
+    let crowd: Vec<std.sys.IoChild> = []
+    for i in 0..MOVERS {
+        let c = std.sys.argv_command([me.clone(), "push", root.clone(), "$n", "$i"])
+        if (try std.sys.spawn_io(c, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: true })) is .Ok(one) { crowd.push_linear(move one) }
+    }
+    let page = try {
+        let hound = start(root, "$n")?
+        let waiting: Vec<u64> = [0, 1, 2, 3]
+        while !waiting.is_empty() && (try hound.try_wait()) is .Ok(.None) {
+            waiting.retain { k =>
+                if (try std.sys.Fs.exists("$root/$n/${four(n)[k]}")) != .Ok(false) { return true }
+                wait(later)
+                for way in 0..4 { let _ = (try std.sys.Fs.rename("$root/crowd/.$n-${way * 4 + k}", "$root/crowd/$n-${way * 4 + k}")).is_ok() }
+                false
+            }
+        }
+        hound.close()?.stdout
+    }
+    crowd.drain_with { move one => std.sys.IoChild.abort(move one) }
+    page?
 }
