@@ -23,13 +23,13 @@ One kind of folder so far: npm’s `node_modules`. `hound clean` deletes one at 
 2. **Nothing in it is yours.** Every package in there comes from the recipe, no file was changed by hand, and git has nothing in there.
 3. **Nothing says that it’s in use.** For a week, no file in the project changed and nobody read the packages. If the disk was nearly full at the start (under 10% and under 20 GB usable, or nearly out of inodes), an hour is enough. No program works there, and you aren’t standing in it.
 
-**Name the project**, such as `hound clean ~/projects/shop`, and an hour is always enough, even if you’re standing in it. A folder that needs the internet to come back goes too. `hound` says which ones need their name, and why.
+**Name the project**, such as `hound clean ~/projects/shop`, and an hour is always enough, even if you’re standing in it or have just typed `git status` there. A folder that needs the internet to come back goes too. `hound` says which ones need their name, and why.
 
 [Every check, what went wrong without it, and what Hound can’t see](hound/checks.md). Another kind of folder joins once a test has deleted a real one and brought it back.
 
 ## What stays
 
-Everything else, whoever asks: [project copies](hound/research/people-and-ai-clutter.md#13-old-copies-can-hold-the-only-copy-of-some-work-4-to-130-gb) and worktrees themselves, what pnpm, Yarn, Bun or Cargo put into a project, [chats](hound/research/people-and-ai-clutter.md#12-nobody-wants-to-lose-their-chats-25-to-172-gb-kept), logs, crash reports, snapshots, download caches, AI models, [Docker’s data](hound/research/people-and-ai-clutter.md#20-other-peoples-databases), programs. Hound shows the biggest ones, and says what they are and that a person decides. If their maker has [a command](hound/research/known-folders.md) for them, such as `uv cache clean`, Hound names it for when that person agrees.
+Everything else, whoever asks: [project copies](hound/research/people-and-ai-clutter.md#13-old-copies-can-hold-the-only-copy-of-some-work-4-to-130-gb) and worktrees themselves, what pnpm, Yarn, Bun or Cargo put into a project, [chats](hound/research/people-and-ai-clutter.md#12-nobody-wants-to-lose-their-chats-25-to-172-gb-kept), logs, crash reports, snapshots, download caches, AI models, [Docker’s data](hound/research/people-and-ai-clutter.md#20-other-peoples-databases), programs. Hound shows the biggest ones, and says what they are and that a person decides. For some of them, Hound names [their maker’s command](hound/research/known-folders.md), such as `uv cache clean`, for when that person agrees.
 
 On a Mac, Hound doesn’t enter the folders for which macOS would put a question on the screen, such as Documents, unless you name them. It says which ones it left out.
 
