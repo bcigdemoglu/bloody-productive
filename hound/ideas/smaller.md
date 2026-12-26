@@ -1,32 +1,32 @@
 # What Hound could do without
 
-**On the night before the first release, an agent that had never seen Hound read all of its code, looking for what nobody would miss.** It found about 20 lines, the makers’ commands and one rule. Every other odd line that it followed led to something that had really gone wrong. So if Hound should ever be much simpler, cut the promise never to lose a changed file, not the code.
+**On the night before the first release, an agent that had never seen Hound read all of its code, looking for what nobody would miss.** It found about 20 lines and one rule. Every other odd line that it followed led to something that had really gone wrong. So if Hound should ever be much simpler, cut the promise never to lose a changed file, not the code.
 
 All of this waits until after the release. We counted the lines in a copy. It passed `blood check`, apart from two tests of the very things that were gone. No test has run without them.
 
 ## What can go, biggest gain first
 
-1. **The makers’ commands:** the last two columns of `KNOWN` in `known.blood`. That’s 11 commands we have to keep right, and a second line on the page.
-   - **Why:** agents know them. Of 27 sessions in which nobody mentioned Hound, 11 typed `npm cache clean` by themselves. Of 68 with Hound, two typed a command from the page. One took away what six of ten projects come back from, the other freed nothing.
-   - **Against it:** [the plan](../../Hound.md) promises them. Whoever says yes could miss Docker’s gentle `docker builder prune -f`, or `--logs-max=0` on a full disk.
-   - **First:** see what models do in [the race](../race/README.md) once Ada says yes.
-2. **The check that a waiting folder hasn’t become a link:** `if path_of(folder) is .Some(real) && real != path.view_of() { … }` in `walk.blood`, and `mac_path_of` in `mac.blood`. 8 lines, a test of 33, and one question to the system per waiting folder.
+1. **The check that a waiting folder hasn’t become a link:** `if path_of(folder) is .Some(real) && real != path.view_of() { … }` in `walk.blood`, and `mac_path_of` in `mac.blood`. 8 lines, a test of 33, and one question to the system per waiting folder.
    - **Why:** at worst, one look shows a wrong number. Before anything goes, Hound checks it all again.
    - **Against it:** in a test that swapped folders all the time, 498 of 1,114 looks counted things outside.
-3. **Whose leftovers these are:** `project_with` in `git.blood` and `let of = …` in `main.blood`. 8 lines for “of /home/me/shop”, beside the path `/home/me/shop/.git/hound-look-…`.
+2. **Whose leftovers these are:** `project_with` in `git.blood` and `let of = …` in `main.blood`. 8 lines for “of /home/me/shop”, beside the path `/home/me/shop/.git/hound-look-…`.
    - **Against it:** for a worktree, that path doesn’t name the project.
-4. **Four ways to say “Hound leaves … alone”:** `let is_rest = …` and `let rest = …` in `main.blood`. 2 lines. `hound clean` says “Hound leaves these alone” about the same list.
+3. **Four ways to say “Hound leaves … alone”:** `let is_rest = …` and `let rest = …` in `main.blood`. 2 lines. `hound clean` says “Hound leaves these alone” about the same list.
    - **Against it:** “everything” shows at a glance that nothing can go.
-5. **“at the start”:** `is_start` in `page.blood`. One line, a parameter and a branch. The usual line about the disk begins with the same number.
+4. **“at the start”:** `is_start` in `page.blood`. One line, a parameter and a branch. The usual line about the disk begins with the same number.
    - **Against it:** the first line of a cleaning would say more than anybody compares later.
-6. **The comma in “only 1,200 more files fit”:** `let last = …` and `let number = …` in `page.blood`. 2 lines, for a number that’s always below 200,000.
+5. **The comma in “only 1,200 more files fit”:** `let last = …` and `let number = …` in `page.blood`. 2 lines, for a number that’s always below 200,000.
    - **Against it:** 150,000 is easier to read than 150000.
-7. **The rule for `/var/lib`:** `if inside(folder, b"/var/lib").is_some() { … }` in `check.blood`, its row in [the checks](../checks.md), and its trap in the trials.
+6. **The rule for `/var/lib`:** `if inside(folder, b"/var/lib").is_some() { … }` in `check.blood`, its row in [the checks](../checks.md), and its trap in the trials.
    - **Why:** it began as a rule about containers’ images, and `is_in_container` does that now. `/srv` and `/opt` have no such rule. The one real case speaks against it: 30 Buildkite agents filled a disk there, and Hound would leave all of it alone unless somebody names each project.
    - **Against it:** it makes Hound less careful.
    - **First:** teach `is_in_container` about LXC, Incus (`…/rootfs/…`) and systemd-nspawn (`/var/lib/machines/…`). We haven’t tried those.
 
-**Looks superfluous, but isn’t:** git’s lock, “Look closer”, the four words for looking, files with several names, the five ways to cut a command line, the dates of folders in packages, and `gone_packages`. Without that one, an agent that repeats a line that was cut off reads “doesn’t exist” and thinks it’s done, while the rest still fills the disk.
+## Looks superfluous, but isn’t
+
+- **The makers’ commands** in `known.blood`. Agents know them: of 27 sessions in which nobody mentioned Hound, 11 typed `npm cache clean` by themselves. But with a line that begins “If they agree”, one model asked first in 10 of 10 sessions, and without it in 5 of 10. So the line is worth more than the command in it.
+- **`gone_packages`** in `main.blood`. Without it, an agent that repeats a line that was cut off reads “doesn’t exist” and thinks it’s done, while the rest still fills the disk.
+- **Git’s lock, “Look closer”, the four words for looking, files with several names, the five ways to cut a command line, and the dates of folders in packages.** The [diary](../../diary.md) and [the checks](../checks.md) say why.
 
 ## Right, but hard to read
 
