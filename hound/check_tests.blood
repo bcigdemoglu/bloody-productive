@@ -8,19 +8,20 @@ export HOME='$a' GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@b GI
 cd '$a'; mkdir -p shop/src shop/parts/part shop/node_modules/{ms/node_modules/deep,@types/node,.cache/tool} cache/_cacache/content-v2/sha1/32/b7
 echo hound > cache/_cacache/content-v2/sha1/32/b7/8f5244dd70591c2b10e5273f7e604ab4d817
 cd shop; ln -s ../parts/part node_modules/part
-one='\"version\":\"2.1.3\",\"resolved\":\"https://server/x.tgz\",\"integrity\":\"sha1-MrePUkTdcFkcKxDlJz9+YEq02Bc=\"'
+one='\"version\":\"2.1.3\",\"resolved\":\"https://server/x-2.1.3.tgz\",\"integrity\":\"sha1-MrePUkTdcFkcKxDlJz9+YEq02Bc=\"'
 all=\"\\\"node_modules/ms\\\":{$$one},\\\"node_modules/ms/node_modules/deep\\\":{$$one},\\\"node_modules/@types/node\\\":{$$one},\\\"node_modules/part\\\":{\\\"resolved\\\":\\\"parts/part\\\",\\\"link\\\":true}\"
-echo \"{\\\"packages\\\":{\\\"\\\":{\\\"name\\\":\\\"shop\\\"},$$all}}\" > package-lock.json
+echo \"{\\\"packages\\\": {\\\"\\\": {\\\"name\\\":\\\"shop\\\"},\\\"parts/part\\\": {},$$all}}\" > package-lock.json
 for p in . src parts/part node_modules/ms node_modules/ms/node_modules/deep node_modules/@types/node node_modules/.cache/tool; do echo {} > $$p/package.json; echo 1 > $$p/index.js; done
 # Some tools unpack files with old dates.
 echo 1 | tee node_modules/ms/old.js > node_modules/.cache/tool/old.js; touch -t 200001010000 node_modules/ms/old.js node_modules/.cache/tool/old.js
 # npm writes its own list last.
 echo \"{\\\"packages\\\":{$$all}}\" > node_modules/.package-lock.json
 echo node_modules > .gitignore; git init -q; git add .; git commit -qm one
-swap() { for list in package-lock.json node_modules/.package-lock.json; do sed \"s,$$1,$$2,\" $$list > new; cat new > $$list; done; rm new; }
+swap() { for list in package-lock.json node_modules/.package-lock.json; do sed \"s|$$1|$$2|g\" $$list > new; cat new > $$list; done; rm new; }
 # Linux's clock for files only ticks every few milliseconds.
 install() { sleep 0.02; touch node_modules/.package-lock.json; sleep 0.02; }
 first() { sleep 0.02; cp node_modules/.package-lock.json new; mv new node_modules/.package-lock.json; sleep 0.02; }
+wants() { echo \"{\\\"$$1\\\":{\\\"$$2\\\":\\\"$$3\\\"}}\" > $${4:-.}/package.json; }
 around() { echo \"{$$2}\" > ../package.json;echo \"{\\\"packages\\\":{\\\"node_modules/$$1\\\":{\\\"resolved\\\":\\\"$$1\\\",\\\"link\\\":true}}}\" > ../package-lock.json; }
 $change")?
 }
@@ -53,6 +54,32 @@ test "a folder goes if nothing speaks against it, and one thing is enough to kee
             ("rm -r node_modules/ms; ln -s ../src node_modules/ms", "something else than npm put node_modules/ms there"), ("rm node_modules/part; mkdir node_modules/part", "something else than npm put node_modules/part there"),
             ("mkdir -p node_modules/ms/test/node_modules/anything node_modules/.vite; echo > node_modules/.package.json; touch node_modules/.package-lock.json", "goes"),
             ("mkdir -p node_modules/ms/$$(printf 'd/%.0s' {1..148}); touch node_modules/.package-lock.json", "goes"),("mkdir -p node_modules/ms/$$(printf 'd/%.0s' {1..149})", "Hound can't see everything in it"),
+            // What `npm ci` refuses, because somebody changed a `package.json` since npm wrote the recipe.
+            ("wants dependencies ms ^3.0.0", "\"npm ci\" may refuse: package-lock.json doesn't have the ms that package.json wants. \"npm install\" fixes that"),
+            ("wants devDependencies new '*'", "\"npm ci\" may refuse: package-lock.json doesn't have the new that package.json wants. \"npm install\" fixes that"),
+            ("wants optionalDependencies new 1.0.0", "\"npm ci\" may refuse: package-lock.json doesn't have the new that package.json wants. \"npm install\" fixes that"),
+            ("wants peerDependencies new 1.0.0", "\"npm ci\" may refuse: package-lock.json doesn't have the new that package.json wants. \"npm install\" fixes that"),
+            ("wants dependencies ms ^3.0.0 parts/part", "\"npm ci\" may refuse: package-lock.json doesn't have the ms that parts/part/package.json wants. \"npm install\" fixes that"),
+            ("echo '<<<<<<< HEAD' > package.json", "Hound can't read package.json"), ("mv package.json ..", "Hound can't read package.json"), ("echo > parts/part/package.json", "Hound can't read parts/part/package.json"),
+            // It's fine with what it knows, with any version, and with exactly the one that's there.
+            ("swap '\"name\":\"shop\"' '\"dependencies\":{\"ms\": \">1\"}'; wants devDependencies ms '>1'", "goes"), ("wants dependencies ms '*'", "goes"), ("wants dependencies ms ^2.1.3", "goes"),
+            // A name such as `latest` fits any from a server. A part of the project says its version itself. An optional peer may be missing.
+            ("wants dependencies ms beta", "goes"), ("echo '{\"version\": \"9.0.0\"}' > parts/part/package.json; wants dependencies part ^9.0.0", "goes"),
+            ("wants dependencies part ^9.0.0", "\"npm ci\" may refuse: package-lock.json doesn't have the part that package.json wants. \"npm install\" fixes that"),
+            ("echo '{\"peerDependencies\":{\"new\":\"1\"},\"peerDependenciesMeta\":{\"new\":{\"optional\":true}}}' > package.json", "goes"),
+            ("echo '{\"peerDependencies\":{\"new\":\"1\"}}' > package.json", "\"npm ci\" may refuse: package-lock.json doesn't have the new that package.json wants. \"npm install\" fixes that"),
+            ("echo '{\"peerDependencies\":{\"new\":\"1\",\"ms\":\"*\"},\"peerDependenciesMeta\":{\"ms\":{\"optional\":true}}}' > package.json", "\"npm ci\" may refuse: package-lock.json doesn't have the new that package.json wants. \"npm install\" fixes that"),
+            ("wants dependencies part next", "goes"),
+            // What only another package wants, or only the project itself. And what's outside of it has a recipe of its own.
+            ("swap '\"version\"' '\"dependencies\": {\"new\": \"1\"},&'; wants dependencies new 1", "\"npm ci\" may refuse: package-lock.json doesn't have the new that package.json wants. \"npm install\" fixes that"),
+            ("swap '\"name\":\"shop\"' '\"dependencies\": {\"new\": \"1\"}'; wants dependencies new 1 parts/part", "\"npm ci\" may refuse: package-lock.json doesn't have the new that parts/part/package.json wants. \"npm install\" fixes that"),
+            ("mv parts ../; swap parts/part ../parts/part; wants dependencies new 1 ../parts/part", "goes"), ("echo '{\"devDependencies\":null,\"peerDependencies\":[]}' > package.json", "goes"), ("echo '{\"dependencies\":{\"ms\":2}}' > package.json", "\"npm ci\" may refuse: package-lock.json doesn't have the ms that package.json wants. \"npm install\" fixes that"), ("echo '{\"dependencies\":{\"ms\":2,\"new\":\"1\"}}' > package.json", "\"npm ci\" may refuse: package-lock.json doesn't have the ms that package.json wants. \"npm install\" fixes that"), ("echo '{\"dependencies\":{\"new\":1}}' > package.json", "\"npm ci\" may refuse: package-lock.json doesn't have the new that package.json wants. \"npm install\" fixes that"),
+            // Quotes and slashes in words, and lists that aren't npm's.
+            ("echo '{\"description\":\"a \\\"{ shop\\\\\",\"dependencies\":{\"@types\\/node\":\"2.1.3\"},\"tool\":{\"dependencies\":{\"new\":\"1\"}}}' > package.json", "goes"),
+            ("echo '{\"description\":\"a \\\"} shop\\\\\",\"dependencies\":{\"new\":\"1\"}}' > package.json", "\"npm ci\" may refuse: package-lock.json doesn't have the new that package.json wants. \"npm install\" fixes that"),
+            // A part looks at its own packages first, and one that's gone asks for nothing.
+            ("mkdir parts/part/node_modules; mv node_modules/@types/node parts/part/node_modules; swap node_modules/@types parts/part/node_modules; wants dependencies node 2.1.3 parts/part", "goes"),
+            ("mv parts/part/package.json ..", "goes"),
             // `npm ci` also renews what a part of the project has, or a library in it.
             ("mkdir -p parts/part/node_modules/mine", "npm didn't put parts/part/node_modules/mine there"), ("mkdir ../other; ln -s ../../../other parts/part/node_modules", "parts/part/node_modules is a link"),
             ("mkdir parts/part/node_modules; mv node_modules/@types/node parts/part/node_modules; swap node_modules/@types parts/part/node_modules", "goes"),
@@ -166,9 +193,42 @@ test "a folder goes only after nobody has used it for a while" {
             m.guarded.push(std.bytes.Bytes.from_vec(std.bytes.of_str("$a/$guarded")))
             assert m.says(a, "shop") == answer
         }
+        for (lib, answer) in [("host/var/lib/web", "by name: in /var/lib, where services keep their things"), ("host/var/library/web", "goes")] {
+            let around = "$a/$lib"
+            std.sys.Fs.make_dir_all(around)?
+            make_shop(around, "")?
+            assert quiet_machine(around, 200).says(around, "shop") == answer
+        }
         for (mounted, answer) in [("shop/node_modules", "something is mounted in it. A person decides."), ("shop/node_modules/ms/x", "something is mounted in it. A person decides."), ("shop", "goes"), ("shop/node_modules_2", "goes")] {
             let m = quiet_machine(a, 200)
-            m.mounts.push(std.bytes.Bytes.from_vec(std.bytes.of_str("$a/$mounted")))
+            m.mounts.push(("", [], std.bytes.of_str("$a/$mounted")))
+            assert m.says(a, "shop") == answer
+        }
+        // The same folder can also be mounted in `/var/lib`. Only what can be seen counts, not where it is on the disk.
+        // `host` is another system.
+        let _ = bash("cd '$a'; mkdir -p var/lib {.,host}/volumes/x host/etc; ln -s /etc/static/os-release host/etc; ln -s ../../shop var/lib/web; ln -s ../../../shop host/var/lib/own; for i in . host; do ln -s '$a/shop' $$i/volumes/x/_data; done; ln -s host/var/library/web here")?
+        for (folder, disk, place, answer) in [
+            ("/", "8:1", "var/lib/web", "by name: also in $a/var/lib/web, where services keep their things"), ("/", "8:2", "var/lib/web", "goes"), ("/", "8:1", "var/lib/hidden", "goes"), ("/", "8:1", "host/var/lib/own", "by name: also in $a/host/var/lib/own, where services keep their things"),
+            ("/", "8:1", "volumes/x/_data", "also in $a/volumes/x/_data, which belongs to a container. A person decides."), ("/", "8:1", "host/volumes/x/_data", "goes"), ("/var/lib/docker/volumes/x/_data", "8:1", "elsewhere", "goes"),
+        ] {
+            let m = quiet_machine(a, 200)
+            for (d, at) in [("8:1", "shop"), (disk.clone(), place.clone())] { m.mounts.push((d.clone(), std.bytes.of_str(folder), std.bytes.of_str("$a/$at"))) }
+            assert m.says(a, "shop") == answer
+        }
+        for (place, answer) in [("host/hidden", "by name: in $a/host, another system whose programs Hound might miss"), ("here", "goes")] {
+            let its = "$a/host/var/library/web"
+            let m = quiet_machine(its, 200)
+            for at in [its.clone(), "$a/$place"] { m.mounts.push(("8:1", std.bytes.of_str("/"), std.bytes.of_str(at))) }
+            assert m.says(its, "shop") == answer
+        }
+        // What's in a layer of an overlay can be seen through that, too. npm's list then has the same dates in both places, just like a file with two names.
+        let _ = bash("cd '$a'; mkdir -p seen/shop/node_modules 'whole$a/shop/node_modules'; ln shop/node_modules/.package-lock.json seen/shop/node_modules; ln shop/node_modules/.package-lock.json 'whole$a/shop/node_modules'")?
+        for (kind, place, answer) in [
+            ("overlay", "seen", "the same as $a/seen/shop/node_modules. A person decides."), ("overlay", "whole", "the same as $a/whole$a/shop/node_modules. A person decides."),
+            ("overlay", "", "goes"), ("ext4", "seen", "goes"),
+        ] {
+            let m = quiet_machine(a, 200)
+            m.mounts.push(("0:50 $kind", [], std.bytes.of_str("$a/$place")))
             assert m.says(a, "shop") == answer
         }
 

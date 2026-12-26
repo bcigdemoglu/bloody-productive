@@ -1,6 +1,6 @@
 # Hound
 
-**Shows what fills a disk, and deletes what can come back: npm’s packages, so far.** A tiny, free command-line tool, for AI agents first and people second, on Linux cloud machines and on Macs with an Apple chip. All in [Blood](https://github.com/anomalyco/blood), one file under 900 KB, so it fits on a floppy disk.
+**Shows what fills a disk, and deletes what can come back: npm’s packages, so far.** A tiny, free command-line tool, for AI agents first and people second, on [Linux cloud machines](hound/research/where-agents-run.md) and on Macs with an Apple chip. All in [Blood](https://github.com/anomalyco/blood), one file under 900 KB for each system. npm’s package has all three, 1.3 MB to download, and even that fits on a floppy disk.
 
 [Bloody Productive](README.md) · [Get Hound](hound/install.md) · **It isn’t released yet.** Everything on this page works, except for what’s under “Later”. Nobody has tried `hound clean` on a Mac of their own yet, only on cloud machines and on GitHub’s Macs.
 
@@ -16,14 +16,14 @@ hound feedback    says where to report a problem with Hound
 
 Type them without `sudo`. With it, you could delete other people’s packages, too, and on Linux, Hound then doesn’t find your npm cache.
 
-There’s nothing else to learn, because **a wrong word can’t hurt**. Hound then deletes nothing, shows what `hound` shows and ends with the right line to type. What [AI models type](hound/eval/README.md) when they want to look, such as `hound scan` or `hound clean --dry-run`, simply looks.
+There’s nothing else to learn, because **a word that Hound doesn’t know can’t hurt**. Hound then deletes nothing, shows what `hound` shows and ends with the right line to type. But if a folder has that name, Hound takes it for the folder: `hound clean docker` cleans in `docker`. If you name two folders, or one that doesn’t exist, it only says so. What [AI models type](hound/eval/README.md) when they want to look, such as `hound scan` or `hound clean --dry-run`, simply looks.
 
 ## What goes
 
 One kind of folder so far: npm’s `node_modules`, if it passes three checks. If Hound can’t make one of them, the folder stays. A few things no check can see, and [we’ve listed them](hound/checks.md#what-it-cant-see).
 
-1. **This machine can make it again.** Git tracks the recipe, `package-lock.json`, and npm still has every package from it in its own cache. So `npm ci` brings the folder back without downloading a package. Only what a package’s own install script fetches can still need the internet.
-2. **Nothing in it looks like your work.** Every package in there comes from the recipe, git tracks nothing in there, and no file’s date says that somebody changed it after the install.
+1. **This machine can make it again.** Git tracks the recipe, `package-lock.json`, and npm still has every package from it in its own cache. So `npm ci` usually brings the folder back without the internet. What can get in the way, mostly a package’s own install script, is on that list, too.
+2. **Nothing in it looks like your work.** Every package in there comes from the recipe, git tracks nothing in there, and no file’s date says that somebody changed it after the install. But what starts with a dot right in there, such as `.env`, doesn’t stop Hound.
 3. **Nothing says that it’s in use.** For a week, no file in the project changed, and nobody read the packages, as far as the disk notes that. (A Mac’s hardly does.) If the disk was nearly full at the start (under 10% and under 20 GB usable, or nearly out of inodes), an hour is enough. No program works there, and you didn’t start Hound in there. Other open terminals don’t count.
 
 **Name the project,** or a folder in it, such as `hound clean ~/projects/shop`, and Hound is less strict. (`~/projects` alone names none of them.) Then one quiet hour is always enough, even if you’re in there or have just typed `git status`. The packages also go if npm has to download them again, or if Hound can’t see everybody who uses them. iCloud and Dropbox then delete them on your other machines, too. A running program, or anything that looks like your work, still stops it. `hound` says which projects need their name, and why.
@@ -34,7 +34,7 @@ One kind of folder so far: npm’s `node_modules`, if it passes three checks. If
 
 Everything else, whoever asks: [project copies](hound/research/people-and-ai-clutter.md#13-old-copies-can-hold-the-only-copy-of-some-work-4-to-130-gb) and worktrees themselves, what pnpm, Yarn, Bun or Cargo put into a project, [chats](hound/research/people-and-ai-clutter.md#12-nobody-wants-to-lose-their-chats-25-to-172-gb-kept), logs, crash reports, snapshots, download caches, AI models, [Docker’s data](hound/research/people-and-ai-clutter.md#20-other-peoples-databases), programs. Hound shows the biggest ones, and says what they are and that a person decides. For some of them, Hound names [their maker’s command](hound/research/known-folders.md), such as `uv cache clean`, for when that person agrees.
 
-On a Mac, Hound doesn’t enter the folders for which macOS would put a question on the screen, such as Documents, unless you name them. It says which ones it left out.
+On a Mac, Hound doesn’t enter the folders for which macOS would put a question on the screen, such as Documents, unless you name them. It says which ones it left out. And in a container, it leaves out what came with the image, because deleting that frees nothing.
 
 ## What it prints
 
@@ -73,13 +73,14 @@ $ hound clean
 - **Last, the next line to type.**
 - `hound clean` says what goes as it goes, and measures how much room really came back, because [that isn’t always the size on the screen](hound/research/people-and-ai-clutter.md#14-the-size-on-screen-isnt-what-comes-back).
 - Names are quoted, so that a strange one can’t turn into a command.
-- It ends with 0 if all went well, even if there was nothing to delete, and with 1 if something didn’t work. It ends with 2 if it didn’t understand you, or had to give up. Then nothing was deleted.
+- It ends with 0 if all went well, even if there was nothing to delete. It ends with 2 if it didn’t understand you, or gave up on a folder that never opened. Then nothing was deleted. For everything else that didn’t work, it’s 1, such as when `hound clean` can’t find out which programs are running.
 
 ## How it works
 
-- It never goes online and never starts another program. It reads git’s list of files itself, because just asking git can run a stranger’s code.
+- It never goes online and never starts another program. (With npm, a small shell script first picks the file for your system.) It reads git’s list of files itself, because just asking git can run a stranger’s code.
+- It starts in under a millisecond. On a cloud machine with four processors, a file that GitHub had built for the release looked through ten npm projects with 268,000 files and folders in 1.1 seconds, straight from the disk, and took 6 MB of memory. `du` needed 4.8 seconds for that.
 - It moves a folder into the project’s `.git` before deleting it. So nobody works with half a folder, git never picks it up, and the next `hound clean` finishes what a stopped one left there. Only on a disk so full that nothing can move, it deletes the first packages where they are.
-- It works with nothing free, when [other ways out stop working](hound/research/people-and-ai-clutter.md#15-once-the-disk-is-full-the-ways-out-stop-working). It writes no files, and output that can’t be written doesn’t stop it.
+- It works with nothing free, when [other ways out stop working](hound/research/people-and-ai-clutter.md#15-once-the-disk-is-full-the-ways-out-stop-working). It writes no files, and output that can’t be written doesn’t stop it. Only the few files that it reads, such as `package-lock.json`, get a new reading date.
 
 It has no yes or force flag, no settings, no list of projects to spare, and no background process. It asks nothing and saves nothing. It doesn’t follow [our own rules](README.md#what-every-tool-should-do) everywhere, either. There’s no undo, because kept copies would free nothing. And there’s no JSON, because none of the AI models has asked for any yet.
 
@@ -91,7 +92,7 @@ Four AI agents that had never seen our work each designed such a tool, and all f
 
 1. **What Cargo builds.** We [tried it by hand](hound/ideas/cargo.md) on 12 known Rust projects: 82% of `target` could go, and all 12 came back without the internet.
 2. **What Yarn, pnpm and Bun install.** We [tried them by hand](hound/ideas/pnpm-yarn-bun.md), too. Yarn 4 comes first, because nearly everything becomes free there. With pnpm and Bun, only 6 to 7% does, because all projects share one store.
-3. **Duplicates and messy folders,** on people’s own computers. Each gets its own round of guesses first.
+3. **Duplicates and messy folders,** on people’s own computers. We [looked into duplicates](hound/ideas/duplicates.md): much of what looks like a copy isn’t one, so Hound would only show them. Messy folders get their own round of guesses first.
 4. **A disk map** to look at.
 
 Screenshots get a tool of their own, named after another animal.

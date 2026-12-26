@@ -1,17 +1,37 @@
 /// The other half of what depends on Linux: where something is mounted, and who uses what.
 namespace hound
 
-/// All places where something is mounted. `None` if Linux doesn't tell.
-pub fn mounts() -> Option<Vec<std.bytes.Bytes>> needs { std.os.Libc, Sys } {
-    if std.os.target() is .MacOs { return mac_mounts() }
-    .Some(mounts_of("self")?.map({ m => std.bytes.Bytes.from_vec(m.2.clone()) }))
+/// The disk of each mount that a program has and its kind, which folder on it that is, and its place, as in
+/// `36 35 98:0 /folder /place rw … - ext4 …`. A Mac only tells the places. `None` if the system doesn't tell.
+pub fn mounts_of(number: str) -> Option<Vec<(str, Vec<u8>, Vec<u8>)>> needs { std.os.Libc, Sys } {
+    if std.os.target() is .MacOs { return .Some(mac_mounts()?.map({ at => ("", [], at.clone().into_vec()) })) }
+    .Some(mount_list(number)?.lines().map({ line => let words = line.split(" "); ("${words[2]} ${line.split(" - ")[1].split(" ")[0]}", unescape(words[3]).into_vec(), unescape(words[4]).into_vec()) }))
 }
 
-/// The disk of each mount that a program has, which folder on it that is, and its place, as in
-/// `36 35 98:0 /folder /place rw …`.
-priv fn mounts_of(number: str) -> Option<Vec<(str, Vec<u8>, Vec<u8>)>> needs { std.os.Libc } {
-    let list = try { read_plain(std.bytes.of_str("/proc/$number/mountinfo"))?.into_str()? } catch { std.Malformed { .. } => return .None }
-    .Some(list.lines().map({ line => let words = line.split(" "); (words[2].clone(), unescape(words[3]).into_vec(), unescape(words[4]).into_vec()) }))
+/// Whether a name that `folder` has here fits. A part of a disk can be mounted at several places, and Hound shows only
+/// one of them. For that one, the answer is empty. For another one, it's the folder around it there.
+pub fn also_in(folder: [u8], mounts: Vec<(str, Vec<u8>, Vec<u8>)>, fits: |[u8]| -> bool) -> Option<str> needs { std.os.Libc, Sys } {
+    if fits(folder) { return .Some("") }
+    for its in mounts { if inside(folder, its.2) is .Some(rest) { let path = under(its.1, rest); for m in mounts { if m.0 == its.0 && inside(path, m.1) is .Some(part) {
+        let name = under(m.2, part)
+        // What can't be seen here doesn't count: a dev container's workspace is often in `/var/lib/docker`, but only outside.
+        if fits(name) && number_at(name) == number_at(folder) { return .Some(quoted(around(name))) }
+    } } } }
+    .None
+}
+
+/// When the top folder of the overlay around `folder` was made, or 0 if there's none. `dev` is the number of its disk. What's
+/// older in there came from below, such as from a container's image. It can't move, and deleting it frees nothing.
+pub fn layer_date(folder: [u8], dev: u64, mounts: Vec<(str, Vec<u8>, Vec<u8>)>) -> i64 needs { std.os.Libc, Sys } {
+    for at in mounts { if at.0.ends_with(" overlay") && at.1 == b"/" && inside(folder, at.2).is_some() && (try folder_at(at.2)) is .Ok((_, top)) && top.id.dev == dev { return top.born } }
+    0
+}
+
+/// The other system that has `path` in it, such as `/host` or `/mnt/machines/ubuntu`. Nearly every Linux has an
+/// `etc/os-release`. On NixOS, that's a link that leads nowhere from outside, so its name has to be enough.
+pub fn other_system(path: [u8]) -> Option<[u8]> from { path } needs { std.os.Libc } {
+    let root = around(path)
+    if root.is_empty() { .None } else if kind(under(root, b"etc/os-release")) != 0 { .Some(root) } else { other_system(root) }
 }
 
 /// Whether Hound can tell who uses what's at `path`. On a Mac, that depends on the disk.
@@ -20,8 +40,8 @@ pub fn can_tell_use(path: [u8]) -> bool needs { Sys } { if std.os.target() is .M
 /// Whether a service keeps this folder the same on several machines, as far as the system says so.
 pub fn is_in_the_cloud(path: [u8]) -> bool needs { Sys } { std.os.target() is .MacOs && mac_is_in_the_cloud(path) }
 
-/// Every file and folder that a program stands in, runs, has open, names in its command line or was
-/// given in a container, and which program. They go by their two numbers, because links and containers
+/// Every file and folder that a program stands in, runs, has open or in memory, names in its command line or
+/// was given in a container, and which program. They go by their two numbers, because links and containers
 /// have other names for them. The program is empty if it's only Hound, what started Hound, or the rest
 /// of the same line, such as `| tail`. `None` if Linux doesn't tell. `hound` is Hound's number, or `self`.
 /// `steps` goes up with every program, so others can see that Hound isn't stuck.
@@ -36,7 +56,7 @@ pub fn in_use(move hound: str, steps: std.sync.Atomic<u64> = std.sync.Atomic.new
     if ours.is_empty() { return .None }
     let all: Map<FileId, str> = Map.new()
     let here = mounts_of("self")?
-    let seen: Set<Vec<u8>> = Set.new()
+    let (seen, own): (Set<Vec<u8>>, Vec<u8>) = (Set.new(), [])
     let me = std.os.current_euid() ?? 0
     try {
         let proc = std.os.DirFd.open_dir("/proc")?
@@ -53,7 +73,7 @@ pub fn in_use(move hound: str, steps: std.sync.Atomic<u64> = std.sync.Atomic.new
             // comes before what reads it.
             for e in news {
                 let _ = steps.fetch_add(1, .Relaxed)
-                if look_into(mut all, mut outputs, mut seen, proc, here, ours, e.name) { continue }
+                if look_into(mut all, mut outputs, mut seen, mut own, proc, here, ours, e.name) { continue }
                 // Linux only shows them to the same user. Root sees all, but not in a container. There, it can be that
                 // user for a moment, as far as files go, and only in this thread.
                 let .Ok(s) = (try std.os.lstat_bytes(std.bytes.of_str("/proc/${e.name}"))) else { continue }
@@ -63,7 +83,7 @@ pub fn in_use(move hound: str, steps: std.sync.Atomic<u64> = std.sync.Atomic.new
                 // Some hide even then, such as `ssh-agent`, or Node if it may use port 80. Node can call itself anything,
                 // but not its threads. What can't see Hound's `/` is in a container, and only has what that was given.
                 let threads = std.os.list_dir("/proc/${e.name}/task") catch { std.os.Errno { .. } => [] }
-                let is_node = !look_into(mut all, mut outputs, mut seen, proc, here, ours, e.name) && threads.any({ t => read_plain(std.bytes.of_str("/proc/${e.name}/task/${t.name}/comm")) is .Some(name) && (name == b"node\n" || name == b"DelayedTaskSche\n") })
+                let is_node = !look_into(mut all, mut outputs, mut seen, mut own, proc, here, ours, e.name) && threads.any({ t => read_plain(std.bytes.of_str("/proc/${e.name}/task/${t.name}/comm")) is .Some(name) && (name == b"node\n" || name == b"DelayedTaskSche\n") })
                 if is_node && (mounts_of(e.name) ?? []).any({ t => here.any({ o => o.2 == b"/" && o.0 == t.0 && inside(o.1, t.1).is_some() }) }) { return .None }
             }
         }
@@ -72,7 +92,7 @@ pub fn in_use(move hound: str, steps: std.sync.Atomic<u64> = std.sync.Atomic.new
 }
 
 /// Notes what one program uses. Answers whether Linux shows it, or there's nothing left to show.
-priv fn look_into(mut all: Map<FileId, str>, mut outputs: Vec<FileId>, mut seen: Set<Vec<u8>>, proc: std.os.DirFd, here: Vec<(str, Vec<u8>, Vec<u8>)>, ours: Vec<str>, number: str) -> bool needs { std.os.Libc } {
+priv fn look_into(mut all: Map<FileId, str>, mut outputs: Vec<FileId>, mut seen: Set<Vec<u8>>, mut own: Vec<u8>, proc: std.os.DirFd, here: Vec<(str, Vec<u8>, Vec<u8>)>, ours: Vec<str>, number: str) -> bool needs { std.os.Libc, Sys } {
     let .Some(p) = program(number) else { return true }
     let (input, kind) = at(proc, std.bytes.of_str("$number/fd/0"))
     let is_ours = ours.contains(p.0) || (kind == PIPE && outputs.contains(input))
@@ -83,22 +103,31 @@ priv fn look_into(mut all: Map<FileId, str>, mut outputs: Vec<FileId>, mut seen:
     // What a Hound has open is only what it's looking at.
     let open = if p.0 == ours[0] || p.1 == "hound" { [] } else { std.os.list_dir("/proc/$number/fd") catch { std.os.Errno { .. } => [] } }
     for o in open { let (id, kind) = at(proc, std.bytes.of_str("$number/fd/${o.name}")); if kind is FOLDER | PLAIN { used.push(id) } }
-    // A container has other names for the folders that it was given. All its programs have the same
-    // list of them, and no other list starts with the same number.
+    // All programs in a container have the same list of mounts, and no other list starts with the same number. The first one is Hound's.
     let first = [0u8; 64]
     let _ = try { let list = proc.open_file_at("$number/mountinfo")?; defer std.os.close_quiet(move list); list.read(mut first)? } catch { std.os.Errno { .. } => 0 }
-    let theirs = if seen.insert(first.to_vec()) { mounts_of(number) ?? [] } else { [] }
+    if own.is_empty() { own = first.to_vec() }
+    // Their `/` is another one. Hound looks there and here, because a sandbox can show the same folders through an overlay.
+    let roots: Vec<str> = if own == first { [""] } else { ["", "/proc/$number/root"] }
+    // What's in memory may not be open any more, such as a package's `.node` file. Each has several lines, and most are shared.
+    let last: Vec<u8> = []
+    std.bytes.each_line(read_plain(std.bytes.of_str("/proc/$number/maps")) ?? std.bytes.Bytes.new(), mut std.bytes.Bytes.new()) { line, _ =>
+        let (rest, path) = (line[std.bytes.find_byte(line, 0, line.len, ' ')..line.len], line[std.bytes.find_byte(line, 0, line.len, '/')..line.len])
+        if path.len > 0 && last != path { last = path.to_vec(); if is_ours || seen.insert(rest.to_vec()) { for root in roots { used.push(at(proc, under(b"", path, root)).0) } } }
+    }
+    // A container has other names for the folders that it was given.
+    let theirs = if own != first && seen.insert(first.to_vec()) { mounts_of(number) ?? [] } else { [] }
     for t in theirs { if !here.contains(t) { for o in here { if o.0 == t.0 && inside(t.1, o.1) is .Some(rest) { used.push(at(proc, under(o.2, rest)).0) } } } }
     let buf = [0u8; 4096]
     let folder = (try std.os.readlinkat(proc, "$number/cwd", mut buf))
-    note(mut all, p.1, p.0, is_ours, words, buf[0..folder.unwrap_or(0)], used) { path => at(proc, under(std.bytes.of_str("/proc/$number/cwd"), path)).0 }
+    note(mut all, p.1, p.0, is_ours, words, buf[0..folder.unwrap_or(0)], used, roots) { path => at(proc, path).0 }
     !(folder is .Err(e) && e.code == std.os.EACCES)
 }
 
 /// Notes what a program uses, on both systems: what's in `used` already, the `folder` it stands in, the
 /// packages that Node would find from there, and what its command line names. `look` says what's at a
-/// path, seen from there.
-pub fn note(mut all: Map<FileId, str>, name: str, number: str, is_ours: bool, words: [u8], folder: [u8], move used: Vec<FileId>, look: |[u8]| -> FileId) {
+/// path. `roots` are the folders that the program could mean with `/`.
+pub fn note(mut all: Map<FileId, str>, name: str, number: str, is_ours: bool, words: [u8], folder: [u8], move used: Vec<FileId>, roots: Vec<str> = [""], look: |[u8]| -> FileId) needs { Sys } {
     let line = std.text.from_utf8_lossy(words)
     // These only hold what runs in them, even if they were started with the name of a project. And
     // another Hound only looks. Two that get the same project would stop each other, with their shells.
@@ -108,29 +137,37 @@ pub fn note(mut all: Map<FileId, str>, name: str, number: str, is_ours: bool, wo
     // in the packages, also where Hound moves them for its last look, somebody may be writing in there.
     let place = std.text.from_utf8_lossy(folder)
     let is_open = name is "sh" | "bash" | "zsh" | "fish" && line.replace("--rcfile\0", "-").replace("--init-file\0", "-").split("\0")[1..].all({ w => w.is_empty() || w.starts_with("-") }) && !place.contains("/node_modules") && !place.contains("/hound-look-")
-    let stands = look(b"")
+    let here = if std.os.target() is .Linux { std.bytes.of_str("/proc/$number/cwd") } else { folder.to_vec() }
+    let stands = look(here)
     if is_ours || !(is_open || is_holder) {
         used.push(stands)
         // From there upwards, Node looks for packages. A link can lead to those of another project.
-        for up in 0..std.bytes.count_byte(folder, '/') + 1 { used.push(look(std.bytes.of_str("${"../".repeat(up)}node_modules"))) }
+        for up in 0..std.bytes.count_byte(folder, '/') + 1 { used.push(look(under(here, std.bytes.of_str("${"../".repeat(up)}node_modules")))) }
     }
     // Paths are also in `--config=/a/b`, in `-v /a:/b` and in `node -e 'require("/a/b")'`. A name can have any
     // of that in it, so there are several ways to cut. And a line such as `ls /a/b; hound` is done with `/a`.
     let ways: Vec<[u8]> = [b"\0", b"\0=:,", b"\0 ", b"\0'\"`", b"\0=:, \t\n'\"`()[]{}<>;|&"]
-    let tried: Set<Vec<u8>> = Set.new()
+    let (tried, target): (Set<Vec<u8>>, [u8; 4096]) = (Set.new(), [0u8; 4096])
     for cuts in ways[..if is_ours { 2 } else { ways.len() }] {
         let start: u64 = 0
         for i in 0..len {
             if i < words.len && std.bytes.find_byte(cuts, 0, cuts.len, words[i]) == cuts.len { continue }
-            let path = words[start..i]
+            let from = start
             start = i + 1
             // No path is longer than 4096. Where nothing is, such as at `/a/*.js`, the folder above can tell.
             // But not the one it stands in, or a shell that's only open would count after all.
-            while path.len > 0 && path.len < 4096 && tried.insert(path.to_vec()) {
-                let id = look(path)
+            for root in roots { let path = words[from..i]; while path.len > 0 && path.len < 4096 && (path[0] == '/' || root.is_empty()) {
+                let place = under(here, path, root)
+                if !tried.insert(place.clone().into_vec()) { break }
+                let id = look(place)
+                // Node first follows links, such as `/usr/local/bin/tool`, and looks for packages from there upwards, too. After 40, Linux
+                // stops, and so does this, because links can lead in a circle. Java can name hundreds of files, and none of them is a script.
+                // A shell that's only open doesn't look for packages.
+                if (id.ino != 0 || !root.is_empty()) && tried.len() < 100 { for _n in 0..40 { let .Ok(len) = (try LinuxSys.readlink(ending_in_zero(place), mut target)) else { break }; place = under(around(place), target[0..len.to_u64()], root); id = look(place) } }
                 if id != stands { used.push(id) }
+                if id.ino != 0 && !is_open && tried.len() < 100 { for i in root.len()..place.len() + 1 { if i == place.len() || place.byte(i) == '/' { let list = under(place.view_range(0, i), b"node_modules").into_vec(); if tried.insert(list.clone()) { used.push(look(list)) } } } }
                 path = if is_ours || id.ino != 0 { b"" } else { around(path) }
-            }
+            } }
         }
     }
     // Node calls itself `MainThread`, and Claude Code's file on a Mac is called after its version. So the
