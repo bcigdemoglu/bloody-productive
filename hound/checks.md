@@ -23,6 +23,7 @@ It goes by itself only if this holds too. Otherwise it goes when you name the pr
 |---|---|
 | Every package that the recipe asks for is still in npm’s cache, that cache belongs to the project’s owner, and the file there isn’t empty. Only optional ones that aren’t installed may be missing, because they’re for other systems. | With no cache and no internet, nothing came back. The same after `npm ci --omit=dev`, because plain `npm ci` wants the rest too. |
 | No package was compiled during the install (it has no `build/Release`). | After an update to npm 12, `npm ci` ended without an error, but the compiled package didn’t start. |
+| There’s no `yarn.lock` next to `package.json`. | npm writes that file anew with every install, `npm ci` included. A change that nobody had committed was gone, and a list from Yarn 4 was one for Yarn 1 afterwards. npm leaves the lists of pnpm and Bun alone. |
 
 ## Where it is, and who uses it
 
@@ -80,7 +81,6 @@ On a Mac, Codex’s sandbox keeps Hound from writing into `.git`, so nothing goe
 - An old file that somebody moved right next to a package’s `package.json`, if npm put another package into that one later. In a tiny project, any old file that somebody moved in, if npm has renewed every other folder since.
 - Whatever somebody put right into `node_modules` under a name that starts with a dot, or into one of those folders, such as a script of their own in `.bin`. Hound takes that for something that a tool made.
 - Where somebody pointed a link by hand, such as the one to a part of the project, and which rights they gave a file. npm sets both back.
-- What somebody changed in a `yarn.lock` next to npm’s recipe and didn’t commit. npm writes that file anew with every install, `npm ci` included, and turns one from Yarn 4 into one for Yarn 1.
 
 **Use.** If Hound misses one of these, a program stops until `npm ci` has run. Only what it writes into the packages at that very moment is lost:
 - Reading, on disks that don’t record it, and a second reading on the same day on most Linux disks. A Mac records only the first reading after a change, so there, “nobody read the packages” proves nothing.
