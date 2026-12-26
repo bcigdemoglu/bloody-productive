@@ -2,7 +2,10 @@ namespace hound
 
 /// Whether Hound gets the lock in `folder`.
 priv fn is_free(folder: str) -> bool needs { std.os.Libc } {
-    match cargo_lock(std.bytes.of_str(folder)) { .Some(lock) => { std.os.close_quiet(move lock); true }, .None => false }
+    let c = new_cleaning()
+    let has_it = c.has_lock(bytes_of("$folder/.cargo-lock"))
+    c.unlock()
+    has_it
 }
 
 /// Cargo's own folders and npm's in `folder`, seen from there.
@@ -213,6 +216,26 @@ priv const ALL_FOUR: str = ".fingerprint build deps incremental "
 /// Cargo's folders in there, for a cleaning.
 priv fn parts_of(a: str, what: str) -> Vec<(std.bytes.Bytes, Row)> {
     [(bytes_of("$a/tool/target/debug/$part"), Row { bytes: 1, what: "$what $part", note: "" }) for part in ["build", "deps", "incremental", ".fingerprint"]]
+}
+
+test "Hound leaves a build alone as long as somebody else has one of Cargo's locks" {
+    provide { std.sys.Host, std.os.Libc, Sys } {
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        let a = t.path().clone()
+        make_tool(a)?
+        let _ = bash("touch '$a/tool/target/debug/.cargo-build-lock'; sleep 1.1")?
+        let m = Machine { named: bytes_of("$a/tool"), ..quiet_machine(a, 1) }
+        for name in ["", ".cargo-lock", ".cargo-build-lock"] {
+            let (other, c, held) = (new_cleaning(), new_cleaning(), Vec.new_linear<Held>())
+            if !name.is_empty() { assert other.has_lock(bytes_of("$a/tool/target/debug/$name")) }
+            c.check(m, m.named, parts_of(a, ""), mut held)
+            for it in move held { close(move it) }
+            c.unlock()
+            other.unlock()
+            assert c.kept.len() == if name.is_empty() { 0 } else { 4 } && c.kept.all({ k => k.note == "Cargo or $BUSY" })
+        }
+    }
 }
 
 test "whatever somebody does to a build at the last moment, it comes back" {
