@@ -125,10 +125,9 @@ pub fn Case.look_yarn(mut c: Case, m: Machine, project: [u8], names: [u8], folde
             // the first install, and nobody changes things while that runs. After a later one, Hound can't be as sure.
             let (wait, end) = if e.born < list.born { (10i64, std.num.min(list.born, list.nanos)) } else { (1i64, list.nanos) }
             // But in a copy without dates, such as with `cp -r`, a change is as old as the rest. There, one package comes after the
-            // other, and Yarn makes several at once. So if no other one was made meanwhile, Hound reads all of its files, but not
-            // for a look. With 50 copies, that would take minutes.
+            // other, and Yarn makes several at once. So if no other one was made meanwhile, Hound reads all of its files.
             let until = if m.is_last { 0i64 } else { i64.MAX }
-            for a in made { if a.0 < e.nanos && e.born < a.1 && std.num.max(e.nanos, a.1) <= end && inside(a.2, path) is .None && inside(path, a.2) is .None { until = end; break } }
+            for a in made { if m.is_last && a.0 < e.nanos && e.born < a.1 && std.num.max(e.nanos, a.1) <= end && inside(a.2, path) is .None && inside(path, a.2) is .None { until = end; break } }
             let name = archive_name(std.bytes.of_str(package))
             for a in archives {
                 let n = if a.0.view_of() == name.view_of() { things_in(a.1, its, under(here, path), e.born, wait, until, sums) } else { 0 }
@@ -170,7 +169,10 @@ priv fn things_in(zip: [u8], name: [u8], place: [u8], born: i64, wait: i64, unti
         things += 1
         if is_folder { continue }
         let last = std.num.max(in_nanos(std.sys.stat_mtime(s).sec, std.sys.stat_mtime(s).nsec), in_nanos(std.sys.stat_ctime(s).sec, std.sys.stat_ctime(s).nsec))
-        if last <= std.num.min(since + wait * 1000000000, until) { since = std.num.max(since, last); continue }
+        let is_old = last <= std.num.min(since + wait * 1000000000, until)
+        // Reading 50 copies would take minutes. So for a look, one file of those that came together is enough.
+        if is_old || until == i64.MAX { since = std.num.max(since, last) }
+        if is_old { continue }
         let (its, done) = (~0u32, 0u64)
         while done < bytes.to_u64() && read_quietly(file, done, std.num.min(bytes.to_u64() - done, 1 << 20), is_gvisor) is .Some(text) { crc(mut its, text, sums); done += text.len() }
         if ~its != sum { return ~0 }

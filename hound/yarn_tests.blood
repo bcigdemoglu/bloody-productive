@@ -200,6 +200,8 @@ test "what Yarn installed goes if nothing speaks against it, and one thing is en
             ("echo 2 > node_modules/ms/node_modules/ansi-regex/index.js; copy node_modules; touch node_modules/ms; anew", "node_modules/ms/node_modules/ansi-regex was changed after Yarn put it there"),
             // Or it brought a package back later.
             ("mv node_modules/ms ..; cp -R ../ms node_modules; again", "goes"), ("mv node_modules/ms ..; cp -R ../ms node_modules; again; sleep 1.1; echo 2 > node_modules/ms/index.js; again", EDITED),
+            // Or two at once, and only one of the files that are newer than that has something else in it.
+            ("for p in ms debug; do mv node_modules/$$p ..; mkdir node_modules/$$p; done; for p in ms debug; do cp -R ../$$p/* node_modules/$$p; done; touch node_modules/ms; again; sleep 1.1; touch node_modules/ms/index.js; echo 2 > node_modules/ms/package.json; again", EDITED),
         ] { check_yarns(change, answer)? }
     }
 }
@@ -331,21 +333,27 @@ for there in server ../tree; do cp -R node_modules $$there; cp -R parts/a/node_m
     }
 }
 
-test "a look doesn't read whole copies, but a cleaning does" {
+test "of files that came together, a look reads one, and a cleaning all" {
     provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
-        let t = std.r#test.TempDir.with_prefix("hound")?
-        defer { std.r#test.TempDir.close_quiet(move t) }
-        let a = t.path().clone()
-        // Somebody changed a digit, and then copied the whole project without its dates. Yarn's list can come first.
-        make_yarns(a, "mkdir -p ../.yarn/berry ../.cache/node/corepack/v1; mv ../cache ../.yarn/berry; mv ../yarns ../.cache/node/corepack/v1/yarn; echo 2 > node_modules/ms/index.js
-mkdir -p ../copy/node_modules; cp $$list ../copy/node_modules; sleep 0.02; for p in .[gy]* [py]* node_modules/*; do cp -R $$p ../copy/$$p; done")?
-        let now = std.sys.Clock.wall().ns.to_u64()
-        provide { std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Test } {
-            std.sys.Env.TestControl.set("HOME", a)
-            std.sys.Clock.TestControl.advance(std.time.nanos(now + (200u64 * 3600 << 30)))
-            for (line, answer) in [("$a/copy", "\"yarn install --immutable\" next to it brings it back from Yarn's cache\n"), ("clean $a/copy", "$EDITED. A person decides.\n")] {
-                let page = hound(line)?
-                assert page.contains("  $a/copy/node_modules    $answer")
+        // Somebody changes a digit: before they copy the project without its dates, a second after that, also right after a file
+        // that's still the same, or right after the install.
+        for (change, project, look) in [
+            ("echo 2 > node_modules/ms/index.js; all", "copy", "goes"), ("all; sleep 1.1; echo 2 > node_modules/ms/index.js", "copy", EDITED.clone()),
+            ("all; sleep 1.1; touch node_modules/ms/index.js; echo 2 > node_modules/ms/package.json", "copy", "goes"), ("echo 2 > node_modules/ms/index.js", "shop", "goes"),
+        ] {
+            let t = std.r#test.TempDir.with_prefix("hound")?
+            defer { std.r#test.TempDir.close_quiet(move t) }
+            let a = t.path().clone()
+            make_yarns(a, "mkdir -p ../.yarn/berry ../.cache/node/corepack/v1; mv ../cache ../.yarn/berry; mv ../yarns ../.cache/node/corepack/v1/yarn
+all() { mkdir -p ../copy/node_modules; cp $$list ../copy/node_modules; sleep 0.02; for p in .[gy]* [py]* node_modules/*; do cp -R $$p ../copy/$$p; done; cd ../copy; }; $change")?
+            let now = std.sys.Clock.wall().ns.to_u64()
+            provide { std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Test } {
+                std.sys.Env.TestControl.set("HOME", a)
+                std.sys.Clock.TestControl.advance(std.time.nanos(now + (200u64 * 3600 << 30)))
+                for (line, answer) in [("$a/$project", look.clone()), ("clean $a/$project", EDITED.clone())] {
+                    let page = hound(line)?
+                    assert "$change, $line: ${page.contains("  $a/$project/node_modules    ${if answer == EDITED { "$answer. A person decides." } else { "\"yarn install --immutable\" next to it brings it back from Yarn's cache" }}\n")}" == "$change, $line: true"
+                }
             }
         }
     }
