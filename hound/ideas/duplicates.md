@@ -74,7 +74,7 @@ Next: ask a person which of these can go.
 - **Work:** the throwaway has 166 lines of Blood on top of Hound’s own walk, and makes Hound 49 KB bigger (838 to 887). It skips files with several names, even if there’s a real copy, too. Done properly and with tests, we’d guess 350 lines.
 - **A mistake we found in today’s `hound`:** on XFS, it listed 1.9 GB where 993 MB were in use, because it counts shared files in full. By its code, it does so on btrfs, too.
 
-**Only the owner can decide:**
-1. Does it go into Hound, or become “Twins”, a tool of its own in our [README](../../README.md)? We’d say Hound, because models type `hound duplicates`.
-2. May the round cost about 2 cents, or 6 with Gemini? We could also build first, because the word already works.
-3. May `dedupe` stay out, though all nine answers typed it? Hound then says that it has no such command, and deletes nothing.
+**What’s decided, and what isn’t:**
+- It goes into Hound. That’s what the owner wants, and models type `hound duplicates`. “Twins” in our [README](../../README.md) is the older idea for the same.
+- No paid round for now, because the word already works.
+- `dedupe` stays out, though all nine answers typed it. Hound says that it has no such command, and deletes nothing. The owner can still change that.
