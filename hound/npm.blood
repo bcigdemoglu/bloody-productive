@@ -19,6 +19,8 @@ pub struct Package {
     @std.Json(rename: "inBundle") is_inside: bool = false,
     optional: bool = false,
     extraneous: bool = false,
+    /// It's there if `npm patch` of npm 12 changes something in it at every install.
+    patched: std.json.Token = .Missing,
 }
 
 /// The list in the file at `path`, if it's one.
@@ -129,15 +131,33 @@ pub fn is_in_npm_cache(cache: [u8], recipe: NpmList, folder: [u8]) -> bool needs
 
 priv fn Package.is_cached(p: Package, cache: [u8]) -> bool needs { std.os.Libc } {
     // Without an address, npm asks its server first. Without a checksum, it can't find the file.
-    if p.resolved.is_empty() { return false }
-    let .Ok(dash) = (try p.integrity.find("-")) else { return false }
-    // The file's name is the checksum, but in hex and with a slash after the first and second byte.
-    let file = under(cache, std.bytes.of_str("_cacache/content-v2/${p.integrity[..dash]}/"))
-    let sum = std.enc.base64_decode_vec(std.bytes.of_str(p.integrity[dash + 1..]), .Standard) ?? []
-    for i in 0..sum.len() {
-        if i == 1 || i == 2 { file.push_byte('/') }
-        file.push_hex(sum[i].to_u64(), 2, .Lower)
-    }
+    if p.resolved.is_empty() || p.integrity.is_empty() { return false }
+    let file = p.archive(cache)
     // A computer that lost its power can leave an empty file.
     kind(file) == PLAIN && (try { std.sys.stat_size(std.os.lstat_bytes(file)?) > 0 } catch { std.os.Errno { .. } => false })
 }
+
+/// Where npm keeps the archive that it unpacks. The file's name is the checksum, but in hex and with a slash after the
+/// first and second byte. Blood can decode that, too, but takes 18 KB for it.
+pub fn Package.archive(p: Package, cache: [u8]) -> std.bytes.Bytes {
+    // Some lists name two, and npm takes the stronger one, which is longer.
+    let best = ""
+    for one in p.integrity.split(" ") { if one.len() > best.len() { best = one.clone() } }
+    let sum = std.bytes.of_str(best)
+    let dash = std.bytes.find_byte(sum, 0, sum.len(), '-')
+    let file = under(cache, b"_cacache/content-v2/")
+    file.push_bytes(sum[..dash])
+    let (bits, n) = (0u64, 0u64)
+    for b in sum[dash..] {
+        let six = std.bytes.find_byte(BASE64, 0, 64, b)
+        if six == 64 { continue }
+        bits = (bits << 6 | six) & 0xFFFF
+        n += 6
+        if n % 8 == 6 { continue }
+        if n <= 24 { file.push_byte('/') }
+        file.push_hex(bits >> n % 8 & 255, 2, .Lower)
+    }
+    file
+}
+
+priv const BASE64: [u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
