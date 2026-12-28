@@ -28,7 +28,7 @@ test "every disk is found once, with all its parts" {
             // The same in a container.
             ("20 1 0:50 / / ro - overlay overlay ro\\n21 20 0:50 /shop T/a/shop rw - overlay overlay rw", "T/a/shop: / T/a/shop"),
             // Two on top of each other, and a folder that's mounted twice.
-            ("20 1 0:24 / T/a ro - tmpfs tmpfs rw\\n21 1 8:1 / T/a rw - ext4 /dev/vda1 rw", "T/a: T/a"),
+            ("20 1 0:24 / T/a rw - tmpfs tmpfs rw\\n21 1 8:1 / T/a rw - ext4 /dev/vda1 rw", "T/a: T/a"),
             ("20 1 8:1 / T/a rw - ext4 /dev/vda1 rw\\n21 1 8:1 / T/b/../a rw - ext4 /dev/vda1 rw", "T/a: T/a"),
             // The first place counts, or the first one that can be written.
             ("20 1 8:1 / T/a rw - ext4 /dev/vda1 rw\\n21 1 8:1 / T/b/../a ro - ext4 /dev/vda1 rw", "T/a: T/a"), ("20 1 8:1 / T/a ro - ext4 /dev/vda1 rw\\n21 1 8:1 / T/b/../a rw - ext4 /dev/vda1 rw", "T/b/../a: T/b/../a"),
@@ -52,8 +52,8 @@ test "every disk is found once, with all its parts" {
             // Shared by a whole cluster, such as in https://github.com/accre/lstore/issues/33.
             ("20 1 0:50 / T/a rw,relatime - gpfs /dev/gpfs20 rw,seclabel", ""), ("20 1 8:1 / T/a rw - ocfs2 /dev/sdb1 rw", ""), ("20 1 8:1 / T/a rw - gfs2 /dev/mapper/shared rw", ""),
             ("20 1 8:1 / T/b rw - ext4 /dev/sdd rw\\n21 1 0:70 / T/a rw,noatime - 9p C:\\134 rw,aname=drvfs;path=C:\\;uid=1000", "T/b: T/b T/a: T/a windows"),
-            ("20 1 0:50 / T/a rw - tmpfs tmpfs rw", "T/a: T/a minor"), ("20 1 0:6 / T/a rw - devtmpfs dev rw", "T/a: T/a minor"), ("20 1 0:50 /home T/a rw - zfs tank/home rw", "T/a: T/a"),
-            ("", ""), ("20 1 8:1 / \\\\\\x\\9 rw - ext4 /dev/vda1 rw", ""), ("nonsense", ""), ("20 1 8:1 / T/a rw -", ""), ("- - - - - - -", ""),
+            ("20 1 0:50 / T/a rw - tmpfs tmpfs rw", "T/a: T/a minor"), ("20 1 0:6 / T/a rw - devtmpfs dev rw", "T/a: T/a minor"), ("20 1 0:50 /home T/a rw - zfs tank/home rw\\n21 1 0:51 / T/b rw - zfs tank/data rw", "T/a: T/a T/b"),
+            ("", ""), ("20 1 8:1 / \\\\\\x\\9 rw - ext4 /dev/vda1 rw", ""), ("nonsense", ""), ("20 1 8:1 / T/a rw -", ""), ("- - - - - - -", ""), ("1 - ext4 a b", ""),
         ] {
             let text = list.replace("\\n", "\n").replace("T", t.path())
             assert shown(disks_in(text, []).0).replace(t.path(), "T") == disks
@@ -80,12 +80,14 @@ test "Hound keeps away from what may be on another computer, and from every disk
             ("$disk${drive}22 21 8:2 / T/my\\040files rw - ext4 /dev/vdb rw", "", "/: / 'T/my files': 'T/my files'", ""), ("${disk}22 20 8:2 / T/my\\040files rw - ext4 /dev/vdb rw\n${drive.replace("21 20", "21 22")}", "", "/: /", "T/my files"),
             // One in memory covers everything, and then another one covers that. The drive is on that one, but what's beside it is on the first one.
             ("${disk}22 20 0:51 / T/other rw - tmpfs tmpfs rw\n23 22 0:52 / T/other rw - tmpfs tmpfs rw\n24 23 0:50 / T/other/nas rw - fuse.sshfs me@server:/a rw\n25 22 0:53 / T/other/nas rw - tmpfs tmpfs rw", "", "/: / T/other: T/other minor", "T/other/nas"),
+            // And this one covers the folder around the drive.
+            ("${disk}21 20 0:50 / T/other/nas rw - fuse.sshfs me@server:/a rw\n22 20 0:51 / T/other rw - tmpfs tmpfs rw", "", "/: / T/other: T/other minor", ""),
             // Where Linux itself mounts a disk as soon as somebody goes there, no other computer has to answer. With a drive in there, one does.
             ("${disk}21 20 0:50 / T/my\\040files rw - autofs /etc/auto.home rw\n$inner", "", "/: / 'T/my files/shop': 'T/my files/shop'", ""),
             ("${disk}21 20 0:50 / T rw - autofs /etc/auto.home rw\n$inner$drive", "", "/: /", "T/my files"), ("${disk}21 20 0:50 / T/other rw - autofs /etc/auto.nas rw\n$drive$inner", "", "/: /", "T/other T/my files"),
             // Somebody has moved this drive onto a disk that came later. And this overlay has a layer in one.
             ("${disk}21 23 0:50 / T/other/nas rw - fuse.sshfs me@server:/a rw\n23 20 0:51 / T/other rw - tmpfs tmpfs rw", "", "/: / T/other: T/other minor", "T/other/nas"),
-            ("$disk${drive}22 20 0:60 / T/other rw - overlay overlay rw,lowerdir=/usr:T/my\\040files/shop,upperdir=/up,workdir=/work", "", "/: /", "T/my files T/other"),
+            ("$disk${drive}24 20 0:5 / /proc rw - proc proc rw\n22 20 0:60 / T/other rw - overlay overlay rw,lowerdir=/usr:T/my\\040files/shop,upperdir=/up,workdir=/work", "", "/: /", "T/my files T/other"),
             ("$disk${drive}22 21 8:2 / T/my\\040files rw - ext4 /dev/vdb rw\n23 20 0:60 / T/other rw - overlay overlay rw,lowerdir=T/my\\040files/shop", "", "/: / 'T/my files': 'T/my files'", ""),
             // Some machines have these before their disk.
             ("$drive$disk", "", "/: /", "T/my files"),
@@ -107,7 +109,7 @@ test "Hound keeps away from what may be on another computer, and from every disk
 
 test "on a Mac, capitals don't matter for what Hound leaves out" {
     let folders: Vec<std.bytes.Bytes> = [bytes_of("/Users/me/Documents"), bytes_of("/Volumes/NAS")]
-    for (path, on_a_mac, elsewhere) in [("/Users/me/Documents/app", true, true), ("/users/me/documents", true, false), ("/volumes/nas/x", true, false), ("/Users/me/Documents2", false, false), ("/Users/me", false, false)] {
+    for (path, on_a_mac, elsewhere) in [("/Users/me/Documents/app", true, true), ("/users/me/documents", true, false), ("/volumes/nas/x", true, false), ("/Users/me/Documents2", false, false), ("/Volumes/OLD/x", false, false), ("/Users/me", false, false)] {
         assert "$path: ${is_in(folders, std.bytes.of_str(path), true)} ${is_in(folders, std.bytes.of_str(path), false)}" == "$path: $on_a_mac $elsewhere"
     }
 }
@@ -117,12 +119,12 @@ test "Hound doesn't follow a link that says it leads there" {
         let t = std.r#test.TempDir.with_prefix("hound")?
         defer { std.r#test.TempDir.close_quiet(move t) }
         let a = folder_at(std.bytes.of_str(t.path()))?.0.into_str_lossy()
-        let _ = bash("cd '$a'; mkdir -p app/{src,node_modules/@me} nas nasty; echo {} > app/package.json; ln -s nas net; ln -s '$a/net/x' more; ln -s ring ring; ln -s ./nas dotted; ln -s app/../nas//. turns; cd app/node_modules; ln -s ./../../nas/lib dot; ln -s ../src/../../nas/lib turn; ln -s ..//../nas/lib slashes; ln -s ../../dotted//lib dotted; ln -s ../../turns/lib turns; ln -s ../../net/lib net; ln -s ../../more/lib more; ln -s ../../ring ring; ln -s ../../lib near; ln -s ../../nasty nasty; ln -s ../src own; ln -s ../../nas/lib far; ln -s '$a/nas' all; ln -s ../../../nas/lib @me/far; ln -s ../../../lib @me/near; ln -s ..//..//../lib @me/odd")?
-        // The ring leads nowhere.
-        let all = "@me/far @me/near @me/odd all dot dotted far more nasty near net own slashes turn turns"
-        for (guarded, links) in [("$a/nas", "@me/near @me/odd nasty near own"), ("$a/x", all.clone()), ("$a/app", ""), ("$a/app/node_modules/@me", all.replace("@me/far @me/near @me/odd ", ""))] {
+        let _ = bash("cd '$a'; mkdir -p app/{src,node_modules/@me} nas/etc nasty libs/one pool; echo {} | tee app/package.json > nas/etc/os-release; ln -s nas/etc etc; ln -s /none/x pool/abs; ln -s ../../libs app/node_modules/@libs; ln -s nas net; ln -s '$a/net/x' more; ln -s ring ring; ln -s ./nas dotted; ln -s app/../nas//. turns; cd app/node_modules; ln -s ./../../nas/lib dot; ln -s ../src/../../nas/lib turn; ln -s ..//../nas/lib slashes; ln -s ../../dotted//lib dotted; ln -s ../../turns/lib turns; ln -s ../../net/lib net; ln -s ../../more/lib more; ln -s ../../ring ring; ln -s ../../lib near; ln -s ../../nasty nasty; ln -s ../src own; ln -s ../../nas/lib far; ln -s '$a/nas' all; ln -s ../../../nas/lib @me/far; ln -s ../../../lib @me/near; ln -s ..//..//../lib @me/odd")?
+        // The ring leads nowhere. Behind the link for `@libs`, everything is outside.
+        let all = "@me/far @me/near @me/odd all dot dotted far libs/one more nasty near net own slashes turn turns"
+        for (guarded, links) in [("$a/nas", "@me/near @me/odd libs/one nasty near own"), ("$a/x", all.clone()), ("$a/app", ""), ("$a/app/node_modules/@me", all.replace("@me/far @me/near @me/odd ", ""))] {
             let (found, closed): (Vec<str>, Vec<std.bytes.Bytes>) = ([], [std.bytes.Bytes.from_vec(std.bytes.of_str(guarded))])
-            links_out(std.bytes.of_str("$a/app/src/../node_modules"), closed) { path, goal => if way(closed, under(around(path), goal)).is_some() { found.push(std.text.from_utf8_lossy(path).split("/node_modules/")[1].clone()) } }
+            links_out(std.bytes.of_str("$a/app/src/../node_modules"), closed) { path, goal => if way(closed, under(around(path), goal)).is_some() { found.push(std.text.from_utf8_lossy(path).replace("$a/", "").replace("app/node_modules/", "")) } }
             found.sort()
             assert "$guarded: ${std.text.join(found, " ")}" == "$guarded: $links"
         }
@@ -131,12 +133,23 @@ test "Hound doesn't follow a link that says it leads there" {
             let (name, its) = trail([bytes_of("$a/nas")], std.bytes.of_str("$a/$path"))
             assert "$path: ${std.text.from_utf8_lossy(name)} $its" == "$path: $a/$there $is_guarded"
         }
-        // A program can have its whole `/` in there.
-        assert way([std.bytes.Bytes.from_vec(std.bytes.of_str("$a/nas"))], std.bytes.of_str("$a/nas/lib"), "$a/nas") is .None
-        // A link in there means that one, whether this machine has a drive or not.
+        // For a program whose `/` is at `box`, an absolute link leads further in there, also one in a drive that Hound has at another place. Nothing
+        // leads out of `/`, and what Hound doesn't have or what leads in a circle stays a name. A program can also have its whole `/` in a drive.
+        let drives = [Drive { path: bytes_of("$a/${d.0}"), goal: if d.1.is_empty() { bytes_of("") } else { bytes_of("$a/${d.1}") } } for d in [("nas", "pool"), ("box/work", "nas"), ("box/far", ""), ("box/one", "box/two"), ("box/two", "box/one")]]
+        for (path, root, there, is_guarded) in [
+            ("box/work/abs", "box", "$a/box/none/x", false), ("nas/abs", "box", "/none/x", false), ("more", "box", "$a/pool/x", false), ("box/../x", "box", "$a/box/x", false),
+            ("box/far/x", "box", "$a/box/far/x", true), ("box/far/x", "box/far", "$a/box/far/x", true), ("box/one/x", "box", "$a/box/one/x", true), ("nas", "nas", "$a/pool", false), ("app", "nas", "$a/app", false),
+        ] {
+            let (name, its) = trail([d.path.clone() for d in drives], std.bytes.of_str("$a/$path"), "$a/$root", drives)
+            assert "$path: ${std.text.from_utf8_lossy(name)} $its" == "$path: $there $is_guarded"
+        }
+        // Hound doesn't even look whether such a link leads to a folder, or to another system.
+        assert (try folder_at(std.bytes.of_str("$a/net"), [bytes_of("$a/nas")])).is_err()
+        assert other_system(std.bytes.of_str("$a/app/x")) is .Some(_) && other_system(std.bytes.of_str("$a/app/x"), [bytes_of("$a/nas")]) is .None
+        // And a link in there means that one, whether this machine has a drive or not.
         let _ = bash("cd '$a'; mkdir -p box/data/shop; ln -s /data box/work")?
-        let drives: Vec<Vec<std.bytes.Bytes>> = [[], [bytes_of("$a/nas")]]
-        for guarded in drives { assert std.text.from_utf8_lossy(trail(guarded, std.bytes.of_str("$a/box/work/shop"), "$a/box").0) == "$a/box/data/shop" }
+        let some: Vec<Vec<std.bytes.Bytes>> = [[], [bytes_of("$a/nas")]]
+        for guarded in some { assert std.text.from_utf8_lossy(trail(guarded, std.bytes.of_str("$a/box/work/shop"), "$a/box").0) == "$a/box/data/shop" }
         // Most links of pnpm lead from one package to another one, which has to be quick, and only few out of there.
         let _ = bash("cd '$a/app/node_modules'; mkdir -p .pnpm/a@1/node_modules/@me; cd .pnpm/a@1/node_modules; ln -s ../../b@1/node_modules/b b; ln -s ../../../c@1/node_modules/@me/c @me; ln -s ../../../../../lib lib; ln -s ../../../../../../lib @me")?
         let found: Vec<str> = []
@@ -197,6 +210,19 @@ priv fn is_between(x: u64, a: u64, b: u64) -> bool { x >= std.num.min(a, b) && x
 test "only a look at everything goes by what this machine remembers of a network drive" {
     // On a drive that remembered dates like NFS, the check and the last look once missed what another machine had saved.
     assert manner(true) & 0x4000 == 0 && manner(false) & 0x4000 != 0
+}
+
+@target(os: "linux")
+test "if a folder goes while Hound looks into it, Hound knows that it hasn't seen everything" {
+    provide { std.sys.Host, std.os.Libc, Sys } {
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        let _ = bash("mkdir '${t.path()}/gone'")?
+        let folder = open_folder("${t.path()}/gone")?
+        defer std.os.DirFd.close_quiet(move folder)
+        let _ = bash("rmdir '${t.path()}/gone'")?
+        assert read_folder(folder, mut std.bytes.Bytes.new(), true) { _, _ => } == std.os.ENOENT
+    }
 }
 
 test "nonsense from a broken disk can't stop Hound" {

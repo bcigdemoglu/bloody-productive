@@ -31,7 +31,8 @@ priv const BIG: str = "cd ..; cp --sparse=always ../old.img .; resize2fs -f old.
 /// And how `/` gets a layer there, which has these projects. It's older than all packages in it, or they'd look like a part of the image.
 priv const LAYER: str = "$BIG; mv disk/home disk/upper-actual; mkdir disk/upper-actual/home disk/workdir-actual; mv disk/upper-actual/me disk/upper-actual/home; mv disk/root disk/upper-actual; mount -t overlay overlay -o lowerdir=root,upperdir=disk/upper-actual,workdir=disk/workdir-actual root";
 /// Three projects, each with a link to the next one among its packages, as pnpm makes them. The last one is from npm, and only that one is old.
-priv const LINKS: str = "$BIG; mv disk/root root; cd disk/home/me; for p in app web; do mkdir -p $$p/src $$p/node_modules/{.pnpm/x@1/node_modules/x,@my}; echo '{}' > $$p/package.json; ln -s .pnpm/x@1/node_modules/x $$p/node_modules; done; ln -s ../../../web app/node_modules/@my; ln -s ../../shop web/node_modules; cd ../../..; mount --bind disk/home root/home";
+/// The link to it goes through a second mount, and only that project is in `/home/me`.
+priv const LINKS: str = "$BIG; mv disk/root root; cd disk/home; for p in app web; do mkdir -p $$p/src $$p/node_modules/{.pnpm/x@1/node_modules/x,@my}; echo '{}' > $$p/package.json; ln -s .pnpm/x@1/node_modules/x $$p/node_modules; done; ln -s ../../../web app/node_modules/@my; ln -s /data/me/shop web/node_modules; cd ../..; for i in home data; do mount --bind disk/home root/$$i; done";
 /// A machine of Fly, laid out like the list in https://community.fly.io/t/25838/21. There, Docker's folder is a mount of the overlay itself. The
 /// link only has the layer's name.
 priv const FLY: str = "$LAYER; mkdir root/{.fly-upper-layer,data}; mount --move disk root/.fly-upper-layer; mkdir -p root/var/lib/docker; mount --bind root/var/lib/docker root/var/lib/docker; mount -t tmpfs tmpfs root/data; ln -s / root/data/upper-actual";
@@ -41,6 +42,11 @@ priv const IMAGE: str = "$MAKE; disk 60G ../host; cp -r . ../host/low; cd ../hos
 
 /// A machine with a network drive whose server is gone. Nobody answers what programs ask this one, so everything that waits for it hangs.
 priv const GONE: str = "mkdir nas; (exec 9<>/dev/fuse; mount -i -t fuse -o fd=9,rootmode=40000,user_id=0,group_id=0,allow_other gone nas; exec sleep 99) &> /dev/null & sleep 0.3; timeout -s KILL 1 stat nas && { echo 'its server answers' >&2; exit 1; }; fallocate -l 1G home/me/mine";
+
+/// Old projects, one of them with a link to it from somebody else, and a network drive at `/mnt` that isn't there yet.
+priv const DRIVE: str = "cd ..; cp --sparse=always ../old.img .; mount -o loop old.img root; cd root; mkdir -p dev mnt home/me/app/node_modules; cp -a /dev/fuse dev; ln -s ../../shop home/me/app/node_modules";
+/// Its server runs on this machine, as with sshfs. It answers until there's a file called `quiet`.
+priv const SERVER: str = "unshare --root=. --wd=/ /sleep drive /mnt /quiet 0 &> /dev/null & until mountpoint -q mnt; do sleep 0.1; done;";
 
 pub fn cases() -> Vec<Case> {
     [
@@ -164,8 +170,39 @@ pub fn cases() -> Vec<Case> {
             looks: "", shows: ["Hound gave up, because /nas didn't open."], words: "/nas", code: 2,
         },
         Case {
+            about: "a network drive whose server stops answering while programs work there, two of them in a container and one with its whole / in there",
+            // An overlay in Hound's own list has a layer there, too.
+            build: "$DRIVE; mkdir -p all srv/box/lib; cp /proc/$$PPID/exe srv/box/rest",
+            limit: "$SERVER mount --bind mnt /mnt; mount -t overlay overlay -o lowerdir=/mnt/lib:/mnt/more all; inside /mnt/work; for i in 1 2 3; do read -t 20 || break; done < <(exec unshare --mount bash -c 'mount --bind mnt/lib srv/box/lib; mount --bind sleep mnt/box/rest.x; unshare --root=srv/box --wd=/lib /rest rest & unshare --root=srv/box /rest rest /lib/x.js & exec unshare --root=mnt/box /rest.x rest'); touch quiet;",
+            looks: "", shows: ["  /home/me/other/node_modules    \"npm ci\" next to it brings it back from npm's cache\n", "  /home/me/shop/node_modules    Hound can't see everything that uses it"], hides: ["couldn't find out"], words: "clean",
+        },
+        Case {
+            about: "a network drive that somebody took off the list with umount -l, because its server doesn't answer any more, and a program that still stands in there",
+            build: DRIVE, limit: "$SERVER inside /mnt/work; umount -l mnt; touch quiet;",
+            looks: "", shows: ["  /home/me/other/node_modules    \"npm ci\" next to it brings it back from npm's cache\n", "  /home/me/shop/node_modules    Hound can't see everything that uses it"], hides: ["couldn't find out"], words: "clean",
+        },
+        Case {
+            about: "a network drive that has npm's cache and shows this machine's own projects, a program in a container that has a file of one open there, and a server that stops answering",
+            build: "$DRIVE; mkdir srv; mv root/.npm root/npm; ln -s /mnt/npm root/.npm", limit: "$SERVER read -t 20 < <(exec unshare --mount bash -c 'mount --move mnt srv; exec ./sleep rest 9< srv/home/me/other/notes.txt'); touch quiet;",
+            looks: "", shows: ["  /home/me/other/node_modules    sleep (process ", "  /home/me/shop/node_modules    needs the internet to come back, "], hides: ["couldn't find out"], words: "clean",
+        },
+        Case {
+            // With more room, `other` would stay for a week. The shell in front of Hound has the disk in `native`, too, as in a container that was given it.
+            about: "a nearly full disk with a network drive whose server is gone in one project, a worktree of the next one on it, another disk in a third one, and a new copy in memory that borrows from a fourth one",
+            build: "cd ..; cp --sparse=always ../old.img .; debugfs -w -R \"sif home/me/other/package.json ctime $$(date -u -d '3 hours ago' +%Y%m%d%H%M%S)\" old.img &> /dev/null; mount -o loop old.img root; cd root; $GONE; fallocate -l 250M home/me/rest
+                mkdir -p tmp home/me/other/docs/node_modules home/me/native/data home/me/shop/.git/worktrees/far; mount --bind nas home/me/other/docs/node_modules; for f in tmp home/me/native/data; do mount -t tmpfs tmpfs $$f; done
+                mkdir tmp/copy; ln -s /home/me/tree/node_modules tmp/copy; echo /nas/far/.git > home/me/shop/.git/worktrees/far/gitdir; ln -s /nas home/me/native/.git/worktrees",
+            looks: "", shows: ["  /home/me/other/node_modules    \"npm ci\" next to it brings it back from npm's cache\n", "  /home/me/shop/node_modules    Hound can't see everything that uses it", "  /home/me/native/node_modules    a package was compiled for this machine, whoever started Hound works in there, Hound can't see everything that uses it\n", "  /home/me/tree/node_modules    used just now, needs an hour without use\n"], hides: ["couldn't find out"], words: "clean",
+        },
+        Case {
+            about: "a program in a project whose packages never open, and somebody who cleans another one",
+            // Hound gives up after 20 seconds, and doesn't wait at its end, either.
+            build: "cd ..; cp --sparse=always ../old.img .; mount -o loop old.img root; cd root; /proc/$$PPID/exe hold home/me/tree/node_modules 45 &> /dev/null & sleep 0.3", limit: "inside /home/me/tree; timeout -s KILL 35",
+            looks: "", shows: ["\nNothing was deleted.\n", "Hound couldn't find out which programs are running"], words: "clean /home/me/other", code: 1,
+        },
+        Case {
             about: "a folder that never opens, like one that a Mac asks about while nobody is there",
-            build: "mkdir -p home/me/asks; fallocate -l 1G home/me/mine; /proc/$$PPID/exe hold home/me/asks &> /dev/null & sleep 0.3",
+            build: "mkdir -p home/me/asks; fallocate -l 1G home/me/mine; /proc/$$PPID/exe hold home/me/asks 26 &> /dev/null & sleep 0.3",
             looks: "", shows: ["/home/me/mine", "\nHound gave up, because /home/me/asks didn't open."], code: 2,
         },
         Case {
@@ -195,9 +232,11 @@ pub fn cases() -> Vec<Case> {
         },
         Case {
             about: "a project that root gave to a container, and somebody who can't look into that",
-            build: "mkdir box; mount -t tmpfs tmpfs box; cp /proc/$$PPID/exe box/node; mkdir -p home/me/shop/node_modules; cd home/me/shop; echo '{\"packages\":{}}' | tee package.json package-lock.json > node_modules/.package-lock.json; git init -q; git add package*; chown -R 1000:1000 .",
+            build: "mkdir box; mount -t tmpfs tmpfs box; cp /proc/$$PPID/exe box/node; mkdir -p home/me/shop/node_modules; cd home/me/shop; echo '{\"packages\":{}}' | tee package.json package-lock.json > node_modules/.package-lock.json; git init -q; git add package*; chown -R 1000:1000 .
+                cd ../../..; mkdir -p mnt box/home/me/shop; mount --bind home/me/shop home/me/shop; mount --bind box/home/me/shop mnt; mount --bind home mnt",
+            // Hound itself has that folder at another place, another folder at `/mnt`, and before that one a folder of the same name on another disk.
             // And what else hides doesn't keep everything, such as an `ssh-agent`, or Node in another container.
-            limit: "unshare --mount bash -c 'mount --bind home/me/shop /mnt; cd /; exec sleep 99' & setpriv --reuid=1000 --regid=2000 --clear-groups sleep 99 & unshare --mount --root=box --setgid=2000 --setuid=1000 /node rest & sleep 0.3;",
+            limit: "unshare --mount bash -c 'umount home/me/shop; mount --bind home/me/shop /mnt; cd /; exec sleep 99' & setpriv --reuid=1000 --regid=2000 --clear-groups sleep 99 & unshare --mount --root=box --setgid=2000 --setuid=1000 /node rest & sleep 0.3;",
             looks: "", shows: ["sleep (process 2) is running in there."], at: "/home/me/shop", user: 1000, words: ".",
         },
         Case {
@@ -222,6 +261,11 @@ pub fn cases() -> Vec<Case> {
         Case {
             about: "somebody's own Node that hides from them, because it was started with another group",
             build: "$MAKE; make home/me/shop; chown -R 1000:1000 home/me; cp /proc/$$PPID/exe node", limit: "who='--setgid=2000 --setuid=1000' as=/node inside /;",
+            looks: "", shows: ["Nothing can go, because Hound couldn't find out which programs are running."], user: 1000, words: "/home/me/shop",
+        },
+        Case {
+            about: "the same with a newer Node, whose threads have names of their own",
+            build: "$MAKE; make home/me/shop; chown -R 1000:1000 home/me; cp /proc/$$PPID/exe DelayedTaskSche", limit: "who='--setgid=2000 --setuid=1000' as=/DelayedTaskSche inside /;",
             looks: "", shows: ["Nothing can go, because Hound couldn't find out which programs are running."], user: 1000, words: "/home/me/shop",
         },
         Case {
@@ -402,7 +446,7 @@ pub fn cases() -> Vec<Case> {
         },
         Case {
             about: "the same with links as pnpm makes them, over a third project, and nobody names any of them",
-            build: LINKS, limit: "inside /home/me/app/src;",
+            build: LINKS, limit: "inside /home/app/src;",
             looks: "", shows: ["\nDeleted. ", "  /home/me/other/node_modules    \"npm ci\" next to it brings it back from npm's cache\n", "  /home/me/shop/node_modules    sleep (process 2) is running in there. A person decides.\n"], words: "clean /home/me",
         },
         Case {
