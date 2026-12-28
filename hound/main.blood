@@ -24,10 +24,10 @@ pub fn main() -> u8 {
 }
 
 /// Does what `words` ask for. Answers with the exit code.
-priv fn answer(words: Vec<std.bytes.Bytes>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Clock, std.os.Libc, Sys, std.tasks.Tasks } {
+priv fn answer(words: Vec<std.bytes.Bytes>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Process, std.os.Libc, Sys, std.tasks.Tasks } {
     let out = Out {}
     // Everything after it is text, even if it looks like a folder.
-    if words.len() > 0 && words[0].clone().into_str_lossy().trim_matches("-") == "feedback" {
+    if words.len() > 0 && ["feedback", "-feedback", "--feedback"].any({ w => words[0] == std.bytes.of_str(w) }) {
         let system = if std.os.target() is .MacOs { "macOS arm64" } else if std.os.host_arch_raw() is .Some(.Aarch64) { "Linux aarch64" } else { "Linux x86_64" }
         out.say("Nothing was sent. Ask a person first, then open an issue about Hound 0.1.0 ($system) without private names:\nhttps://github.com/bcigdemoglu/bloody-productive/issues\n")
         // There's no command in it, so it doesn't need the line for npx.
@@ -51,12 +51,15 @@ priv fn answer(words: Vec<std.bytes.Bytes>) -> u8 needs { std.sys.Stdio, std.sys
     let .Some(start) = start else { out.say(if asked == b"/" { "Look closer: hound .\n" } else { EVERYWHERE }); return out.end(2) }
     let is_all = start.0 == b"/"
     let here = if is_all { try { folder_at(b".")? } catch { std.os.Errno { .. } => start.clone() } } else { start.clone() }
-    let all = disks()
     // The home folder, or nothing if there's none. On a network drive or in a layer of its own, it gets a line, like the folder that one stands in.
     let home = try { folder_at(std.os.env_bytes("HOME") ?? std.bytes.Bytes.new())? } catch { std.os.Errno { .. } => (std.bytes.Bytes.new(), start.1.clone()) }
-    let guarded = guarded_on(all, start.0, home.0)
+    let (all, guarded) = disks([start.0.clone(), home.0.clone(), here.0.clone()])
     let is_apart = is_all && home.1.id.dev != start.1.id.dev && home.1.id.dev != here.1.id.dev && !all.any({ d => d.folders.any { f => f.1.id.dev == home.1.id.dev } })
-    let disks = disks_for(start, here, move all)
+    let named = std.bytes.Bytes.new()
+    if !typed.folders.is_empty() && project_of(start.0) is .Some(p) { named.push_bytes(p) }
+    // Whoever names a folder that isn't a project expects no more than without a name. Some keep their settings in git, right in their home folder.
+    let is_wide = !is_all && inside(home.0, named).is_some()
+    let (disks, aside) = disks_for(start, here, move all, is_wide && typed.wants_clean)
     if is_apart { disks.push(Disk { path: home.0.clone(), room: room_at(home.0), is_minor: false, folders: [] }) }
     let used: u64 = 0
     // A container and the folders it shares are often on the same disk, which then counts once.
@@ -66,31 +69,39 @@ priv fn answer(words: Vec<std.bytes.Bytes>) -> u8 needs { std.sys.Stdio, std.sys
         out.say(state(d.room, disk, typed.wants_clean && typed.unknown.is_none()))
         // Only Windows can shrink that file. And from here, a look at all of C: takes a quarter of an hour.
         if d.is_windows { out.say("WSL's own disk may be a file on there, and only a person can make room.\n") }
-        else if d.folders.is_empty() { out.say("Hound looks in there only when asked: hound $disk\n") }
+        else if d.folders.is_empty() { out.say("Hound shows what's in there only when asked: hound $disk\n") }
         else if !seen.any({ r => r.is_same(d.room) }) { seen.push(d.room); used = used.saturating_add(d.room.used) }
     }
 
-    let found = look(disks, if is_all { " of ${size(used)}" } else { "" }, home.0, start.0, !typed.wants_clean || typed.unknown.is_some())
+    let so_far = if is_all { " of ${size(used)}" } else { "" }
+    let found = look(disks, so_far, home.0, start.0, !typed.wants_clean || typed.unknown.is_some())
+    // Whoever needs packages from here can be on any disk, such as an agent with a copy of its own in `/tmp`. But without a project, none can go.
+    let (links, stores): (Vec<(std.bytes.Bytes, Vec<FileId>)>, Vec<std.bytes.Bytes>) = ([], [found.path(p) for p in found.node_modules()])
+    found.add_links(mut links)
+    if !aside.is_empty() && stores.any({ s => project_of(around(s)).is_some() }) { look(aside).add_links(mut links) }
     // Whatever another Hound moves after the question who's running, this one can't judge. So it may only know
     // what was there before.
     let elsewhere = found.leftovers_elsewhere(start.0, guarded)
-    with_programs(guarded, if typed.wants_clean && typed.unknown.is_none() { [] } else { disks }) { using, gone => finish(mut found, elsewhere, using, gone, typed, start, disks, guarded, home.0, if is_all { seen } else { [] }, mut out) }
+    let npm_cache = std.os.env_bytes("npm_config_cache") ?? std.os.env_bytes("NPM_CONFIG_CACHE") ?? under(home.0, b".npm")
+    let npm_cache = if way(guarded, under(npm_cache, b"_cacache/content-v2")).is_some() { move npm_cache } else { std.bytes.Bytes.new() }
+    let m = Machine { using: Map.new(), mounts: [], guarded, npm_cache, now: 0, full: Set.new(), named, links, stores, user: std.os.current_euid() ?? ~0 }
+    with_programs(m, if typed.wants_clean && typed.unknown.is_none() { [] } else { disks }, start.1.id) { now, gone => finish(mut found, elsewhere, m, now, gone, typed, start, disks, home.0, if is_all { seen } else { [] }, mut out) }
 }
 
-/// Finds out what programs use, without opening anything `guarded`, and which deleted files on `disks` they have open. Hands
-/// both to `then`. The first is `None` if the system doesn't tell.
+/// Finds out how the machine `m` is now, and which deleted files on `disks` programs have open. Hands both to `then`. The first is `None` if the
+/// system doesn't tell.
 @inline
-pub fn with_programs(guarded: Vec<std.bytes.Bytes>, disks: Vec<Disk>, then: (Option<Map<FileId, str>>, Vec<Gone>) -> u8) -> u8 needs { std.os.Libc, Sys, std.tasks.Tasks } {
+pub fn with_programs(m: Machine, disks: Vec<Disk>, asked: FileId, then: (Option<Machine>, Vec<Gone>) -> u8) -> u8 needs { std.sys.Clock, std.sys.Process, std.os.Libc, Sys, std.tasks.Tasks } {
     let (is_back, steps, code) = (std.sync.WaitFlag.new(), std.sync.Atomic.new(0u64), 0u8)
     scope {
-        let programs = fork { let gone: Vec<Gone> = []; let using = in_use("self", mut gone, disks, steps, guarded); is_back.notify_all(); (using, gone) }
+        let programs = fork { let gone: Vec<Gone> = []; let now = m.right_now(in_use("self", mut gone, disks, steps, m.guarded), asked); is_back.notify_all(); (now, gone) }
         // A network drive whose server is gone can hold up that question forever. A busy machine only makes it slow:
         // 40 seconds with 50 programs waiting for each processor.
         let is_stuck = !comes_back(is_back, steps, 10000000000)
-        let (using, gone): (Option<Map<FileId, str>>, Vec<Gone>) = if is_stuck { std.tasks.Task.cancel(move programs); (.None, []) } else { std.tasks.Task.join_ok(move programs) }
-        code = then(using, gone)
+        let (now, gone): (Option<Machine>, Vec<Gone>) = if is_stuck { std.tasks.Task.cancel(move programs); (.None, []) } else { std.tasks.Task.join_ok(move programs) }
+        code = then(now, gone)
         // At the end of this block, Hound would wait for that drive, too.
-        if is_stuck { std.os.exit(code) }
+        if is_stuck { std.sys.Process.exit(code) }
     }
     std.sync.WaitFlag.close(move is_back)
     code
@@ -110,7 +121,7 @@ priv fn comes_back(is_back: std.sync.WaitFlag, steps: std.sync.Atomic<u64>, peri
 
 /// The folders that Hound leaves out, unless `named` or `home` is one or lies in one. Even a project somewhere else can have
 /// worktrees there. The home folder has already answered, and links that `yarn link` makes go through it.
-priv fn guarded_on(disks: Vec<Disk>, named: [u8], home: [u8]) -> Vec<std.bytes.Bytes> {
+pub fn guarded_on(disks: Vec<Disk>, named: [u8], home: [u8]) -> Vec<std.bytes.Bytes> {
     let all: Vec<std.bytes.Bytes> = []
     for d in disks { for (path, _) in d.left_out { if inside(named, path).is_none() && inside(home, path).is_none() { all.push(path.clone()) } } }
     arrange(mut all, { a, b => std.bytes.cmp(a, b) == .Less })
@@ -119,7 +130,7 @@ priv fn guarded_on(disks: Vec<Disk>, named: [u8], home: [u8]) -> Vec<std.bytes.B
 
 /// Decides about what was found, and about the leftovers `elsewhere`. Then it shows that, or deletes what may
 /// go. `rooms` are those of the disks, or none if nobody asked about all of them. Answers with the exit code.
-priv fn finish(mut found: Found, elsewhere: Vec<(std.bytes.Bytes, Row)>, using: Option<Map<FileId, str>>, gone: Vec<Gone>, typed: Typed, start: (std.bytes.Bytes, Entry), disks: Vec<Disk>, guarded: Vec<std.bytes.Bytes>, home: [u8], rooms: Vec<Room>, mut out: Out) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Clock, std.os.Libc, Sys, std.tasks.Tasks } {
+priv fn finish(mut found: Found, elsewhere: Vec<(std.bytes.Bytes, Row)>, known: Machine, now: Option<Machine>, gone: Vec<Gone>, typed: Typed, start: (std.bytes.Bytes, Entry), disks: Vec<Disk>, home: [u8], rooms: Vec<Room>, mut out: Out) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Process, std.os.Libc, Sys, std.tasks.Tasks } {
     if found.has_image { out.say("What came with the image isn't listed. Deleting it frees nothing.\n") }
     let deleted = 0u64
     for g in gone { deleted += g.bytes }
@@ -129,8 +140,8 @@ priv fn finish(mut found: Found, elsewhere: Vec<(std.bytes.Bytes, Row)>, using: 
         let p = found.places.len() - i
         let (was, is_folder) = (found.places[p].bytes, found.places[p].is_folder)
         if was <= small || found.places[p].name.is_empty() { continue }
-        let now = try { let s = std.os.lstat_bytes(found.path(p.to_u32()))?; if is_folder { was } else { std.sys.stat_blocks(s).to_u64() * 512 } } catch { std.os.Errno { .. } => 0 }
-        if now < was { found.lose(p.to_u32(), was - now) }
+        let left = try { let s = std.os.lstat_bytes(found.path(p.to_u32()))?; if is_folder { was } else { std.sys.stat_blocks(s).to_u64() * 512 } } catch { std.os.Errno { code } => if code == std.os.ENOENT { 0 } else { was } }
+        if left < was { found.lose(p.to_u32(), was - left) }
     } }
     // Each disk by itself, or a big empty one would hide what's missing on a small one. Nobody should search for what a disk keeps for itself.
     let missing: u64 = 0
@@ -163,14 +174,9 @@ priv fn finish(mut found: Found, elsewhere: Vec<(std.bytes.Bytes, Row)>, using: 
     let goes: Vec<(std.bytes.Bytes, Row)> = []
     let by_name: Vec<Row> = []
     let busy: Vec<Row> = []
-    let npm_cache = std.os.env_bytes("npm_config_cache") ?? std.os.env_bytes("NPM_CONFIG_CACHE") ?? under(home, b".npm")
-    let named = std.bytes.Bytes.new()
-    if !typed.folders.is_empty() && project_of(start.0) is .Some(p) { named.push_bytes(p) }
-    let m = Machine { using: Map.new(), mounts: [], guarded: guarded.clone(), npm_cache, now: 0, full: Set.new(), named, links: [(l.clone(), []) for l in found.links(guarded)], user: std.os.current_euid() ?? ~0 }
-    let can_tell = false
-    if m.right_now(using, start.1.id) is .Some(now) {
-        can_tell = true
-        m = now.clone()
+    let m = (now ?? known).clone()
+    let can_tell = now.is_some()
+    if can_tell {
         let folders = found.node_modules(leftovers)
         let verdicts = m.decide(folders.map({ p => found.path(p) }))
         for i in 0..folders.len() {
@@ -186,6 +192,14 @@ priv fn finish(mut found: Found, elsewhere: Vec<(std.bytes.Bytes, Row)>, using: 
             }
         }
     }
+    let left_out: Vec<str> = []
+    for g in m.guarded {
+        // Everybody has dozens of those.
+        let parts = g.clone().into_str_lossy().split("/com.apple.")
+        let name = if parts.len() > 1 { "${quoted(std.bytes.of_str(parts[0]))}/com.apple.*" } else { quoted(g) }
+        if (if std.os.target() is .MacOs { inside(g, start.0).is_some() } else { !is_the_systems(g) }) && !left_out.contains(name) { left_out.push(name) }
+    }
+    let left_out = if left_out.is_empty() { "" } else { "Left out unless you name one, because ${if std.os.target() is .MacOs { "macOS may ask a person first" } else { "drives like these can hang" }}: ${std.text.join(left_out, ", ")}\n" }
     let may_finish: Vec<(std.bytes.Bytes, Row)> = []
     for (path, row) in move leftovers {
         let left = "packages${if project_with(around(path)) is .Some(p) { " of a folder in ${quoted(p)}" } else { "" }}, left by a stopped \"hound clean\""
@@ -196,7 +210,7 @@ priv fn finish(mut found: Found, elsewhere: Vec<(std.bytes.Bytes, Row)>, using: 
     }
     if typed.wants_clean && typed.unknown.is_none() {
         busy.append_move(move stays)
-        let c = Cleaning { out: out.clone(), heading: "\nDeleted. Hound found no package changed by hand in them, no program running in these projects, and no change there for at least an hour:\n", gone: Map.new(), by_name: move by_name, kept: move busy, can_tell }
+        let c = Cleaning { out: out.clone(), heading: "\nDeleted. Hound found no package changed by hand in them, no program running in these projects, and no change there for at least an hour:\n", gone: Map.new(), by_name: move by_name, kept: move busy, can_tell, left_out }
         return c.run(m, start.1.id, may_finish, move goes, disks)
     }
     let page = if can_tell { "" } else { "\nNothing can go, because Hound couldn't find out which programs are running.\n" }
@@ -205,7 +219,9 @@ priv fn finish(mut found: Found, elsewhere: Vec<(std.bytes.Bytes, Row)>, using: 
     let command = if place.is_empty() { "hound clean" } else { "hound clean $place" }
     let can_go = !goes.is_empty()
     let is_rest = can_go || !by_name.is_empty() || !busy.is_empty()
-    page.push(section(goes.map({ g => g.1.clone() }), 0, "\"$command\" checks again and then deletes these without asking", ". Hound found no package changed by hand in them,\nno program running in these projects, and no change there for at least an hour:"))
+    // A look only at this folder is quick, and stays so.
+    let rest = if start.0 != b"/" && inside(home, m.named).is_some() { ", also who uses these from elsewhere, and then deletes them" } else { " and then deletes these" }
+    page.push(section(goes.map({ g => g.1.clone() }), 0, "\"$command\" checks again$rest without asking", ". Hound found no package changed by hand in them,\nno program running in these projects, and no change there for at least an hour:"))
     page.push(section(move by_name, 0, "These stay", UNLESS))
     page.push(section(move busy, 0, "In use, so not now", ":"))
     let rest = if place.is_empty() { if is_rest { "the rest" } else { "everything" } } else { if is_rest { "the rest of $place" } else { "all of $place" } }
@@ -215,15 +231,7 @@ priv fn finish(mut found: Found, elsewhere: Vec<(std.bytes.Bytes, Row)>, using: 
     rows.append_move(move stays)
     let above = if warning(start.0, home) is .Some((folder, note)) { "$folder: $note\n\n" } else { "" }
     page.push(section(move rows, extra, "${above}Hound leaves $rest alone", ", biggest first:"))
-    page.push("\n${found.unseen()}")
-    let left_out: Vec<str> = []
-    for g in guarded {
-        // Everybody has dozens of those.
-        let parts = g.clone().into_str_lossy().split("/com.apple.")
-        let name = if parts.len() > 1 { "${quoted(std.bytes.of_str(parts[0]))}/com.apple.*" } else { quoted(g) }
-        if std.os.target() is .MacOs && inside(g, start.0).is_some() && !left_out.contains(name) { left_out.push(name) }
-    }
-    if !left_out.is_empty() { page.push("Left out unless you name one, because macOS may ask a person first: ${std.text.join(left_out, ", ")}\n") }
+    page.push("\n${found.unseen()}$left_out")
     if missing > 0 {
         let hidden = if std.os.target() is .MacOs { "folders Hound left out or couldn't open" } else { "${if found.has_image { "the image, in " } else { "" }}folders Hound couldn't open or only opens when named, outside this container" }
         page.push("${size(missing)} more are in use. That can be in $hidden, in snapshots, or in deleted files that a program still has open.\n")
@@ -246,23 +254,25 @@ priv fn is_on(room: Room, path: [u8], disks: Vec<Disk>) -> bool {
 }
 
 /// Which of all disks to look at to see all of the folder `start`, with only their folders in
-/// there. The one with the folder `here` is always one of them.
-priv fn disks_for(start: (std.bytes.Bytes, Entry), here: (std.bytes.Bytes, Entry), move all: Vec<Disk>) -> Vec<Disk> needs { Sys } {
+/// there. The one with the folder `here` is always one of them. On the others that it also answers, Hound only looks who needs packages from
+/// somewhere else. If it `is_wide`, that's everything around `start`.
+priv fn disks_for(start: (std.bytes.Bytes, Entry), here: (std.bytes.Bytes, Entry), move all: Vec<Disk>, is_wide: bool = false) -> (Vec<Disk>, Vec<Disk>) needs { Sys } {
     let is_all = start.0 == b"/"
     // Once `/` is full, the big things on disks with lots of room would only hide what fills it.
     let is_full = is_all && all.any { d => d.room.is_tight() && d.folders.any({ f => f.1.id.dev == start.1.id.dev }) }
-    let found: Vec<Disk> = []
-    let has_here = false
+    let (found, aside, has_here): (Vec<Disk>, Vec<Disk>, bool) = ([], [], false)
     for d in move all {
         let is_here = d.folders.any { f => f.1.id.dev == here.1.id.dev }
         if !is_all {
+            if is_wide && !d.is_windows { let rest = d.clone(); rest.left_out.push((start.0.clone(), start.1.id)); aside.push(rest) }
             d.folders.retain { f => inside(f.0, start.0).is_some() && inside(start.0, f.0).is_none() }
             d.left_out.retain { f => inside(f.0, start.0).is_some() && inside(start.0, f.0).is_none() }
             if is_here { d.folders.push(start.clone()) }
         }
         if d.is_windows { if is_all && !is_here && d.room.is_tight() { d.folders.clear(); found.push(d) }; continue }
-        if d.folders.is_empty() || (d.is_minor && !is_here && !d.room.is_tight()) { continue }
-        if is_full && !d.room.is_tight() { d.folders.clear() }
+        if d.folders.is_empty() { continue }
+        if d.is_minor && !is_here && !d.room.is_tight() { if !is_wide { aside.push(d) }; continue }
+        if is_full && !d.room.is_tight() { aside.push(d.clone()); d.folders.clear() }
         if is_here { has_here = true }
         found.push(d)
     }
@@ -273,7 +283,7 @@ priv fn disks_for(start: (std.bytes.Bytes, Entry), here: (std.bytes.Bytes, Entry
         let path = if is_far { here.0.clone() } else { start.0.clone() }
         found.push(Disk { room: room_at(path), folders: if is_far { [] } else { [start.clone()] }, path, is_minor: false })
     }
-    found
+    (found, aside)
 }
 
 /// Packages that aren't at `path` any more, although their recipe is. A `hound clean` that somebody stopped

@@ -54,6 +54,8 @@ pub struct Place {
     pub bytes: u64,
     /// Whether something in it is in another list.
     pub is_rest: bool = false,
+    /// Whether it's a link that can lead to another project's packages.
+    pub is_link: bool = false,
 }
 
 /// What a look found. The first place stands for everything, and has the name of what Hound was asked about.
@@ -102,8 +104,9 @@ priv fn Found.both(f: Found, a: u32, b: u32) -> u32 {
 /// Smaller things get no place of their own.
 priv const SMALL: u64 = 1048576;
 
-/// A folder that nobody has read yet, and the place around it. What's older than `from` came with an image.
-priv struct Next { priv around: u32, priv name: std.bytes.Bytes, priv entry: Entry, priv from: i64 = 0 }
+/// A folder that nobody has read yet, and the place around it. What's older than `from` came with an image. In a `node_modules`, it also says how
+/// many folders `deep` it is.
+priv struct Next { priv around: u32, priv name: std.bytes.Bytes, priv entry: Entry, priv from: i64 = 0, priv deep: u64 = 0 }
 
 /// A file with several names. It counts once, for the smallest place that has all of them.
 @derive(Copy)
@@ -159,13 +162,13 @@ pub fn look(disks: Vec<Disk>, so_far: str = "", home: std.bytes.Bytes = std.byte
     let skipped: Set<FileId> = Set.new()
     let waiting: Vec<Next> = []
     // Only `/` can come from an image. Under any other layer, such as a sandbox's own, there are somebody's own files.
-    let mounts = if hides_image { (mounts_of("self") ?? []).filter { at => at.2 == b"/" } } else { [] }
+    let mounts = if hides_image { (mounts_of("self") ?? []).filter { at => at.path == b"/" } } else { [] }
     for d in disks {
+        for (_, id) in d.left_out { let _ = skipped.insert(id) }
         for (path, e) in d.folders {
             let from = layer_date(path, e.id.dev, mounts)
             if from > 0 && (try folder_at(path)) is .Ok((_, now)) && now.born < from { everything.has_image = true } else if skipped.insert(e.id) { waiting.push(Next { around: 0, name: path.clone(), entry: e, from }) }
         }
-        for (_, id) in d.left_out { let _ = skipped.insert(id) }
     }
     // A first look mostly waits for the disk, and many disks can do 16 things at once.
     let workers = std.num.clamp(std.tasks.Tasks.width(), 16, 32)
@@ -260,7 +263,9 @@ priv fn visit(work: std.sync.Mutex<Work>, plan: Plan, worker: u64, folder: std.o
     let bytes = it.entry.bytes
     let (is_project, has_image) = (false, false)
     let folders: Vec<(std.bytes.Bytes, Entry)> = []
+    // A link to other packages counts as one with endless names.
     let files: Vec<(std.bytes.Bytes, Entry)> = []
+    let deep = if it.deep > 0 { it.deep } else if name_of(it.name) == b"node_modules" { 1 } else { 0 }
     let apart: Vec<(std.bytes.Bytes, Entry)> = []
     let _ = plan.steps.fetch_add(1, .Relaxed)
     let names = 0u64
@@ -275,10 +280,9 @@ priv fn visit(work: std.sync.Mutex<Work>, plan: Plan, worker: u64, folder: std.o
         if name == b".git" { is_project = true }
         // A change gives all folders around it new dates, so nothing in an old one is from here. A link can still lead to other packages.
         if e.born < it.from && (e.is_folder || name != b"node_modules") { has_image = true; return }
-        if e.is_folder { folders.push((std.bytes.Bytes.from_vec(name.to_vec()), e.clone())) }
-        // A link to another project's packages also needs a place.
-        else if e.links > 1 || e.bytes >= SMALL || name == b"node_modules" { files.push((std.bytes.Bytes.from_vec(name.to_vec()), e.clone())) }
-        else { bytes += e.bytes }
+        if e.is_folder { folders.push((std.bytes.Bytes.from_vec(name.to_vec()), e.clone())); return }
+        let links = if name == b"node_modules" || (deep > 0 && e.read == 0 && is_way_out(folder, name, deep)) { ~0 } else { e.links }
+        if links > 1 || e.bytes >= SMALL { files.push((std.bytes.Bytes.from_vec(name.to_vec()), Entry { links, ..e })) } else { bytes += e.bytes }
     }
     let saw_all = !is_closed(code)
     let place = it.around
@@ -293,18 +297,18 @@ priv fn visit(work: std.sync.Mutex<Work>, plan: Plan, worker: u64, folder: std.o
         if !saw_all { w.found.closed.push(place) }
         if has_image { w.found.has_image = true }
         for (name, entry) in apart { w.miss(Next { around: place, name: name.clone(), entry }, std.os.EXDEV) }
-        for (name, e) in files { if e.links > 1 && name != b"node_modules" { w.share(e, place) } else { let _ = w.found.add(place, name, false, e.bytes) } }
+        for (name, e) in files { if e.links > 1 && e.links != ~0 { w.share(e, place) } else { let i = w.found.add(place, name, false, e.bytes); w.found.places[i.to_u64()].is_link = e.links == ~0 } }
         w.open.len() < plan.workers && w.waiting.is_empty()
     }
     while !folders.is_empty() {
         if (help_wanted && folders.len() > 1) || depth == plan.deep {
             let n = folders.len()
-            work.with { mut w => while folders.try_pop() is .Some((name, entry)) { w.waiting.push(Next { around: place, name: move name, entry, from: it.from }) } }
+            work.with { mut w => while folders.try_pop() is .Some((name, entry)) { w.waiting.push(Next { around: place, name: move name, entry, from: it.from, deep: if deep > 0 { deep + 1 } else { 0 } }) } }
             plan.ready.release(n)
             return false
         }
         if folders.try_pop() is .Some((name, entry)) {
-            let next = Next { around: place, name: move name, entry, from: it.from }
+            let next = Next { around: place, name: move name, entry, from: it.from, deep: if deep > 0 { deep + 1 } else { 0 } }
             work.with { mut w => let _ = w.open.insert(worker, (place, next.name.clone())) }
             match (try folder.open_dir_at_nofollow_bytes(next.name)) {
                 .Ok(f) => { help_wanted = visit(work, plan, worker, f, next, depth + 1, mut buf); std.os.DirFd.close_quiet(move f) },
@@ -314,6 +318,9 @@ priv fn visit(work: std.sync.Mutex<Work>, plan: Plan, worker: u64, folder: std.o
     }
     help_wanted
 }
+
+/// Whether `name` is a link out of the packages that `folder` is in, `deep` folders down.
+priv fn is_way_out(folder: std.os.DirFd, name: [u8], deep: u64) -> bool needs { Sys } { let target = [0u8; 4096]; link_text(name, mut target, folder.raw_fd()) is .Some(goal) && leads_out(goal, deep) }
 
 /// Notes one of the names of a file that has several. It's in the place `around`.
 priv fn Work.share(mut w: Work, e: Entry, around: u32) {
