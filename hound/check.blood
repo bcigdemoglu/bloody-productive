@@ -119,7 +119,7 @@ pub fn Machine.check(m: Machine, project: [u8], folders: Vec<std.bytes.Bytes>, l
         let all = c.reasons.clone()
         all.append_cloned(reasons)
         let why = std.text.join(all, ", ")
-        let first = if c.is_open { ". \"hound clean\" first makes sure that nobody changed it" } else { "" }
+        let first = if c.is_open { ", still has to be compared with npm's files" } else { "" }
         // Whoever would wait for an hour wants to know first if that can't help.
         verdicts.push(if !c.doubt.is_empty() { .Stays(c.doubt.clone()) }
             else if !u.program.is_empty() { .InUse("${u.program} is running in there. A person decides.") }
@@ -250,9 +250,10 @@ priv struct Dates {
     /// Where npm keeps its own, unless `npm patch` changes that at every install.
     priv archive: std.bytes.Bytes = std.bytes.Bytes.new(),
     priv folders: Vec<std.bytes.Bytes> = [],
-    /// Whether Hound has to look into that archive, and what it found.
+    /// Whether Hound has to look into that archive, what it found, and in which file.
     priv is_asked: bool = false,
     priv packed: Packed = .Unknown,
+    priv file: std.bytes.Bytes = std.bytes.Bytes.new(),
     priv bytes: u64 = 0,
 }
 
@@ -403,9 +404,9 @@ priv fn Case.look(mut c: Case, m: Machine, project: [u8], folder: [u8], limit: u
         let some = [i for i in 0..packages.len() if is_time && packages[packages[i].source].is_asked && (packages[i].source != i) == is_inside]
         let answers = std.tasks.par_map_dynamic(some, 1) { i => as_packed(packages[i].archive, packages[i].path, packages[i].folders) }
         for k in 0..some.len() {
-            let (i, packed, source) = (some[k], answers[k], packages[some[k]].source)
+            let (i, packed, source) = (some[k], answers[k].0, packages[some[k]].source)
             if !is_inside && packed == .Unknown && !packages[i].archive.is_empty() { has_all = false }
-            if !is_inside || packed == .Same { packages[i].packed = packed } else { while packages[i].folders.try_pop() is .Some(path) { packages[source].folders.push(path) } }
+            if !is_inside || packed == .Same { packages[i].packed = packed; packages[i].file = answers[k].1.clone() } else { while packages[i].folders.try_pop() is .Some(path) { packages[source].folders.push(path) } }
         }
     }
     for k in 0..packages.len() {
@@ -417,9 +418,10 @@ priv fn Case.look(mut c: Case, m: Machine, project: [u8], folder: [u8], limit: u
         // npm always writes its list into the same file, so that was made when the first install was done. What had come
         // until then can't have a newer file either, unless somebody changed it before the next install. A newer folder
         // can also have another package from npm in it. And `npm rebuild` lets a package's own script write again.
-        let is_touched = (its.packed == .Other && (is_late || !its.has_script)) || (its.packed == .More && !its.has_script)
-            || !p.has_script && (is_newer(p, list.nanos, folders) || (p.born < list.born && is_newer(p, list.born, i64.MAX)))
-        if is_touched || is_changed(p, list.written, written, changed) { c.no("${quoted(p.path.view_range(beside(folder).len, p.path.len()))} was changed after npm put it there") }
+        let is_touched = !p.has_script && (is_newer(p, list.nanos, folders) || (p.born < list.born && is_newer(p, list.born, i64.MAX)))
+        let which = if (its.packed == .Other && (is_late || !its.has_script)) || (its.packed == .More && !its.has_script) { its.file.clone() }
+            else if is_touched || is_changed(p, list.written, written, changed) { p.path.clone() } else { continue }
+        c.no("${quoted(which.view_range(beside(folder).len, which.len()))} was changed after npm put it there")
     }
     // With `sudo`, that's the cache of somebody else.
     if !has_all || !((try folder_at(m.npm_cache)) is .Ok((_, cache)) && cache.owner == owner && is_in_npm_cache(m.npm_cache, recipe, around(folder))) { c.reasons.push("needs the internet to come back") }

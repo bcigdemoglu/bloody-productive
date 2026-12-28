@@ -13,15 +13,17 @@ pub enum Packed {
     Other,
 }
 
-/// Compares the package at `top` with its `archive`. All its `folders` are in there.
-pub fn as_packed(archive: [u8], top: [u8], folders: Vec<std.bytes.Bytes>) -> Packed needs { std.os.Libc, Sys } {
-    let .Ok(file) = (try open(archive)) else { return .Unknown }
-    let answer = (try compare(file.borrow(), top, folders)).ok() ?? .Unknown
+/// Compares the package at `top` with its `archive`. All its `folders` are in there. If they aren't the same, it
+/// also says which file isn't.
+pub fn as_packed(archive: [u8], top: [u8], folders: Vec<std.bytes.Bytes>) -> (Packed, std.bytes.Bytes) needs { std.os.Libc, Sys } {
+    let unknown = (Packed.Unknown, std.bytes.Bytes.from_vec(top.to_vec()))
+    let .Ok(file) = (try open(archive)) else { return unknown }
+    let answer = (try compare(file.borrow(), top, folders)).ok() ?? unknown
     std.os.close_quiet(move file)
     answer
 }
 
-priv fn compare(move archive: std.os.BorrowedFd, top: [u8], folders: Vec<std.bytes.Bytes>) -> Packed needs { std.os.Libc, Sys } fails { std.os.Errno, std.compress.gzip.Error } {
+priv fn compare(move archive: std.os.BorrowedFd, top: [u8], folders: Vec<std.bytes.Bytes>) -> (Packed, std.bytes.Bytes) needs { std.os.Libc, Sys } fails { std.os.Errno, std.compress.gzip.Error } {
     // How many names there are, and how many each file has. Then those that npm wrote, and those that are still the same.
     let (names, all, known, seen): (u64, Map<FileId, i64>, Set<FileId>, Set<FileId>) = (0, Map.new(), Set.new(), Set.new())
     let (buf, long) = (std.bytes.Bytes.zeroed(BUFFER), std.bytes.Bytes.new())
@@ -29,7 +31,7 @@ priv fn compare(move archive: std.os.BorrowedFd, top: [u8], folders: Vec<std.byt
         // Python keeps what it has read in there, such as when it compiles another package.
         if name_of(folder) == b"__pycache__" { continue }
         let saw_all = read_at(folder, mut buf) { _, e => if !e.is_folder { names += 1; all.insert(e.id, (all.get_cloned(e.id) ?? 0) + 1) } }
-        if !saw_all { return .Other }
+        if !saw_all { return (.Other, folder.clone()) }
     }
     let a = Archive { zip: std.compress.gzip.Reader.with_options(move archive, std.compress.gzip.Options { max_out: HUGE }) }
     loop {
@@ -57,16 +59,19 @@ priv fn compare(move archive: std.os.BorrowedFd, top: [u8], folders: Vec<std.byt
         if path.view_of().ends_with(b"/.gitignore") { path.truncate(path.len() - 9); path.push_str("npmignore") }
         // Of the packages that it brings along, npm only keeps what it needs, and some have an archive of their own.
         if name.view_range(start, name.len()).starts_with(b"/node_modules/") && !folders.any({ f => f == around(path) }) || name_of(around(path)) == b"__pycache__" { continue }
-        let .Ok(s) = (try std.os.lstat_bytes(path)) else { return .Other }
+        // Bun's script takes its program out of another package.
+        let .Ok(s) = (try std.os.lstat_bytes(path)) else { if is_program(a.next(std.num.min(size, 4))?) { continue } else { return (.Other, path) } }
         let id = FileId { dev: std.sys.stat_dev(s), ino: std.sys.stat_ino(s) }
-        // npm gives none of its files two names. A compiler does.
-        let its = if all.get_cloned(id) == .Some(1) && (std.sys.stat_mode(s) & 0xF000) == PLAIN { a.compare_next(path, size, std.sys.stat_size(s).to_u64(), mut buf)? } else { Packed.Other }
-        if its == .Same { let _ = seen.insert(id) }
+        let its = if all.contains(id) && (std.sys.stat_mode(s) & 0xF000) == PLAIN { a.compare_next(path, size, std.sys.stat_size(s).to_u64(), mut buf)? } else { Packed.Other }
+        // npm gives none of its files two names.
+        if its == .Same && all.get_cloned(id) == .Some(1) { let _ = seen.insert(id) }
         if its != .More { let _ = known.insert(id) }
     }
     // Only the end tells whether the archive is whole.
     while a.zip.next(mut a.all, BUFFER)? is .Some(_) { a.all.clear() }
-    if seen.len() == names { .Same } else if seen.len() == known.len() { .More } else { .Other }
+    let (is_other, which) = (seen.len() < known.len(), std.bytes.Bytes.new())
+    for folder in folders { if name_of(folder) != b"__pycache__" { let _ = read_at(folder, mut buf) { name, e => if !e.is_folder && !seen.contains(e.id) && known.contains(e.id) == is_other { which = under(folder, name) } } } }
+    (if is_other { .Other } else if seen.len() < names { .More } else { .Same }, which)
 }
 
 /// An archive, and what's unpacked of it. Small machines can't hold a big one as a whole.
@@ -85,18 +90,21 @@ priv fn Archive.next(mut a: Archive, n: u64) -> [u8] from { a } needs { std.os.L
 priv fn Archive.compare_next(mut a: Archive, path: [u8], size: u64, length: u64, mut buf: std.bytes.Bytes) -> Packed needs { std.os.Libc } fails { std.os.Errno, std.compress.gzip.Error } {
     let .Ok(file) = (try open(path)) else { return .Other }
     defer std.os.close_quiet(move file)
-    let (from, at) = (0u64, 0u64)
-    while from < size {
+    let (from, at, is_same, was_built) = (0u64, 0u64, false, false)
+    // At least once, because a program can take the place of an empty file.
+    loop {
         let next = a.next(std.num.min(size - from, BUFFER))?.to_vec()
         from += next.len()
         // npm takes a Windows line end out of a program's first line.
         if at == 0 && length < size && std.bytes.starts_with(next, b"#!") { let _ = next.remove(std.bytes.find(next, 0, next.len(), b"\r\n")) ?? 0 }
         let mine: [u8] = buf.slice_mut(0, BUFFER)
         let n = file.pread(mut mine, at)?
-        if n < next.len() || mine[..next.len()] != next { return if at == 0 && is_program(mine[..n]) && !is_program(next) { .More } else { .Other } }
+        if at == 0 { was_built = is_program(mine[..n]) && !is_program(next) }
+        is_same = n >= next.len() && mine[..next.len()] == next
         at += next.len()
+        if !is_same || from == size { break }
     }
-    if at == length { .Same } else { .Other }
+    if is_same && at == length { .Same } else if was_built { .More } else { .Other }
 }
 
 /// Whether a compiler made what starts like this, for Linux or for a Mac.
