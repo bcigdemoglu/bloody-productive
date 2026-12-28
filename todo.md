@@ -13,7 +13,7 @@ On December 28, the owner asked for all open issues to be solved before the rele
 - [ ] **Folder numbers that don’t last:** if `/` is an overlay whose layers are on two disks (Fly, Jules, the machine in issue #8), a folder gets a new number once it drops out of Linux’s cache. By force, `hound clean` then deleted packages under a running program (1 in 340 cleanings, up to 32 in 300). Cured on `claude/hound-by-name` (`0004902`): Hound goes by the path as well as by the number, and either one is enough. Being attacked. `main` still has the gap.
 - [ ] **Issue #9,** deleted files that a program still has open, on `claude/hound-deleted`: ordinary rows among the biggest things, with the program’s name. A person decides.
 - [ ] **Issue #13, the last gap,** on `claude/hound-archive`: wherever dates prove nothing, compare a package with npm’s own archive. That should also cure what a `cp -r` hides.
-- [ ] **Issue #12,** on `claude/hound-get`: Homebrew on Linux, and a line for machines without npm and Homebrew. No `.deb` and no container image; the reasons are in `hound/ideas/distribution.md` on that branch.
+- [x] **Issue #12,** ready on `claude/hound-get`: Homebrew on Linux, and one line each for a machine and a Dockerfile without npm and Homebrew. No `.deb`, no container image and no file with hashes; the reasons are in `hound/ideas/distribution.md` on that branch.
 - [ ] **Then,** in this order: freeze the program, quick checks, one slow round (`hound-slow-checks.yml` by hand; if macOS gets no machine within 15 minutes, run the failed job again), a free round with models on the new rows, a pull request, a merge commit, no squash. The rehearsal of the release (`hound-release.yml` by hand on `claude/stoic-keller-llmhqb`), and renew `claude/hound-released`.
 
 ## 2. Waiting for the owner
@@ -49,7 +49,7 @@ On December 28, the owner asked for all open issues to be solved before the rele
 | #9 | True: only one sentence hints at it, and only from 1 GB on | Part 1, being built |
 | #10 | True, both halves | Cured, pull request 15 |
 | #11 | True, but costs only one more command | Cured on `claude/hound-next` |
-| #12 | Good ideas, nothing broken. GitHub’s release page shows each file’s SHA-256 by itself (still to be looked up) | Part 1, being built |
+| #12 | Good ideas, nothing broken. GitHub’s release page [shows each file’s SHA-256 by itself](https://github.blog/changelog/2025-06-03-releases-now-expose-digests-for-release-assets/) | Built, on `claude/hound-get` |
 | #13 | Mostly true, and it found real holes. Wrong in one row: npm can’t exclude only Intel Macs | All but one gap are cured, the last one is in part 1 |
 
 ## 5. When you merge
