@@ -168,19 +168,20 @@ test "a deleted file takes room for as long as a program has it open, and counts
         defer { std.r#test.TempDir.close_quiet(move t) }
         let a = t.path().clone()
         // The second one still has a name, the third one is mostly a hole, and the last one is really called that. A Mac fills small holes.
-        let numbers = bash("cd '$a'; mkdir logs; fallocate -l 9000K keep; fallocate -l 5000K logs/app; fallocate -l 4000K logs/one; ln logs/one two; dd if=/dev/zero of=logs/hole bs=1 count=1 seek=1073741824 2> /dev/null; fallocate -l 3000K 'logs/x (deleted)'
-exec 4< logs/app 5< logs/app 6< logs/one 7< logs/hole 8< 'logs/x (deleted)'; rm logs/app logs/one logs/hole; for i in 1 2; do sleep 60 > /dev/null 2>&1 & echo $$!; until ps -o comm= -p $$! | grep -q sleep; do :; done; done")?.trim().split("\n")
+        // The little one only gets a line where it's one of the biggest.
+        let numbers = bash("cd '$a' || exit; mkdir logs; fallocate -l 60000K keep; fallocate -l 9000K logs/app; fallocate -l 8000K logs/one; ln logs/one two; dd if=/dev/zero of=logs/hole bs=1 count=1 seek=1073741824 2> /dev/null; fallocate -l 1100K logs/little; fallocate -l 8200K 'logs/x (deleted)'
+exec 4< logs/app 5< logs/app 6< logs/one 7< logs/hole 8< logs/little 9< 'logs/x (deleted)'; rm logs/app logs/one logs/hole logs/little; for i in 1 2; do sleep 60 > /dev/null 2>&1 & echo $$!; until ps -o comm= -p $$! | grep -q sleep; do :; done; done")?.trim().split("\n")
         defer { let _: Option<str> = try bash("kill ${numbers[0]} ${numbers[1]}") }
         provide { std.sys.Env.Test, std.sys.Stdio.Capture } {
-            let gone = "   4.9 MB  $a/logs/app    deleted, but sleep (process ${numbers[0]}) and 1 more still have it open. A person decides.\n"
-            let real = "   3.0 MB  '$a/logs/x (deleted)'    A person decides.\n"
-            for (folder, list) in [(a.clone(), "21 MB, biggest first:\n   8.8 MB  $a/keep    A person decides.\n$gone   4.0 MB  $a/two    A person decides.\n$real"), ("$a/logs", "7.9 MB, biggest first:\n$gone$real")] {
+            let note = "deleted, but sleep (process ${numbers[0]}) and 1 more still have it open. A person decides.\n"
+            let (gone, real) = ("   8.8 MB  $a/logs/app    $note", "   8.1 MB  '$a/logs/x (deleted)'    A person decides.\n")
+            for (folder, list) in [(a.clone(), "84 MB, biggest first:\n    59 MB  $a/keep    A person decides.\n$gone$real   7.9 MB  $a/two    A person decides.\n"), ("$a/logs", "18 MB, biggest first:\n$gone$real   1.1 MB  $a/logs/little    $note")] {
                 assert std.text.join(hound(folder)?.split(" alone, ")[1].lines()[..list.lines().len()].to_vec(), "\n") == list.trim_end()
             }
             // On a Mac, nearly everything is on another volume than `/`.
             if std.os.target() is .MacOs {
                 let gone: Vec<Gone> = []
-                let _ = in_use("self", mut gone, disks())
+                let _ = in_use("self", mut gone, disks(), 0)
                 assert gone.any({ g => g.place == std.bytes.of_str("$a/logs/app") })
             }
         }

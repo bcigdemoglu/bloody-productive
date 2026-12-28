@@ -34,11 +34,11 @@ pub fn mac_is_in_the_cloud(path: [u8]) -> bool needs { MacSys } {
 /// Every file and folder that a program stands in, runs, was started with or has open, and which
 /// program, much as `in_use` says it on Linux. `None` if macOS hides something, as it can in a sandbox,
 /// or if a program stands on a disk that was pulled out. Only root may see everything about other
-/// people's programs, so that doesn't count as hidden. What's deleted on `disks` goes into `gone`.
+/// people's programs, so that doesn't count as hidden. What's deleted on `disks` goes into `gone`, unless it's `small`.
 ///
 /// This is only good where `mac_can_tell_use` says so. If a program stands in a folder on a network
 /// drive whose server is gone, macOS never answers.
-pub fn mac_in_use(hound: i32, mut gone: Vec<Gone>, disks: Vec<Disk> = [], steps: std.sync.Atomic<u64> = std.sync.Atomic.new(0)) -> Option<Map<FileId, str>> needs { Sys } {
+pub fn mac_in_use(hound: i32, mut gone: Vec<Gone>, disks: Vec<Disk> = [], small: u64 = std.u64.MAX, steps: std.sync.Atomic<u64> = std.sync.Atomic.new(0)) -> Option<Map<FileId, str>> needs { Sys } {
     let me = std.os.current_euid() ?? 0
     // As long as macOS lets a list of words be.
     let buf = std.bytes.Bytes.zeroed(1 << 20)
@@ -100,7 +100,7 @@ pub fn mac_in_use(hound: i32, mut gone: Vec<Gone>, disks: Vec<Disk> = [], steps:
             let line = words ?? std.bytes.Bytes.new()
             let used: Vec<FileId> = [id_at(file, far)]
             // What a Hound has open is only what it's looking at.
-            if number != hound && name != "hound" { used.append_move(opened_by(number, mut buf, called(name, std.text.from_utf8_lossy(line), "$number"), mut gone, disks)) }
+            if number != hound && name != "hound" { used.append_move(opened_by(number, mut buf, called(name, std.text.from_utf8_lossy(line), "$number"), mut gone, disks, small)) }
             note(mut all, name, "$number", is_ours, line, folder, used) { path => if path == folder { id } else { id_at(path, far) } }
         }
     }
@@ -123,7 +123,7 @@ priv fn says(number: i32, what: i32, size: u64, mut buf: std.bytes.Bytes) -> boo
 
 /// The files and folders that a program has open. For a container on a Mac, that's the only sign: its
 /// programs run in a Linux machine, and macOS sees only what this machine has open for them. Deleted files go into `gone`, too.
-priv fn opened_by(number: i32, mut buf: std.bytes.Bytes, who: str, mut gone: Vec<Gone>, disks: Vec<Disk>) -> Vec<FileId> needs { MacSys } {
+priv fn opened_by(number: i32, mut buf: std.bytes.Bytes, who: str, mut gone: Vec<Gone>, disks: Vec<Disk>, small: u64) -> Vec<FileId> needs { MacSys } {
     let len = buf.len()
     while len == buf.len() {
         let list: [u8] = buf.slice_mut(0, len)
@@ -139,7 +139,7 @@ priv fn opened_by(number: i32, mut buf: std.bytes.Bytes, who: str, mut gone: Vec
         if MacSys.proc_pidfdinfo(number, file, 1, mut answer) != 176 { continue }
         let (id, bytes) = (FileId { dev: std.bytes.load_u32_le(buf, 24).to_u64(), ino: std.bytes.load_u64_le(buf, 32) }, std.bytes.load_u64_le(buf, 120).saturating_mul(512))
         // An ordinary file, and it has no name any more. The longer answer still knows the last one.
-        if std.bytes.load_u32_le(buf, 28) & 0xFFFFF000 == 0x8000 && bytes >= SMALL && !found.contains(id) && disks.any({ d => d.folders.any({ f => f.1.id.dev == id.dev }) }) {
+        if std.bytes.load_u32_le(buf, 28) & 0xFFFFF000 == 0x8000 && bytes > small && !found.contains(id) && disks.any({ d => d.folders.any({ f => f.1.id.dev == id.dev }) }) {
             let answer: [u8] = buf.slice_mut(0, 1200)
             if gone.find_index({ g => g.id == id }) is .Some(i) { gone[i].others += 1 }
             else if MacSys.proc_pidfdinfo(number, file, 2, mut answer) == 1200 && disks.any({ d => d.folders.any({ f => (inside(text_at(buf, 176), f.0) ?? b"").len > 0 }) }) { gone.push(Gone { id, place: std.bytes.Bytes.from_vec(text_at(buf, 176).to_vec()), bytes, who: who.clone() }) }

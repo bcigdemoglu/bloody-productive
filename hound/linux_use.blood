@@ -59,9 +59,9 @@ pub struct Gone { pub id: FileId, pub place: std.bytes.Bytes, pub bytes: u64, pu
 /// was given in a container, and which program. They go by their two numbers, because links and containers
 /// have other names for them. The program is empty if it's only Hound, what started Hound, or the rest
 /// of the same line, such as `| tail`. `None` if Linux doesn't tell. `hound` is Hound's number, or `self`.
-/// `steps` goes up with every program, so others can see that Hound isn't stuck. What's deleted on `disks` goes into `gone`.
-pub fn in_use(move hound: str, mut gone: Vec<Gone>, disks: Vec<Disk> = [], steps: std.sync.Atomic<u64> = std.sync.Atomic.new(0)) -> Option<Map<FileId, str>> needs { std.os.Libc, Sys } {
-    if std.os.target() is .MacOs { return mac_in_use(std.os.current_pid().to_i32(), mut gone, disks, steps) }
+/// `steps` goes up with every program, so others can see that Hound isn't stuck. What's deleted on `disks` goes into `gone`, unless it's `small`.
+pub fn in_use(move hound: str, mut gone: Vec<Gone>, disks: Vec<Disk> = [], small: u64 = std.u64.MAX, steps: std.sync.Atomic<u64> = std.sync.Atomic.new(0)) -> Option<Map<FileId, str>> needs { std.os.Libc, Sys } {
+    if std.os.target() is .MacOs { return mac_in_use(std.os.current_pid().to_i32(), mut gone, disks, small, steps) }
     let ours: Vec<str> = []
     while program(hound) is .Some(p) {
         ours.push(p.0)
@@ -71,7 +71,7 @@ pub fn in_use(move hound: str, mut gone: Vec<Gone>, disks: Vec<Disk> = [], steps
     if ours.is_empty() { return .None }
     let all: Map<FileId, str> = Map.new()
     let here = mounts_of("self")?
-    let (seen, own, off): (Set<Vec<u8>>, Vec<u8>, Vec<str>) = (Set.new(), [], [])
+    let (seen, own): (Set<Vec<u8>>, Vec<u8>) = (Set.new(), [])
     let me = std.os.current_euid() ?? 0
     try {
         let proc = std.os.DirFd.open_dir("/proc")?
@@ -88,7 +88,7 @@ pub fn in_use(move hound: str, mut gone: Vec<Gone>, disks: Vec<Disk> = [], steps
             // comes before what reads it.
             for e in news {
                 let _ = steps.fetch_add(1, .Relaxed)
-                if look_into(mut all, mut outputs, mut seen, mut own, proc, here, ours, e.name, mut gone, mut off, disks) { continue }
+                if look_into(mut all, mut outputs, mut seen, mut own, proc, here, ours, e.name, mut gone, disks, small) { continue }
                 // Linux only shows them to the same user. Root sees all, but not in a container. There, it can be that
                 // user for a moment, as far as files go, and only in this thread.
                 let .Ok(s) = (try std.os.lstat_bytes(std.bytes.of_str("/proc/${e.name}"))) else { continue }
@@ -98,7 +98,7 @@ pub fn in_use(move hound: str, mut gone: Vec<Gone>, disks: Vec<Disk> = [], steps
                 // Some hide even then, such as `ssh-agent`, or Node if it may use port 80. Node can call itself anything,
                 // but not its threads. What can't see Hound's `/` is in a container, and only has what that was given.
                 let threads = std.os.list_dir("/proc/${e.name}/task") catch { std.os.Errno { .. } => [] }
-                let is_node = !look_into(mut all, mut outputs, mut seen, mut own, proc, here, ours, e.name, mut gone, mut off, disks) && threads.any({ t => read_plain(std.bytes.of_str("/proc/${e.name}/task/${t.name}/comm")) is .Some(name) && (name == b"node\n" || name == b"DelayedTaskSche\n") })
+                let is_node = !look_into(mut all, mut outputs, mut seen, mut own, proc, here, ours, e.name, mut gone, disks, small) && threads.any({ t => read_plain(std.bytes.of_str("/proc/${e.name}/task/${t.name}/comm")) is .Some(name) && (name == b"node\n" || name == b"DelayedTaskSche\n") })
                 if is_node && (mounts_of(e.name) ?? []).any({ t => here.any({ o => o.2 == b"/" && o.0 == t.0 && inside(o.1, t.1).is_some() }) }) { return .None }
             }
         }
@@ -107,7 +107,7 @@ pub fn in_use(move hound: str, mut gone: Vec<Gone>, disks: Vec<Disk> = [], steps
 }
 
 /// Notes what one program uses. Answers whether Linux shows it, or there's nothing left to show.
-priv fn look_into(mut all: Map<FileId, str>, mut outputs: Vec<FileId>, mut seen: Set<Vec<u8>>, mut own: Vec<u8>, proc: std.os.DirFd, here: Vec<(str, Vec<u8>, Vec<u8>)>, ours: Vec<str>, number: str, mut gone: Vec<Gone>, mut off: Vec<str>, disks: Vec<Disk>) -> bool needs { std.os.Libc, Sys } {
+priv fn look_into(mut all: Map<FileId, str>, mut outputs: Vec<FileId>, mut seen: Set<Vec<u8>>, mut own: Vec<u8>, proc: std.os.DirFd, here: Vec<(str, Vec<u8>, Vec<u8>)>, ours: Vec<str>, number: str, mut gone: Vec<Gone>, disks: Vec<Disk>, small: u64) -> bool needs { std.os.Libc, Sys } {
     let .Some(p) = program(number) else { return true }
     let (input, kind) = at(proc, std.bytes.of_str("$number/fd/0"))
     let is_ours = ours.contains(p.0) || (kind == PIPE && outputs.contains(input.id))
@@ -120,9 +120,9 @@ priv fn look_into(mut all: Map<FileId, str>, mut outputs: Vec<FileId>, mut seen:
     let buf = [0u8; 4096]
     for o in open {
         let (e, kind) = at(proc, std.bytes.of_str("$number/fd/${o.name}"))
-        if kind == PLAIN && e.links == 0 && e.bytes >= SMALL && !used.contains(e.id) && !disks.is_empty() {
+        if kind == PLAIN && e.links == 0 && e.bytes > small && !used.contains(e.id) {
             if gone.find_index({ g => g.id == e.id }) is .Some(i) { gone[i].others += 1 }
-            else if place_of(number, o.name, e.id.dev, proc, here, disks, mut off) is .Some(place) { gone.push(Gone { id: e.id, place, bytes: e.bytes, who: called(p.1, std.text.from_utf8_lossy(words), number) }) }
+            else if place_of(number, o.name, e.id.dev, proc, here, disks) is .Some(place) { gone.push(Gone { id: e.id, place, bytes: e.bytes, who: called(p.1, std.text.from_utf8_lossy(words), number) }) }
         }
         if kind is FOLDER | PLAIN { used.push(e.id) }
         if kind == FOLDER { used.append_move(names_of(buf[0..(try std.os.readlinkat(proc, "$number/fd/${o.name}", mut buf)).unwrap_or(0)])) }
@@ -149,20 +149,17 @@ priv fn look_into(mut all: Map<FileId, str>, mut outputs: Vec<FileId>, mut seen:
 }
 
 /// Where the deleted file with this disk number was that a program has open as `file`, by the names that folders have here. `None` if
-/// that isn't in what Hound looks at on `disks`. `off` are the mounts without any of that, such as `/dev/shm`.
-priv fn place_of(number: str, file: str, dev: u64, proc: std.os.DirFd, here: Vec<(str, Vec<u8>, Vec<u8>)>, disks: Vec<Disk>, mut off: Vec<str>) -> Option<std.bytes.Bytes> needs { std.os.Libc, Sys } {
+/// that isn't in what Hound looks at on `disks`.
+priv fn place_of(number: str, file: str, dev: u64, proc: std.os.DirFd, here: Vec<(str, Vec<u8>, Vec<u8>)>, disks: Vec<Disk>) -> Option<std.bytes.Bytes> needs { std.os.Libc, Sys } {
     let (link, top) = ([0u8; 4096], [0u8; 4096])
     let path: [u8] = link[0..std.os.readlinkat(proc, "$number/fd/$file", mut link) ?? 0]
     // Browsers can have hundreds of files that are only in memory.
     if !path.ends_with(b" (deleted)") || path.starts_with(b"/memfd:") { return .None }
     // Such as `mnt_id:	29`.
     let mount = read_plain(std.bytes.of_str("/proc/$number/fdinfo/$file"))?.into_str_lossy().lines().find({ l => l.starts_with("mnt_id:") })?
-    let key = "$mount $dev"
-    if off.contains(key) { return .None }
-    let (id, names, may_be_here): (str, Vec<(std.bytes.Bytes, Vec<u8>)>, bool) = ("${mount[8..]} ", [], true)
-    // A program in a jail only has the mounts in there. Hound may have the one around it, or if not, another program may.
+    let (id, names): (str, Vec<(std.bytes.Bytes, Vec<u8>)>) = ("${mount[8..]} ", [])
+    // A program in a jail only has the mounts in there, but Hound may have the one around it.
     for whose in [number.clone(), "self"] { if (mount_list(whose) ?? "").lines().find({ l => l.starts_with(id) }) is .Some(line) {
-        may_be_here = false
         let its = mount_in_line(line)
         let on_disk = under(its.1, inside(path[0..path.len - 10], under(top[0..std.os.readlinkat(proc, "$whose/root", mut top) ?? 0], its.2[1..]))?)
         // A container has other names for its folders, and what's new in its own layer is in a folder of the disk below.
@@ -175,9 +172,8 @@ priv fn place_of(number: str, file: str, dev: u64, proc: std.os.DirFd, here: Vec
     for (name, top) in names {
         // With overlays the file has another number than its folder, and with btrfs a folder can have another one than what's mounted.
         let around = at(proc, top).0.id.dev
-        for d in disks { for f in d.folders { if f.1.id.dev == around || f.1.id.dev == dev { may_be_here = true; if inside(name, f.0).is_some() { return .Some(name.clone()) } } } }
+        for d in disks { for f in d.folders { if (f.1.id.dev == around || f.1.id.dev == dev) && inside(name, f.0).is_some() { return .Some(name.clone()) } } }
     }
-    if !may_be_here { off.push(key) }
     .None
 }
 
