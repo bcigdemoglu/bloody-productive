@@ -286,10 +286,11 @@ priv fn is_changed(d: Dates, listed: i64, written: i64, changed: i64) -> bool {
     ].any({ p => p.0.saturating_sub(p.1) > TEN_MINUTES })
 }
 
-/// Whether the dates prove that it's what npm put there. After that, npm `linked` the programs and then made its list, which was `born` by that. If
-/// somebody deletes that list, the next install makes a new one, whatever is there. But the links stay. Whoever
-/// gives a file an old date can't do that with its last change, and npm never took a minute for one package.
-priv fn is_untouched(d: Dates, linked: i64, born: i64) -> bool { d.last < born && std.num.max(d.newest, d.folder) < linked && d.last / 1000000000 - d.first < 60 }
+/// Whether the dates prove that it's what npm put there. After all packages, npm `linked` the first program, and then
+/// its list was `born`. If somebody deletes that list, the next install makes a new one, whatever is there. But the
+/// links stay. Whoever gives a file an old date can't do that with its last change, and npm hardly ever needs a minute
+/// for one package.
+priv fn is_untouched(d: Dates, linked: i64, born: i64) -> bool { linked < born && d.last < born && std.num.max(d.newest, d.folder) < linked && d.last / 1000000000 - d.first < 60 }
 
 /// Goes through what npm put into `folder`, and also notes who used it.
 priv fn Case.look(mut c: Case, m: Machine, project: [u8], folder: [u8], mut u: Use) needs { std.os.Libc, Sys } {
@@ -310,8 +311,8 @@ priv fn Case.look(mut c: Case, m: Machine, project: [u8], folder: [u8], mut u: U
     }
     let packages: Vec<Dates> = []
     let list = start.clone()
-    // When npm put the first file into a package, and when it made its links to programs.
-    let (made, links): (i64, Vec<i64>) = (i64.MAX, [])
+    // When npm put the first file into a package, and when it made the first link to a program.
+    let (made, linked) = (i64.MAX, i64.MAX)
     let (written, changed, folders) = (start.written, start.changed, start.nanos)
     let buf = std.bytes.Bytes.new()
     let waiting: Vec<(std.bytes.Bytes, Where)> = [(std.bytes.Bytes.from_vec(folder.to_vec()), .Between(0, 0))]
@@ -362,7 +363,7 @@ priv fn Case.look(mut c: Case, m: Machine, project: [u8], folder: [u8], mut u: U
                     if e.is_folder && is_top && name == b"node_modules" { next = .Between(e.written, i); packages[i].npm = std.num.max(packages[i].npm, e.written) }
                     else { note_dates(mut packages[i], e, is_top && name == b"package.json"); if !e.is_folder { made = std.num.min(made, e.born) } }
                 },
-                .Kept => if around(short) == b"node_modules/.bin" { links.push(e.born) },
+                .Kept => if around(short) == b"node_modules/.bin" { linked = std.num.min(linked, e.born) },
             }
             if e.is_folder {
                 if next is .In(i, _) { packages[i].folders.push(path.clone()) }
@@ -382,8 +383,6 @@ priv fn Case.look(mut c: Case, m: Machine, project: [u8], folder: [u8], mut u: U
     // Only then, the dates prove who came last. Copies go from one package to the next.
     let early = [packages[i].born for i in 0..packages.len() if packages[i].source == i && packages[i].born < list.born]
     let is_in_order = list.nanos >= list.born && early.len() > 1 && early.all({ b => b < made })
-    let linked: i64 = 0
-    for b in links { if b < list.born { linked = std.num.max(linked, b) } }
     for i in 0..packages.len() { if !is_in_order || !is_untouched(packages[i], linked, list.born) { let source = packages[i].source; packages[source].is_asked = true } }
     // Some lists also name an archive for what another package brings along, so that one comes first.
     for k in 0..packages.len() {
