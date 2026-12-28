@@ -22,46 +22,46 @@ def forget(): sh('sync; sudo purge' if MAC else 'sync; echo 3 | sudo tee /proc/s
 print(sh('uname -a; node --version; npm --version; df -h . | tail -1; ls -l ' + ' '.join(sys.argv[1:3]), os.getcwd()).stdout, flush=True)
 shop = fetch('11ty/eleventy'); small = fetch('nodemailer/nodemailer')
 
-# What stays and what goes. The install is more than ten minutes old at the end, so that counts as somebody's change for the old one.
-STATES = {'nothing': '', 'chmod -R': 'chmod -R go-w node_modules', 'chmod -R, another install': 'chmod -R go-w node_modules; npm install left-pad@1.3.0', 'chown -R': 'chown -R $(id -u) node_modules',
-    'chown -R, another install': 'chown -R $(id -u) node_modules; npm install left-pad@1.3.0', 'another install': 'npm install left-pad@1.3.0', 'npm update': 'npm update', 'tar and back': 'tar -cf ../t.tar node_modules; mv node_modules ../was$$; tar -xf ../t.tar',
-    'somebody who only reads': 'cat node_modules/*/package.json > /dev/null', 'an install that fails': 'mkdir -p ../bad; echo \'{"name":"bad","version":"1.0.0","scripts":{"install":"exit 1"}}\' > ../bad/package.json; npm pack ../bad --silent; npm install --ignore-scripts=false ./bad-1.0.0.tgz',
-    'cp -R': 'mv node_modules ../was$$; cp -R ../was$$ node_modules', 'cp -Rp': 'mv node_modules ../was$$; cp -Rp ../was$$ node_modules', 'cp -Rp, another install': 'mv node_modules ../was$$; cp -Rp ../was$$ node_modules; npm install left-pad@1.3.0'}
+# What stays and what goes. The install is more than ten minutes old at the end, so what comes then can count as somebody's change.
+BAD = 'mkdir -p ../bad$$; echo \'{"name":"bad","version":"1.0.0","scripts":{"install":"exit 1"}}\' > ../bad$$/package.json; npm pack ../bad$$ --silent > /dev/null; npm install --ignore-scripts=false ./bad-1.0.0.tgz '
+STATES = [(small, 'nothing', ''), (small, 'rsync -a', 'mv node_modules ../was$$; rsync -a ../was$$/ node_modules'), (small, 'an install that fails halfway', BAD + 'eslint@8'), (small, 'the same, another install', BAD + 'eslint@8; npm install left-pad@1.3.0'),
+    (shop, 'nothing', ''), (shop, 'npm update', 'npm update'), (shop, 'npm update, another install', 'npm update; npm install left-pad@1.3.0'), (shop, 'an install that fails halfway', BAD + 'ava@5 eslint@8'), (shop, 'the same, another install', BAD + 'ava@5 eslint@8; npm install left-pad@1.3.0'),
+    (shop, 'cp -R', 'mv node_modules ../was$$; cp -R ../was$$ node_modules')]
 waiting = []
-for i, label in enumerate(STATES): at = f'{T}/w{i}'; fresh(small, at); waiting.append((time.time(), label, at))
+for i, (project, label, line) in enumerate(STATES): at = f'{T}/w{i}'; fresh(project, at); waiting.append((time.time(), f'{project}, {label}', line, at))
 
 print('== times: `hound clean <project>`, the middle of the runs and their range; each one on a project made anew', flush=True)
 for cold in (False, True):
     for state in ('npm ci', 'npm ci, npm install', 'npm ci, copy'):
-        got = {OLD: [], NEW: []}
+        got = {OLD_SAYS: [], NEW_SAYS: []}
         for i in range(3 if MAC else 5):
-            for build in (OLD, NEW):
+            for build in (OLD_SAYS, NEW_SAYS):
                 if time.time() - START > LIMIT: continue
                 fresh(shop, f'{T}/shop', state)
                 if cold: forget()
                 took, code, mem, text = start([build, 'clean', f'{T}/shop']); gone = not os.path.exists(f'{T}/shop/node_modules'); got[build].append((took, mem, gone))
                 if not gone: print('STAYED', code, text[-600:], flush=True)
         say = lambda xs: f'{statistics.median(x[0] for x in xs) * 1000:5.0f} ms ({min(x[0] for x in xs) * 1000:.0f} to {max(x[0] for x in xs) * 1000:.0f}), {max(x[1] for x in xs):.0f} MB, went {sum(x[2] for x in xs)} of {len(xs)}' if xs else 'no time left'
-        print(f'{"nothing in memory" if cold else "all in memory":18} {state:22} before {say(got[OLD])} | now {say(got[NEW])}', flush=True)
+        print(f'{"nothing in memory" if cold else "all in memory":18} {state:22} before {say(got[OLD_SAYS])} | now {say(got[NEW_SAYS])}', flush=True)
 
 if not MAC:
     print('== little machines: one processor, no swap, and so much memory, for a copy', flush=True)
     for mem in ('512M', '128M', '64M', '32M', '16M', '8M'):
-        for build in (OLD, NEW):
+        for build in (OLD_SAYS, NEW_SAYS):
             fresh(shop, f'{T}/shop', 'copy'); forget(); t = time.perf_counter()
             r = sh(f'sudo systemd-run --scope --quiet -p MemoryMax={mem} -p MemorySwapMax=0 -p AllowedCPUs=0 --uid=$(id -u) --gid=$(id -g) env HOME=$HOME {build} clean {T}/shop', '/', ok=False)
-            print(f'{mem:5} {"before" if build == OLD else "now   "} exit {r.returncode}, {(time.perf_counter() - t) * 1000:.0f} ms, went: {not os.path.exists(T + "/shop/node_modules")}', (r.stdout + r.stderr)[-200:].replace('\n', ' ') if r.returncode else '', flush=True)
-print('== several at once: eight copies in one folder', flush=True)
-for build in (OLD, NEW):
-    shutil.rmtree(f'{T}/many', ignore_errors=True); os.makedirs(f'{T}/many')
-    fresh(shop, f'{T}/shop')
+            print(f'{mem:5} {"before" if build in (OLD, OLD_SAYS) else "now   "} exit {r.returncode}, {(time.perf_counter() - t) * 1000:.0f} ms, went: {not os.path.exists(T + "/shop/node_modules")}', (r.stdout + r.stderr)[-200:].replace('\n', ' ') if r.returncode else '', flush=True)
+print('== eight copies in one folder', flush=True)
+for look, clean in ((OLD, OLD_SAYS), (NEW, NEW_SAYS)):
+    shutil.rmtree(f'{T}/many', ignore_errors=True); os.makedirs(f'{T}/many'); fresh(shop, f'{T}/shop')
     for i in range(8): sh(f'cp -R shop many/p{i}')
-    took, code, mem, text = start([build, 'clean', f'{T}/many']); left = sum(os.path.exists(f'{T}/many/p{i}/node_modules') for i in range(8))
-    print(f'{"before" if build == OLD else "now   "} exit {code}, {took * 1000:.0f} ms, {mem:.0f} MB, left {left} of 8', flush=True)
+    for label, words in (('while somebody works there', [look, f'{T}/many']), ('later', [clean, f'{T}/many']), ('later, clean', [clean, 'clean', f'{T}/many'])):
+        took, code, mem, text = start(words); left = sum(os.path.exists(f'{T}/many/p{i}/node_modules') for i in range(8))
+        print(f'{"before" if look == OLD else "now   "} {label:28} exit {code}, {took * 1000:.0f} ms, {mem:.0f} MB, left {left} of 8', flush=True)
 
-print('== what stays and what goes, on nodemailer', flush=True)
-for made, label, at in waiting:
-    time.sleep(max(0, made + 660 - time.time())); r = sh(STATES[label], at, ok='fails' not in label); time.sleep(0.05); said = []
+print('== what stays and what goes', flush=True)
+for made, label, line, at in waiting:
+    time.sleep(max(0, made + 660 - time.time())); r = sh(line, at, ok='fails' not in label and 'the same' not in label); time.sleep(0.05); said = []
     for build in (OLD_SAYS, NEW_SAYS):
         _, _, _, text = start([build, at]); v = [l.split('\t') for l in text.split('\n') if l.startswith('VERDICT')]; mine = [y for y in v if y[2].strip("'") == f'{at}/node_modules'] or [['', 'none', '', text[-200:]]]
         said.append(f'{mine[0][1]} {mine[0][3][:150]}')

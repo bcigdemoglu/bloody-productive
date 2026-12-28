@@ -91,16 +91,12 @@ pub fn Machine.check(m: Machine, project: [u8], folders: Vec<std.bytes.Bytes>) -
     let git = git_folder(project) ?? std.bytes.Bytes.new()
     let names: Option<std.bytes.Bytes> = if git.is_empty() || m.is_guarded(git) { .None } else { git_names(read_plain(under(git, b"index")) ?? std.bytes.Bytes.new()) }
     let u = Use { last: 0 }
-    let cases: Vec<Case> = []
-    for folder in folders {
-        // Most folders that stay do so for a reason that's quick to see.
-        let c = Case { doubt: m.first_doubt(project, names, folder) ?? what_blocks(git, folder) }
-        if c.doubt.is_empty() { c.look(m, project, folder, mut u) }
-        cases.push(c)
-    }
+    // Most folders that stay do so for a reason that's quick to see.
+    let cases = folders.map { folder => Case { doubt: m.first_doubt(project, names, folder) ?? what_blocks(git, folder) } }
+    if cases.any({ c => c.doubt.is_empty() }) { u.look(m, project) }
+    for i in 0..folders.len() { if cases[i].doubt.is_empty() { cases[i].look(m, project, folders[i], mut u) } }
     let reasons: Vec<str> = []
     if cases.any({ c => c.doubt.is_empty() }) {
-        u.look(m, project)
         // Copies for agents often share the packages of another one.
         for link in m.links {
             // Not a folder around it that's only called similar, such as `node_modules_old`.
@@ -384,12 +380,14 @@ priv fn Case.look(mut c: Case, m: Machine, project: [u8], folder: [u8], mut u: U
     let early = [packages[i].born for i in 0..packages.len() if packages[i].source == i && packages[i].born < list.born]
     let is_in_order = list.nanos >= list.born && early.len() > 1 && early.all({ b => b < made })
     for i in 0..packages.len() { if !is_in_order || !is_untouched(packages[i], linked, list.born) { let source = packages[i].source; packages[source].is_asked = true } }
+    // Comparing takes time, and where somebody works, nothing goes anyway. There, dates are enough.
+    let is_quiet = u.program.is_empty() && m.now.saturating_sub(u.last) >= HOUR
     let has_all = true
     // Some lists also name an archive for what another package brings along, so that one comes first.
     for k in 0..packages.len() {
         let i = packages.len() - 1 - k
         let source = packages[i].source
-        if !packages[source].is_asked || !c.doubt.is_empty() { continue }
+        if !is_quiet || !packages[source].is_asked || !c.doubt.is_empty() { continue }
         let .Some(it) = installed.packages.get_view(std.text.from_utf8_lossy(packages[i].path.view_range(beside(folder).len, packages[i].path.len()))) else { continue }
         let is_same: Option<bool> = if it.patched == .Missing { is_as_packed(it.archive(m.npm_cache), packages[i].path, packages[i].folders) } else { .None }
         if source == i && is_same == .None && it.patched == .Missing { has_all = false }
