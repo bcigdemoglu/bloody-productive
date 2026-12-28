@@ -158,7 +158,7 @@ Others only wait for the next `npm install`:
 - Those that only the system itself has, such as the file behind a virtual disk.
 - Many small ones, as [Filebeat can have](https://www.elastic.co/guide/en/beats/filebeat/8.6/faq-deleted-files-are-not-freed.html).
 
-If more than 1 GB and more than a tenth of what’s in use stays unexplained, `hound` says so, and names such files as one possible reason. If you ask about one folder, it doesn’t.
+If more than 1 GB and more than a twentieth of the disks stays unexplained, `hound` says so, and names such files as one possible reason. If you ask about one folder, it doesn’t. Below that it stays silent, because nobody should search for a file that isn’t there, and healthy disks leave something unexplained, too. A new disk of 100 GB with XFS keeps 2% for itself, and 3% right after somebody has written 100,000 small files. On [GitHub’s machines](https://github.com/bcigdemoglu/bloody-productive/actions/runs/52220551461) it’s up to 3%, because an ordinary user can’t open every folder. As root it’s 1% on their Macs, and next to nothing on Linux.
 
 **What came with an image.** Only dates tell. If somebody set the clock back after a container was made, what’s new looks older than the container, until the clock is there again. Hound takes it for a part of the image then. If a folder got its first change in that time, such as the home folder, that goes for whatever lands in there later, too. `hound` doesn’t list any of it, and `hound clean` deletes nothing of it. The other way round, it lists what came with the image if that has later dates than the container, or if the disk has none. And if a whole system runs in a layer on top of somebody’s own, such as with `overlayroot`, Hound calls that an image, too.
 

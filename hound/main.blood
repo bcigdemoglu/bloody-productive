@@ -58,7 +58,7 @@ priv fn answer(words: Vec<std.bytes.Bytes>) -> u8 needs { std.sys.Stdio, std.sys
     let is_apart = is_all && home.1.id.dev != start.1.id.dev && home.1.id.dev != here.1.id.dev && !all.any({ d => d.folders.any { f => f.1.id.dev == home.1.id.dev } })
     let disks = disks_for(start, here, move all)
     if is_apart { disks.push(Disk { path: home.0.clone(), room: room_at(home.0), is_minor: false, folders: [] }) }
-    let used: u64 = 0
+    let (used, whole) = (0u64, 0u64)
     // A container and the folders it shares are often on the same disk, which then counts once.
     let seen: Vec<Room> = []
     for d in disks {
@@ -67,14 +67,14 @@ priv fn answer(words: Vec<std.bytes.Bytes>) -> u8 needs { std.sys.Stdio, std.sys
         // Only Windows can shrink that file. And from here, a look at all of C: takes a quarter of an hour.
         if d.is_windows { out.say("WSL's own disk may be a file on there, and only a person can make room.\n") }
         else if d.folders.is_empty() { out.say("Hound looks in there only when asked: hound $disk\n") }
-        else if !seen.any({ r => r.is_same(d.room) }) { seen.push(d.room); used = used.saturating_add(d.room.used) }
+        else if !seen.any({ r => r.is_same(d.room) }) { seen.push(d.room); used = used.saturating_add(d.room.used); whole = whole.saturating_add(d.room.used).saturating_add(d.room.usable) }
     }
 
     let found = look(disks, if is_all { " of ${size(used)}" } else { "" }, home.0, start.0, !typed.wants_clean || typed.unknown.is_some())
     // Whatever another Hound moves after the question who's running, this one can't judge. So it may only know
     // what was there before.
     let elsewhere = found.leftovers_elsewhere(start.0, guarded)
-    with_programs(disks, if typed.wants_clean && typed.unknown.is_none() { ~0 } else { std.num.max(SMALL, found.places[0].bytes / 50) }) { using, gone => finish(mut found, elsewhere, using, gone, typed, start, disks, guarded, home.0, if is_all { used } else { 0 }, mut out) }
+    with_programs(disks, if typed.wants_clean && typed.unknown.is_none() { ~0 } else { std.num.max(SMALL, found.places[0].bytes / 50) }) { using, gone => finish(mut found, elsewhere, using, gone, typed, start, disks, guarded, home.0, if is_all { used } else { 0 }, whole, mut out) }
 }
 
 /// Finds out what programs use, and which deleted files on `disks` they have open that aren't `small`. Hands both to `then`. The
@@ -118,8 +118,8 @@ priv fn guarded_on(disks: Vec<Disk>, named: [u8]) -> Vec<std.bytes.Bytes> {
 }
 
 /// Decides about what was found, and about the leftovers `elsewhere`. Then it shows that, or deletes what may
-/// go. `used` is what the disks say, or 0 if nobody asked about all of them. Answers with the exit code.
-priv fn finish(mut found: Found, elsewhere: Vec<(std.bytes.Bytes, Row)>, using: Option<Map<FileId, str>>, gone: Vec<Gone>, typed: Typed, start: (std.bytes.Bytes, Entry), disks: Vec<Disk>, guarded: Vec<std.bytes.Bytes>, home: [u8], used: u64, mut out: Out) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Clock, std.os.Libc, Sys, std.tasks.Tasks } {
+/// go. `used` is what the disks say, or 0 if nobody asked about all of them, and `whole` is how much fits on them. Answers with the exit code.
+priv fn finish(mut found: Found, elsewhere: Vec<(std.bytes.Bytes, Row)>, using: Option<Map<FileId, str>>, gone: Vec<Gone>, typed: Typed, start: (std.bytes.Bytes, Entry), disks: Vec<Disk>, guarded: Vec<std.bytes.Bytes>, home: [u8], used: u64, whole: u64, mut out: Out) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Clock, std.os.Libc, Sys, std.tasks.Tasks } {
     if found.has_image { out.say("What came with the image isn't listed. Deleting it frees nothing.\n") }
     let small = found.places[0].bytes / 50
     // These are in no folder any more, but still take room.
@@ -191,7 +191,8 @@ priv fn finish(mut found: Found, elsewhere: Vec<(std.bytes.Bytes, Row)>, using: 
         if inside(g, start.0).is_some() && !left_out.contains(name) { left_out.push(name) }
     }
     if !left_out.is_empty() { page.push("Left out unless you name one, because macOS may ask a person first: ${std.text.join(left_out, ", ")}\n") }
-    if missing > 1 << 30 && missing > used / 10 {
+    // Disks keep room for themselves, and nobody should search for that: XFS a fiftieth, and for a while more after an `npm install`.
+    if missing > 1 << 30 && missing > whole / 20 {
         let hidden = if std.os.target() is .MacOs { "folders Hound left out or couldn't open" } else { "${if found.has_image { "the image, in " } else { "" }}folders Hound couldn't open or only opens when named, outside this container" }
         page.push("${size(missing)} more are in use. That can be in $hidden, in snapshots, or in deleted files that a program still has open.\n")
     }
