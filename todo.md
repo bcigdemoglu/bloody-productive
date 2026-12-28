@@ -2,17 +2,19 @@
 
 For whoever takes over: one line per piece of work, the most urgent first. The newest version is always on the branch `claude/hound-next` (`git show origin/claude/hound-next:todo.md`). Whoever finishes, starts or drops something changes its line. Read `AGENTS.md` and `diary.md` first.
 
-**As of December 26, 2026, 23:06 UTC.** Hound 0.1.0 is built and tested, but nothing is published. Only the owner publishes, makes accounts or allows money to be spent.
+**As of December 28, 2026, 01:16 UTC.** Hound 0.1.0 is built and tested, but nothing is published. Only the owner publishes, makes accounts or allows money to be spent.
 
 ## 1. Now: the last changes for 0.1.0, on `claude/hound-next`
 
-What goes in: only what loses something, or what makes Hound say that nobody uses something when somebody does. Everything else waits for the next version.
+On December 28, the owner asked for all open issues to be solved before the release. So these go in, each built by one agent and attacked by another. After that, nothing new.
 
-- [x] **Pull request 15 is on `main`** (`bd7564e`): issues #8 and #10, most of #13, every piece of Hound’s advice tried to the letter, and a fair race. Its text says what was wrong and how it was checked. The slow round 52010813023 was green on seven Linux versions and on macOS 15, 26 and 27.
-- [x] **Two projects with the same date,** down to the last digit: if one of them was mounted on its own from an overlay, `hound clean` took the other one for it and left it alone. Nothing got lost, but about 1 in 50 trials was red for nothing. Cured in `0ac5c20`: only what’s on another disk can be the same.
-- [ ] **Folder numbers that don’t last:** if `/` is an overlay whose layers are on two disks (Fly, Jules, the machine in issue #8), a folder gets a new number once it drops out of Linux’s cache. By force, `hound clean` then deleted packages that a program used through a link from another project (1 in 340 cleanings, up to 32 in 300), or that a program started to use in exactly these milliseconds. Being cured on `claude/hound-by-name`: go by the path as well as by the number, and either one is enough. **It has to be closed before anybody publishes.**
-- [ ] **The next pull request** brings both to `main`: quick checks, a second pair of eyes, one slow round (`hound-slow-checks.yml` by hand; if macOS gets no machine within 15 minutes, run the failed job again), then a merge commit, no squash.
-- [ ] Then the rehearsal of the release (`hound-release.yml` by hand on `claude/stoic-keller-llmhqb`), and renew `claude/hound-released`.
+- [x] **Pull request 15 is on `main`** (`bd7564e`): issues #8 and #10, most of #13, every piece of Hound’s advice tried to the letter, and a fair race. Its slow round is green on seven Linux versions and on macOS 15, 26 and 27.
+- [x] **Merged into `claude/hound-next` since then** (`e2c4c7e`): two projects with the same date down to the last digit. The nine small cures, with the rest of issue #11. Windows’ drives in WSL 2, where Hound could delete under a running program. A test machine that couldn’t be built when Linux was still busy with the last one.
+- [ ] **Folder numbers that don’t last:** if `/` is an overlay whose layers are on two disks (Fly, Jules, the machine in issue #8), a folder gets a new number once it drops out of Linux’s cache. By force, `hound clean` then deleted packages under a running program (1 in 340 cleanings, up to 32 in 300). Cured on `claude/hound-by-name` (`0004902`): Hound goes by the path as well as by the number, and either one is enough. Being attacked. `main` still has the gap.
+- [ ] **Issue #9,** deleted files that a program still has open, on `claude/hound-deleted`: ordinary rows among the biggest things, with the program’s name. A person decides.
+- [ ] **Issue #13, the last gap,** on `claude/hound-archive`: wherever dates prove nothing, compare a package with npm’s own archive. That should also cure what a `cp -r` hides.
+- [ ] **Issue #12,** on `claude/hound-get`: Homebrew on Linux, and a line for machines without npm and Homebrew. No `.deb` and no container image; the reasons are in `hound/ideas/distribution.md` on that branch.
+- [ ] **Then,** in this order: freeze the program, quick checks, one slow round (`hound-slow-checks.yml` by hand; if macOS gets no machine within 15 minutes, run the failed job again), a free round with models on the new rows, a pull request, a merge commit, no squash. The rehearsal of the release (`hound-release.yml` by hand on `claude/stoic-keller-llmhqb`), and renew `claude/hound-released`.
 
 ## 2. Waiting for the owner
 
@@ -29,19 +31,14 @@ What goes in: only what loses something, or what makes Hound say that nobody use
   - Merge `main`. Git doesn’t show that `Machine.seen_at` only knows npm’s list. For Cargo’s folders it has to go by `.cargo-lock`.
   - New trials by somebody who hasn’t read Hound’s code (`claude/hound-trials`). The old ones are red there, because they expect `build` to go completely.
   - Finish the pages, delete `hound/known/` and its two workflow files. Then a reader who has never seen it.
-- [ ] **Small things, ready on `claude/hound-after`** (tested together): smaller code, Windows’ drives in WSL 2, npm’s cache at another place. Bring in `claude/hound-small-faults` (nine small cures) and the new `main` first.
+- [ ] **Small things, ready on `claude/hound-after`** (tested together): smaller code, and npm’s cache at another place. Bring in the new `main` first. Windows’ drives and the nine small cures are in there already.
 - [ ] **Long command lines in containers, ready on `claude/hound-names`** (`c8b0dea`, tested on its own): one line more, so Hound follows as many names of a program in a sandbox or of another user as of any other. `7eeabfb` next to it is only for two strange machines.
 - [ ] **An agent in a worktree keeps all of the project’s packages in use,** even if the worktree has packages of its own, such as `shop/.claude/worktrees/two`. They could go, but only for copies with a `.git` of their own: `shop/web` may still need the root’s `tsc`. Bring a real case first, and somebody to attack it.
 - [ ] In a container, `hound clean` lists up to ten packages from the image among those that stay, though deleting them frees nothing.
-- [ ] **Deleted files that a program still has open** (issue #9): show them with the program and their size.
-- [ ] **“Look closer” leads into caches that say nothing** (issue #11), such as npm’s: cured on `claude/hound-small-faults`, not on `main` yet.
 - [ ] **Yarn 4** (`claude/hound-yarn`, `28acaa8`, contains Cargo): built, with pages. 9 of 11 known projects go and come back without the internet. Left, in this order:
   - The last round over the known projects judges changes with `hound`, but only `hound clean` looks closely enough. Let `change_things` in `hound/known-yarn/main.blood` ask `hound clean`, as `copy_it` does, and put the new run’s link into `checks.md` and `ideas/pnpm-yarn-bun.md`. Then delete `hound/known-yarn/` and its two workflow files.
   - After “Parts of it are gone”, use the same words as for npm, with `yarn install --immutable`. In `Hound.md`, “under 900 KB” is no longer true with Yarn.
   - Somebody new attacks it: changes that keep a file’s size, within ten seconds after the install or in a project that several programs copied at once. To decide: compare every file with Yarn’s archives? Surer and shorter, but reading 249 MB took 1.8 to 3.2 seconds.
-- [ ] npm: an edit within ten minutes after its package was installed can get lost if another `npm install` follows (issue #13). The sure cure is comparing with npm’s archive.
-- [ ] npm: a change that was made before the project was copied with `cp -r`. Yarn’s part has a trick for it.
-- [ ] Homebrew on Linux, `.deb` files and a container image (issue #12): see `hound/ideas/distribution.md`.
 - [ ] pnpm and Bun, Yarn 1 (`hound/ideas/pnpm-yarn-bun.md`), then `hound duplicates` (`hound/ideas/duplicates.md`), then a disk map.
 
 ## 4. Issues
@@ -49,11 +46,11 @@ What goes in: only what loses something, or what makes Hound say that nobody use
 | Issue | What we found | Where it is |
 | --- | --- | --- |
 | #8 | True. We had found the first half ourselves on the same day | Cured, pull request 15 |
-| #9 | True: only one sentence hints at it, and only from 1 GB on | Part 3 |
+| #9 | True: only one sentence hints at it, and only from 1 GB on | Part 1, being built |
 | #10 | True, both halves | Cured, pull request 15 |
-| #11 | True, but costs only one more command | The one word is in, the rest is ready on `claude/hound-small-faults` |
-| #12 | Good ideas, nothing broken. GitHub’s release page shows each file’s SHA-256 by itself | Part 3 |
-| #13 | Mostly true, and it found a real hole. Wrong in one row: npm can’t exclude only Intel Macs | Cured except for one gap, which is in part 3 |
+| #11 | True, but costs only one more command | Cured on `claude/hound-next` |
+| #12 | Good ideas, nothing broken. GitHub’s release page shows each file’s SHA-256 by itself (still to be looked up) | Part 1, being built |
+| #13 | Mostly true, and it found real holes. Wrong in one row: npm can’t exclude only Intel Macs | All but one gap are cured, the last one is in part 1 |
 
 ## 5. When you merge
 

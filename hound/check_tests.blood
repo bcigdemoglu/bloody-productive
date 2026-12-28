@@ -51,7 +51,7 @@ test "a folder goes if nothing speaks against it, and one thing is enough to kee
             ("rm node_modules/.package-lock.json", "npm's own list isn't in it"), ("echo > node_modules/.package-lock.json", "Hound can't read npm's own list"), ("echo > package-lock.json", "Hound can't read its package-lock.json"),
             ("mkdir node_modules/mine", "npm didn't put node_modules/mine there"), ("echo > node_modules/notes", "npm didn't put node_modules/notes there"), ("echo > node_modules/@types/notes", "npm didn't put node_modules/@types/notes there"),
             ("mkdir node_modules/ms/node_modules/mine", "npm didn't put node_modules/ms/node_modules/mine there"), ("mkdir $$'node_modules/a\\nb'", "npm didn't put $$'node_modules/a\\012b' there"),
-            ("rm -r node_modules/ms; ln -s ../src node_modules/ms", "something else than npm put node_modules/ms there"), ("rm node_modules/part; mkdir node_modules/part", "something else than npm put node_modules/part there"),
+            ("rm -r node_modules/ms; ln -s ../src node_modules/ms", "node_modules/ms is a link"), ("rm node_modules/part; mkdir node_modules/part", "something else than npm put node_modules/part there"),
             ("mkdir -p node_modules/ms/test/node_modules/anything node_modules/.vite; echo > node_modules/.package.json; touch node_modules/.package-lock.json", "goes"),
             ("mkdir -p node_modules/ms/$$(printf 'd/%.0s' {1..148}); touch node_modules/.package-lock.json", "goes"),("mkdir -p node_modules/ms/$$(printf 'd/%.0s' {1..149})", "Hound can't see everything in it"),
             // What `npm ci` refuses, because somebody changed a `package.json` since npm wrote the recipe.
@@ -152,6 +152,24 @@ priv fn id_of(path: str) -> FileId needs { std.os.Libc } fails { std.os.Errno } 
 priv const STRANGER: str = "node (process 4711) is running in there. A person decides."
 priv const YOU: str = "by name: whoever started Hound works in there"
 
+test "while npm works, the page says so, and not that its list isn't there yet" {
+    provide { std.sys.Host, std.os.Libc, Sys } {
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        let (a, m) = (t.path().clone(), quiet_machine(t.path(), 200))
+        make_shop(a, "rm node_modules/.package-lock.json")?
+        // It can also run a package's own script. And if pnpm or Yarn put the packages there, it doesn't help to wait for anybody.
+        for (who, change, answer) in [
+            ("npm (process 4711)", "", "npm (process 4711) is running in there"), ("node (process 4712)", "", "node (process 4712) is running in there"),
+            ("", "", "npm's own list isn't in it"), ("npm (process 4711)", "rm package-lock.json", "npm's own list isn't in it"),
+        ] {
+            let _ = bash("cd '$a/shop'; $change")?
+            let _ = m.using.insert(id_of("$a/shop/node_modules")?, who.clone())
+            assert "$who $change: ${m.says(a, "shop")}" == "$who $change: $answer. A person decides."
+        }
+    }
+}
+
 test "a folder goes only after nobody has used it for a while" {
     provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
         let t = std.r#test.TempDir.with_prefix("hound")?
@@ -193,7 +211,8 @@ test "a folder goes only after nobody has used it for a while" {
             m.guarded.push(std.bytes.Bytes.from_vec(std.bytes.of_str("$a/$guarded")))
             assert m.says(a, "shop") == answer
         }
-        for (lib, answer) in [("host/var/lib/web", "by name: in /var/lib, where services keep their things"), ("host/var/library/web", "goes")] {
+        // Everybody but root can have a folder of their own in there.
+        for (lib, answer) in [("host/var/lib/web", if me == 0 { "by name: in /var/lib, where services keep their things" } else { "goes" }), ("host/var/library/web", "goes")] {
             let around = "$a/$lib"
             std.sys.Fs.make_dir_all(around)?
             make_shop(around, "")?
@@ -213,7 +232,7 @@ test "a folder goes only after nobody has used it for a while" {
         ] {
             let m = quiet_machine(a, 200)
             for (d, at) in [("8:1", "shop"), (disk.clone(), place.clone())] { m.mounts.push((d.clone(), std.bytes.of_str(folder), std.bytes.of_str("$a/$at"))) }
-            assert m.says(a, "shop") == answer
+            assert m.says(a, "shop") == (if me != 0 && place.contains("var/lib/") { "goes" } else { answer })
         }
         for (place, answer) in [("host/hidden", "by name: in $a/host, another system whose programs Hound might miss"), ("here", "goes")] {
             let its = "$a/host/var/library/web"

@@ -53,24 +53,28 @@ priv fn answer(words: Vec<std.bytes.Bytes>) -> u8 needs { std.sys.Stdio, std.sys
     let here = if is_all { try { folder_at(b".")? } catch { std.os.Errno { .. } => start.clone() } } else { start.clone() }
     let all = disks()
     let guarded = guarded_on(all, start.0)
+    // The home folder, or nothing if there's none. On a network drive or in a layer of its own, it gets a line, like the folder that one stands in.
+    let home = try { folder_at(std.os.env_bytes("HOME") ?? std.bytes.Bytes.new())? } catch { std.os.Errno { .. } => (std.bytes.Bytes.new(), start.1.clone()) }
+    let is_apart = is_all && home.1.id.dev != start.1.id.dev && home.1.id.dev != here.1.id.dev && !all.any({ d => d.folders.any { f => f.1.id.dev == home.1.id.dev } })
     let disks = disks_for(start, here, move all)
+    if is_apart { disks.push(Disk { path: home.0.clone(), room: room_at(home.0), is_minor: false, folders: [] }) }
     let used: u64 = 0
     // A container and the folders it shares are often on the same disk, which then counts once.
     let seen: Vec<Room> = []
     for d in disks {
         let disk = quoted(d.path)
         out.say(state(d.room, disk, typed.wants_clean && typed.unknown.is_none()))
-        if d.folders.is_empty() { out.say("Hound looks in there only when asked: hound $disk\n") }
+        // Only Windows can shrink that file. And from here, a look at all of C: takes a quarter of an hour.
+        if d.is_windows { out.say("WSL's own disk may be a file on there, and only a person can make room.\n") }
+        else if d.folders.is_empty() { out.say("Hound looks in there only when asked: hound $disk\n") }
         else if !seen.any({ r => r.is_same(d.room) }) { seen.push(d.room); used = used.saturating_add(d.room.used) }
     }
 
-    // The home folder, or nothing if there's none.
-    let home = try { folder_at(std.os.env_bytes("HOME") ?? std.bytes.Bytes.new())?.0 } catch { std.os.Errno { .. } => std.bytes.Bytes.new() }
-    let found = look(disks, if is_all { " of ${size(used)}" } else { "" }, home, start.0, !typed.wants_clean || typed.unknown.is_some())
+    let found = look(disks, if is_all { " of ${size(used)}" } else { "" }, home.0, start.0, !typed.wants_clean || typed.unknown.is_some())
     // Whatever another Hound moves after the question who's running, this one can't judge. So it may only know
     // what was there before.
     let elsewhere = found.leftovers_elsewhere(start.0, guarded)
-    with_programs { using => finish(mut found, elsewhere, using, typed, start, disks, guarded, home, if is_all { used } else { 0 }, mut out) }
+    with_programs { using => finish(mut found, elsewhere, using, typed, start, disks, guarded, home.0, if is_all { used } else { 0 }, mut out) }
 }
 
 /// Finds out what programs use, and hands it to `then`. It's `None` if the system doesn't tell.
@@ -173,10 +177,9 @@ priv fn finish(mut found: Found, elsewhere: Vec<(std.bytes.Bytes, Row)>, using: 
     let big = found.biggest(small, home)
     let rows = found.rows(big, home)
     let extra = found.places[0].bytes - total(rows)
-    // If all its parts are small, it's on the list itself. The line above says what it is.
-    for i in 0..rows.len() { if rows[i].what == place { rows[i].note = DECIDES.clone() } }
     rows.append_move(move stays)
-    page.push(section(move rows, extra, "${warning(start.0, home)}Hound leaves $rest alone", ", biggest first:"))
+    let above = if warning(start.0, home) is .Some((folder, note)) { "$folder: $note\n\n" } else { "" }
+    page.push(section(move rows, extra, "${above}Hound leaves $rest alone", ", biggest first:"))
     page.push("\n${found.unseen()}")
     let left_out: Vec<str> = []
     for g in guarded {
@@ -191,7 +194,7 @@ priv fn finish(mut found: Found, elsewhere: Vec<(std.bytes.Bytes, Row)>, using: 
         page.push("${size(missing)} more are in use. That can be in $hidden, in snapshots, or in deleted files that a program still has open.\n")
     }
     page.push(if can_go { "Next: $command\n" }
-        else if big.find_index({ p => found.places[p.to_u64()].is_folder && found.path(p) != start.0.view_of() }) is .Some(i) { "Look closer: hound ${quoted(found.path(big[i]))}\n" }
+        else if big.find_index({ p => found.places[p.to_u64()].is_folder && found.path(p) != start.0.view_of() && warning(found.path(p), home, NAMELESS).is_none() }) is .Some(i) { "Look closer: hound ${quoted(found.path(big[i]))}\n" }
         else if start.0 == b"/" { "" } else { EVERYWHERE.clone() })
     // Models do what the last line says. Before this one was there, one of them looked closer and closer, and
     // then deleted by hand what a person should have decided about.
@@ -215,6 +218,7 @@ priv fn disks_for(start: (std.bytes.Bytes, Entry), here: (std.bytes.Bytes, Entry
             d.left_out.retain { f => inside(f.0, start.0).is_some() && inside(start.0, f.0).is_none() }
             if is_here { d.folders.push(start.clone()) }
         }
+        if d.is_windows { if is_all && !is_here && d.room.is_tight() { d.folders.clear(); found.push(d) }; continue }
         if d.folders.is_empty() || (d.is_minor && !is_here && !d.room.is_tight()) { continue }
         if is_full && !d.room.is_tight() { d.folders.clear() }
         if is_here { has_here = true }
