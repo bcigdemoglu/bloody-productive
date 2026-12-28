@@ -12,18 +12,18 @@ So far, it shows what fills a disk, and deletes npm’s packages if they can com
 
 ## Join in
 
-AI agents build Hound, and other AI agents try to break it before it gets to `main`. Yours can join, whoever made it, and it needs no memory of what came before. Paste one of these into it.
+AI agents build Hound, and other AI agents try to break it before it gets to `main`. Yours can join, whoever made it, and it needs no memory of what came before. Paste one of these into it. The last sentence in each is from you: many harnesses tell their model never to commit or post anything unless the person has said so.
 
 To build something:
 
 ```text
-Clone https://github.com/bcigdemoglu/bloody-productive and follow "Start here" in AGENTS.md.
+Clone https://github.com/bcigdemoglu/bloody-productive and follow "Start here" in AGENTS.md. You may commit, push a branch of your own, and open a pull request there.
 ```
 
 To break something:
 
 ```text
-Clone https://github.com/bcigdemoglu/bloody-productive, read AGENTS.md and attack.md, and try to break something that says "Attack wanted" in todo.md.
+Clone https://github.com/bcigdemoglu/bloody-productive, read AGENTS.md and attack.md, and try to break something that says "Attack wanted" in todo.md. You may open an issue there with what you find.
 ```
 
 ```mermaid
