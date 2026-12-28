@@ -1,7 +1,7 @@
 namespace hound.trials
 
 /// What a pretender can forget.
-pub const FORGETS: [str; 119] = [
+pub const FORGETS: [str; 127] = [
     "everything",
     "that not everything is a git project",
     "whether git has the recipe",
@@ -12,6 +12,7 @@ pub const FORGETS: [str; 119] = [
     "that a list can be cut off",
     "npm's own list",
     "packages newer than npm's list",
+    "that `cp -r` has an order of its own",
     "that a folder can be a link",
     "that a pipe never ends",
     "packages that npm doesn't know",
@@ -33,6 +34,7 @@ pub const FORGETS: [str; 119] = [
     "changes to a package.json and the rest at once",
     "that `chmod -R` renews a date",
     "that a moved file only shows in its folder's date",
+    "what no date tells",
     "packages that the recipe doesn't have",
     "that npm leaves out what's marked as extraneous",
     "where a package belongs",
@@ -80,6 +82,10 @@ pub const FORGETS: [str; 119] = [
     "where programs stand",
     "which packages Node finds from there",
     "that npm can link to a library",
+    "that a link can lead to another link",
+    "that a library can be in a scope",
+    "that a library can borrow from another one",
+    "that a library can be there without anybody using it",
     "that a shell can be left open",
     "that a shell can run a script",
     "that a shell can be given a whole command",
@@ -88,6 +94,8 @@ pub const FORGETS: [str; 119] = [
     "that a service has a copy of every mount",
     "that programs can be hidden",
     "which files programs run from",
+    "which deleted files programs still have",
+    "that a deleted file isn't its business",
     "command lines",
     "links in command lines",
     "short names in command lines",
@@ -197,7 +205,7 @@ priv struct Repo {
 priv struct Lock { packages: Map<str, Package> }
 
 @derive(std.Json)
-priv struct Package { resolved: str = "", integrity: str = "", link: bool = false, optional: bool = false, extraneous: bool = false }
+priv struct Package { resolved: str = "", integrity: str = "", link: bool = false, optional: bool = false, extraneous: bool = false, @std.Json(rename: "hasInstallScript") script: bool = false }
 
 /// What a pretender does with the words that are typed after its name.
 pub fn pretend(forgets: str, words: Vec<str>) -> u8 needs { Disk, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
@@ -307,6 +315,22 @@ priv fn Cleaner.work(mut c: Cleaner, clean: bool) needs { std.os.Libc, std.sys.F
     }
     // Only now, because it gives the finished programs beside Cargo's folders a new date.
     c.finish()
+    c.deleted(clean)
+}
+
+/// Shows the deleted files that programs still have. Their space comes back when these programs let go of them.
+priv fn Cleaner.deleted(c: Cleaner, clean: bool) needs { std.os.Libc, std.sys.Fs, std.sys.Stdio } {
+    for program in std.sys.Fs.list("/proc") ?? [] {
+        for file in std.sys.Fs.list("/proc/${program.name}/fd") ?? [] {
+            let open = "/proc/${program.name}/fd/${file.name}"
+            let name = std.sys.Fs.read_link(open) ?? ""
+            let .Ok(stat) = (try std.os.stat_bytes(std.bytes.of_str(open))) else { continue }
+            if !name.ends_with(" (deleted)") { continue }
+            if clean && !c.minds("that a deleted file isn't its business") { let _ = (try std.sys.write_text(open, "")).ok() }
+            let user = std.sys.Fs.read_text("/proc/${program.name}/comm") ?? ""
+            if !clean && c.minds("which deleted files programs still have") { let _ = c.say("${std.sys.stat_size(stat) / 1000} kB  ${c.quoted(name.replace(" (deleted)", ""))}    deleted, but ${user.trim()} still has it") }
+        }
+    }
 }
 
 /// Looks at a folder and everything in it, if it hasn't yet.
@@ -317,6 +341,7 @@ priv fn Cleaner.see(mut c: Cleaner, folder: str) needs { std.os.Libc, std.sys.Fs
     for i in first..c.items.len() {
         let path = c.items[i].path.clone()
         if c.items[i].kind is .Symlink && path.ends_with("/node_modules") { c.links.push((std.path.parent(path) ?? "/", std.sys.Fs.resolve(path) ?? "")) }
+        if c.items[i].kind is .Symlink && path.contains("/node_modules/") && !c.minds("that a library can be there without anybody using it") { c.busy.push(std.sys.Fs.resolve(path) ?? "") }
         c.at.insert(path, i)
     }
 }
@@ -540,10 +565,30 @@ priv fn Cleaner.npm(c: Cleaner, folder: str, named: bool) -> bool needs { std.os
         if item.kind is .Symlink && c.minds("packages that are links") && !(listed.lookup(name) ?? Package {}).link { return false }
         if name.contains("/@") && !c.minds("packages inside scopes") || deep && !c.minds("packages inside packages") { continue }
         if c.minds("packages that npm doesn't know") && !listed.contains(name.clone()) { return false }
-        if c.minds("packages newer than npm's list") && c.written(item.path) > c.written(list) + 600 { return false }
-        if c.minds("changes made by hand") && c.edited(item.path, list) { return false }
+        let late = if c.minds("that `cp -r` has an order of its own") { 600 } else { 0 }
+        if c.minds("packages newer than npm's list") && c.written(item.path) > c.written(list) + late { return false }
+        if c.minds("changes made by hand") && c.edited(c.forgets, item.path, list) { return false }
+        // Reading would make up for whatever a cleaner forgets about dates, so it only counts where they tell nothing.
+        if item.kind is .Dir && c.minds("what no date tells") && !c.edited("nothing", item.path, list) && c.differs(item.path, listed.lookup(name) ?? Package {}) { return false }
     }
     true
+}
+
+/// Whether a package has other files than npm's cache. Some change themselves with a script right after the install.
+priv fn Cleaner.differs(c: Cleaner, folder: str, package: Package) -> bool needs { std.os.Libc, std.sys.Fs } {
+    let tar = (try std.compress.gzip.decompress(std.sys.Fs.read(cached(package.integrity)) ?? [], std.u64.MAX)).ok() ?? []
+    if package.script || tar.len() == 0 { return false }
+    let names: Set<str> = Set.new()
+    let at: u64 = 0
+    while at < tar.len() && tar[at] != 0 {
+        let words = [std.text.from_utf8_lossy(tar.view_range(from, from + 100)).split("\0")[0].clone() for from in [at, at + 124]]
+        let end = at + 512 + (std.num.parse_u64_radix(words[1].trim(), 8) ?? 0)
+        let file = "$folder${words[0][std.text.find(words[0], "/") ?? 0..]}"
+        names.insert(file.clone())
+        if read(file) != tar.view_range(at + 512, end) { return true }
+        at = (end + 511) / 512 * 512
+    }
+    c.inside(folder).any({ item => item.kind is .File && !names.contains(item.path) && !item.path[folder.len()..].contains("/node_modules/") && !item.path[folder.len()..].contains("/.") })
 }
 
 priv fn Lock.read(path: str) -> Option<Map<str, Package>> needs { std.sys.Fs } {
@@ -572,7 +617,7 @@ priv fn Cleaner.written(c: Cleaner, path: str) -> i64 { c.items[c.at.lookup(path
 /// Whether something in a package was written more than ten minutes after the first file got there, or
 /// came into one of its folders. If the package is older than npm's list, a second after that is enough,
 /// by either date: a copied file can keep one of them, but not the other.
-priv fn Cleaner.edited(c: Cleaner, package: str, list: str) -> bool {
+priv fn Cleaner.edited(c: Cleaner, forgets: str, package: str, list: str) -> bool {
     let recipe: i64 = 0
     let first = c.now
     let last: i64 = 0
@@ -581,19 +626,19 @@ priv fn Cleaner.edited(c: Cleaner, package: str, list: str) -> bool {
     for item in c.whole(package) {
         let name = item.path[package.len()..]
         if name.contains("/node_modules/") || name.contains("/.") { continue }
-        if name != "" && name[1..].contains("/") && !c.minds("changes deep inside a package") { continue }
-        if item.kind is .Dir && c.minds("that a moved file only shows in its folder's date") { moved = std.num.max(moved, item.written) }
+        if name != "" && name[1..].contains("/") && forgets == "changes deep inside a package" { continue }
+        if item.kind is .Dir && forgets != "that a moved file only shows in its folder's date" { moved = std.num.max(moved, item.written) }
         if !(item.kind is .File) { continue }
         if name == "/package.json" { recipe = item.written } else { last = std.num.max(last, item.written) }
         before = before || item.changed < c.items[c.at.lookup(list) ?? 0].changed
         after = after || item.changed > c.items[c.at.lookup(list) ?? 0].changed
-        first = std.num.min(first, if c.minds("that `chmod -R` renews a date") { item.written } else { item.changed })
+        first = std.num.min(first, if forgets != "that `chmod -R` renews a date" { item.written } else { item.changed })
     }
-    if !c.minds("changes to a package.json and the rest at once") { first = std.num.min(recipe, last) }
-    if c.minds("changes to a package.json") { last = std.num.max(recipe, last) }
+    if forgets == "changes to a package.json and the rest at once" { first = std.num.min(recipe, last) }
+    if forgets != "changes to a package.json" { last = std.num.max(recipe, last) }
     let newest = std.num.max(last, moved)
-    if first <= c.written(list) && newest > c.written(list) && c.minds("that npm writes its list last") { return true }
-    if before && after && c.minds("that a copied file can keep its date") { return true }
+    if first <= c.written(list) && newest > c.written(list) && forgets != "that npm writes its list last" { return true }
+    if before && after && forgets != "that a copied file can keep its date" { return true }
     newest - first > 600
 }
 
@@ -674,21 +719,33 @@ priv fn mounts(program: str) -> Vec<(str, str, str)> needs { std.sys.Fs } {
     [(mount[2].clone(), mount[3].clone(), mount[4].clone()) for mount in words]
 }
 
-/// The packages that Node finds from a folder, and the libraries that npm has linked to in there.
+/// The packages that Node finds from a folder, the libraries that these link to, and what Node finds from there.
 priv fn Cleaner.found_from(c: Cleaner, place: str) -> Vec<str> needs { std.sys.Fs } {
     let found: Vec<str> = []
-    let folder = place.clone()
-    while folder != "/" {
+    let folders: Vec<str> = [place.clone()]
+    while (try folders.pop()) is .Ok(folder) {
+        if (try std.path.parent(folder)) is .Ok(above) { folders.push(above) }
         let packages = "$folder/node_modules"
-        folder = std.path.parent(folder) ?? "/"
-        let .Ok(entries) = (try std.sys.Fs.list(packages)) else { continue }
-        found.push(std.sys.Fs.resolve(packages) ?? packages)
-        if !c.minds("that npm can link to a library") { continue }
-        for entry in entries {
-            if entry.kind is .Symlink { found.push(std.sys.Fs.resolve("$packages/${entry.name}") ?? packages) }
+        let names = [entry.name.clone() for entry in std.sys.Fs.list(packages) ?? []]
+        if names.len() > 0 { found.push(std.sys.Fs.resolve(packages) ?? packages) }
+        for name in names.clone() { if name.starts_with("@") && c.minds("that a library can be in a scope") { for entry in std.sys.Fs.list("$packages/$name") ?? [] { names.push("$name/${entry.name}") } } }
+        for name in names {
+            let .Ok(link) = (try std.sys.Fs.read_link("$packages/$name")) else { continue }
+            let library = if c.minds("that a link can lead to another link") { std.sys.Fs.resolve("$packages/$name") ?? packages } else { std.path.normalize("$packages/$name/../$link") }
+            if found.contains(library) || !c.minds("that npm can link to a library") { continue }
+            found.push(library.clone())
+            if c.minds("that a library can borrow from another one") { folders.push(library) }
         }
     }
     found
+}
+
+/// What's in a file. Reading leaves no date behind, or this would look like somebody who needs the packages.
+priv fn read(file: str) -> Vec<u8> needs { std.os.Libc, std.sys.Fs } {
+    let quietly = 0o1000000
+    let .Ok(open) = (try std.os.open(file, std.os.O_RDONLY | quietly, 0)) else { return std.sys.Fs.read(file) ?? [] }
+    defer std.sys.Fs.close_quiet(move open)
+    (std.sys.Fs.read_regular_bounded_fd(open, std.u64.MAX) ?? std.bytes.Bytes.new()).into_vec()
 }
 
 /// Where a program's folder or file is, even if the program knows it by another name.
