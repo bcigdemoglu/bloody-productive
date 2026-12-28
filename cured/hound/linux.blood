@@ -73,6 +73,8 @@ priv fn disks_in(list: str, asked: Vec<std.bytes.Bytes>) -> (Vec<Disk>, Vec<std.
 
 /// A folder where a program finds a disk, or a part of one.
 pub struct Mount {
+    /// Its own number, and that of the one that it's on.
+    pub id: str = "", pub on: str = "",
     /// The disk's number, such as `8:1`, and its kind. For an overlay, `upper` is the folder that gets all changes.
     pub disk: str = "", pub kind: str = "", pub source: str = "", pub upper: std.bytes.Bytes = std.bytes.Bytes.new(),
     /// Which folder on that disk it is, and its place. A Mac only tells the second one.
@@ -92,15 +94,27 @@ pub fn mounts_in(list: str) -> Vec<Mount> {
         if words.len() < 10 || rest.len() < 2 || more.len() < 3 { continue }
         // If somebody has deleted a folder that's mounted somewhere, such as in a container, Linux says so after its name.
         let (part, path) = (unescape(words[3].split("//deleted")[0]), unescape(words[4]))
-        // What's mounted there later hides it. But `/` can come after what was moved into it.
-        for i in 0..all.len() { if all[i].is_far && path != b"/" && inside(all[i].path, path).is_some() { all[i].is_far = false } }
         // A number tells that it's on a disk of this machine, except for three kinds that a whole cluster shares. Everything else has a 0 there.
         let kind = more[0]
-        let is_near = if words[2].starts_with("0:") { kind.ends_with("tmpfs") || LOCAL.split(" ").contains(kind) } else { !(kind is "gpfs" | "ocfs2" | "gfs2") }
+        let is_far = if words[2].starts_with("0:") { !(kind.ends_with("tmpfs") || LOCAL.split(" ").contains(kind)) } else { kind is "gpfs" | "ocfs2" | "gfs2" }
+        // An overlay can have a layer in a drive, and then it hangs whenever that does.
+        if kind == "overlay" && all.any({ m => m.is_far }) { for option in more[2].split("=") { for layer in option.split(",")[0].split(":") {
+            let (its, is_there) = (unescape(layer), false)
+            for m in all { if inside(its, m.path).is_some() { is_there = m.is_far } }
+            if is_there { is_far = true }
+        } } }
         // With virtiofs, all of Windows' drives share one number, and one more mount has them all. So this is only for 9p. That's also how WSL gets
         // some of its own folders, and it always answers.
-        all.push(Mount { disk: words[2].clone(), kind: kind.clone(), source: more[1].clone(), upper: if upper.len() > 1 { unescape(upper[1].split("/,")[0].split(",")[0]) } else { std.bytes.Bytes.new() }, part, path, can_write: words[5].starts_with("rw") && more[2].starts_with("rw"), is_windows: line.contains("aname=drvfs"), is_far: !is_near && !line.contains("aname=dr") })
+        all.push(Mount { id: words[0].clone(), on: words[1].clone(), disk: words[2].clone(), kind: kind.clone(), source: more[1].clone(), upper: if upper.len() > 1 { unescape(upper[1].split("/,")[0].split(",")[0]) } else { std.bytes.Bytes.new() }, part, path, can_write: words[5].starts_with("rw") && more[2].starts_with("rw"), is_windows: line.contains("aname=drvfs"), is_far: is_far && !line.contains("aname=dr") })
     }
+    for i in 0..all.len() { if all[i].is_far {
+        // What's mounted there later hides it, unless somebody has moved it there.
+        let on: Vec<str> = [all[i].on.clone()]
+        while on.len() < 99 && all.find({ m => m.id == on[on.len() - 1] }) is .Some(m) { on.push(m.on.clone()) }
+        let is_hidden = all[i + 1..].any({ m => inside(all[i].path, m.path).is_some() && !on.contains(m.id) })
+        // Linux itself mounts what belongs into an `autofs` as soon as somebody goes there. With a disk of this machine in it, no other one has to answer.
+        if is_hidden || (all[i].kind == "autofs" && all.any({ m => !m.is_far && inside(m.path, all[i].path).is_some() })) { all[i].is_far = false }
+    } }
     all
 }
 priv const LOCAL: str = "apfs aufs bcachefs binfmt_misc bpf btrfs cgroup cgroup2 configfs debugfs devpts ecryptfs efivarfs erofs fuse.fuse-overlayfs fuse.lxcfs fuse.snapfuse fuse.squashfuse fusectl hugetlbfs mqueue nfsd nsfs overlay proc pstore ramfs rootfs rpc_pipefs securityfs selinuxfs sysfs tracefs zfs"
@@ -230,13 +244,19 @@ pub fn read_folder(folder: std.os.DirFd, mut buf: std.bytes.Bytes, asks: bool, e
 /// there gets opened. Whatever is `closed` has none, because a Mac would ask a person. It's for somebody whose `/` is at `root`.
 pub fn links_out(store: [u8], closed: Vec<std.bytes.Bytes>, root: str = "", each: ([u8], [u8]) -> () from {}) needs { std.os.Libc, Sys } {
     let (target, waiting): ([u8; 4096], Vec<(std.bytes.Bytes, u64)>) = ([0u8; 4096], [(std.bytes.Bytes.from_vec(store.to_vec()), 1)])
-    while waiting.try_pop() is .Some((next, deep)) {
+    while waiting.try_pop() is .Some((next, depth)) {
         let .Some(here) = way(closed, next, root) else { continue }
-        if deep == 1 && is_npms_own(here) { continue }
+        let deep = depth
+        if deep == 1 && unlisted(here) is .Some(real) {
+            if real.view_of().ends_with(NPMS_OWN) { continue }
+            // pnpm and Bun keep each package beside links to what it needs, such as in `node_modules/.pnpm/a@1/node_modules`.
+            let dot = std.bytes.find(real, 0, real.len(), b"/node_modules/.")
+            if dot < real.len() { deep += 1 + std.bytes.count_byte(real.view_range(dot + 14, real.len()), '/') }
+        }
         for e in names_at(here) {
             let path = under(here, std.bytes.of_str(e.name))
             // Behind a link for a whole scope, everything is outside.
-            if e.name.starts_with("@") { waiting.push((path, if e.kind is .Symlink { 0 } else { 2 })) }
+            if e.name.starts_with("@") { waiting.push((path, if e.kind is .Symlink { 0 } else { deep + 1 })) }
             else if deep == 0 { each(path, std.bytes.of_str(e.name)) }
             else if e.kind is .Symlink && link_text(path, mut target) is .Some(goal) && leads_out(goal, deep) { each(path, goal) }
         }
@@ -253,10 +273,14 @@ pub fn names_at(path: [u8]) -> Vec<std.sys.DirEntry> needs { std.os.Libc } {
 }
 
 /// Whether the packages at `store` are npm's folder for all projects. It leads to whatever somebody typed `npm link` in, but doesn't need that.
-/// It's always called `lib/node_modules`, and has neither a recipe beside it nor npm's list in it.
-pub fn is_npms_own(store: [u8]) -> bool needs { std.os.Libc, Sys } {
-    kind(under(around(store), b"package.json")) == 0 && kind(under(store, LIST)) == 0 && (try folder_at(store)) is .Ok((real, _)) && real.view_of().ends_with(b"/lib/node_modules")
+pub fn is_npms_own(store: [u8]) -> bool needs { std.os.Libc, Sys } { unlisted(store) is .Some(real) && real.view_of().ends_with(NPMS_OWN) }
+
+/// Where the packages at `store` really are, if there's neither a recipe beside them nor npm's list in them.
+priv fn unlisted(store: [u8]) -> Option<std.bytes.Bytes> needs { std.os.Libc, Sys } {
+    if kind(under(around(store), b"package.json")) != 0 || kind(under(store, LIST)) != 0 { return .None }
+    match (try folder_at(store)) { .Ok((real, _)) => .Some(real), .Err(_) => .None }
 }
+priv const NPMS_OWN: str = "/lib/node_modules"
 
 /// Whether a link that says `goal` leads out of the packages that it's in, `deep` folders down. Most links of pnpm and Bun lead to a folder with a
 /// dot, in there or in the packages around it, and don't count.
@@ -273,21 +297,29 @@ pub fn link_text(path: [u8], mut buf: [u8], folder: i32 = -1) -> Option<[u8]> fr
 
 /// Whether `path` is one of these folders, or lies in one. Most disks of a Mac don't tell capitals from small letters.
 pub fn is_in(folders: Vec<std.bytes.Bytes>, path: [u8], is_mac: bool = std.os.macos()) -> bool {
-    folders.any({ f => inside(path, f).is_some() || (is_mac && path.len >= f.len() && (path.len == f.len() || path[f.len()] == '/') && is_same_word(path[0..f.len()], f)) })
+    folders.any { f => inside(path, f).is_some() || (is_mac && path.len >= f.len() && (path.len == f.len() || path[f.len()] == '/') && is_same_word(path[0..f.len()], f)) }
 }
 
-/// Whether two names of the same length are the same but for capitals.
+/// Whether `a` and `b` have the same letters, be they capitals or not.
 priv fn is_same_word(a: [u8], b: [u8]) -> bool {
     for i in 0..a.len { if std.text.ascii_lower(a[i]) != std.text.ascii_lower(b[i]) { return false } }
     true
 }
 
-/// Where `path` leads through all links, for somebody whose `/` is at `root`. `None` if that's into something `guarded`. Hound goes there step
-/// by step and never touches that: once a server is gone, the answer can take forever, and then not even `kill -9` ends Hound.
-pub fn way(guarded: Vec<std.bytes.Bytes>, path: [u8], root: str = "", left: u64 = 40) -> Option<std.bytes.Bytes> needs { Sys } {
+/// Whether a drive at `path` belongs to the system or to an app. Every desktop has some of those, and nobody keeps a project there.
+pub fn is_the_systems(path: [u8]) -> bool { path.starts_with(b"/tmp/.mount_") || std.bytes.find(path, 0, path.len, b"/Library/") < path.len || "/dev /etc /proc /run /sys".split(" ").any({ f => inside(path, std.bytes.of_str(f)).is_some() }) }
+
+/// Where `path` leads through all links, for somebody whose `/` is at `root`. `None` if that's into something `guarded`.
+pub fn way(guarded: Vec<std.bytes.Bytes>, path: [u8], root: str = "") -> Option<std.bytes.Bytes> needs { Sys } { let (it, is_guarded) = trail(guarded, path, root); if is_guarded { .None } else { .Some(it) } }
+
+/// The same, and whether that's into something `guarded`. Then it's only the name in there. Hound goes there step by step and never touches
+/// that: once a server is gone, the answer can take forever, and then not even `kill -9` ends Hound.
+pub fn trail(guarded: Vec<std.bytes.Bytes>, path: [u8], root: str = "", left: u64 = 40) -> (std.bytes.Bytes, bool) needs { Sys } {
     let at = std.bytes.Bytes.from_vec(path.to_vec())
-    if guarded.is_empty() { return .Some(at) }
+    if guarded.is_empty() { return (at, false) }
     let top = if inside(path, std.bytes.of_str(root)).is_some() { root } else { "" }
+    // A program can have its whole `/` in there.
+    if !top.is_empty() && is_in(guarded, std.bytes.of_str(top)) { return (at, true) }
     let (start, target) = (top.len(), [0u8; 4096])
     at.truncate(start)
     for end in start..path.len + 1 {
@@ -297,11 +329,11 @@ pub fn way(guarded: Vec<std.bytes.Bytes>, path: [u8], root: str = "", left: u64 
         if name == b".." { at.truncate(std.num.max(around(at).len, top.len())) }
         if name.is_empty() || name == b"." || name == b".." { continue }
         let next = under(at, name)
-        if left == 0 || is_in(guarded, next) { return .None }
-        // If nothing is there, or nobody gets any further, then nothing behind it can be guarded.
-        let answer = (try LinuxSys.readlinkat(-1, ending_in_zero(next), mut target))
-        if answer is .Err(e) && e.code != std.os.EINVAL { next.push_bytes(path[end..path.len]); return .Some(next) }
-        if answer is .Ok(len) {
+        if left == 0 || is_in(guarded, next) { next.push_bytes(path[end..path.len]); return (next, true) }
+        let said = (try LinuxSys.readlinkat(-1, ending_in_zero(next), mut target))
+        // Where nothing is, or nobody gets any further, nothing behind it can be guarded.
+        if said is .Err(e) && e.code != std.os.EINVAL { next.push_bytes(path[end..path.len]); return (next, false) }
+        if said is .Ok(len) {
             let goal = target[0..len.to_u64()]
             let rest = under(at, goal, top)
             // `/proc/N/cwd` says where that is among all that's mounted for N, and its `/` can be further down there. Only through `cwd`
@@ -309,11 +341,11 @@ pub fn way(guarded: Vec<std.bytes.Bytes>, path: [u8], root: str = "", left: u64 
             let its = std.bytes.of_str(root)
             if top.is_empty() && next.view_of() == under(around(its), b"cwd").view_of() && link_text(its, mut target) is .Some(top) && inside(rest, top) is .Some(part) { rest = under(its, part) }
             rest.push_bytes(path[end..path.len])
-            return way(guarded, rest, root, left - 1)
+            return trail(guarded, rest, root, left - 1)
         }
         at = next
     }
-    .Some(at)
+    (at, false)
 }
 
 /// Whether an error means that something is there but can't be opened. If it's gone, or something

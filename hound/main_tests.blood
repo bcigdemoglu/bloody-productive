@@ -1,15 +1,21 @@
 namespace hound
 
 /// What Hound prints for these words, and then its exit code. An empty line is one empty word.
-priv fn hound(line: str) -> str needs { std.sys.Stdio, std.sys.Stdio.CaptureControl, std.sys.Env, std.sys.Clock, std.os.Libc, Sys, std.tasks.Tasks } fails { std.Malformed } {
+priv fn hound(line: str) -> str needs { std.sys.Stdio, std.sys.Stdio.CaptureControl, std.sys.Env, std.sys.Clock, std.sys.Process, std.os.Libc, Sys, std.tasks.Tasks } fails { std.Malformed } {
     // It really deletes. So it only ever gets a folder that a test has just made, and never all of
     // somebody's machine.
     assert !line.contains("clean") || line.contains("/.hound.blood-tmp-")
     let words: Vec<std.bytes.Bytes> = []
     for w in line.split(" ") { words.push(std.bytes.Bytes.from_vec(std.bytes.of_str(w))) }
     std.sys.Stdio.CaptureControl.clear_stdout()
-    let code = answer(words)
+    let code = provide { Loud } { answer(words) }
     "${std.sys.Stdio.CaptureControl.stdout_text()?}$code"
+}
+
+/// If the question about programs hangs, Hound ends right there, and a look with a 0. Then a test would count as passed without having checked anything.
+priv layer Loud: std.sys.Process needs { std.sys.Process } {
+    fn exit(code: u8) { std.sys.Process.exit(if code == 0 { 3 } else { code }) }
+    ..
 }
 
 test "every guess is a look, and only a look" {
@@ -113,7 +119,7 @@ test "every list has its reason, and the numbers add up" {
             std.sys.Env.TestControl.set("npm_config_cache", "$a/1/cache")
             std.sys.Clock.TestControl.advance(std.time.nanos(now + (200u64 * 3600 << 30)))
             let page = hound(a)?
-            assert page.contains("\n\n\"hound clean $a\" checks again, also who uses these from elsewhere, and then deletes them without asking, 89 MB. Hound found nothing made by hand in them,\nno program running in these projects, and no change there for at least an hour:\n    89 MB  $a/1/shop/node_modules    \"npm ci\" next to it brings it back from npm's cache\n\n")
+            assert page.contains("\n\n\"hound clean $a\" checks again, also who uses these from elsewhere, and then deletes them without asking, 89 MB. Hound found no package changed by hand in them,\nno program running in these projects, and no change there for at least an hour:\n    89 MB  $a/1/shop/node_modules    \"npm ci\" next to it brings it back from npm's cache\n\n")
             assert page.contains("\n\nThese stay, 50 MB, unless you type the folder after \"hound clean\". Then only that one goes:\n    50 MB  $a/2/shop/node_modules    a package was compiled for this machine\n\n")
             assert page.contains("\n\nIn use, so not now, 30 MB:\n    30 MB  $a/3/shop/node_modules    used just now, needs an hour without use\n\n")
             // Those three don't count twice. Folders only take room on some disks, so `du` knows what it comes to.
@@ -127,7 +133,7 @@ test "every list has its reason, and the numbers add up" {
             // Whoever names a project, or anything in there, wants it.
             for named in ["$a/2/shop", "$a/2/shop/node_modules"] {
                 page = hound(named)?
-                assert page.contains("\n\n\"hound clean $named\" checks again and then deletes these without asking, 50 MB. Hound found nothing made by hand in them,\nno program running in these projects, and no change there for at least an hour:\n    50 MB  $a/2/shop/node_modules    \"npm ci\" next to it brings it back (a package was compiled for this machine)\n\n")
+                assert page.contains("\n\n\"hound clean $named\" checks again and then deletes these without asking, 50 MB. Hound found no package changed by hand in them,\nno program running in these projects, and no change there for at least an hour:\n    50 MB  $a/2/shop/node_modules    \"npm ci\" next to it brings it back (a package was compiled for this machine)\n\n")
                 assert page.ends_with("\n\nNext: hound clean $named\n0")
             }
             // This one needs an hour, and nobody's decision.
@@ -141,10 +147,10 @@ test "every list has its reason, and the numbers add up" {
             let (all, _) = disks([start.0.clone(), start.0.clone(), start.0.clone()])
             let on = disks_for(start, start, move all).0
             assert page.contains(" usable on ${quoted(on[0].path)} at the start.\n")
-            assert page.contains("\n\nDeleted. Hound found nothing made by hand in them, no program running in these projects, and no change there for at least an hour:\n    89 MB  $a/1/shop/node_modules    \"npm ci\" next to it brings it back from npm's cache\n")
+            assert page.contains("\n\nDeleted. Hound found no package changed by hand in them, no program running in these projects, and no change there for at least an hour:\n    89 MB  $a/1/shop/node_modules    \"npm ci\" next to it brings it back from npm's cache\n")
             assert page.contains("\n\nHound leaves these alone, 40 MB:\n    30 MB  $a/3/shop/node_modules    used just now, needs an hour without use\n   9.4 MB  $a/4/shop/node_modules    npm didn't put node_modules/mine there. A person decides.\n\nThese stay, 50 MB, unless you type the folder after \"hound clean\". Then only that one goes:\n    50 MB  $a/2/shop/node_modules    a package was compiled for this machine\n\nNot enough room? Ask a person what else can go. This shows what's there: hound\n0")
             page = hound("clean $a/2/shop")?
-            assert page.contains("\n\nDeleted. Hound found nothing made by hand in them, no program running in these projects, and no change there for at least an hour:\n    50 MB  $a/2/shop/node_modules    \"npm ci\" next to it brings it back (a package was compiled for this machine)\n")
+            assert page.contains("\n\nDeleted. Hound found no package changed by hand in them, no program running in these projects, and no change there for at least an hour:\n    50 MB  $a/2/shop/node_modules    \"npm ci\" next to it brings it back (a package was compiled for this machine)\n")
             assert page.contains(" more.") && page.ends_with("\n\nNot enough room? Ask a person what else can go. This shows what's there: hound\n0")
             assert bash("cd '$a' && ls -d */shop/node_modules */shop/.git/hound-* 2> /dev/null; true")? == "3/shop/node_modules\n4/shop/node_modules\n"
         }
@@ -197,17 +203,22 @@ exec 3< keep 4< logs/app 5< logs/app 6< logs/one 7< logs/hole 8< logs/little 9< 
             }
             // While Hound looks, somebody deletes one, and makes another one anew. So Hound finds both twice: in their folders, and then in the
             // programs. A Mac may list those the other way round. And of a file like `two`, it wouldn't tell the folder, because that had two names.
+            // The last one has a path that's too long to ask about. That doesn't mean it's gone. The page only names the first folders.
+            let name = "/${"d".repeat(200)}"
+            let _ = bash("cd '$a'; for i in {1..21}; do mkdir .$name; cd .$name; done; fallocate -l 20000K x")?
+            defer { let _: Option<str> = try bash("rm -r '$a$name'") }
             let start = folder_at(bytes_of(a))?
             let disk = Disk { path: start.0.clone(), room: room_at(start.0), is_minor: false, folders: [start.clone()] }
             let found = look([disk.clone()], "", std.bytes.Bytes.new(), start.0)
             let _ = bash("rm '$a/keep' '$a/logs/x (deleted)'; touch '$a/keep'")?
             std.sys.Stdio.CaptureControl.clear_stdout()
             let m = quiet_machine(a, 0)
-            let _ = with_programs(m, [disk.clone()], start.1.id) { now, gone =>
+            let _ = provide { Loud } { with_programs(m, [disk.clone()], start.1.id) { now, gone =>
                 let gone = [Gone { who: [g.who[g.who.len() - 1 - i].clone() for i in 0..g.who.len()], ..g.clone() } for g in gone]
                 finish(mut found, [], m, now, gone, understand([bytes_of(a)]) { _ => true }, start, [disk], b"", [], mut Out {})
-            }
-            assert std.sys.Stdio.CaptureControl.stdout_text()?.contains(" alone, 87 MB, biggest first:\n    68 MB  $a/keep, and 2 more$note$gone$two")
+            } }
+            trace("PAGE of a folder with ${a.len()} letters:\n${std.sys.Stdio.CaptureControl.stdout_text()?.replace("d".repeat(100), "D")}")
+            assert std.sys.Stdio.CaptureControl.stdout_text()?.contains(" alone, 106 MB, biggest first:\n    68 MB  $a/keep, and 2 more$note    20 MB  $a$name$name    A person decides.\n$gone$two")
         }
     }
 }

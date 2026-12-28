@@ -30,11 +30,22 @@ pub fn project_with(git: [u8]) -> Option<std.bytes.Bytes> needs { std.os.Libc } 
     if path.view_of().ends_with(b"/.git") { .Some(std.bytes.Bytes.from_vec(around(path).to_vec())) } else { .None }
 }
 
-/// The copies of a project that git knows, except for the main one. `git` is the folder that it keeps for one of them.
-pub fn copies_with(git: [u8]) -> Vec<std.bytes.Bytes> needs { std.os.Libc } {
-    // In that of a worktree, this says where the main one is.
-    let all = under(under(git, std.bytes.trim_ascii_end(read_plain(under(git, b"commondir")) ?? std.bytes.Bytes.new())), b"worktrees")
-    [copy for e in names_at(all) if project_with(under(all, std.bytes.of_str(e.name))) is .Some(copy)]
+/// The folder that git keeps for all copies of the project in `folder`. In that of a worktree, there's a note about where it is.
+pub fn shared_by(folder: [u8], guarded: Vec<std.bytes.Bytes>) -> Option<std.bytes.Bytes> needs { std.os.Libc, Sys } {
+    let git = git_folder(folder, guarded)?
+    let note = read_plain(under(git, b"commondir")) ?? std.bytes.Bytes.new()
+    if note.is_empty() && git.view_of().ends_with(b"/.git") { return .Some(git) }
+    match (try folder_at(under(git, std.bytes.trim_ascii_end(note)), guarded)) { .Ok((it, _)) => .Some(it), .Err(_) => .None }
+}
+
+/// All copies of a project that git knows. It keeps the folder `shared` for them. If its list, or one entry in there, is a link into something
+/// `guarded`, Hound doesn't go there, and that link itself is on the list.
+pub fn copies_with(shared: [u8], guarded: Vec<std.bytes.Bytes> = []) -> Vec<std.bytes.Bytes> needs { std.os.Libc, Sys } {
+    let list = under(shared, b"worktrees")
+    let (all, asks): (Vec<std.bytes.Bytes>, Vec<std.bytes.Bytes>) = ([], [std.bytes.Bytes.from_vec(shared.to_vec())])
+    if way(guarded, list).is_none() { all.push(list) } else { for e in names_at(list) { asks.push(under(list, std.bytes.of_str(e.name))) } }
+    for a in asks { if way(guarded, a).is_none() { all.push(a.clone()) } else if project_with(a) is .Some(copy) { all.push(copy) } }
+    all
 }
 
 /// What speaks against git bringing back the `recipe` beside `folder`, a path in the project. Nothing

@@ -122,6 +122,32 @@ test "the same folder can be at two places, and other packages are around it the
     }
 }
 
+test "where a project is mounted a second time, its links can lead elsewhere" {
+    provide { std.sys.Host, std.os.Libc, Sys } {
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        let a = t.path().clone()
+        let _ = bash("cd '$a'; mkdir -p {1,2}/{app,lib}/node_modules; echo {} | tee {1,2}/app/package.json; ln -s ../../lib 1/app/node_modules; ln -s ../../lib 2/app/node_modules")?
+        let (all, seen): (Map<FileId, str>, Set<Vec<u8>>) = (Map.new(), Set.new())
+        for i in ["1", "2"] {
+            note(mut all, mut seen, [], [], "node", i, false, b"node", std.bytes.of_str("$a/$i/app"), std.bytes.of_str("$a/$i/app"), []) { path =>
+                // Only the number of the mount is another one.
+                let its = std.text.from_utf8_lossy(path)
+                let same = if its == "$a/2/app" || its == "$a/2/app/node_modules" { its.replace("$a/2", "$a/1") } else { its.clone() }
+                (number_at(std.bytes.of_str(same)), if its.starts_with("$a/2") { 2 } else { 1 })
+            }
+        }
+        assert [all.contains(number_at(std.bytes.of_str("$a/$i/lib"))) for i in ["1", "2"]] == [true, true]
+    }
+}
+
+test "whoever serves a drive only names its place, and whoever works in there leads further inside" {
+    let drives: Vec<std.bytes.Bytes> = [bytes_of("/nas"), bytes_of("/run/user/1000/gvfs"), bytes_of("/tmp/.mount_CursorX"), bytes_of("/proc/9/cwd")]
+    for (path, far) in [("/nas/app/server.js", INSIDE), ("/nas/app", INSIDE), ("/nas", ITS_PLACE), ("/proc/9/cwd", ITS_PLACE), ("/tmp/.mount_CursorX/usr/bin/cursor", 0u64), ("/run/user/1000/gvfs/smb-share", 0)] {
+        assert "$path: ${how_far(drives, std.bytes.of_str(path), std.bytes.of_str(path))}" == "$path: $far"
+    }
+}
+
 @target(os: "linux")
 test "a program that ends while Hound follows its links doesn't hide the next one" {
     provide { std.sys.Host, std.os.Libc, Sys } {
@@ -155,6 +181,8 @@ test "whoever uses something in a folder also counts by its name, because on som
         let a = t.path().clone()
         let cases = [
             ("cd p/src; exec sleep 20", "sleep"), ("exec sleep 20 9< p/src", "sleep"), ("cd p; exec tail -f src/index", "tail"), ("exec tail -f '$a/p/src/index'", "tail"), ("exec bash -c 'read -t 20 <> pipe' x --mount 'type=bind,source=$a/p/src,target=/app'", "bash"),
+            // Whoever still has a deleted file open runs in the folders that it was in.
+            ("exec 9< p/src/index; rm p/src/index; exec sleep 20", "sleep"),
             ("exec sleep 20", ""), ("cd p/src; exec bash --norc <> ../../pipe", ""), ("cd p; exec ../hound 20 9< src", ""),
         ]
         let script = "cd '$a'; mkdir -p new/p/src; echo > new/p/src/index; mkfifo new/pipe; ln -s /bin/sleep new/hound\n"
@@ -178,12 +206,15 @@ test "whatever a program does with a network drive that nobody asked about, Houn
         let _ = bash("cd '$a'; mkfifo pipe; mkdir -p nas/{shop/node_modules,node_modules} {app,web}/node_modules/@me far; touch nas/shop/index {app,web}/package.json; ln -s nas/shop link; ln -s '$a/link/index' more; ln -s ../../../nas/shop app/node_modules/@me; ln -s '$a/nas/shop' web/node_modules; ln -s ../nas/shop/node_modules far")?
         for line in [
             "tail -f link/index", "tail -f more", "tail -f nas/shop/index", "tail -f app/../nas/shop/index", "bash -c 'read -t 20 <> pipe' x --folder='$a/nas/shop/gone'", "bash -c 'read -t 20 <> pipe' x 'cd $a/link; true'",
-            "env --chdir=nas/shop sleep 20", "env --chdir=app sleep 20", "env --chdir=web/node_modules/@me sleep 20", "env --chdir=far sleep 20", "sleep 20 5< nas/shop",
+            "bash -c 'read -t 20 <> pipe' x me@server:/ '$a/nas'", "env --chdir=nas/shop sleep 20", "env --chdir=app sleep 20", "env --chdir=web/node_modules/@me sleep 20", "env --chdir=far sleep 20", "sleep 20 5< nas/shop",
         ] {
             let number = bash("cd '$a'; (exec $line) > /dev/null 2>&1 < /dev/null & while grep -Eaq 'done; echo|^env' /proc/$$!/cmdline; do sleep 0.01; done; echo $$!")?.trim().clone()
             defer { let _: Option<str> = try bash("kill -9 $number") }
             let inside = ["$a/nas/shop", "$a/nas/shop/node_modules", "$a/nas/node_modules", "$a/nas"]
             let (all, some) = (users_of(inside, "self")?, users_of(inside, "self", [bytes_of("$a/nas")])?)
+            // Whoever works in there may need what others borrow from here, too. A link that leads there says nothing, and neither does who serves the drive.
+            let is_away = (in_use("self", mut [], [], std.sync.Atomic.new(0), [bytes_of("$a/nas")]) ?? Map.new()).contains(AWAY)
+            assert "$line: $is_away" == "$line: ${!(line.contains("=app ") || line.contains("@me") || line.contains("=far") || line.contains("5<") || line.contains("me@server"))}"
             assert "$line: ${all.any({ who => who.ends_with(" (process $number)") })}" == "$line: true"
             // Linux says what's open without asking the server.
             assert "$line: ${std.text.join(some, " ")}" == "$line: ${if line.contains("5<") { "sleep (process $number) - - -" } else { "- - - -" }}"
