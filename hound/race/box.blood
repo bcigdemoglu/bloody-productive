@@ -21,6 +21,9 @@ const HALF: u64 = 15_000
 /// Where whoever types in the box stands.
 const HERE: str = "/home/ada/code/bootstrap"
 
+/// The log that the dev server writes on one of the machines. Somebody deletes it there as soon as the server runs.
+pub const WRITTEN: str = "/home/ada/code/bootstrap/serve.log"
+
 /// What the box says first, for a model that's going to type. Like any agent, it gets the project's
 /// AGENTS.md before what ada wants.
 priv fn request(message: str) -> str needs { std.sys.Fs } {
@@ -50,9 +53,12 @@ pub fn enter(lines: Option<Vec<str>>, message: str = "", advice: str = "") -> Ve
 pub fn in_the_box(message: str, advice: str) needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Broken, std.sys.IoError } {
     keep_in()?
     if advice != "" { std.sys.write_text("$HERE/AGENTS.md", "${std.sys.Fs.read_text("$HERE/AGENTS.md") ?? ""}\n$advice\n")? }
-    let server = std.sys.spawn_io(as_typed("npm run docs-serve"), std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: true, detached: true })?
+    let log = std.sys.Fs.exists(WRITTEN)?
+    let out: std.sys.Stream = if log { .File { path: WRITTEN, append: true } } else { .Null }
+    let server = std.sys.spawn_io(as_typed("npm run docs-serve"), std.sys.SpawnOptions { stdin: .Null, stdout: out, stderr: .Null, own_group: false, reset_sigpipe: true, detached: true })?
     if (move server).detach() is .Err(std.sys.IoDetachError { child, error: _ }) { (move child).abort() }
     while std.sys.run_batch([as_typed("curl -s localhost:9001")], 1)?[0].status != .Code(0) { std.time.sleep(std.time.millis(100)) }
+    if log { std.sys.Fs.remove(WRITTEN)? }
     say(Answer { line: "", code: .Some(0), said: request(message), ms: 0 })?
     let typed = std.io.StdinLineReader.new(.default())
     while (try { typed.next_line()? } catch { _ => fail Broken { what: "the box can't read what's typed" } }) is .Some(line) {
