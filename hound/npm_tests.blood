@@ -121,22 +121,30 @@ test "a recipe for which Hound would need hours counts as one that it can't read
         defer { std.r#test.TempDir.close_quiet(move t) }
         let a = t.path()
         std.sys.Fs.create_dir("$a/one")?
-        for (names, size, count, is_noted, doubt) in [
-            (2u64, 9u64, 100u64, true, ""), (0, 9, 100, false, ""),
-            // One part under many names, with a long file or in a long recipe.
-            (200, 500_000, 0, true, "Hound can't read one"), (3_000, 9, 0, true, "Hound can't read one"),
+        let long = "x".repeat(1_200_000)
+        for (project, noted, part, packages, doubt) in [
+            (many(100), many(100), "", links(100), ""), (many(100), "", "", links(100), ""),
+            // One part under many names, with a long file, or with entries that are in each other.
+            ("", "", "\"name\": \"$long\",", names(60, ": {}", ", "), "Hound can't read one"),
+            ("", "", "", "\"x\": {${names(60, ": {", "")}\"x\": \"$long\"${"}".repeat(61)}, ${names(60, ": {}", ", ")}", "Hound can't read one"),
+            // A part that's very deep.
+            ("", "", "\"dependencies\": {${many(500)}},", "\"one${"/".repeat(3_000)}\": {\"dependencies\": {${many(500)}}}, ${links(500)}", "Hound can't read one"),
             // The project wants many packages, or many that lead to a part with a long file.
-            (0, 9, 30_000, true, "Hound can't read package.json"), (0, 500_000, 200, false, "Hound can't read package.json"),
+            (many(6_000), many(6_000), "", links(6_000), "Hound can't read package.json"), (many(60), "", "\"name\": \"$long\",", links(60), "Hound can't read package.json"),
         ] {
-            let all = std.text.join(["\"n$i\": \"1\"" for i in 0..count], ",")
-            std.sys.Fs.write("$a/package.json", std.bytes.of_str("{\"dependencies\": {$all}}"))?
-            std.sys.Fs.write("$a/one/package.json", std.bytes.of_str("{\"name\": \"${"x".repeat(size)}\", \"version\": \"1\"}"))?
-            let packages = ["\"one${"/".repeat(i)}\": {}" for i in 0..names]
-            for i in 0..count { packages.push("\"node_modules/n$i\": {\"resolved\": \"one\", \"link\": true}") }
-            let recipe = list_with(a, "${std.text.join(packages, ",")}${if packages.is_empty() { "" } else { "," }}\"\": {\"dependencies\": {${if is_noted { all } else { "" }}}}")?
-            std.sys.Fs.write("$a/package-lock.json", std.sys.Fs.read("$a/list")?)?
+            std.sys.Fs.write("$a/package-lock.json", std.bytes.of_str("{\"packages\": {\"\": {\"dependencies\": {$noted}}, $packages}}"))?
+            let .Some(recipe) = npm_list(std.bytes.of_str("$a/package-lock.json")) else { fail std.NotFound {} }
+            std.sys.Fs.write("$a/package.json", std.bytes.of_str("{\"dependencies\": {$project}}"))?
+            std.sys.Fs.write("$a/one/package.json", std.bytes.of_str("{$part \"version\": \"1\"}"))?
             let why = npm_refusal(std.bytes.of_str(a), recipe) ?? ""
             assert why.starts_with(doubt) && why.is_empty() == doubt.is_empty()
         }
     }
 }
+
+priv fn many(count: u64) -> str { std.text.join(["\"n$i\": \"1\"" for i in 0..count], ", ") }
+
+priv fn links(count: u64) -> str { std.text.join(["\"node_modules/n$i\": {\"resolved\": \"one\", \"link\": true}" for i in 0..count], ", ") }
+
+/// All of them lead to the same folder.
+priv fn names(count: u64, after: str, between: str) -> str { std.text.join(["\"one${"/".repeat(i)}\"$after" for i in 0..count], between) }
