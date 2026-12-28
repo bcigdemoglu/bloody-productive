@@ -1,4 +1,4 @@
-# Throwaway: what does a Mac tell about deleted files?
+# Throwaway: what was red in the slow round, or had no Mac, once more with the final code.
 name: Hound on a Mac
 
 on:
@@ -9,19 +9,58 @@ permissions:
   contents: read
 
 jobs:
-  try:
+  mac:
     strategy:
       fail-fast: false
       matrix:
+        # The last one has macOS 27.
         os: [macos-15, macos-26, xcode-27]
+    concurrency: hound-try-${{ matrix.os }}-${{ github.ref }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - run: sh .github/install-blood.sh
-      - run: blood test --timeout 90 -k "throwaway" -k "a deleted file takes room"
-        working-directory: hound
-      - run: cat /tmp/hound-files.txt /tmp/hound-page.txt
-        if: always()
+      - run: blood run .github/steps.blood -- check .github hound hound/strange hound/eval hound/race
+      - run: blood run -- --help
+        working-directory: hound/eval
+      - run: blood run .github/steps.blood -- build hound out/hound
+      - run: blood run .github/steps.blood -- look out/hound
+      - run: blood run .github/steps.blood -- build hound/strange out/strange
+      - run: out/strange stops hound
+      # Last, because it turns the clock back 12 days, and without the right time, no download works.
+      - run: out/strange out/hound
+
+  # GitHub's machines have nearly the same kernel, and containers share it. So this boots the ones that most cloud
+  # machines have, in a virtual machine that sees all files here, but not the disk.
+  linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        version: [v5.10]
+    concurrency: hound-try-${{ matrix.version }}-${{ github.ref }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      RUSTUP_TOOLCHAIN: 1.99.0
+      BOOT: sudo vng --run ${{ matrix.version }} --force-9p --user root --cpus 4 --memory 8G --network user --
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: sh .github/install-blood.sh
+      - run: sudo apt-get install --update --yes --no-install-recommends musl-dev btrfs-progs xfsprogs strace virtme-ng qemu-system-x86 busybox-static
+      - run: rustup toolchain install $RUSTUP_TOOLCHAIN --profile minimal --no-self-update
+      - run: blood run .github/steps.blood -- build hound out/hound
+      - run: blood run .github/steps.blood -- build hound/strange out/strange
+      - run: blood run .github/steps.blood -- build hound/trials out/trials
+      # This machine's own `unshare` wants something that Linux only has since 5.3.
+      - run: docker create --name older ubuntu:22.04
+      - run: docker cp older:/usr/bin/unshare out/
+      - run: $BOOT env PATH=$PWD/out:$PATH $PWD/out/strange $PWD/out/hound
+      # A machine full of traps, with npm's real packages.
+      - if: ${{ !cancelled() }}
+        run: $BOOT env HOME=$HOME PATH=$PWD/../../out:$PATH RUSTUP_TOOLCHAIN=$RUSTUP_TOOLCHAIN ../../out/trials ../../out/hound
+        working-directory: hound/trials
