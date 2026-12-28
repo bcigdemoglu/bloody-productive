@@ -28,8 +28,8 @@ pub struct Machine {
     pub full: Set<u64>,
     /// The project that somebody named, or nothing.
     pub named: std.bytes.Bytes,
-    /// Links that can lead to another project, and where they do: those called `node_modules`, and those among packages.
-    pub links: Vec<(std.bytes.Bytes, std.bytes.Bytes)>,
+    /// Links that can lead to another project, and the names of where they do: those called `node_modules`, and those among packages.
+    pub links: Vec<(std.bytes.Bytes, Vec<FileId>)>,
     /// Who runs Hound.
     pub user: u32,
 }
@@ -85,9 +85,9 @@ pub fn Machine.decide(mut m: Machine, folders: Vec<std.bytes.Bytes>) -> Vec<Verd
     verdicts
 }
 
-/// The link at `path`, and which folder it leads to. On a Mac, numbers last, and opening that folder could put up a question.
-pub fn link_at(move path: std.bytes.Bytes) -> (std.bytes.Bytes, std.bytes.Bytes) needs { std.os.Libc, Sys } {
-    let goal = if std.os.target() is .Linux && (try folder_at(path)) is .Ok((it, _)) { it } else { std.bytes.Bytes.new() }
+/// The link at `path`, and the names of where it leads. On a Mac, numbers last, and opening that folder could put up a question.
+pub fn link_at(move path: std.bytes.Bytes) -> (std.bytes.Bytes, Vec<FileId>) needs { std.os.Libc, Sys } {
+    let goal = if std.os.target() is .Linux && (try folder_at(path)) is .Ok((it, _)) { names_of(it) } else { [] }
     (path, goal)
 }
 
@@ -107,11 +107,19 @@ pub fn Machine.check(m: Machine, project: [u8], folders: Vec<std.bytes.Bytes>) -
     let reasons: Vec<str> = []
     if cases.any({ c => c.doubt.is_empty() }) {
         u.look(m, project)
-        // Copies for agents often share the packages of another one.
-        for (link, goal) in m.links {
-            // Not a folder around it that's only called similar, such as `node_modules_old`.
-            let user = link.view_range(0, std.bytes.find(under(link, b""), 0, link.len() + 1, b"/node_modules/"))
-            if inside(link, project).is_none() && (inside(goal, project).is_some() || (try std.os.stat_bytes(link)) is .Ok(s) && u.all.contains(FileId { dev: std.sys.stat_dev(s), ino: std.sys.stat_ino(s) })) { u.look(m, project_of(user) ?? user) }
+        // Copies for agents often share the packages of another one. And a third one can have a link to such a copy, as after
+        // `npm link`. So Hound asks again until nobody new turns up.
+        let (left, before) = ([i for i in 0..m.links.len()], ~0u64)
+        while left.len() < before {
+            before = left.len()
+            left.retain { i =>
+                let (link, goal) = m.links[i]
+                let is_user = inside(link, project).is_none() && (goal.any({ n => u.all.contains(n) }) || (try std.os.stat_bytes(link)) is .Ok(s) && u.all.contains(FileId { dev: std.sys.stat_dev(s), ino: std.sys.stat_ino(s) }))
+                // Not a folder around it that's only called similar, such as `node_modules_old`.
+                let user = link.view_range(0, std.bytes.find(under(link, b""), 0, link.len() + 1, b"/node_modules/"))
+                if is_user { u.look(m, project_of(user) ?? user) }
+                !is_user
+            }
         }
         if u.is_ours { reasons.push("whoever started Hound works in there") }
         if !u.saw_all { reasons.push("Hound can't see everything that uses it") }
