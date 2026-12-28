@@ -126,16 +126,25 @@ priv fn look_into(mut all: Map<FileId, str>, mut outputs: Vec<FileId>, mut seen:
     let roots: Vec<str> = if own == first { [""] } else { ["", "/proc/$number/root"] }
     // What's in memory may not be open any more, such as a package's `.node` file. Each has several lines, and most are shared.
     // If it's from some packages, so is what this program needs, whatever its command line says.
-    let (last, places): (Vec<u8>, Vec<std.bytes.Bytes>) = ([], [])
+    let (last, places, news): (Vec<u8>, Vec<std.bytes.Bytes>, Vec<Vec<u8>>) = ([], [], [])
     std.bytes.each_line(read_plain(std.bytes.of_str("/proc/$number/maps")) ?? std.bytes.Bytes.new(), mut std.bytes.Bytes.new()) { line, _ =>
         let (rest, path) = (line[std.bytes.find_byte(line, 0, line.len, ' ')..line.len], line[std.bytes.find_byte(line, 0, line.len, '/')..line.len])
-        if path.len > 0 && last != path { last = path.to_vec(); if is_ours || seen.insert(rest.to_vec()) { for root in roots { let file = under(b"", path, root); used.push(at(proc, file).0); if is_package(path) { places.push(std.bytes.Bytes.from_vec(around(file).to_vec())) } } } }
+        if path.len > 0 && last != path {
+            last = path.to_vec()
+            let key = rest.to_vec()
+            key.append_move(first.to_vec())
+            if is_ours || !seen.contains(key) {
+                news.push(key)
+                for root in roots { let file = under(b"", path, root); used.push(at(proc, file).0); if is_package(path) { places.push(std.bytes.Bytes.from_vec(around(file).to_vec())) } }
+            }
+        }
     }
     // A container has other names for the folders that it was given.
-    let theirs = if own != first && seen.insert(first.to_vec()) { mounts_of(number) ?? [] } else { [] }
+    let theirs = if own != first && !seen.contains(first.to_vec()) { mounts_of(number) ?? [] } else { [] }
+    if !theirs.is_empty() { let _ = seen.insert(first.to_vec()) }
     for t in theirs { if !here.contains(t) { for o in here { if o.0 == t.0 && inside(t.1, o.1) is .Some(rest) { let it = under(o.2, rest); used.push(at(proc, it).0); used.append_move(names_of(it)) } } } }
     let folder = (try std.os.readlinkat(proc, "$number/cwd", mut buf))
-    note(mut all, mut seen, [], p.1, p.0, is_ours, words, buf[0..folder.unwrap_or(0)], used, places, roots, std.text.from_utf8_lossy(first)) { path => at(proc, path).0 }
+    note(mut all, mut seen, [], p.1, p.0, is_ours, words, buf[0..folder.unwrap_or(0)], used, places, roots, std.text.from_utf8_lossy(first), news) { path => at(proc, path).0 }
     !(folder is .Err(e) && e.code == std.os.EACCES)
 }
 
@@ -145,7 +154,7 @@ pub fn is_package(path: [u8]) -> bool { std.bytes.find(path, 0, path.len, b"/nod
 /// Notes what a program uses, on both systems: what's in `used` already, the `folder` it stands in, the
 /// packages that Node would find from there and from `places`, and what its command line names. `look` says what's at a
 /// path, `seen` is for all programs, and `roots` are the folders that this one could mean with `/`. Those with the same mean the same, `whose`.
-pub fn note(mut all: Map<FileId, str>, mut seen: Set<Vec<u8>>, guarded: Vec<std.bytes.Bytes>, name: str, number: str, is_ours: bool, words: [u8], folder: [u8], move used: Vec<FileId>, move places: Vec<std.bytes.Bytes> = [], roots: Vec<str> = [""], whose: str = "", look: |[u8]| -> FileId) needs { std.os.Libc, Sys } {
+pub fn note(mut all: Map<FileId, str>, mut seen: Set<Vec<u8>>, guarded: Vec<std.bytes.Bytes>, name: str, number: str, is_ours: bool, words: [u8], folder: [u8], move used: Vec<FileId>, move places: Vec<std.bytes.Bytes> = [], roots: Vec<str> = [""], whose: str = "", move news: Vec<Vec<u8>> = [], look: |[u8]| -> FileId) needs { std.os.Libc, Sys } {
     let line = std.text.from_utf8_lossy(words)
     // These only hold what runs in them, even if they were started with the name of a project. And
     // another Hound only looks. Two that get the same project would stop each other, with their shells.
@@ -159,8 +168,6 @@ pub fn note(mut all: Map<FileId, str>, mut seen: Set<Vec<u8>>, guarded: Vec<std.
     let stands = look(here)
     if is_ours || !(is_open || is_holder) {
         used.append_move(names_of(folder))
-        // From there upwards, Node looks for packages. Each program does so for itself, because the same folder can be at several places.
-        for up in 0..std.bytes.count_byte(folder, '/') + 1 { used.push(look(under(here, std.bytes.of_str("${"../".repeat(up)}node_modules")))) }
         places.push(std.bytes.Bytes.from_vec(here.clone()))
     }
     // Paths are also in `--config=/a/b`, in `-v /a:/b` and in `node -e 'require("/a/b")'`. A name can have any
@@ -190,10 +197,13 @@ pub fn note(mut all: Map<FileId, str>, mut seen: Set<Vec<u8>>, guarded: Vec<std.
             } }
         }
     }
-    // A link in the packages leads to another project, and that one needs its own. So Hound goes on from there in the same way. Once it has been
-    // to a folder for some program, it's done with that one, except for those that mean something else with `/`, and for what started Hound.
-    let dead = 0u64
-    while places.try_pop() is .Some(place) {
+    // From these places upwards, Node looks for packages. A link in there leads to another project, and that one needs its own. So Hound goes on
+    // from there in the same way. Each program walks for itself, because the same folder can be at several places, but links are read only once
+    // for all that mean the same with `/`.
+    let (next, dead, went): (u64, u64, Set<FileId>) = (0, 0, Set.new())
+    while next < places.len() {
+        let place = places[next].clone()
+        next += 1
         let id = look(place)
         // If Hound has just moved some packages away, a link to them leads nowhere. But what was around them still tells whose they are.
         if id.ino == 0 {
@@ -201,15 +211,20 @@ pub fn note(mut all: Map<FileId, str>, mut seen: Set<Vec<u8>>, guarded: Vec<std.
             else if !around(place).is_empty() { places.push(std.bytes.Bytes.from_vec(around(place).to_vec())) }
             continue
         }
-        if !seen.insert(std.bytes.of_str("$is_ours ${id.dev} ${id.ino} $whose")) { continue }
+        if !went.insert(id) { continue }
         let list = under(place, b"node_modules")
         let packages = look(list)
         used.append_move([id, packages])
         places.push(under(place, b".."))
         if packages.ino == 0 { if kind(list) == LINK { places.push(list) } }
         // What started Hound doesn't run from where they lead. That can be in the very packages that somebody wants to clean.
-        else if !is_ours { links_out(list, guarded) { path, goal => for root in roots { places.push(under(around(path), goal, root)) } } }
+        else if !is_ours {
+            let key = std.bytes.of_str("${packages.dev} ${packages.ino} $whose")
+            if !seen.contains(key) { news.push(key); links_out(list, guarded) { path, goal => for root in roots { places.push(under(around(path), goal, root)) } } }
+        }
     }
+    // If it has ended meanwhile, Hound may have missed something. So only now, others that mean the same are spared what this one has shown.
+    if !is_ours && look(here) == stands { for n in move news { let _ = seen.insert(n) } }
     // Node calls itself `MainThread`, and Claude Code's file on a Mac is called after its version. So the
     // first word says more. But a program can put a whole line in there, with a password.
     let first = line.split("\0")[0]

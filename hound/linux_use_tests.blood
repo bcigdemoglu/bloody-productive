@@ -101,15 +101,46 @@ test "links that lead in a circle don't hold Hound up, and whoever started it do
 
 test "the same folder can be at two places, and other packages are around it there" {
     provide { std.sys.Host, std.os.Libc, Sys } {
-        let (all, seen): (Map<FileId, str>, Set<Vec<u8>>) = (Map.new(), Set.new())
-        // A container can have one project mounted inside another one. Only the second program stands there.
-        for number in ["1", "2"] {
-            note(mut all, mut seen, [], "node", number, false, b"node", std.bytes.of_str("/$number/core"), []) { path =>
-                let is_list = path.ends_with(b"node_modules")
-                FileId { dev: 1, ino: if !is_list { 7 } else if number == "2" && path.ends_with(b"/../node_modules") { 9 } else { 0 } }
+        // `other/core` is mounted inside `app`, too. Either another program stands there, or the same one names something in there.
+        let cases: Vec<Vec<(str, str)>> = [[("/other/core", ""), ("/app/parts/core", "")], [("/other/core", "/app/parts/core/x.js")]]
+        for programs in cases {
+            let (all, seen): (Map<FileId, str>, Set<Vec<u8>>) = (Map.new(), Set.new())
+            for i in 0..programs.len() {
+                let (folder, named) = programs[i]
+                note(mut all, mut seen, [], "node", "$i", false, std.bytes.of_str("node\0$named"), std.bytes.of_str(folder), []) { path =>
+                    let way: Vec<str> = []
+                    for step in std.text.from_utf8_lossy(path).replace("/proc/$i/cwd", folder).split("/") { if step == ".." { let _ = way.try_pop() } else if !step.is_empty() { way.push(step.clone()) } }
+                    let ino: u64 = match std.text.join(way, "/") { "" => 1, "other" => 2, "app" => 3, "app/parts" => 4, "other/core" | "app/parts/core" => 5, "app/parts/core/x.js" => 6, "other/node_modules" => 7, "app/node_modules" => 8, _ => 0 }
+                    FileId { dev: 1, ino }
+                }
             }
+            assert all.contains(FileId { dev: 1, ino: 7 }) && all.contains(FileId { dev: 1, ino: 8 })
         }
-        assert (all.get_view(FileId { dev: 1, ino: 9 }) ?? "-") == "node (process 2)"
+    }
+}
+
+@target(os: "linux")
+test "a program that ends while Hound follows its links doesn't hide the next one" {
+    provide { std.sys.Host, std.os.Libc, Sys } {
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        let a = t.path().clone()
+        let _ = bash("cd '$a'; mkdir -p app/node_modules lib/node_modules 1 2; echo {} > app/package.json; ln -s ../../lib app/node_modules; ln -s ../app 2/cwd")?
+        let lib = std.os.stat_bytes(std.bytes.of_str("$a/lib"))?
+        let lib = FileId { dev: std.sys.stat_dev(lib), ino: std.sys.stat_ino(lib) }
+        // Two made-up programs, with a `cwd` as in `/proc`. The first one ends after any number of questions.
+        for last in 0..30 {
+            let (all, seen, asked): (Map<FileId, str>, Set<Vec<u8>>, u64) = (Map.new(), Set.new(), 0)
+            std.os.symlink("../app", "$a/1/cwd")?
+            for number in ["1", "2"] {
+                note(mut all, mut seen, [], "node", "../$a/$number", false, b"node", std.bytes.of_str("$a/app"), []) { path =>
+                    if number == "1" { if asked == last { let _ = (try std.os.unlink_bytes(std.bytes.of_str("$a/1/cwd"))).is_ok() }; asked += 1 }
+                    if (try std.os.stat_bytes(path)) is .Ok(s) { FileId { dev: std.sys.stat_dev(s), ino: std.sys.stat_ino(s) } } else { FileId { dev: 0, ino: 0 } }
+                }
+            }
+            let _ = (try std.os.unlink_bytes(std.bytes.of_str("$a/1/cwd"))).is_ok()
+            assert "after $last: ${all.contains(lib)}" == "after $last: true"
+        }
     }
 }
 
@@ -144,13 +175,16 @@ test "Hound finds what a program uses that has its own /, but only root can star
         let is_root = (std.os.current_euid() ?? 1) == 0
         let (line, root) = if is_root { ("chroot . /bin/tail", "") } else { ("/bin/tail", a.clone()) }
         // With its own `/`, `shop.js` leads somewhere only in there. But what it has in memory, Linux lists as Hound sees it.
-        // The link in `app` leads somewhere only in there, too, as after `yarn link`. And Hound first gets to somebody else who stands in `app`.
-        let numbers = bash("cd '$a'; mkdir -p {shop,tool,app,lib}/node_modules; touch shop/cli.js app/package.json; ln -s '$root/shop/cli.js' shop.js; ln -s '$root/lib' app/node_modules; (cd app; exec sleep 20) > /dev/null 2>&1 & echo $$!; cd '$a'; cp --parents /bin/tail $$(ldd /bin/tail | grep -o '/[^ ]*') .; cp $$(grep -om1 '/.*\\.so[.0-9]*$$' /proc/self/maps) tool/node_modules/x.node
+        // The links in `app` and `tool` lead somewhere only in there, too, as after `yarn link`. And Hound first gets to somebody else, who stands
+        // in `app` and has the same file in memory.
+        let numbers = bash("cd '$a'; mkdir -p {shop,tool,app,lib,far}/node_modules; touch shop/cli.js {app,tool}/package.json; ln -s '$root/shop/cli.js' shop.js; ln -s '$root/lib' app/node_modules; ln -s '$root/far' tool/node_modules; cp --parents /bin/tail $$(ldd /bin/tail | grep -o '/[^ ]*') .; cp $$(grep -om1 '/.*\\.so[.0-9]*$$' /proc/self/maps) tool/node_modules/x.node
+(cd app; LD_PRELOAD='$a/tool/node_modules/x.node' exec sleep 20) > /dev/null 2>&1 & while ! grep -q x.node /proc/$$!/maps; do sleep 0.01; done; echo $$!
 LD_PRELOAD='$root/tool/node_modules/x.node' $line -f '$root/shop.js' '$root/app/package.json' > /dev/null 2>&1 & while ! grep -q x.node /proc/$$!/maps; do sleep 0.01; done; echo $$!")?.trim().split("\n")
-        let users = users_of(["$a/shop/node_modules", "$a/tool/node_modules/x.node", "$a/lib/node_modules"], "self")?
+        let users = users_of(["$a/shop/node_modules", "$a/tool/node_modules/x.node", "$a/lib/node_modules", "$a/far/node_modules"], "self")?
         let _ = bash("kill -9 ${std.text.join(numbers, " ")}")?
         let (sleep, tail) = ("sleep (process ${numbers[0]})", "tail (process ${numbers[1]})")
-        assert users == [tail.clone(), tail.clone(), if is_root { tail } else { sleep }]
+        let last = if is_root { tail.clone() } else { sleep }
+        assert users == [tail, last.clone(), last.clone(), last]
     }
 }
 
