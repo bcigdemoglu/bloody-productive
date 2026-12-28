@@ -48,7 +48,10 @@ priv fn Machine.follow(mut m: Machine, folder: str) needs { std.os.Libc, Sys, st
 
 /// What it says about the packages of the project in `$a/$project`.
 priv fn Machine.says(m: Machine, a: str, project: str, limit: u64 = u64.MAX) -> str needs { std.os.Libc, Sys, std.tasks.Tasks } {
-    let folder = std.bytes.Bytes.from_vec(std.bytes.of_str("$a/$project/node_modules"))
+    let (folder, links) = (std.bytes.Bytes.from_vec(std.bytes.of_str("$a/$project/node_modules")), m.links.clone())
+    let m = Machine { stores: [folder.clone()], ..m.clone() }
+    m.add_copies(mut links)
+    m.links = links
     match m.check(std.bytes.of_str("$a/$project"), [folder], limit).0[0] { .Goes(why) => why.replace("\"npm ci\" next to it brings it back from npm's cache", "goes"), .ByName(why) => "by name: $why", .InUse(why) => why.clone(), .Stays(why) => "$why. A person decides." }
 }
 
@@ -106,7 +109,7 @@ test "a folder goes if nothing speaks against it, and one thing is enough to kee
             ("around lib '\"workspaces\":[\"lib\"]'", "goes"),
             ("around shop", "goes"),
             // How it comes back.
-            ("rm -r ../cache/_cacache", "by name: needs the internet to come back"), ("rm -r ../cache", "by name: needs the internet to come back"),
+            ("rm -r ../cache/_cacache", "by name: needs the internet to come back, only dates say that nobody changed it"), ("rm -r ../cache", "by name: needs the internet to come back, only dates say that nobody changed it"),
             ("mkdir -p node_modules/ms/build/Release; touch node_modules/.package-lock.json", "by name: a package was compiled for this machine"),
             ("echo > yarn.lock", "by name: \"npm ci\" would also rewrite its yarn.lock"), ("echo > pnpm-lock.yaml; echo > bun.lock; echo > parts/part/yarn.lock", "goes"),
         ] {
@@ -164,7 +167,7 @@ test "without npm's archive, dates say whether somebody changed a package" {
             let t = std.r#test.TempDir.with_prefix("hound")?
             defer { std.r#test.TempDir.close_quiet(move t) }
             make_shop(t.path(), "echo hound > ../cache/_cacache/content-v2/sha1/32/b7/*; $change")?
-            assert "$change: ${quiet_machine(t.path(), 200).says(t.path(), "shop")}" == "$change: ${if answer.is_empty() { "by name: needs the internet to come back" } else { "$answer was changed after npm put it there. A person decides." }}"
+            assert "$change: ${quiet_machine(t.path(), 200).says(t.path(), "shop")}" == "$change: ${if answer.is_empty() { "by name: needs the internet to come back, only dates say that nobody changed it" } else { "$answer was changed after npm put it there. A person decides." }}"
         }
     }
 }
@@ -257,6 +260,7 @@ priv fn id_of(path: str) -> FileId needs { std.os.Libc } fails { std.os.Errno } 
 }
 
 priv const STRANGER: str = "node (process 4711) is running in there. A person decides."
+priv const UNSURE: str = "by name: Hound can't see everything that uses it"
 priv const YOU: str = "by name: whoever started Hound works in there"
 
 test "dates only prove something if npm did everything in one go" {
@@ -321,8 +325,9 @@ test "a folder goes only after nobody has used it for a while" {
             }
         }
 
-        // On Linux, that's what may be on another computer. A worktree can have its project there, such as in a container on a Mac.
-        for (guarded, answer) in [("shop/src", "by name: Hound can't see everything that uses it"), ("linked", "by name: Hound can't see everything that uses it"), ("shop/.git", "Hound can't read what git has. A person decides."), ("tree", "goes")] {
+        // On Linux, that's what may be on another computer. A worktree can have its project there, such as in a container on a Mac. And nobody knows
+        // whether a copy in there has packages of its own.
+        for (guarded, answer) in [("shop/src", UNSURE), ("linked", UNSURE), ("shop/.git", "Hound can't read what git has. A person decides."), ("tree", UNSURE), ("other", "goes")] {
             let m = quiet_machine(a, 200)
             m.guarded.push(std.bytes.Bytes.from_vec(std.bytes.of_str("$a/$guarded")))
             assert m.says(a, "shop") == answer
@@ -405,13 +410,73 @@ mkdir -p {deep/node_modules/holder,chain,scope}/node_modules chain/node_modules/
             assert "$path: ${m.says(a, "shop")}" == "$path: $answer"
         }
 
-        // A folder can have a name that only begins like that, and a link to these packages somewhere in it.
-        let _ = bash("cd '$a'; mkdir -p node_modules_old/app; ln -s ../../shop/node_modules node_modules_old/app")?
-        for (path, answer) in [("node_modules_old/app", STRANGER), ("node_modules_old", "goes"), ("other", "goes")] {
+        // While Hound looked, a link still led elsewhere. Before anything goes, Hound reads it again.
+        let m = quiet_machine(a, 200)
+        m.links = [(bytes_of("$a/scripts/node_modules/shop"), [])]
+        m.using.insert(id_of("$a/scripts")?, "node (process 4711)")
+        assert [m.says(a, "shop"), (m.right_now(.Some(m.using.clone()), FileId { dev: 0, ino: 0 }) ?? m).says(a, "shop")] == ["goes", STRANGER]
+
+        // If somebody works on a drive that nobody asked about, whatever others borrow may be needed there. A link in npm's folder for all projects
+        // is a sign for that, too.
+        let _ = bash("cd '$a'; mkdir -p own/lib/node_modules idle; ln -s ../../../tree own/lib/node_modules; ln -s ../pool/shop/node_modules idle")?
+        for (folder, project, answer) in [("app", "shop", UNSURE), ("own/lib", "tree", UNSURE), ("app", "tree", "goes")] {
             let m = quiet_machine(a, 200)
-            m.links.push(link_at([], std.bytes.Bytes.from_vec(std.bytes.of_str("$a/node_modules_old/app/node_modules"))))
+            m.using.insert(AWAY, "node (process 4711)")
+            m.follow("$a/$folder/node_modules")?
+            assert "$folder, $project: ${m.says(a, project)}" == "$folder, $project: $answer"
+        }
+        // A pool of disks shows the same folder on a drive of its own. Hound knows that name, but doesn't go there. `idle` has a link to that place.
+        for (path, answer) in [("pool/shop", STRANGER), ("pool/tree", "goes"), ("idle", STRANGER)] {
+            let m = quiet_machine(a, 200)
+            m.guarded.push(bytes_of("$a/pool"))
+            m.mounts.push(Mount { path: bytes_of("$a/pool"), is_far: true })
+            m.links.push(link_at(m.guarded, bytes_of("$a/idle/node_modules")))
+            m.using.insert(if path == "idle" { id_of("$a/idle")? } else { named(std.bytes.of_str("$a/$path")) }, "node (process 4711)")
+            assert "$path: ${m.says(a, "shop")}" == "$path: $answer"
+        }
+        // What agents have in memory counts for as long as anything else.
+        if std.os.target() is .Linux {
+            let copy = bash("copy=$$(mktemp -d /dev/shm/hound-XXXXXX); mkdir $$copy/src; ln -s '$a/shop/node_modules' $$copy; echo $$copy")?.trim().clone()
+            defer { let _: Option<str> = try bash("rm -r '$copy'") }
+            for (hours, answer) in [(24i64, "by name: used 1 day ago, and git has locked a copy"), (24 * 8, "goes")] {
+                let m = quiet_machine(a, hours)
+                m.links = []
+                m.follow(copy)?
+                assert m.links.len() == 1 && "$hours: ${m.says(a, "shop")}" == "$hours: $answer"
+            }
+        }
+
+        // A folder can have a name that only begins like that, and a link to these packages somewhere in it.
+        let _ = bash("cd '$a'; mkdir -p node_modules_old/app third/node_modules/.cache/copy/src; ln -s ../../shop/node_modules node_modules_old/app; ln -s '$a/shop/node_modules' third/node_modules/.cache/copy")?
+        for (path, answer) in [("node_modules_old/app", STRANGER), ("node_modules_old", "goes"), ("other", "goes"), ("third/node_modules/.cache/copy/src", STRANGER), ("third", STRANGER)] {
+            let m = quiet_machine(a, 200)
+            for link in ["node_modules_old/app/node_modules", "third/node_modules/.cache/copy/node_modules"] { m.links.push(link_at([], bytes_of("$a/$link"))) }
             m.using.insert(id_of("$a/$path")?, "node (process 4711)")
             assert "$path: ${m.says(a, "shop")}" == "$path: $answer"
+        }
+    }
+}
+
+test "git knows every copy of a project, wherever it is and however it borrows the packages" {
+    provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
+        for (change, project, place, guarded, answer) in [
+            ("ln -s ../shop/node_modules ../out", "shop", "out", "", STRANGER), ("ln -s ../shop/node_modules ../out", "shop", "", "", "goes"), ("cp -R node_modules ../out", "shop", "out", "", "goes"),
+            // Since 2.48, git can write relative names. And a copy can have a folder of its own with links to the packages.
+            ("ln -s ../shop/node_modules ../out; echo ../../../../out/.git > .git/worktrees/out/gitdir", "shop", "out", "", STRANGER),
+            ("mkdir ../out/node_modules; ln -s ../../shop/node_modules/ms ../out/node_modules", "shop", "out", "", STRANGER),
+            // The main copy borrows from another one.
+            ("mv node_modules ../out; ln -s ../out/node_modules .", "out", "shop", "", STRANGER),
+            // This one is on a drive that nobody asked about.
+            ("", "shop", "", "out", UNSURE), ("", "shop", "out", "out", STRANGER),
+        ] {
+            let t = std.r#test.TempDir.with_prefix("hound")?
+            defer { std.r#test.TempDir.close_quiet(move t) }
+            let a = t.path().clone()
+            make_shop(a, "git worktree add -q ../out 2> /dev/null; $change")?
+            let m = quiet_machine(a, 200)
+            if !guarded.is_empty() { m.guarded.push(folder_at(std.bytes.of_str("$a/$guarded"))?.0.clone()) }
+            if !place.is_empty() { for n in names_of(folder_at(std.bytes.of_str("$a/$place/src"))?.0) { m.using.insert(n, "node (process 4711)") } }
+            assert "$change, $place: ${m.says(a, project)}" == "$change, $place: $answer"
         }
     }
 }
@@ -423,7 +488,7 @@ test "only root can take a file from somebody, so only root can test it" {
             ("chown -h 1 node_modules/ms/index.js", "node_modules/ms/index.js belongs to somebody else. A person decides."), ("chown 1 node_modules", "belongs to somebody else than its project. A person decides."),
             ("chown 1 ../cache", "by name: needs the internet to come back"),
         ] } else { [
-            ("chmod 0 src", "by name: Hound can't see everything that uses it"), ("chmod 300 node_modules/ms", "Hound can't see everything in it. A person decides."), ("chmod 0 node_modules/.package-lock.json", "Hound can't read npm's own list. A person decides."),
+            ("chmod 0 src", UNSURE), ("mkdir ../closed; git worktree add -q ../closed/out 2> /dev/null; chmod 0 ../closed", UNSURE), ("chmod 300 node_modules/ms", "Hound can't see everything in it. A person decides."), ("chmod 0 node_modules/.package-lock.json", "Hound can't read npm's own list. A person decides."),
             ("chmod 500 .git", "Hound isn't allowed to write into HERE/shop/.git. A person decides."),
         ] }
         changes.push(("chmod 555 node_modules", "is protected against changes. A person decides."))

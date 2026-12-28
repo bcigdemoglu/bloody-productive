@@ -30,6 +30,8 @@ pub struct Machine {
     pub named: std.bytes.Bytes,
     /// Links that can lead to another project, and the names and the number of where they do: those called `node_modules`, and those among packages.
     pub links: Vec<(std.bytes.Bytes, Vec<FileId>)>,
+    /// All packages that Hound has found. Git can know other copies of their projects.
+    pub stores: Vec<std.bytes.Bytes> = [],
     /// Who runs Hound.
     pub user: u32,
 }
@@ -85,12 +87,34 @@ pub fn Machine.decide(mut m: Machine, folders: Vec<std.bytes.Bytes>) -> Vec<Verd
 /// The link at `path`, and the names and the number of where it leads, unless that's in something `guarded`. On a Mac, numbers last, and
 /// opening that folder could put up a question.
 pub fn link_at(guarded: Vec<std.bytes.Bytes>, move path: std.bytes.Bytes) -> (std.bytes.Bytes, Vec<FileId>) needs { std.os.Libc, Sys } {
-    let .Some(there) = way(guarded, path) else { return (path, []) }
+    let (there, is_guarded) = trail(guarded, path)
+    // Such as `/mnt/pool/shop` in a pool of disks. Hound knows its own folders by that name, too.
+    if is_guarded { return (path, names_of(there)) }
     let goal = if std.os.target() is .Linux && (try folder_at(there)) is .Ok((it, _)) { names_of(it) } else { [] }
     if (try std.os.stat_bytes(there)) is .Ok(s) { goal.push(FileId { dev: std.sys.stat_dev(s), ino: std.sys.stat_ino(s) }) }
     // Such as `node_modules/@me`, for all of somebody's packages at once.
     if name_of(path).starts_with(b"@") { for e in names_at(there) { goal.push(number_at(under(there, std.bytes.of_str(e.name)), guarded)) } }
     (path, goal)
+}
+
+/// Adds the links in other copies of these projects, at the same places, wherever git says that those copies are. What a look at the disks has found
+/// already is known.
+pub fn Machine.add_copies(m: Machine, mut links: Vec<(std.bytes.Bytes, Vec<FileId>)>) needs { std.os.Libc, Sys } {
+    let (known, asked, target): (Set<Vec<u8>>, Set<Vec<u8>>, [u8; 4096]) = (Set.new(), Set.new(), [0u8; 4096])
+    for s in m.stores { let _ = known.insert(s.clone().into_vec()) }
+    for (link, _) in m.links { let _ = known.insert(link.clone().into_vec()) }
+    for s in m.stores { if project_of(around(s)) is .Some(p) && shared_by(p, m.guarded) is .Some(shared) { for place in [inside(s, p) ?? b"", b"node_modules"] {
+        if !asked.insert(under(shared, place).into_vec()) { continue }
+        for copy in copies_with(shared, m.guarded) {
+            let (its, is_guarded) = trail(m.guarded, copy)
+            let code = if is_guarded { std.os.EXDEV } else { match (try folder_at(its)) { .Ok((real, _)) => { its = real; 0 }, .Err(e) => e.code } }
+            // Nobody knows what's in there, but maybe who works there.
+            if is_closed(code) { links.push((under(its, b"node_modules"), [named(shared)])) }
+            let store = under(its, place)
+            if code != 0 || known.contains(store.clone().into_vec()) { continue }
+            if link_in(m.guarded, store, "", mut target).is_some() { links.push(link_at(m.guarded, store)) } else { links_out(store, m.guarded) { path, _ => links.push(link_at(m.guarded, std.bytes.Bytes.from_vec(path.to_vec()))) } }
+        }
+    } } }
 }
 
 /// Decides about some `folders` in `project`. Also answers the numbers of everything in there, because a
@@ -102,21 +126,31 @@ pub fn Machine.check(m: Machine, project: [u8], folders: Vec<std.bytes.Bytes>, l
     let u = Use { last: 0 }
     // Most folders that stay do so for a reason that's quick to see.
     let cases = folders.map { folder => Case { doubt: m.first_doubt(project, names, folder) ?? what_blocks(git, folder) } }
-    if cases.any({ c => c.doubt.is_empty() }) { u.look(m, project) }
+    if cases.any({ c => c.doubt.is_empty() }) {
+        u.look(m, project)
+        if shared_by(project, m.guarded) is .Some(shared) { u.note_name(m, shared) }
+    }
     for i in 0..folders.len() { if cases[i].doubt.is_empty() { cases[i].look(m, project, folders[i], limit, mut u) } }
     let reasons: Vec<str> = []
     if cases.any({ c => c.doubt.is_empty() }) {
         // Copies for agents often share the packages of another one. And a third one can have a link to such a copy, as after
         // `npm link`. So Hound asks again until nobody new turns up.
-        let (left, before) = ([i for i in 0..m.links.len()], ~0u64)
+        let (left, before, users): (Vec<u64>, u64, Vec<std.bytes.Bytes>) = ([i for i in 0..m.links.len()], ~0, [])
         while left.len() < before {
             before = left.len()
             left.retain { i =>
                 let (link, goal) = m.links[i]
-                let is_user = inside(link, project).is_none() && goal.any({ n => u.all.contains(n) })
-                // Not a folder around it that's only called similar, such as `node_modules_old`.
-                let user = link.view_range(0, std.bytes.find(under(link, b""), 0, link.len() + 1, b"/node_modules/"))
-                if is_user { u.look(m, project_of(user) ?? user, true) }
+                let (is_user, path) = (inside(link, project).is_none() && goal.any({ n => u.all.contains(n) }), under(link, b""))
+                // If somebody works on a drive that Hound leaves out, whatever others can borrow may be needed there, too.
+                if is_user && m.using.contains(AWAY) { u.saw_all = false }
+                // Whoever these packages belong to. That can be a copy in the packages of another project, but not a folder that's only called similar, such
+                // as `node_modules_old`. And npm's folder for all projects doesn't need what `npm link` puts there.
+                if is_user { for end in 1..link.len() { if path.view_range(end, path.len()).starts_with(b"/node_modules/") {
+                    let user = link.view_range(0, end)
+                    if end + 13 < link.len() && is_npms_own(under(user, b"node_modules")) { continue }
+                    if !m.is_guarded(user) { user = project_of(user) ?? user }
+                    if !users.any({ x => x == user }) { users.push(std.bytes.Bytes.from_vec(user.to_vec())); u.look(m, user, true) }
+                } } }
                 !is_user
             }
         }
@@ -189,11 +223,14 @@ priv fn Machine.is_guarded(m: Machine, path: [u8]) -> bool { is_in(m.guarded, pa
 
 /// Goes through everything in `folder`, and notes who used it. If it only `borrows` packages, those of its own don't count, whatever made them.
 priv fn Use.look(mut u: Use, m: Machine, folder: [u8], borrows: bool = false) needs { std.os.Libc, Sys } {
-    if m.is_guarded(folder) { u.saw_all = false; return }
+    if m.is_guarded(folder) { u.saw_all = false; u.note_name(m, folder); return }
     let .Ok((top, start)) = (try folder_at(folder)) else { u.saw_all = false; return }
     if !m.can_tell_use(top) { u.saw_all = false }
     note_use(mut u, m, start, false)
-    note_use(mut u, m, Entry { id: named(top), ..start.clone() }, false)
+    u.note_name(m, top)
+    // A pool of disks shows the same folder on a drive of its own, such as `/mnt/disk1/shop` in `/mnt/pool/shop`. Hound doesn't go there, but
+    // programs in there have that name.
+    for at in m.mounts { if at.is_far && at.path != b"/" { for i in 0..top.len() { if top.byte(i) == '/' { u.note_name(m, under(at.path, top.view_range(i + 1, top.len()))) } } } }
     let buf = std.bytes.Bytes.new()
     // The second one says whether it's git's.
     let waiting: Vec<(std.bytes.Bytes, bool)> = [(top, false)]
@@ -218,6 +255,9 @@ priv fn Use.look(mut u: Use, m: Machine, folder: [u8], borrows: bool = false) ne
         if !saw_all { u.saw_all = false }
     }
 }
+
+/// Notes that the folder at `path` belongs to it, going only by that name.
+priv fn Use.note_name(mut u: Use, m: Machine, path: [u8]) { note_use(mut u, m, Entry { is_folder: true, is_elsewhere: false, bytes: 0, links: 1, id: named(path), room: 0 }, false) }
 
 /// Notes what a file or folder says about it. Reading only counts for packages.
 priv fn note_use(mut u: Use, m: Machine, e: Entry, is_package: bool, is_index: bool = false) {
@@ -458,6 +498,7 @@ priv fn Case.look(mut c: Case, m: Machine, project: [u8], folder: [u8], limit: u
     if !c.doubt.is_empty() { return }
     // With `sudo`, that's the cache of somebody else.
     if !has_all || !((try folder_at(m.npm_cache)) is .Ok((_, cache)) && cache.owner == owner && is_in_npm_cache(m.npm_cache, recipe, around(folder))) { c.reasons.push("needs the internet to come back") }
+    if !has_all { c.reasons.push("only dates say that nobody changed it") }
     if was_built { c.reasons.push("a package was compiled for this machine") }
     // npm writes that file anew with every install. Whatever git doesn't have of it would be lost.
     if !is_missing(under(around(folder), b"yarn.lock")) { c.reasons.push("\"npm ci\" would also rewrite its yarn.lock") }

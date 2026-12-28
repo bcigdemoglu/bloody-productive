@@ -24,7 +24,7 @@ pub fn main() -> u8 {
 }
 
 /// Does what `words` ask for. Answers with the exit code.
-priv fn answer(words: Vec<std.bytes.Bytes>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Clock, std.os.Libc, Sys, std.tasks.Tasks } {
+priv fn answer(words: Vec<std.bytes.Bytes>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Process, std.os.Libc, Sys, std.tasks.Tasks } {
     let out = Out {}
     // Everything after it is text, even if it looks like a folder.
     if words.len() > 0 && ["feedback", "-feedback", "--feedback"].any({ w => words[0] == std.bytes.of_str(w) }) {
@@ -79,21 +79,19 @@ priv fn answer(words: Vec<std.bytes.Bytes>) -> u8 needs { std.sys.Stdio, std.sys
     let (links, stores): (Vec<(std.bytes.Bytes, Vec<FileId>)>, Vec<std.bytes.Bytes>) = ([], [found.path(p) for p in found.node_modules()])
     found.add_links(mut links)
     if !aside.is_empty() && stores.any({ s => project_of(around(s)).is_some() }) { look(aside).add_links(mut links) }
-    // Another copy of the one that somebody named can borrow its packages at the same place, wherever git says that copy is.
-    if !named.is_empty() && git_folder(named, guarded) is .Some(git) { for copy in copies_with(git) { for s in stores { links.push((under(copy, inside(s, named) ?? b""), [])) } } }
     // Whatever another Hound moves after the question who's running, this one can't judge. So it may only know
     // what was there before.
     let elsewhere = found.leftovers_elsewhere(start.0, guarded)
     let npm_cache = std.os.env_bytes("npm_config_cache") ?? std.os.env_bytes("NPM_CONFIG_CACHE") ?? under(home.0, b".npm")
     let npm_cache = if way(guarded, under(npm_cache, b"_cacache/content-v2")).is_some() { move npm_cache } else { std.bytes.Bytes.new() }
-    let m = Machine { using: Map.new(), mounts: [], guarded, npm_cache, now: 0, full: Set.new(), named, links, user: std.os.current_euid() ?? ~0 }
+    let m = Machine { using: Map.new(), mounts: [], guarded, npm_cache, now: 0, full: Set.new(), named, links, stores, user: std.os.current_euid() ?? ~0 }
     with_programs(m, if typed.wants_clean && typed.unknown.is_none() { [] } else { disks }, start.1.id) { now, gone => finish(mut found, elsewhere, m, now, gone, typed, start, disks, home.0, if is_all { seen } else { [] }, mut out) }
 }
 
 /// Finds out how the machine `m` is now, and which deleted files on `disks` programs have open. Hands both to `then`. The first is `None` if the
 /// system doesn't tell.
 @inline
-pub fn with_programs(m: Machine, disks: Vec<Disk>, asked: FileId, then: (Option<Machine>, Vec<Gone>) -> u8) -> u8 needs { std.sys.Clock, std.os.Libc, Sys, std.tasks.Tasks } {
+pub fn with_programs(m: Machine, disks: Vec<Disk>, asked: FileId, then: (Option<Machine>, Vec<Gone>) -> u8) -> u8 needs { std.sys.Clock, std.sys.Process, std.os.Libc, Sys, std.tasks.Tasks } {
     let (is_back, steps, code) = (std.sync.WaitFlag.new(), std.sync.Atomic.new(0u64), 0u8)
     scope {
         let programs = fork { let gone: Vec<Gone> = []; let now = m.right_now(in_use("self", mut gone, disks, steps, m.guarded), asked); is_back.notify_all(); (now, gone) }
@@ -103,7 +101,7 @@ pub fn with_programs(m: Machine, disks: Vec<Disk>, asked: FileId, then: (Option<
         let (now, gone): (Option<Machine>, Vec<Gone>) = if is_stuck { std.tasks.Task.cancel(move programs); (.None, []) } else { std.tasks.Task.join_ok(move programs) }
         code = then(now, gone)
         // At the end of this block, Hound would wait for that drive, too.
-        if is_stuck { std.os.exit(code) }
+        if is_stuck { std.sys.Process.exit(code) }
     }
     std.sync.WaitFlag.close(move is_back)
     code
@@ -132,7 +130,7 @@ pub fn guarded_on(disks: Vec<Disk>, named: [u8], home: [u8]) -> Vec<std.bytes.By
 
 /// Decides about what was found, and about the leftovers `elsewhere`. Then it shows that, or deletes what may
 /// go. `rooms` are those of the disks, or none if nobody asked about all of them. Answers with the exit code.
-priv fn finish(mut found: Found, elsewhere: Vec<(std.bytes.Bytes, Row)>, known: Machine, now: Option<Machine>, gone: Vec<Gone>, typed: Typed, start: (std.bytes.Bytes, Entry), disks: Vec<Disk>, home: [u8], rooms: Vec<Room>, mut out: Out) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Clock, std.os.Libc, Sys, std.tasks.Tasks } {
+priv fn finish(mut found: Found, elsewhere: Vec<(std.bytes.Bytes, Row)>, known: Machine, now: Option<Machine>, gone: Vec<Gone>, typed: Typed, start: (std.bytes.Bytes, Entry), disks: Vec<Disk>, home: [u8], rooms: Vec<Room>, mut out: Out) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Process, std.os.Libc, Sys, std.tasks.Tasks } {
     if found.has_image { out.say("What came with the image isn't listed. Deleting it frees nothing.\n") }
     let deleted = 0u64
     for g in gone { deleted += g.bytes }
@@ -199,11 +197,9 @@ priv fn finish(mut found: Found, elsewhere: Vec<(std.bytes.Bytes, Row)>, known: 
         // Everybody has dozens of those.
         let parts = g.clone().into_str_lossy().split("/com.apple.")
         let name = if parts.len() > 1 { "${quoted(std.bytes.of_str(parts[0]))}/com.apple.*" } else { quoted(g) }
-        // Every desktop has some drives in the system's own folders, and nobody keeps a project there.
-        let is_known = if std.os.target() is .MacOs { inside(g, start.0).is_some() } else { !g.view_of().starts_with(b"/tmp/.mount_") && !"/dev /etc /proc /run /sys".split(" ").any({ f => inside(g, std.bytes.of_str(f)).is_some() }) }
-        if is_known && !left_out.contains(name) { left_out.push(name) }
+        if (if std.os.target() is .MacOs { inside(g, start.0).is_some() } else { !is_the_systems(g) }) && !left_out.contains(name) { left_out.push(name) }
     }
-    let left_out = if left_out.is_empty() { "" } else { "Left out unless you name one, because ${if std.os.target() is .MacOs { "macOS may ask a person first" } else { "it may be on another computer" }}: ${std.text.join(left_out, ", ")}\n" }
+    let left_out = if left_out.is_empty() { "" } else { "Left out unless you name one, because ${if std.os.target() is .MacOs { "macOS may ask a person first" } else { "drives like these can hang" }}: ${std.text.join(left_out, ", ")}\n" }
     let may_finish: Vec<(std.bytes.Bytes, Row)> = []
     for (path, row) in move leftovers {
         let left = "packages${if project_with(around(path)) is .Some(p) { " of a folder in ${quoted(p)}" } else { "" }}, left by a stopped \"hound clean\""

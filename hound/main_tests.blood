@@ -1,15 +1,21 @@
 namespace hound
 
 /// What Hound prints for these words, and then its exit code. An empty line is one empty word.
-priv fn hound(line: str) -> str needs { std.sys.Stdio, std.sys.Stdio.CaptureControl, std.sys.Env, std.sys.Clock, std.os.Libc, Sys, std.tasks.Tasks } fails { std.Malformed } {
+priv fn hound(line: str) -> str needs { std.sys.Stdio, std.sys.Stdio.CaptureControl, std.sys.Env, std.sys.Clock, std.sys.Process, std.os.Libc, Sys, std.tasks.Tasks } fails { std.Malformed } {
     // It really deletes. So it only ever gets a folder that a test has just made, and never all of
     // somebody's machine.
     assert !line.contains("clean") || line.contains("/.hound.blood-tmp-")
     let words: Vec<std.bytes.Bytes> = []
     for w in line.split(" ") { words.push(std.bytes.Bytes.from_vec(std.bytes.of_str(w))) }
     std.sys.Stdio.CaptureControl.clear_stdout()
-    let code = answer(words)
+    let code = provide { Loud } { answer(words) }
     "${std.sys.Stdio.CaptureControl.stdout_text()?}$code"
+}
+
+/// If the question about programs hangs, Hound ends right there, and a look with a 0. Then a test would count as passed without having checked anything.
+priv layer Loud: std.sys.Process needs { std.sys.Process } {
+    fn exit(code: u8) { std.sys.Process.exit(if code == 0 { 3 } else { code }) }
+    ..
 }
 
 test "every guess is a look, and only a look" {
@@ -197,17 +203,21 @@ exec 3< keep 4< logs/app 5< logs/app 6< logs/one 7< logs/hole 8< logs/little 9< 
             }
             // While Hound looks, somebody deletes one, and makes another one anew. So Hound finds both twice: in their folders, and then in the
             // programs. A Mac may list those the other way round. And of a file like `two`, it wouldn't tell the folder, because that had two names.
+            // The last one has a name that's too long to ask about. That doesn't mean it's gone.
+            let long = "/${"d".repeat(200)}".repeat(21)
+            let _ = bash("cd '$a'; for i in {1..21}; do mkdir ${"d".repeat(200)}; cd ${"d".repeat(200)}; done; fallocate -l 20000K x")?
+            defer { let _: Option<str> = try bash("rm -r '$a/${"d".repeat(200)}'") }
             let start = folder_at(bytes_of(a))?
             let disk = Disk { path: start.0.clone(), room: room_at(start.0), is_minor: false, folders: [start.clone()] }
             let found = look([disk.clone()], "", std.bytes.Bytes.new(), start.0)
             let _ = bash("rm '$a/keep' '$a/logs/x (deleted)'; touch '$a/keep'")?
             std.sys.Stdio.CaptureControl.clear_stdout()
             let m = quiet_machine(a, 0)
-            let _ = with_programs(m, [disk.clone()], start.1.id) { now, gone =>
+            let _ = provide { Loud } { with_programs(m, [disk.clone()], start.1.id) { now, gone =>
                 let gone = [Gone { who: [g.who[g.who.len() - 1 - i].clone() for i in 0..g.who.len()], ..g.clone() } for g in gone]
                 finish(mut found, [], m, now, gone, understand([bytes_of(a)]) { _ => true }, start, [disk], b"", [], mut Out {})
-            }
-            assert std.sys.Stdio.CaptureControl.stdout_text()?.contains(" alone, 87 MB, biggest first:\n    68 MB  $a/keep, and 2 more$note$gone$two")
+            } }
+            assert std.sys.Stdio.CaptureControl.stdout_text()?.contains(" alone, 107 MB, biggest first:\n    68 MB  $a/keep, and 2 more$note    20 MB  $a$long/x    A person decides.\n$gone$two")
         }
     }
 }
