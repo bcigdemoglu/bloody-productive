@@ -14,6 +14,8 @@ On December 28, the owner asked for all open issues to be solved before the rele
 - [ ] **Issue #9,** deleted files that a program still has open, on `claude/hound-deleted`: ordinary rows among the biggest things, with the program’s name. A person decides.
 - [ ] **Issue #13, the last gap,** on `claude/hound-archive`: wherever dates prove nothing, compare a package with npm’s own archive. That should also cure what a `cp -r` hides.
 - [ ] **Issue #12,** on `claude/hound-get`: Homebrew on Linux, and a line for machines without npm and Homebrew. No `.deb` and no container image; the reasons are in `hound/ideas/distribution.md` on that branch.
+- [ ] **Chains of links:** `app` uses `lib`, and `lib` uses `core`, as after `npm link`. If a program only stood in `app`, `hound clean` often deleted the packages of `core`, on any disk (10 of 25 tries). An old gap, also on `main`, found on December 28. Being cured on `claude/hound-by-name`.
+- [ ] **A last pass over the pages:** the sizes in `Hound.md` and `hound/install.md` (“under 900 KB” probably won’t hold). That `du` is quicker in a tiny folder: Hound also looks at every running program, and that takes about 20 ms even for an empty one (issue #13).
 - [ ] **Then,** in this order: freeze the program, quick checks, one slow round (`hound-slow-checks.yml` by hand; if macOS gets no machine within 15 minutes, run the failed job again), a free round with models on the new rows, a pull request, a merge commit, no squash. The rehearsal of the release (`hound-release.yml` by hand on `claude/stoic-keller-llmhqb`), and renew `claude/hound-released`.
 
 ## 2. Waiting for the owner
