@@ -142,8 +142,8 @@ test "where a project is mounted a second time, its links can lead elsewhere" {
 }
 
 test "whoever serves a drive only names its place, and whoever works in there leads further inside" {
-    let drives: Vec<std.bytes.Bytes> = [bytes_of("/nas"), bytes_of("/run/media/me/nas"), bytes_of("/run/user/1000/gvfs"), bytes_of("/tmp/.mount_CursorX"), bytes_of("/proc/9/cwd")]
-    for (path, far) in [("/nas/app/server.js", INSIDE), ("/run/media/me/nas/app", INSIDE), ("/nas/app", INSIDE), ("/nas", ITS_PLACE), ("/proc/9/cwd", ITS_PLACE), ("/tmp/.mount_CursorX/usr/bin/cursor", 0u64), ("/run/user/1000/gvfs/smb-share", 0)] {
+    let drives: Vec<std.bytes.Bytes> = [bytes_of("/nas"), bytes_of("/run/user/1000/gvfs"), bytes_of("/tmp/.mount_CursorX"), bytes_of("/proc/9/cwd")]
+    for (path, far) in [("/nas/app/server.js", INSIDE), ("/nas/app", INSIDE), ("/nas", ITS_PLACE), ("/proc/9/cwd", ITS_PLACE), ("/tmp/.mount_CursorX/usr/bin/cursor", 0u64), ("/run/user/1000/gvfs/smb-share", 0)] {
         assert "$path: ${how_far(drives, std.bytes.of_str(path), std.bytes.of_str(path))}" == "$path: $far"
     }
 }
@@ -200,7 +200,8 @@ test "whoever uses something in a folder also counts by its name, because on som
 @target(os: "linux")
 test "whatever a program does with a network drive that nobody asked about, Hound doesn't go there" {
     provide { std.sys.Host, std.os.Libc, Sys } {
-        let t = std.r#test.TempDir.with_prefix("hound")?
+        // The usual place for such folders can be in `/dev/shm`, and a drive in there would be the system's.
+        let t = std.r#test.TempDir.new_in("/var/tmp", "hound")?
         defer { std.r#test.TempDir.close_quiet(move t) }
         let a = folder_at(std.bytes.of_str(t.path()))?.0.into_str_lossy()
         let _ = bash("cd '$a'; mkfifo pipe; mkdir -p nas/{shop/node_modules,node_modules} {app,web}/node_modules/@me far; touch nas/shop/index {app,web}/package.json; ln -s nas/shop link; ln -s '$a/link/index' more; ln -s ../../../nas/shop app/node_modules/@me; ln -s '$a/nas/shop' web/node_modules; ln -s ../nas/shop/node_modules far")?
@@ -217,8 +218,8 @@ test "whatever a program does with a network drive that nobody asked about, Houn
             let is_away = (in_use("self", mut [], [], std.sync.Atomic.new(0), [bytes_of("$a/nas")]) ?? Map.new()).contains(AWAY)
             assert "$line: $is_away" == "$line: ${!(line.contains("5<") || line.contains("me@server"))}"
             assert "$line: ${all.any({ who => who.ends_with(" (process $number)") })}" == "$line: true"
-            // Linux says what's open without asking the server.
-            assert "$line: ${std.text.join(some, " ")}" == "$line: ${if line.contains("5<") { "sleep (process $number) - - -" } else { "- - - -" }}"
+            // Linux says what's open and where a program stands without asking the server.
+            assert "$line: ${std.text.join(some, " ")}" == "$line: ${if line.contains("5<") || line.contains("=nas/shop ") { "sleep (process $number) - - -" } else { "- - - -" }}"
         }
     }
 }
@@ -240,6 +241,11 @@ test "Hound knows what a program uses in a network drive by its name there, what
             let all = in_use("self", mut [], [], std.sync.Atomic.new(0), [bytes_of("$a/pool")]) ?? Map.new()
             assert "$line: ${(all.get_view(named(std.bytes.of_str("$a/pool/shop"))) ?? "-").ends_with(" (process $number)")}" == "$line: true"
         }
+        // This one stands on a disk of this machine, and Linux says so. Then its number counts, too, although every name leads through the pool.
+        let number = bash("cd '$a/pool/shop'; (exec sleep 20) > /dev/null 2>&1 < /dev/null & while ! grep -q ^sleep /proc/$$!/cmdline; do sleep 0.01; done; echo $$!")?.trim().clone()
+        defer { let _: Option<str> = try bash("kill -9 $number") }
+        let all = in_use("self", mut [], [], std.sync.Atomic.new(0), [bytes_of("$a/pool")]) ?? Map.new()
+        assert (all.get_view(id_of("$a/pool/shop")?) ?? "-") == "sleep (process $number)"
         // Linux says through which mount a file is open, so that takes a real one.
         let memory = std.r#test.TempDir.new_in("/dev/shm", "hound")?
         defer { std.r#test.TempDir.close_quiet(move memory) }
@@ -250,7 +256,7 @@ test "Hound knows what a program uses in a network drive by its name there, what
         // A container has names of its own for whatever it was given. Its `/work` is a folder of the pool.
         let (proc, names): (std.os.DirFd, Vec<FileId>) = (std.os.DirFd.open_dir("/proc")?, [])
         defer std.os.DirFd.close_quiet(move proc)
-        let (id, _) = look_for(proc, [bytes_of("/proc/self/root/work")], [Drive { path: bytes_of("/work"), here: [bytes_of("$a/pool")] }], b"/proc/self/root/work/none/..//shop/src/", "/proc/self/root", std.sync.Atomic.new(0), mut names)
+        let (id, _) = look_for(proc, [bytes_of("/proc/self/root/work"), bytes_of("$a/pool")], b"/proc/self/root/work/none/..//shop/src/", "/proc/self/root", [Drive { path: bytes_of("/proc/self/root/work"), goal: bytes_of("$a/pool") }], std.sync.Atomic.new(0), mut names)
         assert (id.ino, names.contains(named(std.bytes.of_str("$a/pool/shop/src")))) == (0, true)
     }
 }

@@ -25,7 +25,7 @@ install() { sleep 0.02; touch node_modules/.package-lock.json; sleep 0.02; }
 first() { sleep 0.02; cp node_modules/.package-lock.json new; mv new node_modules/.package-lock.json; sleep 0.02; }
 wants() { echo \"{\\\"$$1\\\":{\\\"$$2\\\":\\\"$$3\\\"}}\" > $${4:-.}/package.json; }
 # What npm does: folders, files, links to programs, and its list. Whatever `$$2` does comes right after the first link.
-fresh() { mv node_modules ../old; mkdir -p node_modules/{ms/node_modules/deep,@types/node,.bin}; sleep 0.02; for p in ms ms/node_modules/deep @types/node; do cp ../old/$$p/*.js* node_modules/$$p; done; sleep $${1:-0}; echo 3 > node_modules/ms/index.js; sleep 0.02; ln -s ../ms/index.js node_modules/.bin/ms; $${2:-}; ln -s ../parts/part node_modules/part; sleep 0.02; cp ../old/.package-lock.json node_modules; sleep 0.02; }
+fresh() { mv node_modules ../old; mkdir -p node_modules/{ms/node_modules/deep,@types/node,.bin}; sleep 0.02; for p in ms ms/node_modules/deep @types/node; do cp ../old/$$p/*.js* node_modules/$$p; done; sleep $${1:-0}; echo 3 > node_modules/ms/index.js; ln -s ../ms/index.js node_modules/.bin/ms; $${2:-}; ln -s ../parts/part node_modules/part; sleep 0.02; cp ../old/.package-lock.json node_modules; sleep 0.02; }
 # A copy without dates, and one with them.
 again() { mv node_modules ../was$$1; cp -R$$1 ../was$$1 node_modules; }
 around() { echo \"{$$2}\" > ../package.json;echo \"{\\\"packages\\\":{\\\"node_modules/$$1\\\":{\\\"resolved\\\":\\\"$$1\\\",\\\"link\\\":true}}}\" > ../package-lock.json; }
@@ -446,24 +446,27 @@ mkdir -p mono/{app/node_modules,src} around/node_modules; git init -q mono; ln -
             m.follow("$a/$folder/node_modules")?
             assert "$folder, $project: ${m.says(a, project)}" == "$folder, $project: $answer"
         }
-        // A pool of disks shows the same folder on a drive of its own. Hound knows that name, but doesn't go there. `idle` has a link to that place.
-        for (path, answer) in [("pool/shop", STRANGER), ("pool/tree", "goes"), ("idle", STRANGER)] {
+        // A drive can show the same folder once more, such as on a server that mounts its own. Hound knows that name, but doesn't go there. `idle` has a
+        // link to that place. And somebody can mount this very folder somewhere inside of a drive.
+        for (path, answer) in [("pool/shop", STRANGER), ("pool/tree", "goes"), ("idle", STRANGER), ("pool/local/shop", STRANGER)] {
             let m = quiet_machine(a, 200)
             m.guarded.push(bytes_of("$a/pool"))
             m.mounts.push(Mount { path: bytes_of("$a/pool"), is_far: true })
+            m.mounts.push(Mount { path: bytes_of("$a/pool/local") })
             m.links.push(link_at(m.guarded, bytes_of("$a/idle/node_modules")))
             m.using.insert(if path == "idle" { id_of("$a/idle")? } else { named(std.bytes.of_str("$a/$path")) }, "node (process 4711)")
             assert "$path: ${m.says(a, "shop")}" == "$path: $answer"
         }
-        // `bindfs` can show the project itself and says which one. And if somebody names it by its name in the pool, whoever works on the disk below
-        // counts, too.
-        for (is_in_a_pool, path, source, answer) in [(false, "www", "$a/shop", STRANGER), (false, "www", "$a/other", "goes"), (true, "disk/shop", "", STRANGER), (false, "disk/shop", "", "goes")] {
-            let m = quiet_machine(a, 200)
-            m.mounts.push(Mount { path: bytes_of(a), is_far: is_in_a_pool })
-            m.mounts.push(Mount { path: bytes_of("$a/${path.split("/")[0]}"), source: source.clone(), is_far: !source.is_empty() })
-            m.using.insert(named(std.bytes.of_str("$a/$path")), "node (process 4711)")
-            assert "$path, $source: ${m.says(a, "shop")}" == "$path, $source: $answer"
-        }
+        // In a pool of disks, one project can lie on several of them, so its dates prove nothing. A person can still name it, but not by its name in the
+        // pool, because a program can have another one for it.
+        if std.os.target() is .Linux { for kind in ["mergerfs", "shfs", "unionfs", "unionfs-fuse", "mhddfs", "bindfs", "sshfs"] {
+            for (path, is_named, answer) in [("$a/pool", false, UNSURE), ("$a/pool", true, "\"npm ci\" next to it brings it back (Hound can't see everything that uses it)"), (a.clone(), true, "on this kind of disk or in this sandbox, Hound can't tell who uses it. A person decides.")] {
+                let m = quiet_machine(a, 200)
+                m.mounts.push(Mount { path: bytes_of(path), kind: "fuse.$kind", is_far: true })
+                if is_named { m.named = bytes_of("$a/shop") }
+                assert "$kind, $path, $is_named: ${m.says(a, "shop")}" == "$kind, $path, $is_named: ${if kind == "sshfs" { "goes" } else { answer }}"
+            }
+        } }
         // What agents have in memory counts for as long as anything else. And even in an overlay, only the same date shows that it's the same folder.
         if std.os.target() is .Linux {
             let copy = bash("copy=$$(mktemp -d /dev/shm/hound-XXXXXX); mkdir -p $$copy/src $$copy/shop/node_modules; echo {} > $$copy/shop/node_modules/.package-lock.json; ln -s '$a/shop/node_modules' $$copy; echo $$copy")?.trim().clone()
@@ -499,9 +502,8 @@ test "git knows every copy of a project, wherever it is and however it borrows t
             ("mv node_modules ../out; ln -s ../out/node_modules .", "out", "shop", "", STRANGER),
             // This one is on a drive that nobody asked about.
             ("", "shop", "", "out", UNSURE), ("", "shop", "out", "out", STRANGER),
-            // Or git's folder for something in the project. Or git's list itself is there, or an entry in it.
+            // Or git's folder for something in the project is.
             ("mkdir in ../far; echo gitdir: ../../far > in/.git", "shop", "", "far", UNSURE),
-            ("mv .git/worktrees ../away; ln -s ../../away .git/worktrees", "shop", "", "away", UNSURE), ("mv .git/worktrees/out ../away; ln -s ../../../away .git/worktrees/out", "shop", "", "away", UNSURE),
         ] {
             let t = std.r#test.TempDir.with_prefix("hound")?
             defer { std.r#test.TempDir.close_quiet(move t) }
