@@ -20,6 +20,8 @@ pub struct Cleaning {
     priv failed: Vec<Row> = [],
     /// Whether Hound knows which programs are running.
     pub can_tell: bool,
+    /// Says what Hound didn't look at, so that nobody thinks it had.
+    pub left_out: str = "",
     /// What the checks saw in the projects that it's working on.
     priv seen: Vec<Map<FileId, i64>> = [],
 }
@@ -70,8 +72,8 @@ pub fn Cleaning.run(mut c: Cleaning, known: Machine, asked: FileId, leftovers: V
     let (m, n, code, held) = (known.clone(), 0u64, 0u8, Vec.new_linear<Held>())
     while code == 0 && (n < jobs.len() || !held.is_empty()) {
         // Without an answer, everything goes back, and that's the end.
-        code = with_programs(known.guarded, []) { using, _ =>
-            if m.right_now(using, asked) is .Some(now) { m = now } else { c.can_tell = false }
+        code = with_programs(known, [], asked) { now, _ =>
+            if now is .Some(now) { m = now.clone() } else { c.can_tell = false }
             let start = std.sys.Clock.now()
             held = c.go_on(m, move held)
             if held.is_empty() {
@@ -93,7 +95,7 @@ pub fn Cleaning.run(mut c: Cleaning, known: Machine, asked: FileId, leftovers: V
 /// The same machine as it is now, or `None` if the system doesn't tell.
 pub fn Machine.right_now(m: Machine, using: Option<Map<FileId, str>>, asked: FileId) -> Option<Machine> needs { std.sys.Clock, std.os.Libc, Sys } {
     let .Some(all) = using else { return .None }
-    let now = Machine { using: all.clone(), mounts: mounts_of("self")?, now: std.sys.Clock.wall().ns / 1000000000, links: m.links.map({ l => link_at(l.0.clone()) }), ..m.clone() }
+    let now = Machine { using: all.clone(), mounts: mounts_of("self")?, now: std.sys.Clock.wall().ns / 1000000000, links: m.links.map({ l => link_at(m.guarded, l.0.clone()) }), ..m.clone() }
     // It's on Hound's own command line, but that isn't using it.
     if now.using.get_view(asked) is .Some(who) && who.is_empty() { let _ = now.using.remove(asked) }
     .Some(now)
@@ -109,7 +111,7 @@ pub fn Cleaning.check(mut c: Cleaning, m: Machine, project: [u8], folders: Vec<(
     let ids = paths.map { p => number_at(p) }
     let (verdicts, seen) = m.check(project, paths)
     c.seen.push(move seen)
-    let into = git_folder(project) ?? std.bytes.Bytes.new()
+    let into = git_folder(project, m.guarded) ?? std.bytes.Bytes.new()
     for i in 0..ids.len() {
         let (path, row) = folders[i].clone()
         // If it's gone by now, the check may have wondered about that.
@@ -127,7 +129,7 @@ pub fn Cleaning.check(mut c: Cleaning, m: Machine, project: [u8], folders: Vec<(
     for it in move open { std.os.DirFd.close_quiet(move it) }
 }
 
-pub fn number_at(folder: [u8]) -> FileId needs { std.os.Libc, Sys } { match (try folder_at(folder)) { .Ok((_, e)) => e.id, .Err(_) => FileId { dev: 0, ino: 0 } } }
+pub fn number_at(folder: [u8], guarded: Vec<std.bytes.Bytes> = []) -> FileId needs { std.os.Libc, Sys } { match (try folder_at(folder, guarded)) { .Ok((_, e)) => e.id, .Err(_) => FileId { dev: 0, ino: 0 } } }
 
 /// Opens and locks the packages at `path`. In git's folder they'll be at `goal`, or are there already. The name
 /// there has the number of the folder that's meant, and if another one has taken its place, it counts as gone.
@@ -349,6 +351,7 @@ priv fn Cleaning.end(mut c: Cleaning, disks: Vec<Disk>) -> u8 needs { std.sys.St
     c.out.say(section(c.failed.clone(), 0, "Something went wrong with these", ":"))
     c.out.say(section(c.kept.clone(), 0, "Hound leaves these alone", ":"))
     c.out.say(section(c.by_name.clone(), 0, "These stay", UNLESS))
+    if !c.left_out.is_empty() { c.out.say("\n${c.left_out}") }
     c.out.say("\nNot enough room? Ask a person what else can go. This shows what's there: hound\n")
     // So an exit code of 1 never comes without a reason on the page.
     c.out.end(if c.failed.is_empty() && c.can_tell { 0 } else { 1 })
@@ -379,7 +382,7 @@ priv fn name_for(step: str, number: u64) -> std.bytes.Bytes { std.bytes.Bytes.fr
 priv fn is_ours(name: [u8], id: FileId) -> bool { name == name_for("", id.ino).view_of() || name == name_for("look-", id.ino).view_of() }
 
 /// The last part of a path.
-priv fn name_of(path: [u8]) -> [u8] from { path } { path[beside(path).len..path.len] }
+pub fn name_of(path: [u8]) -> [u8] from { path } { path[beside(path).len..path.len] }
 
 /// Takes everything out of there that a stopped `hound clean` left behind.
 pub fn Found.leftovers(mut f: Found) -> Vec<(std.bytes.Bytes, Row)> needs { std.os.Libc, Sys } {
@@ -405,10 +408,9 @@ pub fn Found.leftovers_elsewhere(f: Found, asked: [u8], guarded: Vec<std.bytes.B
     if project_of(asked) is .Some(p) { projects.push(std.bytes.Bytes.from_vec(p.to_vec())) }
     let folders: Vec<(std.bytes.Bytes, Entry)> = []
     for p in projects {
-        let .Some(git) = git_folder(p) else { continue }
-        if guarded.any({ g => inside(git, g).is_some() }) { continue }
+        let .Some(git) = git_folder(p, guarded) else { continue }
         let .Ok((git, _)) = (try folder_at(git)) else { continue }
-        if inside(git, asked).is_none() { let _ = read_at(git, mut std.bytes.Bytes.new()) { name, e => if e.is_folder && name.starts_with(HOUND) { folders.push((under(git, name), e.clone())) } } }
+        if inside(git, asked).is_none() { let _ = read_at(git, mut std.bytes.Bytes.new(), guarded) { name, e => if e.is_folder && name.starts_with(HOUND) { folders.push((under(git, name), e.clone())) } } }
     }
     if folders.is_empty() { return [] }
     let found = look([Disk { path: folders[0].0.clone(), room: room_at(asked), is_minor: false, folders }])

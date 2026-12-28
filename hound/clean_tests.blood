@@ -16,7 +16,8 @@ test "what a stopped cleaning left behind goes, and nothing that only looks like
         // `linked` and `file` don't have a folder. In `busy`, there's also a branch `hound-1/x` of another copy. And in `bare`, it's
         // somebody's worktree, as after `git clone --bare`.
         // What's inside of the first one doesn't go on its own.
-        let _ = bash("set -e; cd '$a'; mkdir -p {big,small,quiet,taken,added,used,busy,copied,linked,file}/.git small/.git/worktrees/x outside mine
+        // With a `.git` of its own, `$a` counts as a project. Otherwise, Hound would look on all of this machine for who needs these.
+        let _ = bash("set -e; cd '$a'; mkdir -p .git {big,small,quiet,taken,added,used,busy,copied,linked,file}/.git small/.git/worktrees/x outside mine
 echo | tee {big,small,quiet,taken,added,used,busy,copied,linked,file}/.git/HEAD small/.git/worktrees/x/HEAD > mine/file
 name() { set -- \"$$1\" \"$$2\" $$(ls -di new); mv new \"$$1/hound-$$2$$3\"; }; old() { touch -t 202001010000 new \"$$@\"; }
 mkdir -p new/x/node_modules/y/node_modules; fallocate -l 9000K new/file; name big/.git
@@ -67,7 +68,7 @@ test "whoever types a line again after a stop finds the rest, whatever folder it
         defer { std.r#test.TempDir.close_quiet(move t) }
         let a = t.path().clone()
         // The worktree of the second one has no folders at all.
-        make_shop(a, "git init -q ../flat; cd ../flat; echo {} | tee package.json > package-lock.json; git add .; git commit -qm one; git worktree add -q ../trees/tree 2> /dev/null")?
+        make_shop(a, "git init -q ../flat; cd ../flat; echo {} | tee package.json > package-lock.json; git add .; git commit -qm one; git worktree add -q ../trees/tree 2> /dev/null; mkdir ../trees/.git")?
         provide { std.sys.Env.Test, std.sys.Stdio.Capture } {
             for (named, git, project) in [
                 ("shop/node_modules/", "shop/.git", "shop"), ("shop/src", "shop/.git", "shop"), ("shop", "shop/.git", "shop"),
@@ -102,11 +103,12 @@ test "what another Hound moves after the question about programs stays" {
         let disk = Disk { path: start.0.clone(), room: room_at(start.0), is_minor: false, folders: [start.clone()] }
         let found = look([disk.clone()])
         let elsewhere = found.leftovers_elsewhere(start.0, [])
-        let using = in_use("self", mut [])
-        // By now, somebody can have opened a file in there. Nothing in `using` says so.
+        let m = quiet_machine(a, 200)
+        let now = m.right_now(in_use("self", mut []), start.1.id)
+        // By now, somebody can have opened a file in there. Nothing in `now` says so.
         let left = bash("cd '$a'; set -- $$(ls -di tree/node_modules); mv tree/node_modules shop/.git/worktrees/tree/hound-look-$$1; echo '$a/shop/.git/worktrees/tree/hound-look-'$$1")?.trim().clone()
         provide { std.sys.Env.Test, std.sys.Stdio.Capture } {
-            assert finish(mut found, elsewhere, using, [], understand([bytes_of("clean"), bytes_of("$a/tree")]) { _ => false }, start, [disk], [], b"", [], mut Out {}) == 0
+            assert finish(mut found, elsewhere, m, now, [], understand([bytes_of("clean"), bytes_of("$a/tree")]) { _ => false }, start, [disk], b"", [], mut Out {}) == 0
         }
         assert folder_at(std.bytes.of_str(left))?.1.is_folder
     }
@@ -119,7 +121,7 @@ test "all folders of a project and of its copies go" {
         let a = t.path().clone()
         make_shop(a, "git worktree add -q ../tree 2> /dev/null; cp -R node_modules ../tree; cp -R node_modules package*.json src; git add src/package*.json; git commit -qm two; fallocate -l 9000K node_modules/.cache/big
 for i in {1..25}; do cp -R ../shop ../more; mv ../more ../$$i; done
-for i in {1..20}; do cp -R src p$$i; done; git add p*/package*.json; git commit -qm three")?
+for i in {1..20}; do cp -R src p$$i; done; git add p*/package*.json; git commit -qm three; mkdir ../.git")?
         let now = std.sys.Clock.wall().ns.to_u64()
         provide { std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Test } {
             std.sys.Env.TestControl.set("npm_config_cache", "$a/cache")
@@ -137,7 +139,7 @@ test "a cleaning doesn't stop when nobody reads what it says" {
         let t = std.r#test.TempDir.with_prefix("hound")?
         defer { std.r#test.TempDir.close_quiet(move t) }
         let a = t.path().clone()
-        make_shop(a, "cp -R node_modules package*.json src; git add src/package*.json; git commit -qm two")?
+        make_shop(a, "cp -R node_modules package*.json src; git add src/package*.json; git commit -qm two; mkdir ../.git")?
         let now = std.sys.Clock.wall().ns.to_u64()
         provide { std.sys.Env.Test, std.sys.Stdio.BrokenPipe, std.sys.Clock.Test } {
             std.sys.Env.TestControl.set("npm_config_cache", "$a/cache")
@@ -689,7 +691,7 @@ test "whoever starts something while Hound cleans keeps what's still there, and 
             let row = ""
             for is_hound in [false, true] {
                 let here = "$a/${seen.len()}$is_hound"
-                let numbers = bash("mkdir '$here'; cd '$here'; cp -R ../shop .; mkdir new; touch -t 202001010000 new; set -- $$(ls -di new); mv new shop/.git/hound-look-$$1; echo $$1 $$(ls -di shop/node_modules); sleep 0.02; touch mark")?.trim().split(" ")
+                let numbers = bash("mkdir -p '$here/.git'; cd '$here'; cp -R ../shop .; mkdir new; touch -t 202001010000 new; set -- $$(ls -di new); mv new shop/.git/hound-look-$$1; echo $$1 $$(ls -di shop/node_modules); sleep 0.02; touch mark")?.trim().split(" ")
                 let (is_due, is_done) = (std.sync.WaitFlag.new(), std.sync.WaitFlag.new())
                 scope {
                     let neighbour = fork {

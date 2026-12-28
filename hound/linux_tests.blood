@@ -56,31 +56,50 @@ test "every disk is found once, with all its parts" {
             ("", ""), ("20 1 8:1 / \\\\\\x\\9 rw - ext4 /dev/vda1 rw", ""), ("nonsense", ""), ("20 1 8:1 / T/a rw -", ""), ("- - - - - - -", ""),
         ] {
             let text = list.replace("\\n", "\n").replace("T", t.path())
-            assert shown(disks_in(text)).replace(t.path(), "T") == disks
+            assert shown(disks_in(text, []).0).replace(t.path(), "T") == disks
         }
         // What a container has for its root counts, even if it comes from a program, as in Podman.
-        assert shown(disks_in("20 1 0:50 / / rw - fuse.fuse-overlayfs fuse-overlayfs rw")) == "/: /"
+        assert shown(disks_in("20 1 0:50 / / rw - fuse.fuse-overlayfs fuse-overlayfs rw", []).0) == "/: /"
     }
 }
 
-test "Hound keeps away from what other computers share, but not from a disk in there or over it" {
+@target(os: "linux")
+test "Hound keeps away from what may be on another computer, and from every disk in there, unless somebody asks about it" {
     provide { std.sys.Host, std.os.Libc, Sys } {
         let t = std.r#test.TempDir.with_prefix("hound")?
         defer { std.r#test.TempDir.close_quiet(move t) }
         put("${t.path()}/my files/shop/file", 1)?
+        put("${t.path()}/other/file", 1)?
         let (disk, drive) = ("20 1 8:1 / / rw - ext4 /dev/vda1 rw\n", "21 20 0:50 / T/my\\040files rw - nfs4 server:/a rw\n")
-        for (list, apart) in [
-            ("$disk$drive", "T/my files"), ("${disk}21 20 0:50 / T/gone rw - fuse.sshfs me@server:/a rw", "T/gone"), (disk.clone(), ""),
-            // Docker can put packages on a disk of this machine, although the project isn't on one.
-            ("$disk${drive}22 21 8:1 /x T/my\\040files/shop rw - ext4 /dev/vda1 rw", ""),
-            ("$disk${drive}22 21 8:2 / T/my\\040files rw - ext4 /dev/vdb rw", ""), ("${disk}22 20 8:2 / T/my\\040files rw - ext4 /dev/vdb rw\n$drive", "T/my files"),
+        let (inner, beside) = ("22 21 8:2 / T/my\\040files/shop rw - ext4 /dev/vdb rw\n", "23 20 0:50 /b T/other rw - nfs4 server:/a rw\n")
+        for (list, asked, disks, apart) in [
+            (disk.clone(), "", "/: /", ""), ("$disk$drive", "", "/: /", "T/my files"), ("${disk}21 20 0:50 / T/gone rw - fuse.sshfs me@server:/a rw", "", "/: /", "T/gone"),
+            // Docker can put packages on a disk of this machine, although the project isn't on one. But whoever goes there has to ask the server.
+            ("$disk$drive$inner", "", "/: /", "T/my files"), ("$disk$drive$inner", "T/my files/shop", "/: / 'T/my files/shop': 'T/my files/shop'", ""),
+            // What's mounted there last can be seen.
+            ("$disk${drive}22 21 8:2 / T/my\\040files rw - ext4 /dev/vdb rw", "", "/: / 'T/my files': 'T/my files'", ""), ("${disk}22 20 8:2 / T/my\\040files rw - ext4 /dev/vdb rw\n$drive", "", "/: /", "T/my files"),
             // Some machines have these before their disk.
-            ("$drive$disk", ""),
+            ("$drive$disk", "", "/: /", "T/my files"),
+            // The same drive at two places. Once somebody has asked about one of them, its server has answered.
+            ("$disk$drive$beside", "T/other", "/: /", ""), ("$disk$drive$beside", "T", "/: /", "T/my files T/other"),
         ] {
-            let all: Vec<str> = []
-            for one in disks_in(list.replace("T", t.path())) { for (path, _) in one.left_out { all.push(path.clone().into_str_lossy().replace(t.path(), "T")) } }
-            assert std.text.join(all, " ") == apart
+            let (found, guarded) = disks_in(list.replace("T", t.path()), [bytes_of(asked.replace("T", t.path()))])
+            assert "$list$asked: ${shown(found).replace(t.path(), "T")}, ${std.text.join([g.clone().into_str_lossy().replace(t.path(), "T") for g in guarded], " ")}" == "$list$asked: $disks, $apart"
         }
+        // By its kind, or by the number of its disk. A tool can call itself anything.
+        for (kinds, is_far) in [
+            ("8:1 ext4|0:50 btrfs|0:50 zfs|0:50 bcachefs|0:50 overlay|0:50 tmpfs|0:6 devtmpfs|0:5 proc|8:1 fuseblk|259:1 xfs|0:50 fuse.fuse-overlayfs|0:50 fuse.lxcfs|0:50 ecryptfs", false),
+            ("0:50 nfs|0:50 nfs4|0:50 cifs|0:50 smb3|0:50 fuse.sshfs|0:50 fuse.rclone|0:50 fuse|0:50 fuse.fakeowner|0:50 virtiofs|0:50 9p|0:50 autofs|0:50 ceph|0:50 afs|0:50 vboxsf|0:50 fuse.mergerfs|0:50 fuse.gocryptfs|0:50 something-new|0:50 gpfs|8:1 ocfs2|8:1 gfs2", true),
+        ] { for k in kinds.split("|") { let words = k.split(" "); assert "$k: ${disks_in("$disk\n21 20 ${words[0]} / ${t.path()}/other rw - ${words[1]} any rw", []).1.is_empty()}" == "$k: ${!is_far}" } }
+        // WSL gets Windows' drives by two of these, but they always answer.
+        for line in ["0:70 / T/other rw,noatime - 9p C:\\134 rw,aname=drvfs;path=C:\\;uid=1000", "0:67 / T/other ro - 9p drivers ro,aname=drivers;fmask=222"] { assert disks_in("${disk}21 20 ${line.replace("T", t.path())}", []).1.is_empty() }
+    }
+}
+
+test "on a Mac, capitals don't matter for what Hound leaves out" {
+    let folders: Vec<std.bytes.Bytes> = [bytes_of("/Users/me/Documents"), bytes_of("/Volumes/NAS")]
+    for (path, on_a_mac, elsewhere) in [("/Users/me/Documents/app", true, true), ("/users/me/documents", true, false), ("/volumes/nas/x", true, false), ("/Users/me/Documents2", false, false), ("/Users/me", false, false)] {
+        assert "$path: ${is_in(folders, std.bytes.of_str(path), true)} ${is_in(folders, std.bytes.of_str(path), false)}" == "$path: $on_a_mac $elsewhere"
     }
 }
 
@@ -90,37 +109,39 @@ test "Hound doesn't follow a link that says it leads there" {
         defer { std.r#test.TempDir.close_quiet(move t) }
         let a = folder_at(std.bytes.of_str(t.path()))?.0.into_str_lossy()
         let _ = bash("cd '$a'; mkdir -p app/{src,node_modules/@me} nas nasty; echo {} > app/package.json; ln -s nas net; ln -s '$a/net/x' more; ln -s ring ring; ln -s ./nas dotted; ln -s app/../nas//. turns; cd app/node_modules; ln -s ./../../nas/lib dot; ln -s ../src/../../nas/lib turn; ln -s ..//../nas/lib slashes; ln -s ../../dotted//lib dotted; ln -s ../../turns/lib turns; ln -s ../../net/lib net; ln -s ../../more/lib more; ln -s ../../ring ring; ln -s ../../lib near; ln -s ../../nasty nasty; ln -s ../src own; ln -s ../../nas/lib far; ln -s '$a/nas' all; ln -s ../../../nas/lib @me/far; ln -s ../../../lib @me/near; ln -s ..//..//../lib @me/odd")?
-        let all = "@me/far @me/near @me/odd all dot dotted far more nasty near net own ring slashes turn turns"
-        // What these packages are on themselves has just answered, except on a Mac, where Hound doesn't open them.
-        for (guarded, links) in [("$a/nas", "@me/near @me/odd nasty near own ring"), ("$a/x", all.clone()), ("$a/app", if std.os.target() is .MacOs { "" } else { all })] {
-            let found: Vec<str> = []
-            links_out(std.bytes.of_str("$a/app/src/../node_modules"), [std.bytes.Bytes.from_vec(std.bytes.of_str(guarded))]) { path, _, is_guarded => if !is_guarded { found.push(std.text.from_utf8_lossy(path).split("/node_modules/")[1].clone()) } }
+        // The ring leads nowhere.
+        let all = "@me/far @me/near @me/odd all dot dotted far more nasty near net own slashes turn turns"
+        for (guarded, links) in [("$a/nas", "@me/near @me/odd nasty near own"), ("$a/x", all.clone()), ("$a/app", ""), ("$a/app/node_modules/@me", all.replace("@me/far @me/near @me/odd ", ""))] {
+            let (found, closed): (Vec<str>, Vec<std.bytes.Bytes>) = ([], [std.bytes.Bytes.from_vec(std.bytes.of_str(guarded))])
+            links_out(std.bytes.of_str("$a/app/src/../node_modules"), closed) { path, goal => if way(closed, under(around(path), goal)).is_some() { found.push(std.text.from_utf8_lossy(path).split("/node_modules/")[1].clone()) } }
             found.sort()
             assert "$guarded: ${std.text.join(found, " ")}" == "$guarded: $links"
         }
     }
 }
 
-// These three have exactly what WSL 3.0.5 and gVisor said on GitHub's machines.
-test "WSL gets to Windows' drives by 9p, and Hound knows them by that" {
-    let list = "85 69 8:48 / / rw,relatime - ext4 /dev/sdd rw,discard,errors=remount-ro,data=ordered\n136 85 0:70 / /mnt/c rw,noatime - 9p C:\\134 rw,aname=drvfs;path=C:\\;uid=1000;gid=1000;symlinkroot=/mnt/,cache=0x5,access=client,msize=65536,trans=fd,rfd=6,wfd=6"
-    assert is_on_windows(list, b"/mnt/c/Users/me/shop/node_modules") && !is_on_windows(list, b"/home/me/shop/node_modules") && !is_on_windows(list, b"/mnt/cd")
-}
-
-test "with virtiofs=true, WSL gets there another way, and Hound knows that, too" {
-    let list = "85 69 8:48 / / rw,relatime - ext4 /dev/sdd rw,discard,errors=remount-ro,data=ordered\n137 85 0:67 /706aa684-93e4-4556-86cc-ab01fb617d95 /mnt/c rw,noatime shared:27 - virtiofs drvfsa rw"
-    assert is_on_windows(list, b"/mnt/c/Users/me/shop/node_modules") && !is_on_windows(list, b"/home/me/shop/node_modules")
-}
-
-test "in gVisor, / is 9p as well, and that isn't Windows" {
-    let list = "16 15 0:19 / / rw - 9p none rw,trans=fd,rfdno=5,wfdno=5,aname=/,dfltuid=4294967294,dfltgid=4294967294,dcache=1000,cache=fscache,disable_fifo_open,overlayfs_stale_read,directfs"
-    assert !is_on_windows(list, b"/root/shop/node_modules")
+@target(os: "linux")
+test "Hound knows Windows' drives in WSL by either way there, and that gVisor's / isn't one" {
+    provide { std.sys.Host, std.os.Libc, Sys } {
+        let m = quiet_machine("/", 0)
+        let disk = "85 69 8:48 / / rw,relatime - ext4 /dev/sdd rw,discard,errors=remount-ro,data=ordered\n"
+        // These have exactly what WSL 3.0.5 said on GitHub's machines, the second time with virtiofs=true, and gVisor.
+        for (list, folder, can_tell) in [
+            ("${disk}136 85 0:70 / /mnt/c rw,noatime - 9p C:\\134 rw,aname=drvfs;path=C:\\;uid=1000;gid=1000;symlinkroot=/mnt/,cache=0x5,access=client,msize=65536,trans=fd,rfd=6,wfd=6", "/mnt/c", false),
+            ("${disk}137 85 0:67 /706aa684-93e4-4556-86cc-ab01fb617d95 /mnt/c rw,noatime shared:27 - virtiofs drvfsa rw", "/mnt/c", false),
+            ("16 15 0:19 / / rw - 9p none rw,trans=fd,rfdno=5,wfdno=5,aname=/,dfltuid=4294967294,dfltgid=4294967294,dcache=1000,cache=fscache,disable_fifo_open,overlayfs_stale_read,directfs", "", true),
+        ] {
+            m.mounts = mounts_in(list)
+            assert m.can_tell_use(std.bytes.of_str("$folder/Users/me/shop/node_modules")) == can_tell
+            for other in ["/home/me/shop/node_modules", "/mnt/cd"] { assert m.can_tell_use(std.bytes.of_str(other)) }
+        }
+    }
 }
 
 @target(os: "linux")
 test "the room is what df says" {
     provide { std.sys.Host, std.os.Libc, Sys } {
-        let all = disks()
+        let (all, _) = disks([])
         for d in all {
             // While other programs write to the disk, it can take a few tries.
             let agrees = false
