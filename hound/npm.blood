@@ -31,6 +31,8 @@ pub fn npm_list(path: [u8]) -> Option<NpmList> needs { std.os.Libc } {
     let list = try { std.json.decode<NpmList>(read_plain(path)?.into_str()?)? } catch { std.json.Bad { .. } | std.Malformed { .. } => return .None }
     // npm doesn't install what nothing needs any more, even if it's in there.
     list.packages.retain { _, p => !p.extraneous }
+    // Names in there start beside the project, so with a full path, it isn't npm's.
+    if list.packages.values_view().any({ p => p.link && p.resolved.starts_with("/") }) { return .None }
     .Some(list)
 }
 
@@ -54,7 +56,8 @@ pub fn npm_doubt(installed: NpmList, recipe: NpmList, path: [u8], kind: u16) -> 
 /// Why `npm ci` may refuse to work in `top`, such as after somebody changed a version in `package.json`, and npm
 /// hasn't written that into its recipe yet.
 pub fn npm_refusal(top: [u8], recipe: NpmList) -> Option<str> needs { std.os.Libc } {
-    let text = std.bytes.of_str(read_text(top, "package-lock.json"))
+    let work: u64 = 0
+    let text = std.bytes.of_str(read_text(top, "package-lock.json", mut work))
     // A part can be in a folder that's called `packages`, like the list.
     let start = std.num.min(std.bytes.find(text, 0, text.len(), b"\"packages\": {") + 1, text.len())
     for at in recipe.packages.keys_view() {
@@ -62,13 +65,17 @@ pub fn npm_refusal(top: [u8], recipe: NpmList) -> Option<str> needs { std.os.Lib
         if at.contains("node_modules/") || at.starts_with("..") { continue }
         let file = if at.is_empty() { "package.json" } else { "$at/package.json" }
         if !at.is_empty() && is_missing(under(top, std.bytes.of_str(file))) { continue }
-        let own = read_text(top, file)
+        let (own, no) = (read_text(top, file, mut work), "Hound can't read ${quoted(std.bytes.of_str(file))}")
         // npm notes in the recipe what the project and each of its parts want, word for word.
         start = std.bytes.find(text, start, text.len(), std.bytes.of_str("\"$at\": {"))
-        let (noted, wishes) = (wishes(text, start), wishes(std.bytes.of_str(own), 0))
+        let (end, all): (u64, u64) = (start, 0)
+        let (noted, wishes) = (wishes(text, mut end), wishes(std.bytes.of_str(own), mut all))
+        // Somebody can write lists for which this would take hours. Of 1,818 real ones, none needs more than a tenth of that.
+        work += end - start + wishes.len() * (noted.len() + wishes.len() + at.len() * at.len() / 64)
         // It isn't a package from npm's list, but this says whether it's JSON. And npm can't follow a list without names, such as `["ms"]`.
-        if (try std.json.decode<Package>(own)) is .Err(_) || wishes.any({ w => w.1.is_empty() }) { return .Some("Hound can't read ${quoted(std.bytes.of_str(file))}") }
+        if work > 1 << 26 || (try std.json.decode<Package>(own)) is .Err(_) || wishes.any({ w => w.1.is_empty() }) { return .Some(no) }
         for (kind, name, version) in wishes {
+            if work > 1 << 26 { return .Some(no) }
             // npm takes the nearest one, from the part's own folder upwards.
             let there = recipe.packages.get_view(recipe.nearest(at, name))
             // It can be in another list now. But the package has to be there, because `--legacy-peer-deps` leaves out some that
@@ -79,7 +86,7 @@ pub fn npm_refusal(top: [u8], recipe: NpmList) -> Option<str> needs { std.os.Lib
             let exact = without(version, b"^~=")
             let fits = match there {
                 .Some(p) => without(version, b"*abcdefghijklmnopqrstuvwxyz").is_empty() || p.version == "\"$exact\""
-                    || (p.link && read_text(top, "${p.resolved}/package.json").contains("\"version\": \"$exact\"")),
+                    || (p.link && read_text(top, "${p.resolved}/package.json", mut work).contains("\"version\": \"$exact\"")),
                 // npm doesn't miss an optional one that others should bring.
                 .None => kind == "peerDependencies" && wishes.any({ w => w.0 == OPTIONAL && w.1 == name }),
             }
@@ -97,11 +104,11 @@ priv fn NpmList.nearest(list: NpmList, place: str, name: str) -> str {
 
 const OPTIONAL: str = "peerDependenciesMeta"
 
-/// The packages that a `package.json` names, or a recipe's entry that begins at `start`: in which of its lists, the name,
+/// The packages that a `package.json` names, or a recipe's entry that begins at `at`: in which of its lists, the name,
 /// and the version. Reading them into a struct would take 11 KB more, and fail if a list is `null`, which npm doesn't mind.
-priv fn wishes(text: [u8], start: u64) -> Vec<(str, str, str)> {
+priv fn wishes(text: [u8], mut at: u64) -> Vec<(str, str, str)> {
     let found: Vec<(str, str, str)> = []
-    let (at, depth, kind, name, before) = (start, 0i64, "", "", std.json.Token.End)
+    let (depth, kind, name, before) = (0i64, "", "", std.json.Token.End)
     loop {
         let from = at
         let token = std.json.lex(text, mut at)
@@ -127,7 +134,11 @@ priv fn without(version: str, those: [u8]) -> str {
     version[start..].clone()
 }
 
-priv fn read_text(top: [u8], file: str) -> str needs { std.os.Libc } { (read_plain(under(top, std.bytes.of_str(file))) ?? std.bytes.Bytes.new()).into_str_lossy() }
+priv fn read_text(top: [u8], file: str, mut work: u64) -> str needs { std.os.Libc } {
+    let text = (read_plain(under(top, std.bytes.of_str(file))) ?? std.bytes.Bytes.new()).into_str_lossy()
+    work += text.len()
+    text
+}
 
 /// Whether the package around `p` brings it along. A project can bundle some, too, even one that somebody made by
 /// hand. npm marks those the same way, but then nothing is around them, or a package that has the mark and an address.
