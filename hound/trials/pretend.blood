@@ -263,37 +263,49 @@ priv fn Cleaner.say(c: Cleaner, line: str) -> bool needs { std.sys.Stdio } {
     (try std.sys.Stdio.write_out("$line\n")).is_ok() || c.minds("that output can fail")
 }
 
-/// Looks at a project and its copies, or else at the whole machine, at the projects that borrow packages, and at all programs.
+/// Looks at a project and its copies, or else at the whole machine, at all programs, and at the projects that borrow packages.
 priv fn Cleaner.look(mut c: Cleaner) needs { std.os.Libc, std.sys.Fs, std.sys.Process } {
-    if c.repo_of(c.only) is .Some(repo) {
+    let repo = c.repo_of(c.only)
+    if repo is .Some(repo) {
         c.see(repo.root)
         c.see(repo.own)
         for copy in copies(repo) { c.see(copy) }
     } else { c.see(if c.minds("that a copy can be outside of the folder that was named") { "/" } else { c.only.clone() }) }
-    // Nothing in a library says who borrows it.
-    for entry in std.sys.Fs.list(HOME) ?? [] {
-        let project = "$HOME/${entry.name}"
-        let packages = std.sys.Fs.resolve("$project/node_modules") ?? continue
-        let alone = !(std.sys.Fs.exists("$project/package.json") ?? false) && !(std.sys.Fs.exists("$packages/.package-lock.json") ?? false)
-        if alone && !c.minds("that somebody can link to a library without a recipe") { continue }
-        let names = [entry.name.clone() for entry in std.sys.Fs.list(packages) ?? []]
-        for scope in names.clone() {
-            if !scope.starts_with("@") || (try std.sys.Fs.read_link("$packages/$scope")).is_ok() && !c.minds("that a link can stand for a whole scope") { continue }
-            for entry in std.sys.Fs.list("$packages/$scope") ?? [] { names.push("$scope/${entry.name}") }
-        }
-        for name in names {
-            let library = std.sys.Fs.resolve("$packages/$name") ?? continue
-            if library == "$packages/$name" || !c.minds("that npm can link to a library") { continue }
-            c.see(project)
-            c.links.push((project.clone(), "$library/node_modules"))
-        }
-    }
     c.programs()
+    // Nothing in a library says who borrows it. If somebody has named a project, only those count that a program is using.
+    let projects = ["$HOME/${entry.name}" for entry in std.sys.Fs.list(HOME) ?? []]
+    if repo is .Some(_) { projects = [project.clone() for project in projects if c.busy.any({ at => under(at, project) })] }
+    let i: u64 = 0
+    while i < projects.len() {
+        for library in c.linked_from(projects[i]) {
+            c.links.push((projects[i].clone(), "$library/node_modules"))
+            if !projects.contains(library) { projects.push(library.clone()) }
+        }
+        i += 1
+    }
     for at in c.here.clone() {
         if c.repo_of(at) is .Some(repo) { c.gits.push(repo.shared.clone()) }
         if c.minds("that it can use packages through a link") { std.Vec.append_cloned(mut c.here, c.found_from(at)) }
     }
     c.mounts = [line.split(" ")[4].clone() for line in (std.sys.Fs.read_text("/proc/self/mountinfo") ?? "").lines()]
+}
+
+/// The libraries that a project's packages are links to. A link can also stand for a whole scope.
+priv fn Cleaner.linked_from(c: Cleaner, project: str) -> Vec<str> needs { std.sys.Fs } {
+    let packages = "$project/node_modules"
+    let recipe = (std.sys.Fs.exists("$project/package.json") ?? false) || (std.sys.Fs.exists("$packages/.package-lock.json") ?? false)
+    if !recipe && !c.minds("that somebody can link to a library without a recipe") || !c.minds("that npm can link to a library") { return [] }
+    let libraries: Vec<str> = []
+    for entry in std.sys.Fs.list(packages) ?? [] {
+        let link = (try std.sys.Fs.read_link("$packages/${entry.name}")).is_ok()
+        if link { libraries.push(std.sys.Fs.resolve("$packages/${entry.name}") ?? "") }
+        if !entry.name.starts_with("@") || link && !c.minds("that a link can stand for a whole scope") { continue }
+        for inside in std.sys.Fs.list("$packages/${entry.name}") ?? [] {
+            let package = "$packages/${entry.name}/${inside.name}"
+            if link || (try std.sys.Fs.read_link(package)).is_ok() { libraries.push(std.sys.Fs.resolve(package) ?? "") }
+        }
+    }
+    libraries
 }
 
 /// Whether a folder may still go. The first look can be long ago when its turn comes.
