@@ -7,7 +7,7 @@ test "a package is the same as its archive, or it isn't" {
             ("", "", "same"), ("", "chmod -R 700 ms; touch -t 200001010000 ms/lib/index.js", "same"),
             // Somebody changed a file, with the same length or another one, took it away, or put something there.
             ("", "echo 2 > ms/lib/index.js", "other"), ("", "echo 1 >> ms/lib/index.js", "other"), ("", "printf 1 > ms/lib/index.js", "other"), ("", "mv ms/lib/index.js .", "other"), ("", "mv ms/lib .", "other"),
-            ("", "echo > ms/lib/mine", "other"), ("", "ln -s index.js ms/lib/mine", "other"), ("", "mv ms/lib/index.js .; ln -s ../../index.js ms/lib", "other"), ("", "mv ms/lib/index.js .; touch ms/lib/index.js", "other"),
+            ("", "echo > ms/lib/mine", "other"), ("", "ln -s index.js ms/lib/mine", "other"), ("", "mv ms/lib/index.js .; ln -s ../../index.js ms/lib", "other"), ("", "mv ms/lib/index.js .; touch ms/lib/index.js", "other"), ("touch package/empty", "mv ms/empty .; mkfifo ms/empty", "other"),
             // Python made that.
             ("", "mkdir ms/lib/__pycache__; echo > ms/lib/__pycache__/x.pyc", "same"),
             // Some don't fit into memory at once.
@@ -17,6 +17,7 @@ test "a package is the same as its archive, or it isn't" {
             ("echo a > package/.gitignore; echo b > package/.npmignore; add='.gitignore .npmignore'", "mv ms/.gitignore .", "same"), ("echo a > package/.gitignore; echo b > package/.npmignore; add='.npmignore .gitignore'", "mv ms/.gitignore .", "same"),
             // It mends the first line of a program that somebody wrote on Windows.
             ("printf '#!a\\r\\n1\\r\\n' > package/cli", "printf '#!a\\n1\\r\\n' > ms/cli", "same"), ("printf '#!a\\r\\n1\\r\\n' > package/cli", "printf '#!a\\r\\n1\\n' > ms/cli", "other"), ("printf '1\\r\\n' > package/x", "printf '1\\n' > ms/x", "other"),
+            ("(head -c 65536 /dev/zero; printf '#!a\\r\\n') > package/x", "(head -c 65536 /dev/zero; printf '#!a\\n') > ms/x", "other"),
             ("(printf '#!a\\r\\n'; head -c 200000 /dev/zero) > package/cli", "(printf '#!a\\n'; head -c 200000 /dev/zero) > ms/cli", "same"),
             // Links, long names, strange ones, and one that's in there twice.
             ("ln -s lib package/link; ln package/lib/index.js package/lib/again; add=lib/index.js", "mv ms/link ms/lib/again .", "same"), ("mkdir package/$long; echo 1 > package/$long/$long", "", "same"), ("mkdir package/$long; echo 1 > package/$long/$long; how=pax", "", "same"),
@@ -41,6 +42,20 @@ if [ $$how = gnu ] && ! tar --version | grep -q GNU; then how=gnutar; fi; for x 
     }
 }
 
+test "comparing leaves no trace" {
+    provide { std.sys.Host, std.os.Libc, Sys } {
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        let a = t.path().clone()
+        // Otherwise Hound would think that somebody had just used what it compares.
+        let _ = bash("cd '$a'; mkdir ms; echo 1 > ms/index.js; COPYFILE_DISABLE=1 tar -czf a.tgz ms; touch -a -t 202601010000 a.tgz ms ms/index.js")?
+        let _ = folder_at(std.bytes.of_str(a))?
+        assert is_as_packed(std.bytes.of_str("$a/a.tgz"), std.bytes.of_str("$a/ms"), all_folders("$a/ms")) == .Some(true)
+        let dates = if std.os.target() is .MacOs { "stat -f %Sa -t %Y-%m-%d" } else { "stat -c %x" }
+        assert bash("cd '$a' && $dates a.tgz ms ms/index.js | cut -c1-10 | uniq")? == "2026-01-01\n"
+    }
+}
+
 /// The folder at `top`, and all in there.
 priv fn all_folders(top: str) -> Vec<std.bytes.Bytes> needs { std.os.Libc, Sys } {
     let all: Vec<std.bytes.Bytes> = [std.bytes.Bytes.from_vec(std.bytes.of_str(top))]
@@ -58,9 +73,15 @@ test "whatever an archive says, Hound doesn't break, and doesn't take a changed 
         let t = std.r#test.TempDir.with_prefix("hound")?
         defer { std.r#test.TempDir.close_quiet(move t) }
         let a = t.path().clone()
-        let _ = bash("cd '$a'; export COPYFILE_DISABLE=1; mkdir -p package/lib; echo 1 > package/lib/index.js; echo 2 > package/${"x".repeat(150)}; tar --format=pax -cf a.tar package; mv package ms; echo 3 > ms/lib/index.js")?
+        let _ = bash("cd '$a'; export COPYFILE_DISABLE=1; mkdir -p package/lib; echo 1 > package/lib/index.js; echo 2 > package/${"x".repeat(150)}; tar --format=ustar -cf b.tar package/lib; tar --format=pax -cf a.tar package; mv package ms")?
         let tar = std.sys.Fs.read("$a/a.tar")?
         let (folders, random) = (all_folders("$a/ms"), 1u64)
+        // Some programs write how big a folder was, though nothing follows. This one starts with `lib`.
+        let small = std.sys.Fs.read("$a/b.tar")?
+        small[130] = '1'
+        std.sys.Fs.write("$a/a.tgz", std.compress.gzip.compress(small))?
+        assert small[156] == '5' && is_as_packed(std.bytes.of_str("$a/a.tgz"), std.bytes.of_str("$a/ms"), all_folders("$a/ms/lib")) == .Some(true)
+        let _ = bash("echo 3 > '$a/ms/lib/index.js'")?
         for i in 0..600 {
             // One to three wrong bytes in what it says, and sometimes one in the packed archive.
             let bytes = tar.clone()
