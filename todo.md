@@ -13,7 +13,7 @@ On December 28, the owner asked for all open issues to be solved before the rele
 - [ ] **Folder numbers that don’t last:** if `/` is an overlay whose layers are on two disks (Fly, Jules, the machine in issue #8), a folder gets a new number once it drops out of Linux’s cache. By force, `hound clean` then deleted packages under a running program (1 in 340 cleanings, up to 32 in 300). Cured on `claude/hound-by-name` (`0004902`): Hound goes by the path as well as by the number, and either one is enough. Being attacked. `main` still has the gap.
 - [ ] **Issue #9,** deleted files that a program still has open, on `claude/hound-deleted`: ordinary rows among the biggest things, with the program’s name. A person decides.
 - [ ] **Issue #13, the last gap,** on `claude/hound-archive`: wherever dates prove nothing, compare a package with npm’s own archive. That should also cure what a `cp -r` hides.
-- [ ] **Issue #12,** on `claude/hound-get`: Homebrew on Linux, and a line for machines without npm and Homebrew. No `.deb` and no container image; the reasons are in `hound/ideas/distribution.md` on that branch.
+- [x] **Issue #12** (`2eff72d`), [green in a rehearsal](https://github.com/bcigdemoglu/bloody-productive/actions/runs/52203322115): Homebrew on Linux, and one line each for a machine and a Dockerfile without npm and Homebrew. No `.deb`, no container image and no file with hashes; the reasons are in `hound/ideas/distribution.md`.
 - [ ] **Chains of links:** `app` uses `lib`, and `lib` uses `core`, as after `npm link`. If a program only stood in `app`, `hound clean` often deleted the packages of `core`, on any disk (10 of 25 tries). An old gap, also on `main`, found on December 28. Being cured on `claude/hound-by-name`.
 - [ ] **Borrowed packages:** a program stands in `app`, which borrows `lib` with a link in its `node_modules`. `hound clean` doesn’t see that if Yarn, pnpm or Bun made the link, and `hound clean ~/lib` never does. Both deleted the packages of `lib` (2 of 2 each), on any disk. An old gap, also on `main`, found on December 28. Being built on `claude/hound-borrowed`, on top of `claude/hound-by-name`: Hound follows the links from the running program’s side.
 - [ ] **A last pass over the pages:** the sizes in `Hound.md` and `hound/install.md` (“under 900 KB” probably won’t hold). That `du` is quicker in a tiny folder: Hound also looks at every running program, and that takes about 20 ms even for an empty one (issue #13).
@@ -52,7 +52,7 @@ On December 28, the owner asked for all open issues to be solved before the rele
 | #9 | True: only one sentence hints at it, and only from 1 GB on | Part 1, being built |
 | #10 | True, both halves | Cured, pull request 15 |
 | #11 | True, but costs only one more command | Cured on `claude/hound-next` |
-| #12 | Good ideas, nothing broken. GitHub’s release page shows each file’s SHA-256 by itself (still to be looked up) | Part 1, being built |
+| #12 | Good ideas, nothing broken. GitHub’s release page [shows each file’s SHA-256 by itself](https://github.blog/changelog/2025-06-03-releases-now-expose-digests-for-release-assets/) | Done on `claude/hound-next` |
 | #13 | Mostly true, and it found real holes. Wrong in one row: npm can’t exclude only Intel Macs | All but one gap are cured, the last one is in part 1 |
 
 ## 5. When you merge
