@@ -126,18 +126,20 @@ priv fn comes_back(is_back: std.sync.WaitFlag, steps: std.sync.Atomic<u64>, peri
 /// whole `period`, in nanoseconds.
 priv fn comes_back_with(is_back: std.sync.WaitFlag, steps: std.sync.Atomic<u64>, mark: std.sync.Atomic<u64>, period: u64) -> bool needs { Sys } {
     let (before, start) = (steps.load(.Relaxed), nanos())
-    let (turn, seen, since, has_sampled) = (start, before, start, false)
-    while !is_back.wait_timeout(500000000) {
+    let (turn, seen, since, has_sampled, has_noted) = (start, before, start, false, false)
+    while !is_back.wait_timeout(100000000) {
         let (now, time, at) = (steps.load(.Relaxed), nanos(), mark.load(.Relaxed))
         let where = "step $now, ${PARTS[at & 255]} of program ${at >> 8}, ${(time - start) / 1000000} ms after the question"
-        if now != seen { seen = now; since = time; has_sampled = false }
-        else if time - since > 2000000000 && !has_sampled { has_sampled = true; trace("no step for ${(time - since) / 1000000} ms: $where"); sample() }
+        if now != seen { if has_noted { trace("went on after ${(time - since) / 1000000} ms: $where") }; seen = now; since = time; has_sampled = false; has_noted = false }
+        else if time - since > 1000000000 && !has_noted { has_noted = true; trace("no step for ${(time - since) / 1000000} ms: $where") }
+        else if time - since > 3000000000 && !has_sampled { has_sampled = true; sample() }
         if time - turn >= period {
             if now == before { trace("GAVE UP: $where"); return false }
             before = now
             turn = time
         }
     }
+    if nanos() - since > 1000000000 { trace("was back after ${(nanos() - since) / 1000000} ms without a step: ${PARTS[mark.load(.Relaxed) & 255]} of program ${mark.load(.Relaxed) >> 8}") }
     true
 }
 
