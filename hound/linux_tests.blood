@@ -63,6 +63,41 @@ test "every disk is found once, with all its parts" {
     }
 }
 
+test "Hound keeps away from what other computers share, but not from a disk in there or over it" {
+    provide { std.sys.Host, std.os.Libc, Sys } {
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        put("${t.path()}/my files/shop/file", 1)?
+        let (disk, drive) = ("20 1 8:1 / / rw - ext4 /dev/vda1 rw\n", "21 20 0:50 / T/my\\040files rw - nfs4 server:/a rw\n")
+        for (list, apart) in [
+            ("$disk$drive", "T/my files"), ("${disk}21 20 0:50 / T/gone rw - fuse.sshfs me@server:/a rw", "T/gone"), (disk.clone(), ""),
+            // Docker can put packages on a disk of this machine, although the project isn't on one.
+            ("$disk${drive}22 21 8:1 /x T/my\\040files/shop rw - ext4 /dev/vda1 rw", ""),
+            ("$disk${drive}22 21 8:2 / T/my\\040files rw - ext4 /dev/vdb rw", ""), ("${disk}22 20 8:2 / T/my\\040files rw - ext4 /dev/vdb rw\n$drive", "T/my files"),
+            // Some machines have these before their disk.
+            ("$drive$disk", ""),
+        ] {
+            let all: Vec<str> = []
+            for one in disks_in(list.replace("T", t.path())) { for (path, _) in one.left_out { all.push(path.clone().into_str_lossy().replace(t.path(), "T")) } }
+            assert std.text.join(all, " ") == apart
+        }
+    }
+}
+
+test "Hound doesn't follow a link that says it leads there" {
+    provide { std.sys.Host, std.os.Libc, Sys } {
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        let a = folder_at(std.bytes.of_str(t.path()))?.0.into_str_lossy()
+        let _ = bash("cd '$a'; mkdir -p app/{src,node_modules/@me} nas nasty; echo {} > app/package.json; ln -s nas net; ln -s '$a/net/x' more; ln -s ring ring; cd app/node_modules; ln -s ../../net/lib net; ln -s ../../more/lib more; ln -s ../../ring ring; ln -s ../../lib near; ln -s ../../nasty nasty; ln -s ../../nas/lib far; ln -s '$a/nas' all; ln -s ../../../nas/lib @me/far; ln -s ../../../lib @me/near")?
+        for (guarded, links) in [("$a/nas", "near nasty ring @me/near"), ("$a/x", "near nasty far all net more ring @me/near @me/far")] {
+            let found: Vec<str> = []
+            links_out(std.bytes.of_str("$a/app/src/../node_modules"), [std.bytes.Bytes.from_vec(std.bytes.of_str(guarded))]) { path, _ => found.push(std.text.from_utf8_lossy(path).split("/node_modules/")[1].clone()) }
+            assert found.len() == links.split(" ").len() && links.split(" ").all({ l => found.contains(l) })
+        }
+    }
+}
+
 // These three have exactly what WSL 3.0.5 and gVisor said on GitHub's machines.
 test "WSL gets to Windows' drives by 9p, and Hound knows them by that" {
     let list = "85 69 8:48 / / rw,relatime - ext4 /dev/sdd rw,discard,errors=remount-ro,data=ordered\n136 85 0:70 / /mnt/c rw,noatime - 9p C:\\134 rw,aname=drvfs;path=C:\\;uid=1000;gid=1000;symlinkroot=/mnt/,cache=0x5,access=client,msize=65536,trans=fd,rfd=6,wfd=6"

@@ -21,10 +21,12 @@ pub fn mount_list(number: str) -> Option<str> needs { std.os.Libc } {
 }
 
 priv fn disks_in(list: str) -> Vec<Disk> needs { std.os.Libc, Sys } {
-    let mounts: Vec<Mount> = []
+    let (mounts, shared): (Vec<Mount>, Vec<std.bytes.Bytes>) = ([], [])
     let (own, upper) = ("", std.bytes.Bytes.new())
     for line in list.lines() {
-        let .Some(m) = mount_in(line, mounts) else { continue }
+        let .Some(m) = mount_in(line, mounts) else { let words = line.split(" "); if words.len() > 4 { shared.push(unescape(words[4])) }; continue }
+        // Nobody gets to a disk in there without it. And another one can hide it.
+        shared.retain { s => inside(m.path, s).is_none() && inside(s, m.path).is_none() }
         if m.path == b"/" { own = m.disk.clone(); let words = line.split(",upperdir="); upper = unescape(words[words.len() - 1].split(",")[0].trim_matches("/")) }
         // Only the last one at a place can be seen. If a folder is mounted at several places, Hound shows the first one, unless
         // only a later one can be written. Or if it's in `/sysroot`: systems built on ostree, such as Fedora CoreOS, show
@@ -50,7 +52,8 @@ priv fn disks_in(list: str) -> Vec<Disk> needs { std.os.Libc, Sys } {
         let folders: Vec<(std.bytes.Bytes, Entry)> = []
         for part in mounts { if part.disk == m.disk { folders.push((part.path.clone(), part.entry)) } }
         let room = room_at(m.path)
-        found.push(Disk { path: m.path.clone(), room, is_minor: m.path != b"/" && (m.is_memory || room.usable.saturating_add(room.used) < 2 << 30), folders, is_windows: m.is_windows })
+        let left_out = if found.is_empty() { [(s.clone(), FileId { dev: 0, ino: 0 }) for s in shared] } else { [] }
+        found.push(Disk { path: m.path.clone(), room, is_minor: m.path != b"/" && (m.is_memory || room.usable.saturating_add(room.used) < 2 << 30), folders, left_out, is_windows: m.is_windows })
     }
     found
 }
@@ -207,27 +210,45 @@ pub fn read_folder(folder: std.os.DirFd, mut buf: std.bytes.Bytes, asks: bool, e
 }
 
 /// Hands every link in the packages at `store` to `each` that leads out of there, such as after `npm link`, and what's written in it. Most
-/// links of pnpm and Bun lead to a folder with a dot, in there or in the packages around it, and don't count. Nothing `guarded` gets opened.
+/// links of pnpm and Bun lead to a folder with a dot, in there or in the packages around it, and don't count. Nothing `guarded` gets opened,
+/// and no link counts that says it leads there.
 pub fn links_out(store: [u8], guarded: Vec<std.bytes.Bytes>, each: ([u8], [u8]) -> () from {}) needs { std.os.Libc, Sys } {
     // npm's folder for all projects has neither of these. It leads to whatever somebody typed `npm link` in, but doesn't need that.
     if kind(under(around(store), b"package.json")) == 0 && kind(under(store, LIST)) == 0 { return }
-    if std.os.target() is .MacOs && (try facts_about(store, 0)) is .Ok((real, _)) && guarded.any({ g => inside(real, g).is_some() }) { return }
-    let (target, waiting): ([u8; 4096], Vec<(std.bytes.Bytes, str)>) = ([0u8; 4096], [(std.bytes.Bytes.from_vec(store.to_vec()), "../")])
-    while waiting.try_pop() is .Some((here, out)) {
+    let is_mac = std.os.target() is .MacOs
+    let .Ok((real, _)) = (if is_mac { try facts_about(store, 0) } else { try folder_at(store) }) else { return }
+    if is_mac && guarded.any({ g => inside(real, g).is_some() }) { return }
+    let (target, waiting): ([u8; 4096], Vec<(std.bytes.Bytes, std.bytes.Bytes, str)>) = ([0u8; 4096], [(std.bytes.Bytes.from_vec(store.to_vec()), real, "../")])
+    while waiting.try_pop() is .Some((here, real, out)) {
         let .Ok(folder) = (try std.os.DirFd.open_path_bytes(here, true)) else { continue }
         let _ = (try std.os.Libc.fcntl(folder.raw_fd(), std.os.F_SETFL, NO_TRACE)).is_ok()
         let all = folder.list_dir() catch { std.os.Errno { .. } => [] }
         std.os.DirFd.close_quiet(move folder)
         for e in all {
             let path = under(here, std.bytes.of_str(e.name))
-            if e.kind is .Dir && e.name.starts_with("@") { waiting.push((path, "../../")) }
+            if e.kind is .Dir && e.name.starts_with("@") { waiting.push((path, under(real, std.bytes.of_str(e.name)), "../../")) }
             else if e.kind is .Symlink && (try LinuxSys.readlink(ending_in_zero(path), mut target)) is .Ok(len) {
                 let goal: [u8] = target[0..len.to_u64()]
                 let dot = std.bytes.find(goal, 0, goal.len, b"node_modules/.")
-                if (goal.starts_with(b"/") || std.bytes.find(goal, 0, goal.len, std.bytes.of_str(out)) < goal.len) && std.bytes.find(goal, dot, goal.len, b"/node_modules/") == goal.len { each(path, goal) }
+                if (goal.starts_with(b"/") || std.bytes.find(goal, 0, goal.len, std.bytes.of_str(out)) < goal.len) && std.bytes.find(goal, dot, goal.len, b"/node_modules/") == goal.len && !leads_into(guarded, real, goal) { each(path, goal) }
             }
         }
     }
+}
+
+/// Whether a link in `folder` that says `goal` leads into something `guarded`, maybe through other links. Hound finds out without touching
+/// that, because the answer can take forever once its server is gone.
+pub fn leads_into(guarded: Vec<std.bytes.Bytes>, folder: [u8], goal: [u8], left: u64 = 40) -> bool needs { Sys } {
+    let (from, rest, target) = (folder, goal, [0u8; 4096])
+    while rest.starts_with(b"../") { from = around(from); rest = rest[3..rest.len] }
+    let place = under(from, rest)
+    if guarded.any({ g => inside(place, g).is_some() }) { return true }
+    for i in place.len() - rest.len..place.len() {
+        if left == 0 || (i + 1 < place.len() && place.byte(i + 1) != '/') { continue }
+        let part = place.view_range(0, i + 1)
+        if (try LinuxSys.readlink(ending_in_zero(part), mut target)) is .Ok(len) { return leads_into(guarded, around(part), under(target[0..len.to_u64()], place.view_range(std.num.min(i + 2, place.len()), place.len())), left - 1) }
+    }
+    false
 }
 
 /// Whether an error means that something is there but can't be opened. If it's gone, or something

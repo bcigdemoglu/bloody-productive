@@ -83,7 +83,7 @@ pub fn in_use(move hound: str, steps: std.sync.Atomic<u64> = std.sync.Atomic.new
             // comes before what reads it.
             for e in news {
                 let _ = steps.fetch_add(1, .Relaxed)
-                if look_into(mut all, mut outputs, mut seen, mut own, proc, here, ours, e.name) { continue }
+                if look_into(mut all, mut outputs, mut seen, mut own, proc, here, ours, guarded, e.name) { continue }
                 // Linux only shows them to the same user. Root sees all, but not in a container. There, it can be that
                 // user for a moment, as far as files go, and only in this thread.
                 let .Ok(s) = (try std.os.lstat_bytes(std.bytes.of_str("/proc/${e.name}"))) else { continue }
@@ -93,7 +93,7 @@ pub fn in_use(move hound: str, steps: std.sync.Atomic<u64> = std.sync.Atomic.new
                 // Some hide even then, such as `ssh-agent`, or Node if it may use port 80. Node can call itself anything,
                 // but not its threads. What can't see Hound's `/` is in a container, and only has what that was given.
                 let threads = std.os.list_dir("/proc/${e.name}/task") catch { std.os.Errno { .. } => [] }
-                let is_node = !look_into(mut all, mut outputs, mut seen, mut own, proc, here, ours, e.name) && threads.any({ t => read_plain(std.bytes.of_str("/proc/${e.name}/task/${t.name}/comm")) is .Some(name) && (name == b"node\n" || name == b"DelayedTaskSche\n") })
+                let is_node = !look_into(mut all, mut outputs, mut seen, mut own, proc, here, ours, guarded, e.name) && threads.any({ t => read_plain(std.bytes.of_str("/proc/${e.name}/task/${t.name}/comm")) is .Some(name) && (name == b"node\n" || name == b"DelayedTaskSche\n") })
                 if is_node && (mounts_of(e.name) ?? []).any({ t => here.any({ o => o.2 == b"/" && o.0 == t.0 && inside(o.1, t.1).is_some() }) }) { return .None }
             }
         }
@@ -102,7 +102,7 @@ pub fn in_use(move hound: str, steps: std.sync.Atomic<u64> = std.sync.Atomic.new
 }
 
 /// Notes what one program uses. Answers whether Linux shows it, or there's nothing left to show.
-priv fn look_into(mut all: Map<FileId, str>, mut outputs: Vec<FileId>, mut seen: Set<Vec<u8>>, mut own: Vec<u8>, proc: std.os.DirFd, here: Vec<(str, Vec<u8>, Vec<u8>)>, ours: Vec<str>, number: str) -> bool needs { std.os.Libc, Sys } {
+priv fn look_into(mut all: Map<FileId, str>, mut outputs: Vec<FileId>, mut seen: Set<Vec<u8>>, mut own: Vec<u8>, proc: std.os.DirFd, here: Vec<(str, Vec<u8>, Vec<u8>)>, ours: Vec<str>, guarded: Vec<std.bytes.Bytes>, number: str) -> bool needs { std.os.Libc, Sys } {
     let .Some(p) = program(number) else { return true }
     let (input, kind) = at(proc, std.bytes.of_str("$number/fd/0"))
     let is_ours = ours.contains(p.0) || (kind == PIPE && outputs.contains(input))
@@ -144,7 +144,7 @@ priv fn look_into(mut all: Map<FileId, str>, mut outputs: Vec<FileId>, mut seen:
     if !theirs.is_empty() { let _ = seen.insert(first.to_vec()) }
     for t in theirs { if !here.contains(t) { for o in here { if o.0 == t.0 && inside(t.1, o.1) is .Some(rest) { let it = under(o.2, rest); used.push(at(proc, it).0); used.append_move(names_of(it)) } } } }
     let folder = (try std.os.readlinkat(proc, "$number/cwd", mut buf))
-    note(mut all, mut seen, [], p.1, p.0, is_ours, words, buf[0..folder.unwrap_or(0)], used, places, roots, std.text.from_utf8_lossy(first), news) { path => at(proc, path).0 }
+    note(mut all, mut seen, guarded, p.1, p.0, is_ours, words, buf[0..folder.unwrap_or(0)], used, places, roots, std.text.from_utf8_lossy(first), news) { path => at(proc, path).0 }
     !(folder is .Err(e) && e.code == std.os.EACCES)
 }
 
