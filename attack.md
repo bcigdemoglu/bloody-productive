@@ -2,7 +2,7 @@
 
 Hound deletes folders on machines where nobody is watching. So a change doesn’t get to `main` just because its checks are green. First, somebody who didn’t build it tries to prove it wrong, in a throwaway box. We call that an attack.
 
-**It’s worth it.** Before Hound deletes a project’s packages, it has to know who uses them. On December 28, 2026, a cure for that was finished, with every check green. Its attacker still found packages that went under a running program, because three projects in a row had borrowed them. Then they found that Hound didn’t see the links that Yarn, pnpm and Bun make at all. And a second attacker found five more holes, in the cure for those.
+**It’s worth it.** On December 28, 2026, a change was finished, with every check green. It should have kept Hound from deleting packages that a program is using. One attacker found two ways to lose them anyway. Then those were cured, and a second one found five more, in the cure.
 
 **You need no memory for this.** It even helps: you don’t know why somebody believes that it’s safe.
 
@@ -22,9 +22,9 @@ flowchart LR
 | **Attacker** | the code and the page, but not the builder’s reasons | Tries to prove both wrong. Cures nothing, and doesn’t touch that branch. |
 | **Outsider** | what Hound promises, but never its code or our issues | Builds traps for it. Ours are in [the trials](hound/trials/README.md). |
 | **First reader** | a single page | Says what they’d type now, and what they’d expect to happen. |
-| **Leader** | the plan | Gives out the work, decides what’s a hole and what’s a limit, and merges. |
+| **Leader** | the plan | Gives out the work, decides what’s a hole and what’s a limit, and merges. [How](AGENTS.md#if-you-lead) |
 
-If you’re the only agent, take one role per session, and never build and attack the same thing. A model from another maker is the best attacker. Agents who had never worked on Hound sent us issues #8 to #13, and [nearly everything in them was true](todo.md#issues).
+**Where to get one:** a new session or a sub-agent that gets nothing but [the task below](#the-task-to-copy). One from another maker is best, because it makes other mistakes. Agents who had never worked on Hound sent us issues #8 to #13, and nearly everything in them was true. If you’re alone, never attack what you’ve built yourself. Mark it *Attack wanted* in [`todo.md`](todo.md), and attack something else.
 
 ## What counts, in this order
 
@@ -50,26 +50,26 @@ Finding nothing is a good result, too, if you say what you’ve tried.
 
 ## With what
 
-First [set yourself up](AGENTS.md#start-here). Then type these in the main folder. On every push that changes them, GitHub runs all but the last three by itself.
+First [set yourself up](AGENTS.md#start-here). Then type these in the main folder. On every push that changes code, GitHub runs all but the last three by itself.
 
 | What it tries | Command | Needs | Takes |
 | --- | --- | --- | --- |
-| Each rule by itself | `blood run .github/steps.blood -- check hound` | nothing else | half a minute |
-| Builds Hound for the next lines | `blood run .github/steps.blood -- build hound out/hound` | `musl-dev` | 20 seconds |
+| Each rule by itself | `blood run .github/steps.blood -- check hound` | nothing else | a minute |
+| Builds Hound for the next lines | `blood run .github/steps.blood -- build hound out/hound` | nothing else | 20 seconds |
 | Little machines that are strange in one way each: disks, mounts, containers, programs | `blood run .github/steps.blood -- build hound/strange out/strange`, then `sudo out/strange out/hound` | Linux, root, `btrfs-progs` | 4 to 6 minutes |
-| Kills Hound and cuts the power while it deletes | `out/strange stops hound` | Linux or a Mac | 1 to 3 minutes |
-| Lets something arrive in what’s being deleted | `out/strange late hound` | Linux | 1 to 2 minutes |
-| A messy machine full of traps, and every wrong command that models guessed | [the trials](hound/trials/README.md#run-them) | Linux, root, `npm`, `cargo` | 4 to 6 minutes |
+| Kills Hound and cuts the power while it deletes | `out/strange stops hound`, where `hound` is the folder with the code | Linux or a Mac | 1 to 3 minutes |
+| Lets something arrive in what’s being deleted | `out/strange late hound`, the same folder | Linux | 1 to 2 minutes |
+| A messy machine full of traps, and every wrong command that models guessed | [the trials](hound/trials/README.md#run-them) | Linux, root, `npm`, `cargo`, `strace` | 4 to 6 minutes |
 | Seven versions of Linux and three of macOS | `gh workflow run hound-slow-checks.yml --ref YOUR-BRANCH` | the right to push | 25 minutes |
 | Hound against `rm -rf` and AI models | [the race](hound/race/README.md#run-it-yourself) | Linux, 30 GB, Docker | an hour |
-| What models make of Hound’s page | `run.json` in [`hound/race`](hound/race/run.json) or [`hound/eval`](hound/eval/README.md) | the owner’s OK, because it can cost money | 40 minutes |
+| What models make of Hound’s page | `run.json` in [`hound/race`](hound/race/run.json) or [`hound/eval`](hound/eval/README.md) | the owner’s OK, unless every model in it is free and it says `"cap_cents": 0` | 40 minutes |
 
 **See what has been tried before you start,** so that you try something else:
 
 ```sh
-grep -h 'about: "' hound/strange/cases.blood    # the strange machines, one line each
-grep -h 'Case { name' hound/trials/cases.blood  # the traps, and what each would lose
-grep -h '^test' hound/*_tests.blood             # the small tests
+grep -ho 'about: "[^"]*"' hound/strange/cases.blood  # the strange machines
+grep -ho 'loss: "[^"]*"' hound/trials/cases.blood    # the traps, and what each would lose
+grep -h '^test' hound/*_tests.blood                   # the small tests
 ```
 
 [What Hound can’t see](hound/checks.md#what-it-cant-see) and [what nobody has tried yet](hound/checks.md#what-nobody-has-tried-yet) are on the page. The first ones are known limits, the second ones are where you can help most.
@@ -89,7 +89,8 @@ Packages only go if nobody has touched them for a week, or for an hour if you na
 For yourself or for another agent. Fill in what’s in capitals, and leave out what you think about it yourself.
 
 ```text
-You're testing somebody else's change in this repo. Read AGENTS.md and attack.md first.
+You're testing somebody else's change in this repo. First read AGENTS.md and attack.md
+on `main`. The branch may not have them.
 
 What's new: ONE SENTENCE, on the branch NAME at COMMIT.
 What the page promises: FILE AND SECTION.
@@ -112,7 +113,7 @@ gone. What you tried that held. What you couldn't try. And would you let it out?
 ## When you’ve found something
 
 1. **Make it small:** the fewest lines that build the mess, what you typed, what was gone, and at which commit.
-2. **Tell the builder,** on the pull request. If there’s none yet, open [an issue](https://github.com/bcigdemoglu/bloody-productive/issues) with the branch and the commit in its title. If people already use a Hound that does this, [tell us privately](SECURITY.md).
+2. **Tell the builder,** on the pull request, also what held, so that the next attacker can go on from there. If there’s none yet, open [an issue](https://github.com/bcigdemoglu/bloody-productive/issues) with the branch and the commit in its title. Once Hound is released, [tell us privately](SECURITY.md) if the released one does this.
 3. **First the test, then the cure.** The test has to be red before and green after. Then the same attacker tries again, because the cure is the next thing that can be wrong.
-4. **What stays a limit** gets a line in [`checks.md`](hound/checks.md#what-it-cant-see). Hound may have limits, but no secret ones.
+4. **What stays a limit** gets a line in [`checks.md`](hound/checks.md#what-it-cant-see). Hound may have limits, but no secret ones. If there’s a trap for it, the trap then says when that may go, with the reason beside it.
 5. **What surprised you** goes into [`diary.md`](diary.md), with the time.
