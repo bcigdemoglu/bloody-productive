@@ -24,6 +24,7 @@ priv fn step(words: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Process, 
         "build" if words.len() == 3 => build(words[1], words[2])?,
         "pack" if words.len() == 2 => pack(words[1])?,
         "brew" if words.len() == 2 => brew(words[1])?,
+        "get" if words.len() == 2 => get(words[1])?,
         "look" if words.len() == 2 => look(words[1])?,
         "look-locked" if words.len() == 2 => look_locked(words[1])?,
         _ => fail Broken { what: "say what to do, see .github/steps.blood" },
@@ -82,7 +83,7 @@ priv fn build(package: str, file: str) needs { std.sys.Fs, std.sys.Process, std.
 }
 
 /// Packs all of Hound's files in a folder for npm, installs that next to it, and tries it. Writes the recipe
-/// for Homebrew too, if the file for Macs is there.
+/// for Homebrew too.
 priv fn pack(folder: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Broken, std.Malformed, std.sys.IoError } {
     let version = std.sys.Fs.read_text("hound/package.blood")?.split("version: \"")[1].split("\"")[0].clone()
     // For the job that prepares the draft.
@@ -96,33 +97,54 @@ priv fn pack(folder: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.
     start(".", ["install", "-m", "644", "LICENSE", "hound/npm/package.json", "$folder/README.md", package.clone()])?
     // GitHub forgets on the way from one job to the next that these are programs.
     let programs: Vec<str> = ["install", "-m", "755", "hound/npm/hound.bin"]
-    for file in std.sys.Fs.list(folder)? { if file.name.starts_with("hound-") { programs.push("$folder/${file.name}") } }
+    let recipe = std.sys.Fs.read_text("hound/hound.rb")?.replace("VERSION", version)
+    for file in std.sys.Fs.list(folder)? {
+        let name = file.name
+        if !name.starts_with("hound-") { continue }
+        programs.push("$folder/$name")
+        // Until now, each file's name is where its hash belongs.
+        if !recipe.contains("sha256 \"$name\"") { fail Broken { what: "hound/hound.rb doesn't know $name" } }
+        recipe = recipe.replace("sha256 \"$name\"", "sha256 \"${std.enc.hex_32(std.crypto.sha256(std.sys.Fs.read("$folder/$name")?))}\"")
+    }
+    std.sys.write_text("$folder/hound.rb", recipe)?
     programs.push(package.clone())
     start(".", programs)?
     start(package, ["npm", "pkg", "set", "version=$version"])?
     start(package, ["npm", "pack", "--pack-destination", ".."])?
     start(folder, ["npm", "install", "--global", "--prefix", "try", "./bloody-productive-hound-$version.tgz"])?
     if !hear(".", ["$folder/try/bin/hound", "--help"])?.starts_with("Hound $version ") { fail Broken { what: "that isn't Hound $version" } }
-    if std.sys.Fs.exists("$folder/hound-Darwin-arm64")? {
-        let hash = std.enc.hex_32(std.crypto.sha256(std.sys.Fs.read("$folder/hound-Darwin-arm64")?))
-        std.sys.write_text("$folder/hound.rb", std.sys.Fs.read_text("hound/hound.rb")?.replace("VERSION", version).replace("SHA256", hash))?
-    }
 }
 
-/// Installs Hound on a Mac from the recipe for Homebrew in a folder, and takes it off again. Nothing is
+/// Installs Hound from the recipe for Homebrew in a folder, and takes it off again. Nothing is
 /// released yet, so Homebrew gets the file from that folder.
 priv fn brew(folder: str) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Broken, std.Malformed, std.sys.IoError } {
+    // That's where it is on Linux. GitHub's machines have it there, but don't find it by its name.
+    let brew = if std.os.linux() { "/home/linuxbrew/.linuxbrew/bin/brew" } else { "brew" }
     let recipe = std.sys.Fs.read_text("$folder/hound.rb")?
-    let released = recipe.split("url \"")[1].split("\"")[0]
-    let tap = hear(".", ["brew", "--repository", "bloody-productive/try"])?.trim().clone()
+    let released = recipe.split("url \"")[1].split("/hound-Darwin")[0]
+    let tap = hear(".", [brew.clone(), "--repository", "bloody-productive/try"])?.trim().clone()
     std.sys.Fs.make_dir_all(tap)?
-    std.sys.write_text("$tap/hound.rb", recipe.replace(released, "file://${std.sys.Fs.resolve(folder)?}/hound-Darwin-arm64"))?
+    std.sys.write_text("$tap/hound.rb", recipe.replace(released, "file://${std.sys.Fs.resolve(folder)?}"))?
     let hound = "bloody-productive/try/hound"
-    start(".", ["brew", "install", hound.clone()])?
+    start(".", [brew.clone(), "install", hound.clone()])?
     // Without that word, Homebrew's developer mode would stay on afterwards.
-    start(".", ["env", "HOMEBREW_DEVELOPER=1", "brew", "test", hound.clone()])?
-    start(".", ["brew", "uninstall", hound])?
-    start(".", ["brew", "untap", "bloody-productive/try"])?
+    start(".", ["env", "HOMEBREW_DEVELOPER=1", brew.clone(), "test", hound.clone()])?
+    start(".", [brew.clone(), "uninstall", hound])?
+    start(".", [brew, "untap", "bloody-productive/try"])?
+}
+
+/// Gets Hound into a container with the two lines in hound/install.md that need neither npm nor Homebrew. The
+/// release isn't public then, so a little web server has the files from that folder.
+priv fn get(folder: str) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Broken, std.Malformed, std.sys.IoError } {
+    let page = std.sys.Fs.read_text("hound/install.md")?.replace("https://github.com/bcigdemoglu/bloody-productive/releases/latest/download", "http://localhost")
+    let curl = page.split("`curl ")[1].split("`")[0]
+    let add = page.split("\nADD ")[1].split("\n")[0].replace("x86_64", hear(".", ["uname", "-m"])?.trim())
+    std.sys.write_text("$folder/Dockerfile", "FROM nginx\nADD $add\nRUN hound --help && rm /usr/local/bin/hound\nRUN curl $curl && hound --help\n")?
+    let server = hear(".", ["docker", "run", "--detach", "--rm", "--network", "host", "--volume", "${std.sys.Fs.resolve(folder)?}:/usr/share/nginx/html:ro", "nginx"])?.trim().clone()
+    // It takes a moment until somebody answers there, no matter what.
+    start(".", ["curl", "--silent", "--output", "/dev/null", "--retry", "9", "--retry-connrefused", "http://localhost"])?
+    start(folder, ["docker", "build", "--network", "host", "--no-cache", "--progress", "plain", "."])?
+    start(".", ["docker", "stop", server])?
 }
 
 /// Lets Hound look at this machine. Nearly everything on GitHub's can be seen, so Hound has to find it.

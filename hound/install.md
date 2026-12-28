@@ -11,11 +11,12 @@ Do both, because agents don’t notice by themselves that Hound is there. First,
 | You have | Type |
 | --- | --- |
 | npm, on Linux, in WSL 2 or on a Mac with an Apple chip | `npm install -g @bloody-productive/hound` |
-| Homebrew, on a Mac with an Apple chip | `brew install bloody-productive/tap/hound` |
+| Homebrew, on Linux with a compiler or on a Mac with an Apple chip | `brew install bloody-productive/tap/hound` |
+| Neither, on Linux | `curl -fLo /usr/local/bin/hound https://github.com/bcigdemoglu/bloody-productive/releases/latest/download/hound-Linux-$(uname -m) && chmod +x /usr/local/bin/hound` |
 
-If npm says `EACCES`, put `sudo -H` in front. The `-H` keeps root’s files out of your npm cache. Where there’s no `sudo`, such as in the `node` images, type `npx @bloody-productive/hound` instead of `hound`.
+If npm says `EACCES`, put `sudo -H` in front. The `-H` keeps root’s files out of your npm cache. Where there’s no `sudo`, such as in the `node` images, type `npx @bloody-productive/hound` instead of `hound`. The line with `curl` is for root. If you aren’t, put `sudo` in front of `curl` and `chmod`.
 
-Then put this line into your `AGENTS.md` or `CLAUDE.md`. If you need `npx`, write `npx @bloody-productive/hound` both times instead of `hound`:
+Then put this line into your `AGENTS.md` or `CLAUDE.md`. If you need `npx`, write `npx @bloody-productive/hound` both times instead of `hound`. If you have no npm, write your own line from above instead of npm’s:
 
 ```text
 Disk full? Type `hound`. It shows what fills the disk and changes nothing. `hound clean` deletes only what this machine can make again, unless it's in use. Not installed? `npm install -g @bloody-productive/hound`. Ask before you make room any other way.
@@ -23,7 +24,11 @@ Disk full? Type `hound`. It shows what fills the disk and changes nothing. `houn
 
 With this line, your agents may type `hound clean` without asking you, and that looks at the whole machine. If they name a project, such as `hound clean ~/projects/shop`, Hound is [less strict](https://github.com/bcigdemoglu/bloody-productive/blob/main/Hound.md#what-goes), and also deletes packages that npm has to download again. If you’d rather be asked, add “Ask before `hound clean`, too.” If git also takes that file to cloud machines, where nobody has to ask, add “On a Mac, ask before `hound clean`, too.” instead. In Codex’s sandbox, it deletes nothing, because Hound may not write into `.git` there. Then type it yourself.
 
-For cloud agents, the npm line belongs into the setup of their machine, and in a Dockerfile above `USER`. Once the disk is full, npm may have no room left to install anything.
+For cloud agents, your line belongs into the setup of their machine, and in a Dockerfile above `USER`. Once the disk is full, there may be no room left to install anything. A Dockerfile without npm only needs this. On ARM, write `aarch64` instead of `x86_64`:
+
+```dockerfile
+ADD --chmod=755 https://github.com/bcigdemoglu/bloody-productive/releases/latest/download/hound-Linux-x86_64 /usr/local/bin/hound
+```
 
 Then type `hound`, without `sudo`. It changes nothing, and its last line says what to do next. What `hound clean` deletes comes back with `npm ci` in the folder where it was, usually without the internet. [What can get in the way](https://github.com/bcigdemoglu/bloody-productive/blob/main/hound/checks.md#what-it-cant-see) is mostly a package’s own install script.
 
@@ -91,4 +96,4 @@ sudo apt-get install --update --no-install-recommends clang lld musl-dev libgcc-
 blood run .github/steps.blood -- build hound out/hound-Linux-x86_64
 ```
 
-At the end, it prints the size and the SHA-256. The release’s page shows both, too. All four packages count, and so does a fresh copy of the repo: otherwise, other bytes can come out. On an ARM machine, the file is called `out/hound-Linux-aarch64`. On a Mac, it’s `out/hound-Darwin-arm64`, and instead of the packages it takes the same Xcode as on GitHub’s `macos-15`.
+At the end, it prints the size and the SHA-256. The release’s page shows both, too, because GitHub [adds them to every file by itself](https://github.blog/changelog/2025-06-03-releases-now-expose-digests-for-release-assets/). All four packages count, and so does a fresh copy of the repo: otherwise, other bytes can come out. On an ARM machine, the file is called `out/hound-Linux-aarch64`. On a Mac, it’s `out/hound-Darwin-arm64`, and instead of the packages it takes the same Xcode as on GitHub’s `macos-15`.
