@@ -1,7 +1,7 @@
 #!/bin/bash
-# box.sh IMAGE root|user [newer]: a stranger with a fresh clone in a bare image. They type the script, then what it
+# box.sh IMAGE root|user [newer|old-clang]: a stranger with a fresh clone in a bare image. They type the script, then what it
 # says, then the script again, and then step 2 of AGENTS.md. Each line gets a new shell, as harnesses do it. It's red
-# unless step 2 is green. `newer`: their own, newer Blood comes first in PATH.
+# unless step 2 is green. `newer`: their own, newer Blood comes first in PATH. `old-clang`: they have all but a new Clang.
 set -u
 image=$1 who=$2 newer=${3:-} prefix= sum= bad=
 s=$(date +%s)
@@ -17,7 +17,7 @@ fi
 docker exec -u 0 box chown -R "$user" /work
 home=$(docker exec -u 0 box sh -c "grep ^$user: /etc/passwd | cut -d: -f6")
 path=$(docker exec -u "$user" box sh -c 'echo $PATH')
-[ -z "$newer" ] || path=$home/.blood/bin:$path
+[ "$newer" != newer ] || path=$home/.blood/bin:$path
 sh_as() { docker exec -u "$1" -e HOME="$([ "$1" = "$user" ] && echo "$home" || echo /root)" -e PATH="$path" -w /work/repo box sh -c "$2"; }
 try() { # LABEL COMMAND [LINES [USER]]
   local s; s=$(date +%s%N)
@@ -46,7 +46,10 @@ type_it() { # What the script says, as printed if that user can do it. Otherwise
   echo "typed: $get"
   if [ "$user" = root ] || sh_as "$user" 'sudo -n true' 2>/dev/null; then must packages "$get" 2; else must packages "$(echo "$get" | sed 's/sudo //g')" 2 root; fi
 }
-if [ -n "$newer" ]; then
+if [ "$newer" = old-clang ]; then
+  must before 'apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git clang && clang --version | head -1' 1 root
+fi
+if [ "$newer" = newer ]; then
   must packages 'apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git musl-dev clang lld' 1 root
   must newer-blood 'curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh && sh install.sh; rm install.sh; blood --version; ls -la ~/.blood/bin' 6
   try newer-refuses 'cd hound && blood check' 4

@@ -39,7 +39,9 @@ sudo rm -f /usr/local/bin/blood
 echo "--- a stranger with Homebrew's PATH"; h=$(mktemp -d)
 rm -f /opt/homebrew/bin/blood; must brew "env -i HOME=$h PATH=/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin sh .github/install-blood.sh" 6; ls -la /opt/homebrew/bin/blood
 echo "--- an Intel shell without /usr/sbin"; h=$(mktemp -d)
-must intel "arch -x86_64 /bin/sh -c 'uname -m; env -i HOME=$h PATH=/usr/bin:/bin sh .github/install-blood.sh'" 9
+try intel "arch -x86_64 /bin/sh -c 'uname -m; env -i HOME=$h PATH=/usr/bin:/bin sh .github/install-blood.sh'" 9
+line=$(sed -n 's/.*so type: //p' /tmp/out)
+must intel-typed "arch -x86_64 /bin/sh -c 'uname -m; env -i HOME=$h PATH=/usr/bin:/bin $line'" 9
 echo "--- root"; must root "sudo env -i HOME=/var/root PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin sh .github/install-blood.sh" 6; ls -la /usr/local/bin/blood /usr/local/share | grep blood
 echo "--- without Apple's tools"; h=$(mktemp -d)
 for x in /Library/Developer/CommandLineTools /Applications/Xcode*.app; do sudo mv "$x" "$x.off"; done; sudo xcode-select --reset
