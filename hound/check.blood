@@ -98,21 +98,25 @@ pub fn link_at(guarded: Vec<std.bytes.Bytes>, move path: std.bytes.Bytes) -> (st
 }
 
 /// Adds the links in other copies of these projects, at the same places, wherever git says that those copies are. What a look at the disks has found
-/// already is known.
-pub fn Machine.add_copies(m: Machine, mut links: Vec<(std.bytes.Bytes, Vec<FileId>)>) needs { std.os.Libc, Sys } {
-    let (known, asked, target): (Set<Vec<u8>>, Set<Vec<u8>>, [u8; 4096]) = (Set.new(), Set.new(), [0u8; 4096])
+/// already is known. Each copy and each link in there is one of the `steps`.
+pub fn Machine.add_copies(m: Machine, mut links: Vec<(std.bytes.Bytes, Vec<FileId>)>, steps: std.sync.Atomic<u64> = std.sync.Atomic.new(0)) needs { std.os.Libc, Sys } {
+    let (known, asked): (Set<Vec<u8>>, Set<Vec<u8>>) = (Set.new(), Set.new())
     for s in m.stores { let _ = known.insert(s.clone().into_vec()) }
     for (link, _) in m.links { let _ = known.insert(link.clone().into_vec()) }
     for s in m.stores { if project_of(around(s)) is .Some(p) && shared_by(p, m.guarded) is .Some(shared) { for place in [inside(s, p) ?? b"", b"node_modules"] {
         if !asked.insert(under(shared, place).into_vec()) { continue }
         for copy in copies_with(shared, m.guarded) {
+            let _ = steps.fetch_add(1, .Relaxed)
             let (its, is_guarded) = trail(m.guarded, copy)
             let code = if is_guarded { std.os.EXDEV } else { match (try folder_at(its)) { .Ok((real, _)) => { its = real; 0 }, .Err(e) => e.code } }
             // Nobody knows what's in there, but maybe who works there.
             if is_closed(code) { links.push((under(its, b"node_modules"), [named(shared)])) }
             let store = under(its, place)
             if code != 0 || known.contains(store.clone().into_vec()) { continue }
-            if link_in(m.guarded, store, "", mut target).is_some() { links.push(link_at(m.guarded, store)) } else { links_out(store, m.guarded) { path, _ => links.push(link_at(m.guarded, std.bytes.Bytes.from_vec(path.to_vec()))) } }
+            if link_in(m.guarded, store, "").is_some() { links.push(link_at(m.guarded, store)) } else { links_out(store, m.guarded) { path, _ =>
+                let _ = steps.fetch_add(1, .Relaxed)
+                links.push(link_at(m.guarded, std.bytes.Bytes.from_vec(path.to_vec())))
+            } }
         }
     } } }
 }
@@ -230,7 +234,12 @@ priv fn Use.look(mut u: Use, m: Machine, folder: [u8], borrows: bool = false) ne
     u.note_name(m, top)
     // A pool of disks shows the same folder on a drive of its own, such as `/mnt/disk1/shop` in `/mnt/pool/shop`. Hound doesn't go there, but
     // programs in there have that name.
-    for at in m.mounts { if at.is_far && at.path != b"/" { for i in 0..top.len() { if top.byte(i) == '/' { u.note_name(m, under(at.path, top.view_range(i + 1, top.len()))) } } } }
+    // Or somebody has named it by its name in the pool. And `bindfs` says which folder it shows.
+    let is_away = m.mounts.any({ at => at.is_far && inside(top, at.path).is_some() })
+    for at in m.mounts { if (at.is_far || is_away) && at.path != b"/" {
+        for i in 0..top.len() { if top.byte(i) == '/' { u.note_name(m, under(at.path, top.view_range(i + 1, top.len()))) } }
+        if inside(top, std.bytes.of_str(at.source)) is .Some(rest) { u.note_name(m, if rest.is_empty() { at.path.clone() } else { under(at.path, rest) }) }
+    } }
     let buf = std.bytes.Bytes.new()
     // The second one says whether it's git's.
     let waiting: Vec<(std.bytes.Bytes, bool)> = [(top, false)]
