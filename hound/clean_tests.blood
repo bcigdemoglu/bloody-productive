@@ -412,7 +412,7 @@ test "whatever lands in packages while Hound deletes them comes back" {
         let t = std.r#test.TempDir.with_prefix("hound")?
         defer { std.r#test.TempDir.close_quiet(move t) }
         let a = t.path().clone()
-        let _ = bash("cd '$a'; mkdir -p 0/mine 0/shop/.git 0/shop/node_modules/p{1..30}/lib; echo mine > 0/mine/work.js; for p in 0/shop/node_modules/p*/lib; do echo | tee $$p/{a,b,c,d}.js > $$p/e.js; done; for i in {1..59}; do cp -R 0 $$i; done")?
+        let _ = bash("cd '$a'; mkdir -p 0/mine 0/shop/.git 0/shop/node_modules/p{1..30}/lib; echo mine > 0/mine/work.js; for p in 0/shop/node_modules/p*/lib; do echo | tee $$p/{a,b,c,d}.js > $$p/e.js; done; mkdir last; for i in {1..59} last/0 last/1; do cp -R 0 $$i; done")?
         // From now on, everything is new.
         let since = std.sys.Clock.wall().ns / 1000000000
         let _ = bash("sleep 1.1")?
@@ -436,8 +436,14 @@ test "whatever lands in packages while Hound deletes them comes back" {
         }
         assert bash("cd '$a'; find */mine */shop/node_modules -name work.js | wc -l; ls -d */shop/.git/* 2> /dev/null || true")?.trim() == "60"
         assert c.kept.is_empty() && c.failed.all({ k => k.note == MISSING })
-        // Both threads stop as soon as one of them has found it. So mostly, more than that one package is left.
-        assert (bash("cd '$a'; for f in */shop/node_modules; do ls $$f | wc -l; done | sort -n | tail -1")?.trim().parse_u64() ?? 0) > 3
+        // Both threads stop as soon as one of them has found something. Here, that's in the first package of each. So the
+        // other 28 stay, too.
+        let (ids, held) = ([id_of("$a/last/$i/shop/node_modules")? for i in 0..2], Vec.new_linear<Held>())
+        for i in 0..2 { if (try hold("$a/last/$i/shop", ids[i], since, "hound-look-${ids[i].ino}")) is .Ok(it) { held.push_linear(move it) } }
+        let act = "for p in $$(ls -f $$there | grep p | head -2); do touch $$there/$$p/lib/new; done"
+        provide { std.sys.Stdio.Capture, Latecomer("$a/last", ["", act]) } { for _n in 0..2 { held = c.go_on(m, move held) } }
+        for it in move held { close(move it) }
+        assert bash("cd '$a/last'; ls 0/shop; ls 1/shop/node_modules | wc -l")?.trim() == "30"
     }
 }
 
