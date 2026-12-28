@@ -7,9 +7,11 @@ test "a package is the same as its archive, or it isn't" {
             ("", "", "same"), ("", "chmod -R 700 ms; touch -t 200001010000 ms/lib/index.js", "same"),
             // Somebody changed a file, with the same length or another one, took it away, or put something there.
             ("", "echo 2 > ms/lib/index.js", "other"), ("", "echo 1 >> ms/lib/index.js", "other"), ("", "printf 1 > ms/lib/index.js", "other"), ("", "mv ms/lib/index.js .", "other"), ("", "mv ms/lib .", "other"),
-            ("", "echo > ms/lib/mine", "other"), ("", "ln -s index.js ms/lib/mine", "other"), ("", "mv ms/lib/index.js .; ln -s ../../index.js ms/lib", "other"), ("", "mv ms/lib/index.js .; touch ms/lib/index.js", "other"), ("echo 2 > package/lib/z.js", "ln -f ms/lib/z.js ms/lib/index.js", "other"), ("touch package/empty", "mv ms/empty .; mkfifo ms/empty", "other"),
-            // Python made that.
-            ("", "mkdir ms/lib/__pycache__; echo > ms/lib/__pycache__/x.pyc", "same"),
+            ("", "echo > ms/lib/mine", "more"), ("", "ln -s index.js ms/lib/mine", "more"), ("", "echo > ms/lib/mine; echo 2 > ms/lib/index.js", "other"), ("", "mv ms/lib/index.js .; ln -s ../../index.js ms/lib", "other"), ("", "mv ms/lib/index.js .; touch ms/lib/index.js", "other"), ("echo 2 > package/lib/z.js", "ln -f ms/lib/z.js ms/lib/index.js", "other"), ("touch package/empty", "mv ms/empty .; mkfifo ms/empty", "other"),
+            // A program took the place of a script, for Linux and for a Mac. The third one had been a program already.
+            ("", "printf '\\177ELF' > ms/lib/index.js", "more"), ("", "printf '\\317\\372\\355\\376' > ms/lib/index.js", "more"), ("printf '\\177ELF1' > package/x", "printf '\\177ELF2' > ms/x", "other"), ("echo 1 > package/x", "printf '\\177ELF' > ms/lib/index.js; echo 2 > ms/x", "other"),
+            // Python made that, or made it anew.
+            ("", "mkdir ms/lib/__pycache__; echo > ms/lib/__pycache__/x.pyc", "same"), ("mkdir package/lib/__pycache__; echo 1 > package/lib/__pycache__/x.pyc", "echo 2 > ms/lib/__pycache__/x.pyc", "same"),
             // Some don't fit into memory at once.
             ("head -c 200000 /dev/zero > package/big", "", "same"), ("head -c 200000 /dev/zero > package/big", "printf 1 | dd of=ms/big bs=1 seek=150000 conv=notrunc 2> /dev/null", "other"),
             // npm gives a `.gitignore` another name, unless that one is there.
@@ -36,7 +38,7 @@ test "a package is the same as its archive, or it isn't" {
             // A Mac's `tar` has another name for the way of GNU.
             let _ = bash("set -e; cd '$a'; export COPYFILE_DISABLE=1; top=package how=ustar add=; mkdir -p package/lib; echo '{}' > package/package.json; echo 1 > package/lib/index.js; $before
 if [ $$how = gnu ] && ! tar --version | grep -q GNU; then how=gnutar; fi; for x in $$add; do names=\"$$names $$top/$$x\"; done; tar --format=$$how -czf a.tgz $$names $$top; mv $$top ms; $after")?
-            let is = match is_as_packed(std.bytes.of_str("$a/a.tgz"), std.bytes.of_str("$a/ms"), all_folders("$a/ms")) { .Some(true) => "same", .Some(false) => "other", .None => "unknown" }
+            let is = match as_packed(std.bytes.of_str("$a/a.tgz"), std.bytes.of_str("$a/ms"), all_folders("$a/ms")) { .Same => "same", .More => "more", .Other => "other", .Unknown => "unknown" }
             assert "$before | $after: $is" == "$before | $after: $answer"
         }
     }
@@ -50,7 +52,7 @@ test "comparing leaves no trace" {
         // Otherwise Hound would think that somebody had just used what it compares.
         let _ = bash("cd '$a'; mkdir ms; echo 1 > ms/index.js; COPYFILE_DISABLE=1 tar -czf a.tgz ms; touch -a -t 202601010000 a.tgz ms ms/index.js")?
         let _ = folder_at(std.bytes.of_str(a))?
-        assert is_as_packed(std.bytes.of_str("$a/a.tgz"), std.bytes.of_str("$a/ms"), all_folders("$a/ms")) == .Some(true)
+        assert as_packed(std.bytes.of_str("$a/a.tgz"), std.bytes.of_str("$a/ms"), all_folders("$a/ms")) == .Same
         let dates = if std.os.target() is .MacOs { "stat -f %Sa -t %Y-%m-%d" } else { "stat -c %x" }
         assert bash("cd '$a' && $dates a.tgz ms ms/index.js | cut -c1-10 | uniq")? == "2026-01-01\n"
     }
@@ -80,7 +82,7 @@ test "whatever an archive says, Hound doesn't break, and doesn't take a changed 
         let small = std.sys.Fs.read("$a/b.tar")?
         small[130] = '1'
         std.sys.Fs.write("$a/a.tgz", std.compress.gzip.compress(small))?
-        assert small[156] == '5' && is_as_packed(std.bytes.of_str("$a/a.tgz"), std.bytes.of_str("$a/ms"), all_folders("$a/ms/lib")) == .Some(true)
+        assert small[156] == '5' && as_packed(std.bytes.of_str("$a/a.tgz"), std.bytes.of_str("$a/ms"), all_folders("$a/ms/lib")) == .Same
         let _ = bash("echo 3 > '$a/ms/lib/index.js'")?
         for i in 0..600 {
             // One to three wrong bytes in what it says, and sometimes one in the packed archive.
@@ -89,7 +91,7 @@ test "whatever an archive says, Hound doesn't break, and doesn't take a changed 
             let packed = std.compress.gzip.compress(bytes)
             if i % 4 == 0 { let at = random % packed.len(); packed[at] = packed[at] ^ 16 }
             std.sys.Fs.write("$a/a.tgz", packed)?
-            assert is_as_packed(std.bytes.of_str("$a/a.tgz"), std.bytes.of_str("$a/ms"), folders) != .Some(true)
+            assert as_packed(std.bytes.of_str("$a/a.tgz"), std.bytes.of_str("$a/ms"), folders) != .Same
         }
     }
 }

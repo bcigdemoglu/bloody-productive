@@ -57,6 +57,8 @@ priv struct Case {
     priv doubt: str,
     /// And these only as long as nobody names it.
     priv reasons: Vec<str> = [],
+    /// Whether Hound still has to compare it with npm's archives.
+    priv is_open: bool = false,
 }
 
 /// A project, its packages, and the place of each of them in the list of all.
@@ -64,7 +66,7 @@ priv struct Project { priv path: std.bytes.Bytes, priv folders: Vec<std.bytes.By
 
 /// Decides about all `folders`, which are called `node_modules`. Answers in the same order.
 pub fn Machine.decide(mut m: Machine, folders: Vec<std.bytes.Bytes>) -> Vec<Verdict> needs { std.os.Libc, Sys, std.tasks.Tasks } {
-    let verdicts: Vec<Verdict> = []
+    let (verdicts, limit): (Vec<Verdict>, u64) = ([], BLINK / (folders.len() + 1))
     let projects: Map<FileId, Project> = Map.new()
     for i in 0..folders.len() {
         verdicts.push(.Stays("isn't in a git project"))
@@ -80,21 +82,22 @@ pub fn Machine.decide(mut m: Machine, folders: Vec<std.bytes.Bytes>) -> Vec<Verd
         let _ = read_at(here, mut std.bytes.Bytes.new()) { name, e => if !e.is_folder { m.links.push(under(here, name)) } else if name[0] == '@' { waiting.push(under(here, name)) } }
     }
     let all = projects.values_view()
-    let answers = std.tasks.par_map_dynamic(all, 1) { p => m.check(p.path, p.folders).0 }
+    let answers = std.tasks.par_map_dynamic(all, 1) { p => m.check(p.path, p.folders, limit).0 }
     for i in 0..all.len() { for k in 0..all[i].places.len() { verdicts[all[i].places[k]] = answers[i][k].clone() } }
     verdicts
 }
 
 /// Decides about some `folders` in `project`. Also answers the numbers of everything in there, because a
-/// program that uses one of those may need the packages. The packages' own folders come with their dates.
-pub fn Machine.check(m: Machine, project: [u8], folders: Vec<std.bytes.Bytes>) -> (Vec<Verdict>, Map<FileId, i64>) needs { std.os.Libc, Sys } {
+/// program that uses one of those may need the packages. The packages' own folders come with their dates. If there's
+/// more than `limit` bytes to compare with npm's archives, the answer says that this comes later.
+pub fn Machine.check(m: Machine, project: [u8], folders: Vec<std.bytes.Bytes>, limit: u64 = u64.MAX) -> (Vec<Verdict>, Map<FileId, i64>) needs { std.os.Libc, Sys, std.tasks.Tasks } {
     let git = git_folder(project) ?? std.bytes.Bytes.new()
     let names: Option<std.bytes.Bytes> = if git.is_empty() || m.is_guarded(git) { .None } else { git_names(read_plain(under(git, b"index")) ?? std.bytes.Bytes.new()) }
     let u = Use { last: 0 }
     // Most folders that stay do so for a reason that's quick to see.
     let cases = folders.map { folder => Case { doubt: m.first_doubt(project, names, folder) ?? what_blocks(git, folder) } }
     if cases.any({ c => c.doubt.is_empty() }) { u.look(m, project) }
-    for i in 0..folders.len() { if cases[i].doubt.is_empty() { cases[i].look(m, project, folders[i], mut u) } }
+    for i in 0..folders.len() { if cases[i].doubt.is_empty() { cases[i].look(m, project, folders[i], limit, mut u) } }
     let reasons: Vec<str> = []
     if cases.any({ c => c.doubt.is_empty() }) {
         // Copies for agents often share the packages of another one.
@@ -116,12 +119,13 @@ pub fn Machine.check(m: Machine, project: [u8], folders: Vec<std.bytes.Bytes>) -
         let all = c.reasons.clone()
         all.append_cloned(reasons)
         let why = std.text.join(all, ", ")
+        let first = if c.is_open { ". \"hound clean\" first makes sure that nobody changed it" } else { "" }
         // Whoever would wait for an hour wants to know first if that can't help.
         verdicts.push(if !c.doubt.is_empty() { .Stays(c.doubt.clone()) }
             else if !u.program.is_empty() { .InUse("${u.program} is running in there. A person decides.") }
             else if age < HOUR { .InUse("used ${ago(age)}, needs an hour without use") }
-            else if why.is_empty() { .Goes("\"npm ci\" next to it brings it back from npm's cache") }
-            else if project == m.named { .Goes("\"npm ci\" next to it brings it back ($why)") }
+            else if why.is_empty() { .Goes("\"npm ci\" next to it brings it back from npm's cache$first") }
+            else if project == m.named { .Goes("\"npm ci\" next to it brings it back ($why)$first") }
             else { .ByName(why) })
     }
     (verdicts, move u.all)
@@ -243,15 +247,19 @@ priv struct Dates {
     priv last: i64 = 0,
     /// Which package's archive it comes from, because some bring others along.
     priv source: u64 = 0,
+    /// Where npm keeps its own, unless `npm patch` changes that at every install.
+    priv archive: std.bytes.Bytes = std.bytes.Bytes.new(),
     priv folders: Vec<std.bytes.Bytes> = [],
     /// Whether Hound has to look into that archive, and what it found.
     priv is_asked: bool = false,
-    priv is_same: Option<bool> = .None,
+    priv packed: Packed = .Unknown,
+    priv bytes: u64 = 0,
 }
 
 /// Notes the dates of something in there. Its `package.json` is the recipe.
 priv fn note_dates(mut d: Dates, e: Entry, is_recipe: bool) {
     d.last = std.num.max(d.last, e.touched)
+    d.bytes += e.bytes
     if e.is_folder { d.inner = std.num.max(d.inner, e.written); d.changed = std.num.max(d.changed, e.changed); d.folder = std.num.max(d.folder, e.nanos); return }
     // Only links have no date for reading. `chmod -R` leaves them out, so they can be older. Some
     // copies give them a new date, but not the files.
@@ -284,12 +292,14 @@ priv fn is_changed(d: Dates, listed: i64, written: i64, changed: i64) -> bool {
 
 /// Whether the dates prove that it's what npm put there. After all packages, npm `linked` the first program, and then
 /// its list was `born`. If somebody deletes that list, the next install makes a new one, whatever is there. But the
-/// links stay. Whoever gives a file an old date can't do that with its last change, and npm hardly ever needs a minute
-/// for one package.
-priv fn is_untouched(d: Dates, linked: i64, born: i64) -> bool { linked < born && d.last < born && std.num.max(d.newest, d.folder) < linked && d.last / 1000000000 - d.first < 60 }
+/// links stay. Whoever gives a file an old date can't do that with its last change. After its first link, npm still lets
+/// programs run, which takes less than a second, and it hardly ever needs a minute for one package.
+priv fn is_untouched(d: Dates, linked: i64, born: i64) -> bool { linked < born && d.last < std.num.min(born, linked + SECOND) && std.num.max(d.newest, d.folder) < linked && d.last / SECOND - d.first < 60 }
+
+priv const SECOND: i64 = 1_000_000_000
 
 /// Goes through what npm put into `folder`, and also notes who used it.
-priv fn Case.look(mut c: Case, m: Machine, project: [u8], folder: [u8], mut u: Use) needs { std.os.Libc, Sys } {
+priv fn Case.look(mut c: Case, m: Machine, project: [u8], folder: [u8], limit: u64, mut u: Use) needs { std.os.Libc, Sys, std.tasks.Tasks } {
     let .Some(installed) = npm_list(under(folder, LIST)) else { c.no("Hound can't read npm's own list"); return }
     let .Some(recipe) = npm_list(under(around(folder), b"package-lock.json")) else { c.no("Hound can't read its package-lock.json"); return }
     if npm_refusal(around(folder), recipe) is .Some(why) { c.no(why) }
@@ -350,7 +360,7 @@ priv fn Case.look(mut c: Case, m: Machine, project: [u8], folder: [u8], mut u: U
                         next = .In(packages.len(), true)
                         if e.is_folder && installed.packages.get_view(std.text.from_utf8_lossy(short)) is .Some(p) {
                             let source = if p.is_inside && since > 0 { packages[outer].source } else { packages.len() }
-                            packages.push(Dates { path: path.clone(), first: e.changed, written: e.written, changed: e.changed, npm: since, born: e.born, folder: e.nanos, has_script: p.has_script, last: e.touched, source })
+                            packages.push(Dates { path: path.clone(), first: e.changed, written: e.written, changed: e.changed, npm: since, born: e.born, folder: e.nanos, has_script: p.has_script, last: e.touched, source, archive: if p.patched == .Missing { p.archive(m.npm_cache) } else { std.bytes.Bytes.new() } })
                         } else { next = .Kept }
                     },
                 .In(i, is_top) => {
@@ -375,32 +385,40 @@ priv fn Case.look(mut c: Case, m: Machine, project: [u8], folder: [u8], mut u: U
     for i in 0..packages.len() { if packages[i].last > packages[last].last { last = i } }
     // Without the project's parts, because a copy or a `chmod -R` may have left them out.
     for p in packages { if inside(p.path, folder).is_some() { changed = std.num.min(changed, p.first) } }
-    // npm makes the folders of all packages before the first file, then the files, the links to programs, and its list.
-    // Only then, the dates prove who came last. Copies go from one package to the next.
+    // npm makes the folders of all packages before the first file, then the files, right after them the links to programs,
+    // and then its list. Only then, the dates prove who came last. Copies go from one package to the next.
     let early = [packages[i].born for i in 0..packages.len() if packages[i].source == i && packages[i].born < list.born]
-    let is_in_order = list.nanos >= list.born && early.len() > 1 && early.all({ b => b < made })
+    let ready: i64 = 0
+    for p in packages { if p.newest < linked { ready = std.num.max(ready, p.newest) } }
+    let is_in_order = list.nanos >= list.born && linked - ready < SECOND && early.len() > 1 && early.all({ b => b < made })
     for i in 0..packages.len() { if !is_in_order || !is_untouched(packages[i], linked, list.born) { let source = packages[i].source; packages[source].is_asked = true } }
-    // Comparing takes time, and where somebody works, nothing goes anyway. There, dates are enough.
-    let is_quiet = u.program.is_empty() && m.now.saturating_sub(u.last) >= HOUR
+    // Comparing takes time, and nobody should wait that long for a page. And where somebody works, nothing goes.
+    let much: u64 = 0
+    for p in packages { if packages[p.source].is_asked { much += p.bytes } }
+    c.is_open = much > limit
+    let is_time = !c.is_open && u.program.is_empty() && m.now.saturating_sub(u.last) >= HOUR && c.doubt.is_empty()
     let has_all = true
-    // Some lists also name an archive for what another package brings along, so that one comes first.
-    for k in 0..packages.len() {
-        let i = packages.len() - 1 - k
-        let source = packages[i].source
-        if !is_quiet || !packages[source].is_asked || !c.doubt.is_empty() { continue }
-        let .Some(it) = installed.packages.get_view(std.text.from_utf8_lossy(packages[i].path.view_range(beside(folder).len, packages[i].path.len()))) else { continue }
-        let is_same: Option<bool> = if it.patched == .Missing { is_as_packed(it.archive(m.npm_cache), packages[i].path, packages[i].folders) } else { .None }
-        if source == i && is_same == .None && it.patched == .Missing { has_all = false }
-        if source == i || is_same == .Some(true) { packages[i].is_same = is_same } else { while packages[i].folders.try_pop() is .Some(path) { packages[source].folders.push(path) } }
+    // Some lists also name an archive for what another package brings along, so that comes first.
+    for is_inside in [true, false] {
+        let some = [i for i in 0..packages.len() if is_time && packages[packages[i].source].is_asked && (packages[i].source != i) == is_inside]
+        let answers = std.tasks.par_map_dynamic(some, 1) { i => as_packed(packages[i].archive, packages[i].path, packages[i].folders) }
+        for k in 0..some.len() {
+            let (i, packed, source) = (some[k], answers[k], packages[some[k]].source)
+            if !is_inside && packed == .Unknown && !packages[i].archive.is_empty() { has_all = false }
+            if !is_inside || packed == .Same { packages[i].packed = packed } else { while packages[i].folders.try_pop() is .Some(path) { packages[source].folders.push(path) } }
+        }
     }
     for k in 0..packages.len() {
         let p = packages[(last + k) % packages.len()]
         let its = packages[p.source]
-        if !its.is_asked || p.is_same == .Some(true) || its.is_same == .Some(true) { continue }
+        if c.is_open || !its.is_asked || p.packed == .Same || its.packed == .Same { continue }
+        // npm runs a package's script before it writes its list. Whoever changes npm's own files later is somebody.
+        let is_late = !is_in_order || p.last >= list.born
         // npm always writes its list into the same file, so that was made when the first install was done. What had come
         // until then can't have a newer file either, unless somebody changed it before the next install. A newer folder
         // can also have another package from npm in it. And `npm rebuild` lets a package's own script write again.
-        let is_touched = !p.has_script && ((its.is_same is .Some(_) && !its.has_script) || is_newer(p, list.nanos, folders) || (p.born < list.born && is_newer(p, list.born, i64.MAX)))
+        let is_touched = (its.packed == .Other && (is_late || !its.has_script)) || (its.packed == .More && !its.has_script)
+            || !p.has_script && (is_newer(p, list.nanos, folders) || (p.born < list.born && is_newer(p, list.born, i64.MAX)))
         if is_touched || is_changed(p, list.written, written, changed) { c.no("${quoted(p.path.view_range(beside(folder).len, p.path.len()))} was changed after npm put it there") }
     }
     // With `sudo`, that's the cache of somebody else.
@@ -434,5 +452,7 @@ priv fn ago(seconds: i64) -> str {
 /// npm's own list of what it put into a `node_modules`.
 priv const LIST: [u8; 18] = b".package-lock.json"
 priv const TEN_MINUTES: i64 = 600
+/// How many bytes Hound compares before it shows a page. That takes it a tenth of a second.
+priv const BLINK: u64 = 30_000_000
 priv const HOUR: i64 = 3600
 priv const WEEK: i64 = 604800

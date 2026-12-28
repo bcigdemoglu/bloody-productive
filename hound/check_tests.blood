@@ -39,13 +39,13 @@ priv fn quiet_machine(a: str, hours: i64) -> Machine needs { std.sys.Clock } {
 }
 
 /// What it says about the packages of the project in `$a/$project`.
-priv fn Machine.says(m: Machine, a: str, project: str) -> str needs { std.os.Libc, Sys } {
+priv fn Machine.says(m: Machine, a: str, project: str) -> str needs { std.os.Libc, Sys, std.tasks.Tasks } {
     let folder = std.bytes.Bytes.from_vec(std.bytes.of_str("$a/$project/node_modules"))
     match m.check(std.bytes.of_str("$a/$project"), [folder]).0[0] { .Goes(why) => why.replace("\"npm ci\" next to it brings it back from npm's cache", "goes"), .ByName(why) => "by name: $why", .InUse(why) => why.clone(), .Stays(why) => "$why. A person decides." }
 }
 
 test "a folder goes if nothing speaks against it, and one thing is enough to keep it" {
-    provide { std.sys.Host, std.os.Libc, Sys } {
+    provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
         for (change, answer) in [
             ("", "goes"),
             // What git has.
@@ -113,7 +113,7 @@ test "a folder goes if nothing speaks against it, and one thing is enough to kee
 }
 
 test "without npm's archive, dates say whether somebody changed a package" {
-    provide { std.sys.Host, std.os.Libc, Sys } {
+    provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
         for (change, answer) in [
             // Somebody changed a file right after the install, emptied it, took one away, or put an old one there.
             ("install; echo 'module.exports = 2' >> node_modules/ms/index.js", "node_modules/ms"), ("install; : > node_modules/ms/index.js", "node_modules/ms"),
@@ -162,7 +162,7 @@ test "without npm's archive, dates say whether somebody changed a package" {
 }
 
 test "where npm has the archive, that says whether somebody changed a package" {
-    provide { std.sys.Host, std.os.Libc, Sys } {
+    provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
         let with_script = "swap '\"integrity\"' '\"hasInstallScript\":true\\,\"integrity\"'"
         // One package brings another one along. Some lists say that this one has an archive of its own, too.
         let with_part = "cp -R node_modules/ms/node_modules ../cache/package; zip; swap 'node_modules/deep\":{[^}]*' 'node_modules/deep\":{\"inBundle\":true'"
@@ -172,7 +172,9 @@ test "where npm has the archive, that says whether somebody changed a package" {
                 // Only dates and rights changed, or everything is a copy.
                 "", "chmod -R u+rwX node_modules; find node_modules -exec touch -h -m {} +", "touch -m -t 203001010000 node_modules/ms/index.js node_modules/ms", "again", "again p", with_part.clone(), "$with_part; again", with_both.clone(),
                 // A script writes files of its own. Then only dates tell, also in what this package brings along.
-                "$with_script; echo > node_modules/ms/path.txt; again", "$with_part; swap 'node_modules/ms\":{' 'node_modules/ms\":{\"hasInstallScript\":true\\,'; echo > node_modules/ms/path.txt; again",
+                "$with_script; echo > node_modules/ms/path.txt; again", "$with_script; printf '\\177ELF' > node_modules/ms/index.js; again", "$with_part; swap 'node_modules/ms\":{' 'node_modules/ms\":{\"hasInstallScript\":true\\,'; echo > node_modules/ms/path.txt; again",
+                // At the install, it may change the others, too.
+                "$with_script; fresh; echo 4 > node_modules/ms/index.js; first",
                 // So does `npm patch`.
                 "swap '\"integrity\"' '\"patched\":{\"path\":\"patches/ms.patch\"}\\,\"integrity\"'; echo 2 > node_modules/ms/index.js; first; again",
                 // The archive is another one, so it's the dates that say that nobody touched anything.
@@ -186,12 +188,16 @@ test "where npm has the archive, that says whether somebody changed a package" {
                 "echo 2 > new; touch -t 202001010000 new; cp -p new node_modules/ms/old.js", "echo 2 > new; touch -t 202001010000 new; mv new node_modules/ms; first",
                 // Somebody replaced a whole package, or took a file away. A script doesn't write that late.
                 "mv node_modules/ms ..; cp -R ../ms node_modules; echo 2 > node_modules/ms/old.js; first", "mv node_modules/ms/old.js .; first", "$with_script; touch -t 202001010000 node_modules/ms/*.js*; echo > node_modules/ms/path.txt",
+                // Later, whoever changes npm's own files is somebody. And without a script, whoever adds a program.
+                "$with_script; fresh; echo 4 > node_modules/ms/index.js", "$with_script; echo 2 > node_modules/ms/index.js; again", "$with_script; mv node_modules/ms/old.js .", "printf '\\177ELF' > node_modules/ms/index.js; again",
                 // The archive is another one, and the dates no proof any more.
                 "fresh; echo 3 > node_modules/ms/index.js", "fresh; again", "fresh; again p", "fresh; chmod u+x node_modules/ms/index.js", "fresh; mv node_modules/.bin ..", "fresh; touch -t 202001010000 node_modules/.package-lock.json",
                 // In a copy with a single package, the dates are in the same order as after an install.
                 "fresh; mv node_modules ..; mkdir -p node_modules/ms; for f in ms/*.js* .bin .package-lock.json; do sleep 0.02; cp -R ../node_modules/$$f node_modules/$${f%/*.js*}; done",
                 // npm linked another program, and made its list again, after somebody had deleted it. Or it linked all of them again.
                 "fresh; echo 3 > node_modules/ms/index.js; sleep 0.02; ln -s ../ms/index.js node_modules/.bin/too; first", "fresh; echo 3 > node_modules/ms/index.js; mv node_modules/.bin .; cp -PR .bin node_modules",
+                // The same with both, or with a file that has an old date. But npm does all of that within a second.
+                "fresh; mv node_modules/.bin .; sleep 1.1; cp -PR .bin node_modules; first", "fresh; sleep 1.1; chmod u+x node_modules/ms/index.js; first",
             ]),
             ("node_modules/ms/node_modules/deep", ["$with_part; sleep 1.1; echo > node_modules/ms/node_modules/deep/mine.js", "$with_both; sleep 1.1; echo 4 > node_modules/ms/node_modules/deep/index.js", "$with_part; swap 'node_modules/ms\":{' 'node_modules/ms\":{\"hasInstallScript\":true\\,'; install; echo 2 > node_modules/ms/node_modules/deep/index.js"]),
         ]
@@ -208,6 +214,9 @@ test "where npm has the archive, that says whether somebody changed a package" {
         let busy = quiet_machine(t.path(), 200)
         let _ = busy.using.insert(id_of("${t.path()}/shop/src")?, "node (process 4711)")
         assert [m.says(t.path(), "shop") for m in [quiet_machine(t.path(), 0), busy]] == ["used just now, needs an hour without use", STRANGER]
+        // If there's more to compare than somebody wants to wait for, the page says that this comes later.
+        assert quiet_machine(t.path(), 200).check(std.bytes.of_str("${t.path()}/shop"), [std.bytes.Bytes.from_vec(std.bytes.of_str("${t.path()}/shop/node_modules"))], 9).0[0] is .Goes(why)
+            && why == "\"npm ci\" next to it brings it back from npm's cache. \"hound clean\" first makes sure that nobody changed it"
     }
 }
 
@@ -221,7 +230,7 @@ priv const STRANGER: str = "node (process 4711) is running in there. A person de
 priv const YOU: str = "by name: whoever started Hound works in there"
 
 test "while npm works, the page says so, and not that its list isn't there yet" {
-    provide { std.sys.Host, std.os.Libc, Sys } {
+    provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
         let t = std.r#test.TempDir.with_prefix("hound")?
         defer { std.r#test.TempDir.close_quiet(move t) }
         let (a, m) = (t.path().clone(), quiet_machine(t.path(), 200))
@@ -334,7 +343,7 @@ test "a folder goes only after nobody has used it for a while" {
 }
 
 test "only root can take a file from somebody, so only root can test it" {
-    provide { std.sys.Host, std.os.Libc, Sys } {
+    provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
         let is_root = (std.os.current_euid() ?? 1) == 0
         let changes: Vec<(str, str)> = if is_root { [
             ("chown -h 1 node_modules/ms/index.js", "node_modules/ms/index.js belongs to somebody else. A person decides."), ("chown 1 node_modules", "belongs to somebody else than its project. A person decides."),
@@ -361,7 +370,7 @@ test "only root can take a file from somebody, so only root can test it" {
 }
 
 test "whoever has just typed \"git status\" can still name the project" {
-    provide { std.sys.Host, std.os.Libc, Sys } {
+    provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
         let t = std.r#test.TempDir.with_prefix("hound")?
         defer { std.r#test.TempDir.close_quiet(move t) }
         let a = t.path().clone()
