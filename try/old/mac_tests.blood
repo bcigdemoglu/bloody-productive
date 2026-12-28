@@ -1,0 +1,199 @@
+namespace hound
+
+@target(os: "macos")
+test "the volumes of a Mac are one disk with the room that df says" {
+    provide { std.sys.Host, std.os.Libc, Sys } {
+        let all = disks()
+        assert all.len() == 1 && all[0].path == b"/" && all[0].folders[0].0 == b"/" && !all[0].room.is_read_only
+        // By the paths that people know, and nothing twice. Not everyone may open all of them.
+        for (path, _) in all[0].folders { assert facts_about(path, 0)?.0 == path.view_of() }
+        // Most of what people have is on another volume, but Hound finds it under `/`.
+        let top = folders_in("/").map { f => f.0.clone() }
+        for name in ["Applications", "Library", "Users", "private"] { assert top.contains(name) }
+        let agrees = false
+        for _n in 0..50 {
+            let before = room_at(b"/")
+            let df: Vec<u64> = []
+            for word in bash("df -k / | tail -1 | tr -s ' ' '\\n'")?.lines() { df.push((std.num.parse_u64(word) ?? 0) * 1024) }
+            let after = room_at(b"/")
+            if df[1] == after.used + after.usable && is_between(df[3], before.usable, after.usable) { agrees = true; break }
+        }
+        assert agrees
+    }
+}
+
+@target(os: "macos")
+test "a folder on a Mac has the name that people know" {
+    provide { std.os.Libc, Sys } {
+        for (asked, path) in [("/", "/"), ("/Users", "/Users"), ("/uSERS/shared/", "/Users/Shared"), ("/System/Volumes/Data/Users", "/Users"), ("/System/Volumes/Data", "/"), ("/tmp", "/private/tmp")] {
+            assert folder_at(std.bytes.of_str(asked))?.0 == std.bytes.of_str(path)
+        }
+    }
+}
+
+@target(os: "macos")
+test "guarded folders are left out until somebody names them" {
+    provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        let a = t.path().clone()
+        put("$a/me/Documents/file", 3000)?
+        put("$a/me/Library/Group Containers/file", 2000)?
+        put("$a/you/Pictures/Fotos-Mediathek.photoslibrary/file", 1000)?
+        put("$a/you/Library/Photos/file", 1000)?
+        put("$a/you/shop/Desktop/file", 4000)?
+        // Nobody knows all names that Apple uses.
+        put("$a/me/Library/Caches/com.apple.nobody/file", 1000)?
+        put("$a/me/Library/Caches/npm/file", 1000)?
+        put("$a/you/Music/iTunes/file", 1000)?
+        // A link could lead to a server that's gone.
+        put("$a/you/shop/TV/file", 1000)?
+        std.os.symlink("shop", "$a/you/Movies")?
+        let start = folder_at(std.bytes.of_str(a))?
+        let disk = Disk { path: start.0.clone(), room: room_at(start.0), is_minor: false, folders: [start.clone()], left_out: guarded_in(a) }
+        let names: Vec<str> = []
+        for (path, _) in disk.left_out { names.push(path.clone().into_str_lossy().replace(a, "")) }
+        names.sort()
+        assert names == ["/me/Documents", "/me/Library/Caches/com.apple.nobody", "/me/Library/Group Containers", "/you/Library/Photos", "/you/Music", "/you/Pictures/Fotos-Mediathek.photoslibrary"]
+        assert look([disk.clone()]).places[0].bytes == du("$a/you/shop")? + du("$a/me/Library/Caches/npm")?
+        let documents = folder_at(std.bytes.of_str("$a/me/Documents"))?
+        assert look(disks_for(documents, documents, [disk])).places[0].bytes == du("$a/me/Documents")?
+    }
+}
+
+@target(os: "macos")
+test "copies that share their room count once" {
+    provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        let a = t.path().clone()
+        put("$a/one/file", 3000)?
+        let _ = bash("cd '$a' && mkdir two && cp -c one/file two/first && cp -c one/file two/second")?
+        assert look_in(a)?.places[0].bytes == du("$a/one")?
+        // Once a copy changes, it takes room of its own.
+        let _ = bash("cd '$a' && echo x >> two/second")?
+        assert look_in(a)?.places[0].bytes == du("$a/one")? + du("$a/two/second")?
+    }
+}
+
+@target(os: "macos")
+test "copies without any room of their own go, too, and the page says so" {
+    provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        let a = t.path().clone()
+        put("$a/1/file", 1)?
+        make_shop("$a/1", "fallocate -l 9000K node_modules/ms/big; first; cp -cR ../../1 ../../2")?
+        let now = std.sys.Clock.wall().ns.to_u64()
+        provide { std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Test } {
+            std.sys.Env.TestControl.set("npm_config_cache", "$a/1/cache")
+            std.sys.Clock.TestControl.advance(std.time.nanos(now + (200u64 * 3600 << 30)))
+            let back = "\"npm ci\" next to it brings it back from npm's cache"
+            let lines = "      0 B  $a/1/shop/node_modules    $back\n      0 B  $a/2/shop/node_modules    $back\n"
+            assert hound(a)?.contains(" deletes these without asking, 0 B.") && hound(a)?.contains(lines)
+            let page = hound("clean $a")?
+            for line in lines.lines() { assert page.contains("$line\n") }
+            assert page.contains(" usable on / now, ") && page.contains(" more.\n")
+        }
+    }
+}
+
+@target(os: "macos")
+test "the inside of a disk image doesn't count on top of the image" {
+    provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
+        // There, macOS shows parts of itself as folders that are really in files somewhere else.
+        let parts = "/System/Volumes/Preboot/Cryptexes"
+        assert du(parts)? > 0 && look_in(parts)?.places[0].bytes == 0
+    }
+}
+
+/// An answer from macOS about something called `x`.
+priv fn answer_with(numbers: Vec<u32>) -> std.bytes.Bytes {
+    let raw = std.bytes.Bytes.new()
+    for n in numbers { for i in 0u32..4 { raw.push_byte((n >> (i * 8) & 0xFF).to_u8()) } }
+    raw
+}
+
+test "what's only in the cloud isn't opened" {
+    // The flags of a folder, whether something is mounted on it, what it was copied from, and
+    // whether Hound stays out.
+    for (flags, mounted, original, stays_out) in [(0u32, 0u32, 7u32, false), (0x40000000, 0, 7, true), (0x8000, 0, 7, false), (0, 1, 7, true), (0, 0, 2, true)] {
+        let raw = answer_with([80, 0xA204000B, 0, 0xC, 0, 0x100, 0, 48, 2, 5, 2, flags, 7, 0, mounted, 4096, 0, original, 0, 0x78])
+        let (name, e, code) = entry_in(raw, 0)
+        assert name == b"x" && code == 0 && e.is_folder && e.bytes == 4096 && e.id == FileId { dev: 5, ino: 7 }
+        assert e.is_elsewhere == stays_out
+    }
+}
+
+test "a file of unknown size isn't an empty one" {
+    // Such as on a stick with FAT. The first answer has everything, the second one only the number of names.
+    assert entry_in(answer_with([72, 0xA204000B, 0, 0, 5, 0, 0, 40, 2, 5, 1, 0, 7, 0, 1, 4096, 0, 0x78]), 0).2 == 0
+    assert entry_in(answer_with([64, 0xA204000B, 0, 0, 1, 0, 0, 32, 2, 5, 1, 0, 7, 0, 1, 0x78]), 0).2 != 0
+}
+
+@target(os: "macos")
+test "a Mac tells which program uses a file or a folder, under any name" {
+    provide { std.sys.Host, std.os.Libc, Sys } {
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        let a = t.path().clone()
+        // All of this is one line in a shell. What wrote into `a` plays Hound, and what wrote into `b` is
+        // a server that has nothing to do with it. In `open`, somebody only left a shell open.
+        let _ = bash("cd '$a'; mkdir above here next last app packages open; echo x > file; ln -s ../file here/link; ln -s packages node_modules; mkfifo pipe typed
+(cd above; (cd ../here; (sh -c 'echo $$PPID' > ../b; exec -a '/bin/claude --key=x' bash -c 'read -t 60 <> ../pipe' x link --config='$a/app:/app') & (cd ../open; sh -c 'echo $$PPID' > ../c; exec bash --rcfile '$a/open/gone' <> ../typed) & (sh -c 'echo $$PPID' > ../a; exec tail -f /dev/null) | (cd ../next; exec cat) | (cd ../last; exec cat)); true) > /dev/null 2>&1 &
+until [ -s a ] && [ -s b ] && [ -s c ]; do sleep 0.01; done")?
+        let hound = bash("cat '$a/a'")?.trim().clone()
+        let server = bash("cat '$a/b'")?.trim().clone()
+        // It has the pipe open, without saying so.
+        let wanted = ["", "", "", "claude (process $server)", "claude (process $server)", "claude (process $server)", "claude (process $server)", "claude (process $server)", "-", "-"]
+        let seen: Vec<str> = []
+        // It takes a moment to start.
+        for _n in 0..100 {
+            seen.clear()
+            let all = mac_in_use((std.num.parse_u64(hound) ?? 0).to_i32()) ?? Map.new()
+            for path in ["above", "next", "last", "here", "file", "app", "packages", "pipe", "b", "open"] {
+                let e = facts_about(std.bytes.of_str("$a/$path"), 0)?.1
+                seen.push(match all.get_view(e.id) { .Some(who) => "$who", .None => "-" })
+            }
+            if seen == wanted { break }
+        }
+        let _ = bash("kill $hound $server $$(cat '$a/c')")?
+        assert seen == wanted
+        assert (mac_mounts() ?? []).any { m => m == std.bytes.of_str(DATA) }
+        // An external disk can still have Apple's old format. Making one sometimes fails on GitHub's Macs.
+        let _ = bash("cd '$a'; mkdir old; until hdiutil create -quiet -ov -size 5m -fs HFS+ old.dmg && hdiutil attach -quiet -nobrowse -mountpoint old old.dmg; do sleep 1; done")?
+        let can_tell = [can_tell_use(std.bytes.of_str(path)) for path in ["$a", "/", "$a/old", "/dev", "$a/no"]]
+        // Somebody else, such as Spotlight, can be busy with a new disk for a moment.
+        let _ = bash("for i in {1..60}; do hdiutil detach -force -quiet '$a/old' && break; sleep 0.5; done")?
+        assert can_tell == [true, true, false, false, false]
+    }
+}
+
+@target(os: "macos")
+test "a Mac tells who's running, also where programs start and end all the time" {
+    provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
+        // This one ends, and until the last line, nobody notices. So macOS keeps it on its list.
+        let ended = std.sys.spawn_io(std.sys.command("true"), std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: true })?
+        let is_over = std.sync.WaitFlag.new()
+        let told = std.tasks.for_n_bounded(4, 4) { i =>
+            let times = 0u64
+            if i == 0 {
+                for _n in 0..30 { if in_use("self") is .Some(_) { times += 1 } }
+                is_over.notify_all()
+            }
+            while !is_over.is_set() { let _ = (try std.sys.Process.run_status(std.sys.command("true"))).ok() }
+            times
+        }
+        std.sync.WaitFlag.close(move is_over)
+        assert "told ${told[0]} times" == "told 30 times"
+        let _ = std.sys.IoChild.wait(move ended)?
+    }
+}
+
+test "the words of a program don't have to be there, or to be text" {
+    let raw = b"\x03\0\0\0/bin/x\0\0\0\0x\0\0a \xFF\nb\0HOME=/me\0"
+    let words = b"x\0\0a \xFF\nb\0"
+    assert words_in(raw) == words
+    // Cut off anywhere, it's only less.
+    for i in 4..raw.len { assert words[0..].starts_with(words_in(raw[0..i])) }
+}
