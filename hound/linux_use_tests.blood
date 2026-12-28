@@ -1,12 +1,12 @@
 namespace hound
 
-/// Who uses each of these paths, as seen by the program with the number `hound`. `-` if nobody does.
-priv fn users_of(paths: [str], hound: str) -> Vec<str> needs { std.os.Libc, Sys } fails { std.os.Errno } {
+/// Who uses each of these paths, as seen by the program with the number `hound`, if this machine has these drives. `-` if nobody does.
+priv fn users_of(paths: [str], hound: str, drives: Vec<std.bytes.Bytes> = []) -> Vec<str> needs { std.os.Libc, Sys } fails { std.os.Errno } {
     let root = std.os.DirFd.open_dir("/")?
     defer std.os.DirFd.close_quiet(move root)
-    let all = in_use(hound.clone()) ?? Map.new()
+    let all = in_use(hound.clone(), mut [], [], std.sync.Atomic.new(0), drives) ?? Map.new()
     let users: Vec<str> = []
-    for path in paths { users.push(match all.get_view(at(root, std.bytes.of_str(path)).0) { .Some(who) => "$who", .None => "-" }) }
+    for path in paths { users.push(match all.get_view(at(root, std.bytes.of_str(path)).0.id) { .Some(who) => "$who", .None => "-" }) }
     users
 }
 
@@ -22,7 +22,7 @@ test "Hound sees which program uses a file or a folder, under any name" {
             ("exec sleep 20", "src", ""),
             ("cd ../p/src; exec sleep 20", "src", "sleep"),
             // People know a program by its first word, unless there's none. Some write a whole line in there.
-            ("exec -a '/bin/no)de --key=x' '../p/to) ol' 20", "to) ol", "'no)de'"), ("exec '$a/p/to) ol' 20", "to) ol", "'to) ol'"), ("exec -a '' '../p/to) ol' 20", "to) ol", "'to) ol'"),
+            ("exec -a '/bin/no)de --key=x' '../p/to) ol' 20", "to) ol", "'no)de'"), ("exec -a 'nginx: worker process' '../p/to) ol' 20", "to) ol", "nginx"), ("exec '$a/p/to) ol' 20", "to) ol", "'to) ol'"), ("exec -a '' '../p/to) ol' 20", "to) ol", "'to) ol'"),
             ("exec tail -f '$a/link/src/index'", "src/index", "tail"), ("exec tail -f linked", "src/index", "tail"), ("cd ..; exec tail -f p/src/index", "src/index", "tail"),
             ("cd .$$(printf '/%s' {1..30}); exec sleep 20", "node_modules", "sleep"), ("exec tail -f cli.js", "node_modules", "tail"),
             // Node also looks there from a file or folder that its line names. Hound can't tell whether it's Node, or what the file is for.
@@ -157,7 +157,7 @@ test "whoever uses something in a folder also counts by its name, because on som
         let script = "cd '$a'; mkdir -p new/p/src; echo > new/p/src/index; mkfifo new/pipe; ln -s /bin/sleep new/hound\n"
         for i in 0..cases.len { script.push("cp -R new $i; cd $i; { ${cases[i].0.replace(a, "$a/$i")}; } > /dev/null 2>&1 < /dev/null &\necho $$!; cd '$a'\n") }
         let numbers = bash("${script}for n in $$(jobs -p); do while grep -q 'cp -R new' /proc/$$n/cmdline; do sleep 0.01; done; done")?.trim().split("\n")
-        let all = in_use("self") ?? Map.new()
+        let all = in_use("self", mut []) ?? Map.new()
         let _ = bash("kill -9 ${std.text.join(numbers, " ")}")?
         for i in 0..cases.len {
             let (command, who) = cases[i]
@@ -174,17 +174,20 @@ test "Hound finds what a program uses that has its own /, but only root can star
         let a = t.path().clone()
         let is_root = (std.os.current_euid() ?? 1) == 0
         let (line, root) = if is_root { ("chroot . /bin/tail", "") } else { ("/bin/tail", a.clone()) }
-        // With its own `/`, `shop.js` leads somewhere only in there. But what it has in memory, Linux lists as Hound sees it.
+        // With its own `/`, `shop.js` leads somewhere only in there. But what it has in memory, Linux lists as Hound sees it, and also a deleted file.
         // The links in `app` and `tool` lead somewhere only in there, too, as after `yarn link`. And Hound first gets to somebody else, who stands
-        // in `app` and has the same file in memory.
-        let numbers = bash("cd '$a'; mkdir -p {shop,tool,app,lib,far}/node_modules; touch shop/cli.js {app,tool}/package.json; ln -s '$root/shop/cli.js' shop.js; ln -s '$root/lib' app/node_modules; ln -s '$root/far' tool/node_modules; cp --parents /bin/tail $$(ldd /bin/tail | grep -o '/[^ ]*') .; cp $$(grep -om1 '/.*\\.so[.0-9]*$$' /proc/self/maps) tool/node_modules/x.node
-(cd app; LD_PRELOAD='$a/tool/node_modules/x.node' exec sleep 20) > /dev/null 2>&1 & while ! grep -q x.node /proc/$$!/maps; do sleep 0.01; done; echo $$!
+        // in `app` and has the same file in memory. This machine could have a drive at `/far`, but that isn't theirs.
+        let numbers = bash("cd '$a'; fallocate -l 2M gone; exec 5< gone; rm gone; mkdir -p {shop,tool,app,lib,far}/node_modules; touch shop/cli.js {app,tool}/package.json; ln -s '$root/shop/cli.js' shop.js; ln -s '$root/lib' app/node_modules; ln -s '$root/far' tool/node_modules; cp --parents /bin/tail $$(ldd /bin/tail | grep -o '/[^ ]*') .; cp $$(grep -om1 '/.*\\.so[.0-9]*$$' /proc/self/maps) tool/node_modules/x.node
+(cd app; LD_PRELOAD='$a/tool/node_modules/x.node' exec sleep 20 5<&-) > /dev/null 2>&1 & while ! grep -q x.node /proc/$$!/maps; do sleep 0.01; done; echo $$!
 LD_PRELOAD='$root/tool/node_modules/x.node' $line -f '$root/shop.js' '$root/app/package.json' > /dev/null 2>&1 & while ! grep -q x.node /proc/$$!/maps; do sleep 0.01; done; echo $$!")?.trim().split("\n")
-        let users = users_of(["$a/shop/node_modules", "$a/tool/node_modules/x.node", "$a/lib/node_modules", "$a/far/node_modules"], "self")?
+        let users = users_of(["$a/shop/node_modules", "$a/tool/node_modules/x.node", "$a/lib/node_modules", "$a/far/node_modules"], "self", [under(b"/", b"far")])?
+        let (start, gone): ((std.bytes.Bytes, Entry), Vec<Gone>) = (folder_at(std.bytes.of_str(a))?, [])
+        let _ = in_use("self", mut gone, [Disk { path: start.0.clone(), room: room_at(start.0), is_minor: false, folders: [start] }])
         let _ = bash("kill -9 ${std.text.join(numbers, " ")}")?
         let (sleep, tail) = ("sleep (process ${numbers[0]})", "tail (process ${numbers[1]})")
         let last = if is_root { tail.clone() } else { sleep }
         assert users == [tail, last.clone(), last.clone(), last]
+        assert gone.any({ g => g.place == std.bytes.of_str("$a/gone") })
     }
 }
 
@@ -233,7 +236,7 @@ test "a program that starts another one and ends while Hound looks doesn't hide 
         let _ = bash("cd '$a'; next() { (sleep 0.01; [ $$1 -gt 0 ] && [ -d '$a' ] && next $$(($$1 - 1))) & }; next 1000 > /dev/null 2>&1 < /dev/null")?
         let id = id_of(a)?
         let times: u64 = 0
-        for _n in 0..5 { if (in_use("self") ?? Map.new()).get_view(id) is .Some(_) { times += 1 } }
+        for _n in 0..5 { if (in_use("self", mut []) ?? Map.new()).get_view(id) is .Some(_) { times += 1 } }
         assert "seen $times times" == "seen 5 times"
     }
 }
@@ -244,7 +247,7 @@ test "Hound is no stranger, even while it does something else at the same time" 
         let is_back = std.sync.WaitFlag.new()
         scope {
             let asking = fork {
-                let all = in_use("self") ?? Map.new()
+                let all = in_use("self", mut []) ?? Map.new()
                 let me = program("thread-self") ?? ("nobody", "", "")
                 is_back.notify_all()
                 (me.0, all.values_view().any({ who => who.ends_with(" (process ${me.0})") }))

@@ -41,7 +41,7 @@ priv fn quiet_machine(a: str, hours: i64) -> Machine needs { std.sys.Clock, std.
 /// Adds the links among the packages at `store`.
 priv fn Machine.follow(mut m: Machine, store: str) needs { std.os.Libc, Sys } {
     let links: Vec<(std.bytes.Bytes, Vec<FileId>)> = []
-    links_out(std.bytes.of_str(store), []) { path, _ => links.push(link_at(std.bytes.Bytes.from_vec(path.to_vec()))) }
+    links_out(std.bytes.of_str(store), []) { path, _, _ => links.push(link_at(std.bytes.Bytes.from_vec(path.to_vec()))) }
     m.links.append_move(links)
 }
 
@@ -209,8 +209,13 @@ test "where npm has the archive, that says whether somebody changed a package" {
                 "echo 2 > new; touch -t 202001010000 new; cp -p new node_modules/ms/old.js", "mv node_modules/ms ..; cp -R ../ms node_modules; echo 2 > node_modules/ms/old.js; first", "mv node_modules/ms/old.js .; first", "$with_script; mv node_modules/ms/old.js .",
             ]),
             ("node_modules/ms/new", ["echo 2 > new; touch -t 202001010000 new; mv new node_modules/ms; first"]), ("node_modules/ms/package.json", ["echo '{ }' > node_modules/ms/package.json; install; again p"]),
-            // A script doesn't write that late, and only dates tell that.
-            ("node_modules/ms", ["$with_script; touch -t 202001010000 node_modules/ms/*.js*; echo > node_modules/ms/path.txt"]),
+            ("node_modules/ms", [
+                // A script doesn't write that late, and only dates tell that.
+                "$with_script; touch -t 202001010000 node_modules/ms/*.js*; echo > node_modules/ms/path.txt",
+                // A folder took the place of a file, or a link to somebody's own folder that of one.
+                "mv node_modules/ms/old.js .; mkdir node_modules/ms/old.js; again",
+                "for p in ms ms/node_modules/deep @types/node; do mkdir node_modules/$$p/lib; cp node_modules/ms/index.js node_modules/$$p/lib; done; cp -R node_modules/ms/lib ../cache/package; zip; mv node_modules/ms/lib ../mine; ln -s ../../../mine node_modules/ms/lib; again",
+            ]),
             // In what this package brings along.
             ("node_modules/ms/node_modules/deep/mine.js", ["$with_part; sleep 1.1; echo > node_modules/ms/node_modules/deep/mine.js"]),
             ("node_modules/ms/node_modules/deep/index.js", ["$with_both; sleep 1.1; echo 4 > node_modules/ms/node_modules/deep/index.js", "$with_part; swap 'node_modules/ms\":{' 'node_modules/ms\":{\"hasInstallScript\":true\\,'; install; echo 2 > node_modules/ms/node_modules/deep/index.js"]),
@@ -218,7 +223,7 @@ test "where npm has the archive, that says whether somebody changed a package" {
         for (who, changes) in cases { for change in changes {
             let (answer, said) = (if who.is_empty() { "goes" } else { "$who was changed after npm put it there. A person decides." }, "")
             // `fresh` has to be as quick as npm to pass for it, and a busy machine isn't always.
-            let tries: u64 = if who.is_empty() && change.starts_with("fresh") { 20 } else { 1 }
+            let tries: u64 = if who.is_empty() && change.contains("fresh") { 20 } else { 1 }
             for _ in 0..tries {
                 let t = std.r#test.TempDir.with_prefix("hound")?
                 defer { std.r#test.TempDir.close_quiet(move t) }
@@ -249,6 +254,14 @@ priv fn id_of(path: str) -> FileId needs { std.os.Libc } fails { std.os.Errno } 
 
 priv const STRANGER: str = "node (process 4711) is running in there. A person decides."
 priv const YOU: str = "by name: whoever started Hound works in there"
+
+test "dates only prove something if npm did everything in one go" {
+    // Milliseconds from its first file to the last one, to the first link, and to its list.
+    let cases: Vec<(i64, i64, i64, bool)> = [(9000, 9099, 19098, true), (9000, 9100, 9200, false), (9000, 9099, 19099, false), (595000, 595050, 599999, true), (595000, 595050, 600000, false)]
+    for (ready, linked, born, answer) in cases {
+        assert "$linked, $born: ${in_one_go(0, ready * 1000000, linked * 1000000, born * 1000000)}" == "$linked, $born: $answer"
+    }
+}
 
 test "while npm works, the page says so, and not that its list isn't there yet" {
     provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {

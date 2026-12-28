@@ -51,7 +51,7 @@ priv fn disks_in(list: str) -> Vec<Disk> needs { std.os.Libc, Sys } {
         done.push(m.disk.clone())
         let folders: Vec<(std.bytes.Bytes, Entry)> = []
         for part in mounts { if part.disk == m.disk { folders.push((part.path.clone(), part.entry)) } }
-        let room = room_at(m.path)
+        let room = Room { is_exact: m.is_exact, ..room_at(m.path) }
         let left_out = if found.is_empty() { [(s.clone(), FileId { dev: 0, ino: 0 }) for s in shared] } else { [] }
         found.push(Disk { path: m.path.clone(), room, is_minor: m.path != b"/" && (m.is_memory || room.usable.saturating_add(room.used) < 2 << 30), folders, left_out, is_windows: m.is_windows })
     }
@@ -59,7 +59,7 @@ priv fn disks_in(list: str) -> Vec<Disk> needs { std.os.Libc, Sys } {
 }
 
 /// A folder where programs find a disk, or a part of one.
-priv struct Mount { priv disk: str, priv part: std.bytes.Bytes, priv path: std.bytes.Bytes, priv entry: Entry, priv is_memory: bool, priv is_windows: bool, priv can_write: bool }
+priv struct Mount { priv disk: str, priv part: std.bytes.Bytes, priv path: std.bytes.Bytes, priv entry: Entry, priv is_memory: bool, priv is_windows: bool, priv is_exact: bool, priv can_write: bool }
 
 /// Makes sense of a line in `/proc/self/mountinfo`, such as this one:
 /// `36 35 98:0 /root /path rw,noatime shared:1 - ext4 /dev/sda1 rw`
@@ -87,7 +87,7 @@ priv fn mount_in(line: str, others: Vec<Mount>) -> Option<Mount> needs { std.os.
     let disk = if kind == "zfs" { source.split("/")[0].clone() } else { words[2].clone() }
     // Docker also shows somebody's own folder as a volume. Where it really is, it says whose it is.
     if name_of(path) == b"_data" { for m in others { if m.disk == disk && inside(part, m.part) is .Some(rest) && (try folder_at(under(m.path, rest))) is .Ok((there, e)) && e.id == id { path = there } } }
-    .Some(Mount { disk, part, path, entry, is_memory, is_windows, can_write: words[5].starts_with("rw") && words[dash + 3].starts_with("rw") })
+    .Some(Mount { disk, part, path, entry, is_memory, is_windows, is_exact: kind.starts_with("ext"), can_write: words[5].starts_with("rw") && words[dash + 3].starts_with("rw") })
 }
 
 /// That file writes a space as `\040`, and some others the same way.
@@ -210,10 +210,10 @@ pub fn read_folder(folder: std.os.DirFd, mut buf: std.bytes.Bytes, asks: bool, e
     worst
 }
 
-/// Hands every link in the packages at `store` to `each` that leads out of there, such as after `npm link`, and what's written in it. Most
-/// links of pnpm and Bun lead to a folder with a dot, in there or in the packages around it, and don't count. Nothing `guarded` gets opened,
-/// and no link counts that says it leads there.
-pub fn links_out(store: [u8], guarded: Vec<std.bytes.Bytes>, each: ([u8], [u8]) -> () from {}) needs { std.os.Libc, Sys } {
+/// Hands every link in the packages at `store` to `each` that leads out of there, such as after `npm link`, with what's written in it, and
+/// whether that says it leads into something `guarded`. Nothing in there gets opened. Most links of pnpm and Bun lead to a folder with a dot,
+/// in there or in the packages around it, and don't count.
+pub fn links_out(store: [u8], guarded: Vec<std.bytes.Bytes>, each: ([u8], [u8], bool) -> () from {}) needs { std.os.Libc, Sys } {
     // npm's folder for all projects has neither of these. It leads to whatever somebody typed `npm link` in, but doesn't need that.
     if kind(under(around(store), b"package.json")) == 0 && kind(under(store, LIST)) == 0 { return }
     let is_mac = std.os.target() is .MacOs
@@ -234,7 +234,7 @@ pub fn links_out(store: [u8], guarded: Vec<std.bytes.Bytes>, each: ([u8], [u8]) 
                 let goal: [u8] = target[0..len.to_u64()]
                 let (dot, ups) = (std.bytes.find(goal, 0, goal.len, b"node_modules/."), 0u64)
                 for i in 0..goal.len { if goal[i..goal.len].starts_with(b"../") { ups += 1 } }
-                if (goal.starts_with(b"/") || ups >= out) && std.bytes.find(goal, dot, goal.len, b"/node_modules/") == goal.len && !leads_into(elsewhere, real, goal) { each(path, goal) }
+                if (goal.starts_with(b"/") || ups >= out) && std.bytes.find(goal, dot, goal.len, b"/node_modules/") == goal.len { each(path, goal, leads_into(elsewhere, real, goal)) }
             }
         }
     }

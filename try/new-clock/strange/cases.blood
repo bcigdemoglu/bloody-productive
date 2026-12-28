@@ -36,7 +36,7 @@ priv const LINKS: str = "$BIG; mv disk/root root; cd disk/home/me; for p in app 
 priv const FLY: str = "$LAYER; mkdir root/{.fly-upper-layer,data}; mount --move disk root/.fly-upper-layer; mkdir -p root/var/lib/docker; mount --bind root/var/lib/docker root/var/lib/docker; mount -t tmpfs tmpfs root/data; ln -s / root/data/upper-actual";
 /// A container with packages from its image. Since then, it only touched some, a tool keeps something in others, and some are new.
 /// Some from the image have a link to new ones among them, as after `npm link`.
-priv const IMAGE: str = "$MAKE; disk 60G ../host; cp -r . ../host/low; cd ../host; make low/home/me/old; make low/home/me/touched; fallocate -l 1G low/home/me/touched/node_modules/a/x; make low/home/me/web; ln -s ../../linked low/home/me/web/node_modules; sleep 0.1; mkdir top work; mount -t overlay overlay -o lowerdir=low,upperdir=top,workdir=work ../root; cd ../root; touch home/me/touched/node_modules{,/a}; make home/me/new; make home/me/linked; for p in old new; do mkdir home/me/$$p/node_modules/.cache; fallocate -l 1G home/me/$$p/node_modules/.cache/x; done";
+priv const IMAGE: str = "$MAKE; disk 60G ../host; cp -r . ../host/low; cd ../host; make low/home/me/old; make low/home/me/touched; fallocate -l 4G low/home/me/touched/node_modules/a/x; make low/home/me/web; ln -s ../../linked low/home/me/web/node_modules; sleep 0.1; mkdir top work; mount -t overlay overlay -o lowerdir=low,upperdir=top,workdir=work ../root; cd ../root; touch home/me/touched/node_modules{,/a}; make home/me/new; make home/me/linked; for p in old new; do mkdir home/me/$$p/node_modules/.cache; fallocate -l 1G home/me/$$p/node_modules/.cache/x; done";
 
 /// A machine with a network drive whose server is gone. Nobody answers what programs ask this one, so everything that waits for it hangs.
 priv const GONE: str = "mkdir nas; (exec 9<>/dev/fuse; mount -i -t fuse -o fd=9,rootmode=40000,user_id=0,group_id=0,allow_other gone nas; exec sleep 99) &> /dev/null & sleep 0.3; timeout -s KILL 1 stat nas && { echo 'its server answers' >&2; exit 1; }; fallocate -l 1G home/me/mine";
@@ -60,14 +60,36 @@ pub fn cases() -> Vec<Case> {
             looks: "", shows: ["/mnt/c/shop/node_modules    on this kind of disk or in this sandbox, Hound can't tell who uses it. A person decides."], words: "/mnt/c/shop",
         },
         Case {
-            about: "a deleted file that a program still has open, and two disks",
-            build: "disk 60G data; fallocate -l 8G home/me/mine; fallocate -l 20G data/kept; fallocate -l 38500M data/gone; sleep 99 < data/gone &> /dev/null & sleep 0.1; rm data/gone",
-            looks: "/ /data", shows: ["38 GB more are in use."],
+            about: "a deleted file on a nearly full disk beside a big empty one, and Hound can't see the program that still has it open",
+            build: "disk 100G data; disk 2000G more; fallocate -l 8G home/me/mine; fallocate -l 90G data/kept; fallocate -l 4G data/gone; exec 4< data/gone; rm data/gone; sleep 99 &> /dev/null & exec 4<&-",
+            looks: "/ /data /more", shows: ["4.1 GB more are in use."],
         },
         Case {
-            about: "the same on two disks of one size, with more on the other one",
-            build: "disk 30G data; fallocate -l 5G home/me/mine; fallocate -l 22G data/kept; fallocate -l 13500M home/me/gone; sleep 99 < home/me/gone &> /dev/null & sleep 0.1; rm home/me/gone",
-            looks: "/ /data", shows: ["14 GB more are in use."],
+            about: "the same on two disks of one size, with more on the other one, and there's a deleted file that Hound can see",
+            build: "disk 30G data; cp /proc/$$PPID/exe rest; fallocate -l 5G home/me/mine; fallocate -l 22G data/kept; fallocate -l 13500M home/me/gone; exec 4< home/me/gone; rm home/me/gone; sleep 99 &> /dev/null & exec 4<&-",
+            limit: "read -t 20 < <(cd data; fallocate -l 3G log; exec 4< log; rm log; exec ../rest rest);",
+            looks: "", shows: ["   3.1 GB  /data/log    deleted, but still open in rest (process 2). A person decides.\n", "\n14 GB more are in use."],
+        },
+        Case {
+            about: "a nearly empty disk with XFS, which keeps a fiftieth for itself",
+            // Linux before 5.10 can't mount one with everything that's new.
+            build: "truncate -s 100G ../new; mkfs.xfs -q -m bigtime=0,inobtcount=0 ../new; mount -o loop ../new data; fallocate -l 1G data/mine",
+            looks: "/ /data", shows: ["/data, 3.0 GB used (3%)."], hides: ["more are in use"],
+        },
+        Case {
+            about: "deleted files that programs still have open, some of them in containers, and some that wouldn't make room",
+            // The first program is in a jail, and can't tell where its small one was. In the home folder, one has a second name, one is only a hole, one
+            // is in memory, and one is really called that. Then there's one in a container's own layer, which another program reads in the folder below,
+            // and one in a folder that the container was given. Somebody has deleted that folder since. The last program has one in a layer whose name is
+            // another folder's here, so nobody can say where it was, and one that its container got as a single file. Each writes a line once it's there.
+            build: "mkdir -p mnt/{low/{log,data},diff,work,all} dev/shm; cp /proc/$$PPID/exe mnt/low/rest; mount -t tmpfs tmpfs dev/shm; fallocate -l 1G 'home/me/x (deleted)'; sleep 0.1; mkdir -p srv/box/{low,diff,work,all}",
+            limit: "for i in {1..7}; do read -t 20 || break; done < <(fallocate -l 9M mnt/low/x; (exec 4< mnt/low/x; rm mnt/low/x; unshare --root=mnt/low /rest rest &); (cd home/me; fallocate -l 4G log; fallocate -l 1G one; ln -f one two; truncate -s 9G hole; fallocate -l 9M ../../dev/shm/x; exec 4< log 5< log 6< one 7< hole 8< ../../dev/shm/x 9< 'x (deleted)'; rm log one hole ../../dev/shm/x; ../../mnt/low/rest rest & ../../mnt/low/rest rest &); mkdir -p srv/shop; layer='mount -t overlay overlay -o lowerdir=/mnt/low,upperdir=/mnt/diff,workdir=/mnt/work /mnt/all'; unshare --mount bash -c \"mount --bind mnt /mnt; $$layer; mount --bind srv/shop /mnt/all/data\"'; cd /mnt/all; fallocate -l 2G log/app; fallocate -l 3G data/db; exec 4< log/app 5< data/db 6< /mnt/diff/log/app; rm -r log/app data/db $$OLDPWD/srv/shop; /mnt/low/rest rest 4<&- 5<&- & unshare --root=. /rest rest 5<&- 6<&- & exec unshare --root=. /rest rest 4<&- 6<&-' & unshare --mount bash -c \"mount --bind srv/box /mnt; $$layer\"'; cd /mnt/all; fallocate -l 2G x; fallocate -l 1G $$OLDPWD/srv/y; touch y; mount --bind $$OLDPWD/srv/y y; exec 4< x 5< y; rm x $$OLDPWD/srv/y; exec $$OLDPWD/mnt/low/rest rest' &);",
+            looks: "", shows: ["\nHound leaves everything alone, 13 GB, biggest first:\n   4.1 GB  /home/me/log    deleted, but still open in rest (process ", ") and rest (process ", "). A person decides.\n   3.1 GB  /srv/shop/db    deleted, but still open in rest (process ", "). A person decides.\n   2.1 GB  /mnt/diff/log/app    deleted, but still open in rest (process ", "\n   1.1 GB  /srv/y    deleted, but still open in rest (process ", "\n2.1 GB more are in use."],
+        },
+        Case {
+            about: "a machine of Fly with a deleted file that a program still has open",
+            build: "$FLY; cp /proc/$$PPID/exe root/home/me/rest", limit: "read -t 20 < <(cd home/me; fallocate -l 1G gone; exec 4< gone; rm gone; exec ./rest rest);",
+            looks: "", shows: ["\n   1.1 GB  /home/me/gone    deleted, but still open in rest (process 2). A person decides.\n"], hides: ["more are in use", "the rest of /home/me"],
         },
         Case {
             about: "Docker's folder on a disk of its own",
@@ -91,7 +113,7 @@ pub fn cases() -> Vec<Case> {
         },
         Case {
             about: "a container on a disk that doesn't know when something was made, so nobody can tell what came with its image",
-            build: "disk 60G ../host; umount ../host; mkfs.ext4 -qF -m 0 -N 3000 -I 128 -O ^has_journal $$i 2> /dev/null; mount -o loop $$i ../host; fallocate -l 5G home/me/mine; mkdir ../host/top ../host/work; mount -t overlay overlay -o lowerdir=.,upperdir=../host/top,workdir=../host/work .; cd $$PWD",
+            build: "truncate -s 60G ../old; mkfs.ext4 -q -m 0 -N 3000 -I 128 -O ^has_journal ../old 2> /dev/null; mkdir ../host; mount -o loop ../old ../host; fallocate -l 5G home/me/mine; mkdir ../host/top ../host/work; mount -t overlay overlay -o lowerdir=.,upperdir=../host/top,workdir=../host/work .; cd $$PWD",
             looks: "", shows: ["\nHound leaves everything alone, 5.1 GB, biggest first:\n   5.1 GB  /home/me/mine "], hides: ["came with the image"],
         },
         Case {
@@ -111,8 +133,9 @@ pub fn cases() -> Vec<Case> {
             looks: "/", shows: ["/home/me/mine", "Nothing can go, because Hound couldn't find out which programs are running."], words: "--folder=/nas/shop", code: 2,
         },
         Case {
-            about: "the same, and links lead there from the packages of a project, one with npm and one without",
-            build: "$GONE; for p in app shop; do mkdir -p home/me/$$p/node_modules; echo '{}' > home/me/$$p/package.json; ln -s /nas/lib home/me/$$p/node_modules; git init -q home/me/$$p; done; echo '{\"packages\": {}}' | tee home/me/shop/package-lock.json > home/me/shop/node_modules/.package-lock.json; mkdir home/me/copy; ln -s /nas/lib/node_modules home/me/copy; (cd home/me/app; exec sleep 60) & sleep 0.2", limit: "timeout -s KILL 50",
+            about: "the same, and links lead there from the packages of a project, one with npm and one without, and in a container to a folder of its own",
+            build: "$GONE; for p in app shop; do mkdir -p home/me/$$p/node_modules; echo '{}' > home/me/$$p/package.json; ln -s /nas/lib home/me/$$p/node_modules; git init -q home/me/$$p; done; echo '{\"packages\": {}}' | tee home/me/shop/package-lock.json > home/me/shop/node_modules/.package-lock.json; mkdir home/me/copy; ln -s /nas/lib/node_modules home/me/copy; mkdir -p srv/box/nas/lib; cp -a home/me/app srv/box; cp /proc/$$PPID/exe srv/box/rest",
+            limit: "for i in 1 2; do read -t 20 || break; done < <((cd home/me/app; exec ../../../srv/box/rest rest) & exec unshare --mount --root=srv/box --wd=/app /rest rest); timeout -s KILL 50",
             looks: "", shows: ["/home/me/mine", "Hound leaves everything alone"], hides: ["couldn't find out"],
         },
         Case {

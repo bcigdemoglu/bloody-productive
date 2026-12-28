@@ -56,7 +56,7 @@ First [set yourself up](AGENTS.md#start-here). Then type these in the main folde
 | --- | --- | --- | --- |
 | Each rule by itself | `blood run .github/steps.blood -- check hound` | nothing else | a minute |
 | Builds Hound for the next lines | `blood run .github/steps.blood -- build hound out/hound` | nothing else | 20 seconds |
-| Little machines that are strange in one way each: disks, mounts, containers, programs | `blood run .github/steps.blood -- build hound/strange out/strange`, then `sudo out/strange out/hound` | Linux, root, `btrfs-progs` | 4 to 6 minutes |
+| Little machines that are strange in one way each: disks, mounts, containers, programs | `blood run .github/steps.blood -- build hound/strange out/strange`, then `sudo out/strange out/hound` | Linux, root, `btrfs-progs`, `xfsprogs` | 4 to 6 minutes |
 | Kills Hound and cuts the power while it deletes | `out/strange stops hound`, where `hound` is the folder with the code | Linux or a Mac | 1 to 3 minutes |
 | Lets something arrive in what’s being deleted | `out/strange late hound`, the same folder | Linux | 1 to 2 minutes |
 | A messy machine full of traps, and every wrong command that models guessed | [the trials](hound/trials/README.md#run-them) | Linux, root, `npm`, `cargo`, `strace` | 4 to 6 minutes |
