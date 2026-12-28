@@ -29,12 +29,17 @@ priv const MAKE: str = "make() { mkdir -p $$1/node_modules/a; (cd $$1; echo '{\"
 priv const BIG: str = "cd ..; cp --sparse=always ../old.img .; resize2fs -f old.img 3G &> /dev/null; mkdir disk; mount -o loop old.img disk";
 /// And how `/` gets a layer there, which has these projects. It's older than all packages in it, or they'd look like a part of the image.
 priv const LAYER: str = "$BIG; mv disk/home disk/upper-actual; mkdir disk/upper-actual/home disk/workdir-actual; mv disk/upper-actual/me disk/upper-actual/home; mv disk/root disk/upper-actual; mount -t overlay overlay -o lowerdir=root,upperdir=disk/upper-actual,workdir=disk/workdir-actual root";
+/// Three projects, each with a link to the next one among its packages, as pnpm makes them. The last one is from npm, and only that one is old.
+priv const LINKS: str = "$BIG; mv disk/root root; cd disk/home/me; for p in app web; do mkdir -p $$p/src $$p/node_modules/{.pnpm/x@1/node_modules/x,@my}; echo '{}' > $$p/package.json; ln -s .pnpm/x@1/node_modules/x $$p/node_modules; done; ln -s ../../../web app/node_modules/@my; ln -s ../../shop web/node_modules; cd ../../..; mount --bind disk/home root/home";
 /// A machine of Fly, laid out like the list in https://community.fly.io/t/25838/21. There, Docker's folder is a mount of the overlay itself. The
 /// link only has the layer's name.
 priv const FLY: str = "$LAYER; mkdir root/{.fly-upper-layer,data}; mount --move disk root/.fly-upper-layer; mkdir -p root/var/lib/docker; mount --bind root/var/lib/docker root/var/lib/docker; mount -t tmpfs tmpfs root/data; ln -s / root/data/upper-actual";
 /// A container with packages from its image. Since then, it only touched some, a tool keeps something in others, and some are new.
 /// Some from the image have a link to new ones among them, as after `npm link`.
 priv const IMAGE: str = "$MAKE; disk 60G ../host; cp -r . ../host/low; cd ../host; make low/home/me/old; make low/home/me/touched; fallocate -l 4G low/home/me/touched/node_modules/a/x; make low/home/me/web; ln -s ../../linked low/home/me/web/node_modules; sleep 0.1; mkdir top work; mount -t overlay overlay -o lowerdir=low,upperdir=top,workdir=work ../root; cd ../root; touch home/me/touched/node_modules{,/a}; make home/me/new; make home/me/linked; for p in old new; do mkdir home/me/$$p/node_modules/.cache; fallocate -l 1G home/me/$$p/node_modules/.cache/x; done";
+
+/// A machine with a network drive whose server is gone. Nobody answers what programs ask this one, so everything that waits for it hangs.
+priv const GONE: str = "mkdir nas; (exec 9<>/dev/fuse; mount -i -t fuse -o fd=9,rootmode=40000,user_id=0,group_id=0,allow_other gone nas; exec sleep 99) &> /dev/null & sleep 0.3; timeout -s KILL 1 stat nas && { echo 'its server answers' >&2; exit 1; }; fallocate -l 1G home/me/mine";
 
 pub fn cases() -> Vec<Case> {
     [
@@ -123,14 +128,18 @@ pub fn cases() -> Vec<Case> {
         },
         Case {
             about: "a network drive whose server is gone",
-            // Nobody answers what programs ask this one, so everything that waits for it hangs.
-            build: "mkdir nas; (exec 9<>/dev/fuse; mount -i -t fuse -o fd=9,rootmode=40000,user_id=0,group_id=0,allow_other gone nas; exec sleep 99) &> /dev/null & sleep 0.3; timeout -s KILL 1 stat nas && { echo 'its server answers' >&2; exit 1; }; fallocate -l 1G home/me/mine",
+            build: GONE,
             // Not even a program that has something to do with it can hold up Hound.
             looks: "/", shows: ["/home/me/mine", "Nothing can go, because Hound couldn't find out which programs are running."], words: "--folder=/nas/shop", code: 2,
         },
         Case {
+            about: "the same, and links lead there from the packages of a project, one with npm and one without",
+            build: "$GONE; for p in app shop; do mkdir -p home/me/$$p/node_modules; echo '{}' > home/me/$$p/package.json; ln -s /nas/lib home/me/$$p/node_modules; git init -q home/me/$$p; done; echo '{\"packages\": {}}' | tee home/me/shop/package-lock.json > home/me/shop/node_modules/.package-lock.json; mkdir home/me/copy; ln -s /nas/lib/node_modules home/me/copy; (cd home/me/app; exec sleep 60) & sleep 0.2", limit: "timeout -s KILL 50",
+            looks: "", shows: ["/home/me/mine", "Hound leaves everything alone"], hides: ["couldn't find out"],
+        },
+        Case {
             about: "somebody who names a network drive whose server is gone",
-            build: "mkdir nas; (exec 9<>/dev/fuse; mount -i -t fuse -o fd=9,rootmode=40000,user_id=0,group_id=0,allow_other gone nas; exec sleep 99) &> /dev/null & sleep 0.3; timeout -s KILL 1 stat nas && { echo 'its server answers' >&2; exit 1; }; fallocate -l 1G home/me/mine",
+            build: GONE,
             looks: "", shows: ["Hound gave up, because /nas didn't open."], words: "/nas", code: 2,
         },
         Case {
@@ -363,6 +372,21 @@ pub fn cases() -> Vec<Case> {
             build: "$MAKE; mkdir -p usr/local/lib/node_modules; for p in 1 2 3 4 5 6; do make home/me/p$$p; ln -s ../../../../home/me/p$$p usr/local/lib/node_modules; done; set -- 3 6 1 5 2 4; while [ $$# != 1 ]; do ln -s ../../../../usr/local/lib/node_modules/p$$2 home/me/p$$1/node_modules; shift; done",
             limit: "(cd home/me/p3; exec sleep 99) & sleep 0.3;",
             looks: "", shows: ["  /home/me/p4/node_modules    sleep (process 2) is running in there. A person decides.\n"], words: "/home/me",
+        },
+        Case {
+            about: "a program in a project that borrows another one, as after `npm link`, while somebody cleans only that one",
+            build: "$BIG; cp -a disk/root root; mount --bind disk/home root/home; cd root; mkdir -p home/me/app/node_modules usr/local/lib/node_modules; echo '{}' > home/me/app/package.json; ln -s ../../../../home/me/shop usr/local/lib/node_modules; ln -s ../../../../usr/local/lib/node_modules/shop home/me/app/node_modules",
+            limit: "(cd home/me/app; exec sleep 99) & sleep 0.3;",
+            looks: "", shows: ["  /home/me/shop/node_modules    sleep (process 2) is running in there. A person decides.\n"], hides: ["\nDeleted. "], words: "clean /home/me/shop",
+        },
+        Case {
+            about: "the same with links as pnpm makes them, over a third project, and nobody names any of them",
+            build: LINKS, limit: "(cd home/me/app/src; exec sleep 99) & sleep 0.3;",
+            looks: "", shows: ["\nDeleted. ", "  /home/me/other/node_modules    \"npm ci\" next to it brings it back from npm's cache\n", "  /home/me/shop/node_modules    sleep (process 2) is running in there. A person decides.\n"], words: "clean /home/me",
+        },
+        Case {
+            about: "the same, but nothing runs, and somebody has only just worked in the first one",
+            build: LINKS, looks: "", shows: ["\nDeleted. ", "  /home/me/other/node_modules    \"npm ci\" next to it brings it back from npm's cache\n", "  /home/me/shop/node_modules    used just now, needs an hour without use\n"], words: "clean /home/me",
         },
         Case {
             about: "a part of a btrfs that isn't mounted anywhere",

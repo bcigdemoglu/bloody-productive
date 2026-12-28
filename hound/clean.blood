@@ -70,7 +70,7 @@ pub fn Cleaning.run(mut c: Cleaning, known: Machine, asked: FileId, leftovers: V
     let (m, n, code, held) = (known.clone(), 0u64, 0u8, Vec.new_linear<Held>())
     while code == 0 && (n < jobs.len() || !held.is_empty()) {
         // Without an answer, everything goes back, and that's the end.
-        code = with_programs([]) { using, _ =>
+        code = with_programs(known.guarded, []) { using, _ =>
             if m.right_now(using, asked) is .Some(now) { m = now } else { c.can_tell = false }
             let start = std.sys.Clock.now()
             held = c.go_on(m, move held)
@@ -93,7 +93,7 @@ pub fn Cleaning.run(mut c: Cleaning, known: Machine, asked: FileId, leftovers: V
 /// The same machine as it is now, or `None` if the system doesn't tell.
 pub fn Machine.right_now(m: Machine, using: Option<Map<FileId, str>>, asked: FileId) -> Option<Machine> needs { std.sys.Clock, std.os.Libc, Sys } {
     let .Some(all) = using else { return .None }
-    let now = Machine { using: all.clone(), mounts: mounts_of("self")?, now: std.sys.Clock.wall().ns / 1000000000, ..m.clone() }
+    let now = Machine { using: all.clone(), mounts: mounts_of("self")?, now: std.sys.Clock.wall().ns / 1000000000, links: m.links.map({ l => link_at(l.0.clone()) }), ..m.clone() }
     // It's on Hound's own command line, but that isn't using it.
     if now.using.get_view(asked) is .Some(who) && who.is_empty() { let _ = now.using.remove(asked) }
     .Some(now)
@@ -389,8 +389,8 @@ pub fn Found.leftovers(mut f: Found) -> Vec<(std.bytes.Bytes, Row)> needs { std.
         if !f.places[i].is_folder || std.bytes.find(f.places[i].name, 0, f.places[i].name.len(), HOUND) == f.places[i].name.len() { continue }
         let path = f.path(i.to_u32())
         // Every folder of git's has a HEAD. Whoever takes something out of there wants to keep it. But what git knows of another
-        // copy has one, too, and `hound-1` can be the first half of a branch's name there.
-        if all.any({ l => inside(path, l.0).is_some() }) || kind(under(around(path), b"HEAD")) == 0 || std.bytes.find(path, 0, path.len(), b"/refs/remotes/") < path.len() { continue }
+        // copy has one, too, and `hound-1` can be the first half of a branch's name there. With a `.git` in it, it's somebody's worktree.
+        if all.any({ l => inside(path, l.0).is_some() }) || kind(under(around(path), b"HEAD")) == 0 || kind(under(path, b".git")) != 0 || std.bytes.find(path, 0, path.len(), b"/refs/remotes/") < path.len() { continue }
         // In some containers, a folder has another number after each start. Then it still gets its line, but it stays.
         let last = path.view_of()[path.len() - 1]
         if name_of(path).starts_with(HOUND) && last >= '0' && last <= '9' { all.push((path.clone(), Row { needs_line: true, ..f.take(i.to_u32(), "") })) }
