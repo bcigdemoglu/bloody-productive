@@ -92,8 +92,6 @@ pub fn link_at(guarded: Vec<std.bytes.Bytes>, move path: std.bytes.Bytes) -> (st
     if is_guarded { return (path, names_of(there)) }
     let goal = if std.os.target() is .Linux && (try folder_at(there)) is .Ok((it, _)) { names_of(it) } else { [] }
     if (try std.os.stat_bytes(there)) is .Ok(s) { goal.push(FileId { dev: std.sys.stat_dev(s), ino: std.sys.stat_ino(s) }) }
-    // On one disk of a pool, `../shop` can be on another one. But in the pool, both have the same place.
-    else { for g in guarded { for i in 0..there.len() { if there.byte(i) == '/' { goal.append_move(names_of(under(g, there.view_range(i + 1, there.len())))) } } } }
     // Such as `node_modules/@me`, for all of somebody's packages at once.
     if name_of(path).starts_with(b"@") { for e in names_at(there) { goal.push(number_at(under(there, std.bytes.of_str(e.name)), guarded)) } }
     (path, goal)
@@ -236,7 +234,12 @@ priv fn Use.look(mut u: Use, m: Machine, folder: [u8], borrows: bool = false) ne
     u.note_name(m, top)
     // A pool of disks shows the same folder on a drive of its own, such as `/mnt/disk1/shop` in `/mnt/pool/shop`. Hound doesn't go there, but
     // programs in there have that name.
-    for at in m.mounts { if at.is_far && at.path != b"/" { for i in 0..top.len() { if top.byte(i) == '/' { u.note_name(m, under(at.path, top.view_range(i + 1, top.len()))) } } } }
+    // Or somebody has named it by its name in the pool. And `bindfs` says which folder it shows.
+    let is_away = m.mounts.any({ at => at.is_far && inside(top, at.path).is_some() })
+    for at in m.mounts { if (at.is_far || is_away) && at.path != b"/" {
+        for i in 0..top.len() { if top.byte(i) == '/' { u.note_name(m, under(at.path, top.view_range(i + 1, top.len()))) } }
+        if inside(top, std.bytes.of_str(at.source)) is .Some(rest) { u.note_name(m, if rest.is_empty() { at.path.clone() } else { under(at.path, rest) }) }
+    } }
     let buf = std.bytes.Bytes.new()
     // The second one says whether it's git's.
     let waiting: Vec<(std.bytes.Bytes, bool)> = [(top, false)]

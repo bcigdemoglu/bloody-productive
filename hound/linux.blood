@@ -307,8 +307,8 @@ priv fn is_same_word(a: [u8], b: [u8]) -> bool {
 }
 
 /// Whether a drive at `path` belongs to the system or to an app. Every desktop has some of those, and nobody keeps a project there. But everybody may
-/// use `/dev/shm`.
-pub fn is_the_systems(path: [u8]) -> bool { path.starts_with(b"/tmp/.mount_") || std.bytes.find(path, 0, path.len, b"/Library/") < path.len || (inside(path, b"/dev/shm").is_none() && "/dev /etc /proc /run /sys".split(" ").any({ f => inside(path, std.bytes.of_str(f)).is_some() })) }
+/// use `/dev/shm`, and some desktops mount everything in `/run/media`.
+pub fn is_the_systems(path: [u8]) -> bool { path.starts_with(b"/tmp/.mount_") || std.bytes.find(path, 0, path.len, b"/Library/") < path.len || ("/dev /etc /proc /run /sys".split(" ").any({ f => inside(path, std.bytes.of_str(f)).is_some() }) && !["/dev/shm", "/run/media"].any({ f => inside(path, std.bytes.of_str(f)).is_some() })) }
 
 /// Where `path` leads through all links, for somebody whose `/` is at `root`. `None` if that's into something `guarded`.
 pub fn way(guarded: Vec<std.bytes.Bytes>, path: [u8], root: str = "") -> Option<std.bytes.Bytes> needs { Sys } { let (it, is_guarded) = trail(guarded, path, root); if is_guarded { .None } else { .Some(it) } }
@@ -321,7 +321,7 @@ pub fn trail(guarded: Vec<std.bytes.Bytes>, path: [u8], root: str = "", left: u6
     let top = if inside(path, std.bytes.of_str(root)).is_some() { root } else { "" }
     // A program can have its whole `/` in there.
     if !top.is_empty() && is_in(guarded, std.bytes.of_str(top)) { return (at, true) }
-    let (start, target) = (top.len(), [0u8; 4096])
+    let (start, target, is_guarded) = (top.len(), [0u8; 4096], false)
     at.truncate(start)
     for end in start..path.len + 1 {
         if end < path.len && path[end] != '/' { continue }
@@ -330,7 +330,7 @@ pub fn trail(guarded: Vec<std.bytes.Bytes>, path: [u8], root: str = "", left: u6
         if name == b".." { at.truncate(std.num.max(around(at).len, top.len())) }
         if name.is_empty() || name == b"." || name == b".." { continue }
         let next = under(at, name)
-        if left == 0 || is_in(guarded, next) { next.push_bytes(path[end..path.len]); return (next, true) }
+        if is_guarded || left == 0 || is_in(guarded, next) { is_guarded = true; at = next; continue }
         match (try LinuxSys.readlinkat(-1, ending_in_zero(next), mut target)) {
             .Ok(len) => {
                 let (rest, its) = (under(at, target[0..len.to_u64()], top), std.bytes.of_str(root))
@@ -346,7 +346,7 @@ pub fn trail(guarded: Vec<std.bytes.Bytes>, path: [u8], root: str = "", left: u6
         }
         at = next
     }
-    (at, false)
+    (at, is_guarded)
 }
 
 /// Where a program stands whose `/` is at `root`, which is `/proc/N/root`. `/proc/N/cwd` says where that is among all that's mounted for it, and
