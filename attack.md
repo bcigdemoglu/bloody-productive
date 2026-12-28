@@ -56,6 +56,7 @@ First [set yourself up](AGENTS.md#start-here). Then type these in the main folde
 | What it tries | Command | Needs | Takes |
 | --- | --- | --- | --- |
 | Each rule by itself | `blood run .github/steps.blood -- check hound` | nothing else | a minute |
+| One rule alone | in `hound/`: `blood test --timeout 90 -k "WORDS FROM ITS NAME"` | nothing else | seconds |
 | Builds Hound for the next lines | `blood run .github/steps.blood -- build hound out/hound` | nothing else | 20 seconds |
 | Little machines that are strange in one way each: disks, mounts, containers, programs | `blood run .github/steps.blood -- build hound/strange out/strange`, then `sudo out/strange out/hound` | Linux, root, `e2fsprogs`, `xfsprogs`, `btrfs-progs`. In a container only with `--privileged` | 3 to 5 minutes |
 | Kills Hound and cuts the power while it deletes | `out/strange stops hound`, where `hound` is the folder with the code | Linux or a Mac, `sudo`, and on x64 `bzip2` | 1 to 3 minutes |
