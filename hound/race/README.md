@@ -116,7 +116,7 @@ docker compose run --rm race race 5
 docker compose down --volumes       # throws the machine away
 ```
 
-On GitHub’s machines, the first two took 2 to 3 minutes each, and the race 54 to 69. And this shows you a session:
+On GitHub’s machines, `build` and `prove` took 2 to 3 minutes each, and the race 45 to 69. And this shows you a session:
 
 ```sh
 jq -r 'select(.line) | "$ \(.line)\n\(.said)"' typed/6-gb/in-agents-md/claude-opus-5-6-1.jsonl

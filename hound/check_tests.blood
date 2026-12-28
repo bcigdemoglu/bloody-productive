@@ -79,6 +79,8 @@ test "a folder goes if nothing speaks against it, and one thing is enough to kee
             ("wants peerDependencies new 1.0.0", "\"npm ci\" may refuse: package-lock.json doesn't have the new that package.json wants. \"npm install\" fixes that"),
             ("wants dependencies ms ^3.0.0 parts/part", "\"npm ci\" may refuse: package-lock.json doesn't have the ms that parts/part/package.json wants. \"npm install\" fixes that"),
             ("echo '<<<<<<< HEAD' > package.json", "Hound can't read package.json"), ("mv package.json ..", "Hound can't read package.json"), ("echo > parts/part/package.json", "Hound can't read parts/part/package.json"),
+            // npm gives up as well if a list has no names.
+            ("echo '{\"files\":[\"lib\"],\"dependencies\":[\"ms\",{\"new\":\"1\"}]}' > package.json", "Hound can't read package.json"), ("echo '{\"peerDependencies\":[\"ms\"]}' > parts/part/package.json", "Hound can't read parts/part/package.json"),
             // It's fine with what it knows, with any version, and with exactly the one that's there.
             ("swap '\"name\":\"shop\"' '\"dependencies\":{\"ms\": \">1\"}'; wants devDependencies ms '>1'", "goes"), ("wants dependencies ms '*'", "goes"), ("wants dependencies ms ^2.1.3", "goes"),
             // A name such as `latest` fits any from a server. A part of the project says its version itself. An optional peer may be missing.
@@ -93,12 +95,28 @@ test "a folder goes if nothing speaks against it, and one thing is enough to kee
             // What only another package wants, or only the project itself. And what's outside of it has a recipe of its own.
             ("swap '\"version\"' '\"dependencies\": {\"new\": \"1\"},&'; wants dependencies new 1", "\"npm ci\" may refuse: package-lock.json doesn't have the new that package.json wants. \"npm install\" fixes that"),
             ("swap '\"name\":\"shop\"' '\"dependencies\": {\"new\": \"1\"}'; wants dependencies new 1 parts/part", "\"npm ci\" may refuse: package-lock.json doesn't have the new that parts/part/package.json wants. \"npm install\" fixes that"),
+            // What only another part wants, further down in the recipe, or a package in the second list that npm 7 and 8 add there.
+            ("swap '\"parts/part\": {}' '\"parts/part\": {},\"parts/web\": {\"dependencies\": {\"new\": \"1\"}}'; wants dependencies new 1 parts/part", "\"npm ci\" may refuse: package-lock.json doesn't have the new that parts/part/package.json wants. \"npm install\" fixes that"),
+            ("swap '\"parts/part\": {}' '\"parts/part\": {\"dependencies\": {\"new\": \"1\"}}'; wants dependencies new 1", "\"npm ci\" may refuse: package-lock.json doesn't have the new that package.json wants. \"npm install\" fixes that"),
+            ("swap 'true}}}' 'true},\"parts/web\": {}},\"dependencies\": {\"ms\": {\"requires\": {\"new\": \"1\"},\"dependencies\": {\"new\": \"1\"}}}}'; mkdir parts/web; wants dependencies new 1 parts/web", "\"npm ci\" may refuse: package-lock.json doesn't have the new that parts/web/package.json wants. \"npm install\" fixes that"),
+            // The same words can be about something else. And an optional package may never have come.
+            ("swap '\"parts/part\": {}' '\"parts/part\": {\"engines\": {\"new\": \"1\"}}'; wants dependencies new 1 parts/part", "\"npm ci\" may refuse: package-lock.json doesn't have the new that parts/part/package.json wants. \"npm install\" fixes that"),
+            ("swap '\"parts/part\": {}' '\"parts/part\": {\"optionalDependencies\": {\"new\": \"1\"}}'; wants dependencies new 1 parts/part", "\"npm ci\" may refuse: package-lock.json doesn't have the new that parts/part/package.json wants. \"npm install\" fixes that"),
+            ("swap '\"parts/part\": {}' '\"parts/part\": {\"optionalDependencies\": {\"new\": \"1\"}}'; wants optionalDependencies new 1 parts/part", "goes"),
+            // `--legacy-peer-deps` notes what a part wants from others, but leaves it out.
+            ("swap '\"parts/part\": {}' '\"parts/part\": {\"peerDependencies\": {\"new\": \"1\"}}'; wants peerDependencies new 1 parts/part", "\"npm ci\" may refuse: package-lock.json doesn't have the new that parts/part/package.json wants. \"npm install\" fixes that"),
+            // A part inside another one gets what that one has, even if the project itself would have the right version.
+            ("swap '\"parts/part\": {}' \"\\\"parts/part\\\": {},\\\"parts/part/in\\\": {},\\\"parts/part/node_modules/ms\\\": {$${one//2.1.3/2.0.0}}\"; mkdir parts/part/in; wants dependencies ms 2.0.0 parts/part/in", "goes"),
+            ("swap '\"parts/part\": {}' \"\\\"parts/part\\\": {},\\\"parts/part/in\\\": {},\\\"parts/part/node_modules/ms\\\": {$${one//2.1.3/2.0.0}}\"; mkdir parts/part/in; wants dependencies ms 2.1.3 parts/part/in", "\"npm ci\" may refuse: package-lock.json doesn't have the ms that parts/part/in/package.json wants. \"npm install\" fixes that"),
+            // If a part's folder is called like the list that it's in, npm writes it first.
+            ("mv parts/part packages; ln -sfn ../packages node_modules/part; swap '\"parts/part\": {},' ''; swap parts/part packages; swap '{\"\": ' '{\"packages\": {\"dependencies\": {\"ms\": \">1\"}},\"\": '; wants dependencies ms '>1' packages", "goes"),
+            // Somebody has put two states of the recipe together by hand. A part can have another version, and any kind of it.
+            ("sed 's/2.1.3\",/2.0.0\",/' package-lock.json > new; mv new package-lock.json", "package-lock.json doesn't have the same node_modules/ms"),
+            ("sed 's|part\": {|&\"version\": 1|' package-lock.json > new; mv new package-lock.json; echo '{\"version\": null}' > parts/part/package.json", "goes"),
             ("mv parts ../; swap parts/part ../parts/part; wants dependencies new 1 ../parts/part", "goes"), ("echo '{\"devDependencies\":null,\"peerDependencies\":[]}' > package.json", "goes"), ("echo '{\"dependencies\":{\"ms\":2}}' > package.json", "\"npm ci\" may refuse: package-lock.json doesn't have the ms that package.json wants. \"npm install\" fixes that"), ("echo '{\"dependencies\":{\"ms\":2,\"new\":\"1\"}}' > package.json", "\"npm ci\" may refuse: package-lock.json doesn't have the ms that package.json wants. \"npm install\" fixes that"), ("echo '{\"dependencies\":{\"new\":1}}' > package.json", "\"npm ci\" may refuse: package-lock.json doesn't have the new that package.json wants. \"npm install\" fixes that"),
             // Quotes and slashes in words, and lists that aren't npm's.
             ("echo '{\"description\":\"a \\\"{ shop\\\\\",\"dependencies\":{\"@types\\/node\":\"2.1.3\"},\"tool\":{\"dependencies\":{\"new\":\"1\"}}}' > package.json", "goes"),
             ("echo '{\"description\":\"a \\\"} shop\\\\\",\"dependencies\":{\"new\":\"1\"}}' > package.json", "\"npm ci\" may refuse: package-lock.json doesn't have the new that package.json wants. \"npm install\" fixes that"),
-            // npm refuses a list like that, too.
-            ("echo '{\"files\":[\"lib\"],\"dependencies\":[\"ms\",{\"new\":\"1\"}]}' > package.json", "\"npm ci\" may refuse: package-lock.json doesn't have the new that package.json wants. \"npm install\" fixes that"),
             // A part looks at its own packages first, and one that's gone asks for nothing.
             ("mkdir parts/part/node_modules; mv node_modules/@types/node parts/part/node_modules; swap node_modules/@types parts/part/node_modules; wants dependencies node 2.1.3 parts/part", "goes"),
             ("mv parts/part/package.json ..", "goes"),
@@ -315,6 +333,9 @@ test "a folder goes only after nobody has used it for a while" {
         // Two copies use the packages of `shop`, and `tree` has its own. `lost` is one from a container, and git's folder for it is only there.
         make_shop(a, "for copy in inner/copy ../linked ../tree; do git worktree add -q $$copy 2> /dev/null; done; ln -s ../shop/node_modules ../linked; cp -R node_modules ../tree; mkdir ../other
 mkdir -p lost src/node_modules/mine; echo gitdir: /nowhere/shop/.git/worktrees/lost > lost/.git; echo > src/locked")?
+        // On most disks, an hour isn't enough. Hound looks at each project's own disk for that.
+        let m = quiet_machine(a, 3)
+        assert (m.decide([bytes_of("$a/shop/node_modules")])[0] is .Goes(_)) == room_at(std.bytes.of_str(a)).is_tight()
         for (hours, is_full, locked, answer) in [
             (0i64, true, "", "used just now, needs an hour without use"), (3, true, "", "goes"), (3, false, "", "by name: used 3 hours ago"), (24 * 6, false, "", "by name: used 6 days ago"), (24 * 8, false, "", "goes"),
             // The clock was set back.
@@ -350,6 +371,12 @@ mkdir -p lost src/node_modules/mine; echo gitdir: /nowhere/shop/.git/worktrees/l
             let m = quiet_machine(a, 200)
             m.guarded.push(std.bytes.Bytes.from_vec(std.bytes.of_str("$a/$guarded")))
             assert m.says(a, "shop") == answer
+        }
+        // Linux doesn't see which of Windows' programs work in this copy.
+        if std.os.target() is .Linux {
+            let m = quiet_machine(a, 200)
+            m.mounts.push(Mount { path: bytes_of("$a/linked"), is_windows: true })
+            assert m.says(a, "shop") == UNSURE
         }
         // Everybody but root can have a folder of their own in there.
         for (lib, answer) in [("host/var/lib/web", if me == 0 { "by name: in /var/lib, where services keep their things" } else { "goes" }), ("host/var/library/web", "goes")] {
@@ -455,14 +482,36 @@ mkdir -p mono/{app/node_modules,src} around/node_modules; git init -q mono; ln -
             assert "$folder, $project: ${m.says(a, project)}" == "$folder, $project: $answer"
         }
         // A drive can show the same folder once more, such as on a server that mounts its own. Hound knows that name, but doesn't go there. `idle` has a
-        // link to that place. And somebody can mount this very folder somewhere inside of a drive.
-        for (path, answer) in [("pool/shop", STRANGER), ("pool/tree", "goes"), ("idle", STRANGER), ("pool/local/shop", STRANGER)] {
+        // link to that place. And somebody can mount this very folder somewhere inside of a drive, or ask about the drive. But a Mac also leaves out an
+        // external disk, where people take their projects when there's no room left.
+        for (path, is_asked, answer) in [("pool/shop", false, STRANGER), ("pool/shop", true, STRANGER), ("pool/tree", false, "goes"), ("idle", false, STRANGER), ("pool/local/shop", false, if std.os.linux() { STRANGER } else { "goes" })] {
             let m = quiet_machine(a, 200)
-            m.guarded.push(bytes_of("$a/pool"))
+            if !is_asked { m.guarded.push(bytes_of("$a/pool")) }
             m.mounts.push(Mount { path: bytes_of("$a/pool"), is_far: true })
             m.mounts.push(Mount { path: bytes_of("$a/pool/local") })
             m.links.push(link_at(m.guarded, bytes_of("$a/idle/node_modules")))
             m.using.insert(if path == "idle" { id_of("$a/idle")? } else { named(std.bytes.of_str("$a/$path")) }, "node (process 4711)")
+            assert "$path, $is_asked: ${m.says(a, "shop")}" == "$path, $is_asked: $answer"
+        }
+        // A drive whose server is this machine itself can show only the project, or a part of it. Only its source tells, and which folder of that it is.
+        let _ = bash("cp -R '$a/shop' '$a/my shop'")?
+        for (project, source, part, answer) in [
+            ("shop", "192.168.1.5:$a/shop", "/", STRANGER), ("shop", "server:/shop", "/", STRANGER), ("shop", "me@localhost:shop/web", "/", STRANGER), ("shop", "$a/shop", "/", STRANGER),
+            ("shop", "server:$a", "/shop", STRANGER), ("my shop", "server:/my\\040shop", "/", STRANGER), ("shop", "server:/workshop/shops", "/", "goes"), ("shop", "server:/", "/", "goes"),
+            // The name of a server says nothing. And every Linux desktop has a drive of its own that's called `portal`, just like many a project.
+            ("shop", "shop:/", "/", "goes"), ("shop", "shop", "/", "goes"),
+        ] { for is_named in [false, true] {
+            let m = quiet_machine(a, 200)
+            if is_named { m.named = bytes_of("$a/$project") }
+            m.mounts.push(Mount { path: bytes_of("$a/www"), source: source.clone(), part: bytes_of(part), is_far: true })
+            m.using.insert(named(std.bytes.of_str("$a/www")), "node (process 4711)")
+            assert "$source $part $is_named: ${m.says(a, project)}" == "$source $part $is_named: $answer"
+        } }
+        // Ubuntu's own guide for NFS binds the project to another name first, and shows only the folder around that one.
+        for (path, answer) in [("$a/nas/web", STRANGER), ("$a/nas/api", "goes")] {
+            let m = quiet_machine(a, 200)
+            for (path, part, disk) in [(a.clone(), "/d", "8:1"), ("$a/export/web", "/d/shop", "8:1"), ("$a/nas", "/", "0:50")] { m.mounts.push(Mount { path: bytes_of(path), part: bytes_of(part), disk: disk.clone(), is_far: disk == "0:50" }) }
+            m.using.insert(named(std.bytes.of_str(path)), "node (process 4711)")
             assert "$path: ${m.says(a, "shop")}" == "$path: $answer"
         }
         // In a pool of disks, one project can lie on several of them, so its dates prove nothing. A person can still name it, but not by its name in the
@@ -506,6 +555,8 @@ test "git knows every copy of a project, wherever it is and however it borrows t
             // Since 2.48, git can write relative names. And a copy can have a folder of its own with links to the packages.
             ("ln -s ../shop/node_modules ../out; echo ../../../../out/.git > .git/worktrees/out/gitdir", "shop", "out", "", STRANGER),
             ("mkdir ../out/node_modules; ln -s ../../shop/node_modules/ms ../out/node_modules", "shop", "out", "", STRANGER),
+            // Nothing in these packages leads out, so only that link shows it.
+            ("rm node_modules/part; swap ',\"node_modules/part\":{[^}]*}' ''; install; ln -s ../shop/node_modules ../out", "shop", "out", "", STRANGER), ("rm node_modules/part; swap ',\"node_modules/part\":{[^}]*}' ''; install; ln -s ../shop/node_modules ../out", "shop", "", "", "goes"),
             // The main copy borrows from another one.
             ("mv node_modules ../out; ln -s ../out/node_modules .", "out", "shop", "", STRANGER),
             // This one is on a drive that nobody asked about.

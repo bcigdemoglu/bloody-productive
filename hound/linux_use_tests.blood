@@ -156,10 +156,10 @@ test "whoever serves a drive only names its place, and whoever works in there le
 test "Hound knows what's a network drive for a program in a container, and where it has the same itself" {
     // Hound has one drive, with a disk of this machine in there that's also somewhere else, and another one that somebody asked about.
     let here = mounts_in("20 1 8:1 / / rw - ext4 /dev/vda1 rw\n21 20 0:50 / /nas rw - nfs4 server:/a rw\n22 21 8:2 / /nas/data rw - ext4 /dev/vdb rw\n23 20 8:2 / /data rw - ext4 /dev/vdb rw\n24 20 0:51 / /asked rw - nfs4 server:/b rw")
-    // Hound doesn't know what's behind this container's own `/`. And the last drive is one that nobody else has.
-    let theirs = mounts_in("30 1 0:60 / / rw - virtiofs root rw\n31 30 0:61 / /dev/shm rw - tmpfs shm rw\n32 30 8:1 /home/me/shop /shop rw - ext4 /dev/vda1 rw\n33 30 0:50 /lib /lib rw - nfs4 server:/a rw\n34 33 8:2 /x /lib/x rw - ext4 /dev/vdb rw\n35 30 8:2 /y /y rw - ext4 /dev/vdb rw\n36 30 0:51 / /asked rw - nfs4 server:/b rw\n37 30 0:70 / /other rw - nfs4 server:/c rw")
+    // Hound doesn't know what's behind this container's own `/`. And the drive before the last one is one that nobody else has.
+    let theirs = mounts_in("30 1 0:60 / / rw - virtiofs root rw\n31 30 0:61 / /dev/shm rw - tmpfs shm rw\n32 30 8:1 /home/me/shop /shop rw - ext4 /dev/vda1 rw\n33 30 0:50 /lib /lib rw - nfs4 server:/a rw\n34 33 8:2 /x /lib/x rw - ext4 /dev/vdb rw\n35 30 8:2 /y /y rw - ext4 /dev/vdb rw\n36 30 0:51 / /asked rw - nfs4 server:/b rw\n37 30 0:70 / /other rw - nfs4 server:/c rw\n38 30 0:50 / /all rw - nfs4 server:/a rw")
     let drives = ["${d.path.clone().into_str_lossy()}=${d.goal.clone().into_str_lossy()}" for d in drives_in(theirs, here, [bytes_of("/nas")], "/proc/9/root")]
-    assert std.text.join(drives, " ") == "/lib=/nas/lib /lib/x=/data/x /other="
+    assert std.text.join(drives, " ") == "/lib=/nas/lib /lib/x=/data/x /other= /all=/nas"
     // Linux puts the two numbers of a disk, such as 8:1 or 0:300, into one.
     for (disk, near, is_near) in [(0x801u64, "", true), (0x32, "", false), (0x32, "7", true), (0x32, "0:50", true), (0x10002C, "0:300", true), (0x10002C, "0:44", false)] {
         let seen: Set<Vec<u8>> = Set.new()
@@ -203,6 +203,8 @@ test "whoever uses something in a folder also counts by its name, because on som
             ("cd p/src; exec sleep 20", "sleep"), ("exec sleep 20 9< p/src", "sleep"), ("cd p; exec tail -f src/index", "tail"), ("exec tail -f '$a/p/src/index'", "tail"), ("exec bash -c 'read -t 20 <> pipe' x --mount 'type=bind,source=$a/p/src,target=/app'", "bash"),
             // Whoever still has a deleted file open runs in the folders that it was in.
             ("exec 9< p/src/index; rm p/src/index; exec sleep 20", "sleep"),
+            // And whoever stands in a deleted one finds packages in the new one of that name. But a folder can also be called that.
+            ("cd p; (cd ..; rm -r p; cp -R ../new/p p); exec sleep 20", "sleep"), ("mkdir 'p (deleted)'; cd 'p (deleted)'; exec sleep 20", "sleep"),
             ("exec sleep 20", ""), ("cd p/src; exec bash --rcfile index <> ../../pipe", ""), ("cd p; exec ../hound 20 9< src", ""),
             // A file that's still there only counts itself, and a folder doesn't count for one with a longer name.
             ("exec sleep 20 9< p/src/index", ""), ("mkdir p-2; cd p-2; exec sleep 20", ""),
@@ -214,7 +216,8 @@ test "whoever uses something in a folder also counts by its name, because on som
         let _ = bash("kill -9 ${std.text.join(numbers, " ")}")?
         for i in 0..cases.len {
             let (command, who) = cases[i]
-            assert "$command: ${all.get_view(named(std.bytes.of_str("$a/$i/p"))) ?? "-"}" == "$command: ${if who.is_empty() { "-" } else { "$who (process ${numbers[i]})" }}"
+            let folder = if command.contains("(deleted)") { "p (deleted)" } else { "p" }
+            assert "$command: ${all.get_view(named(std.bytes.of_str("$a/$i/$folder"))) ?? "-"}" == "$command: ${if who.is_empty() { "-" } else { "$who (process ${numbers[i]})" }}"
         }
     }
 }
@@ -268,13 +271,10 @@ test "Hound knows what a program uses in a network drive by its name there, what
         defer { let _: Option<str> = try bash("kill -9 $number") }
         let all = in_use("self", mut [], [], std.sync.Atomic.new(0), [bytes_of("$a/pool")]) ?? Map.new()
         assert (all.get_view(id_of("$a/pool/shop")?) ?? "-") == "sleep (process $number)"
-        // Linux says through which mount a file is open, so that takes a real one.
-        let memory = std.r#test.TempDir.new_in("/dev/shm", "hound")?
-        defer { std.r#test.TempDir.close_quiet(move memory) }
-        let number = bash("cd '${memory.path()}'; touch index; (exec sleep 20 5< index) > /dev/null 2>&1 < /dev/null & while ! grep -q ^sleep /proc/$$!/cmdline; do sleep 0.01; done; echo $$!")?.trim().clone()
-        defer { let _: Option<str> = try bash("kill -9 $number") }
-        let all = in_use("self", mut [], [], std.sync.Atomic.new(0), [bytes_of("/dev/shm")]) ?? Map.new()
-        assert (all.get_view(named(std.bytes.of_str(memory.path()))) ?? "-") == "sleep (process $number)"
+        // Somebody has closed a folder to others since this one was started in there. Hound still gets to where it stands, and from there to `lib`.
+        let number = bash("cd '$a'; mkdir -p closed/app/node_modules lib; ln -s ../../../lib closed/app/node_modules; cd closed/app; (exec sleep 20) > /dev/null 2>&1 < /dev/null & while ! grep -q ^sleep /proc/$$!/cmdline; do sleep 0.01; done; echo $$!; chmod 0 '$a/closed'")?.trim().clone()
+        defer { let _: Option<str> = try bash("kill -9 $number; chmod 700 '$a/closed'") }
+        assert users_of(["$a/lib"], "self", [bytes_of("$a/pool")])?[0] == "sleep (process $number)"
         // A container has names of its own for whatever it was given. Its `/work` is a folder of the pool.
         let (proc, names): (std.os.DirFd, Vec<FileId>) = (std.os.DirFd.open_dir("/proc")?, [])
         defer std.os.DirFd.close_quiet(move proc)
@@ -292,7 +292,7 @@ test "however long a path is that a program names, Hound counts each look, so no
         // Other tests start programs meanwhile, so these are many.
         for path in ["", "/1".repeat(1500)] {
             let paths = std.text.join(["'$a/$i$path'" for i in 0..8], " ")
-            let number = bash("cd '$a'; [ -p pipe ] || mkfifo pipe; (exec bash -c 'read -t 20 <> pipe' x $paths) > /dev/null 2>&1 < /dev/null & until ps -o args= $$! | grep -q '^bash -c read'; do sleep 0.01; done; echo $$!")?.trim().clone()
+            let number = bash("cd '$a'; [ -p pipe ] || mkfifo pipe; (exec bash -c 'read -t 20 <> pipe' x $paths) > /dev/null 2>&1 < /dev/null & until tr '\\0' ' ' < /proc/$$!/cmdline | grep -q '^bash -c read'; do sleep 0.01; done; echo $$!")?.trim().clone()
             defer { let _: Option<str> = try bash("kill -9 $number") }
             let steps = std.sync.Atomic.new(0u64)
             assert in_use("self", mut [], [], steps).is_some() && in_use("0", mut []) is .None
@@ -310,19 +310,22 @@ test "Hound finds what a program uses that has its own /, but only root can star
         let a = t.path().clone()
         let is_root = (std.os.current_euid() ?? 1) == 0
         let (line, root) = if is_root { ("chroot . /bin/tail", "") } else { ("/bin/tail", a.clone()) }
-        // With its own `/`, `shop.js` leads somewhere only in there. But what it has in memory, Linux lists as Hound sees it, and also a deleted file.
+        // With its own `/`, `shop.js` and `near.js` lead somewhere only in there, and so do links on their way, whether this machine has something
+        // else at that place or not. But what it has in memory, Linux lists as Hound sees it, and also a deleted file.
         // The links in `app` and `tool` lead somewhere only in there, too, as after `yarn link`. And Hound first gets to somebody else, who stands
         // in `app` and has the same file in memory. This machine could have a drive at `/far`, but that isn't theirs.
-        let numbers = bash("cd '$a'; fallocate -l 2M gone; exec 5< gone; rm gone; mkdir -p {shop,tool,app,lib,far}/node_modules; touch shop/cli.js {app,tool}/package.json; ln -s '$root/shop/cli.js' shop.js; ln -s '$root/lib' app/node_modules; ln -s '$root/far' tool/node_modules; cp --parents /bin/tail $$(ldd /bin/tail | grep -o '/[^ ]*') .; cp $$(grep -om1 '/.*\\.so[.0-9]*$$' /proc/self/maps) tool/node_modules/x.node
+        let numbers = bash("cd '$a'; fallocate -l 2M gone; exec 5< gone; rm gone; mkdir -p {shop,near,tool,app,lib,far,usr/cli,usr/part}/node_modules; touch {shop,near,usr/cli}/cli.js {app,tool}/package.json; ln -s '$root/shop/cli.js' shop.js; ln -s '$root/near' way; ln -s '$root/way/cli.js' near.js; ln -s '$root/usr' road; ln -s '$root/road/part' shop/node_modules/part; ln -s '$root/lib' app/node_modules; ln -s '$root/far' tool/node_modules; cp --parents /bin/tail $$(ldd /bin/tail | grep -o '/[^ ]*') .; cp $$(grep -om1 '/.*\\.so[.0-9]*$$' /proc/self/maps) tool/node_modules/x.node
 (cd app; LD_PRELOAD='$a/tool/node_modules/x.node' exec sleep 20 5<&-) > /dev/null 2>&1 & while ! grep -q x.node /proc/$$!/maps; do sleep 0.01; done; echo $$!
-LD_PRELOAD='$root/tool/node_modules/x.node' $line -f '$root/shop.js' '$root/app/package.json' > /dev/null 2>&1 & while ! grep -q x.node /proc/$$!/maps; do sleep 0.01; done; echo $$!")?.trim().split("\n")
-        let users = users_of(["$a/shop/node_modules", "$a/tool/node_modules/x.node", "$a/lib/node_modules", "$a/far/node_modules"], "self", [under(b"/", b"far")])?
+LD_PRELOAD='$root/tool/node_modules/x.node' $line -f '$root/shop.js' '$root/app/package.json' {1..60} near.js '$root/road/cli/cli.js' > /dev/null 2>&1 & while ! grep -q x.node /proc/$$!/maps; do sleep 0.01; done; echo $$!")?.trim().split("\n")
+        let drives: Vec<Vec<std.bytes.Bytes>> = [[], [under(b"/", b"far")]]
+        let users = [users_of(["$a/shop/node_modules", "$a/near/node_modules", "$a/usr/cli/node_modules", "$a/usr/part/node_modules", "$a/tool/node_modules/x.node", "$a/lib/node_modules", "$a/far/node_modules"], "self", guarded)? for guarded in drives]
         let (start, gone): ((std.bytes.Bytes, Entry), Vec<Gone>) = (folder_at(std.bytes.of_str(a))?, [])
         let _ = in_use("self", mut gone, [Disk { path: start.0.clone(), room: room_at(start.0), is_minor: false, folders: [start] }])
         let _ = bash("kill -9 ${std.text.join(numbers, " ")}")?
         let (sleep, tail) = ("sleep (process ${numbers[0]})", "tail (process ${numbers[1]})")
         let last = if is_root { tail.clone() } else { sleep }
-        assert users == [tail, last.clone(), last.clone(), last]
+        let all: Vec<str> = [tail.clone(), tail.clone(), tail.clone(), tail, last.clone(), last.clone(), last]
+        assert users == [all.clone(), all]
         assert gone.any({ g => g.place == std.bytes.of_str("$a/gone") })
     }
 }
