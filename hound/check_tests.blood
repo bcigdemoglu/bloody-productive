@@ -27,9 +27,16 @@ $change")?
 }
 
 /// What Hound knows if nothing special is going on, some hours after now.
-priv fn quiet_machine(a: str, hours: i64) -> Machine needs { std.sys.Clock } {
+priv fn quiet_machine(a: str, hours: i64) -> Machine needs { std.sys.Clock, std.os.Libc, Sys } {
     let npm_cache = std.bytes.Bytes.from_vec(std.bytes.of_str("$a/cache"))
-    Machine { using: Map.new(), mounts: [], guarded: [], npm_cache, now: std.sys.Clock.wall().ns / 1000000000 + hours * 3600, full: Set.new(), named: std.bytes.Bytes.new(), links: [std.bytes.Bytes.from_vec(std.bytes.of_str("$a/linked/node_modules"))], user: 0 }
+    Machine { using: Map.new(), mounts: [], guarded: [], npm_cache, now: std.sys.Clock.wall().ns / 1000000000 + hours * 3600, full: Set.new(), named: std.bytes.Bytes.new(), links: [link_at(std.bytes.Bytes.from_vec(std.bytes.of_str("$a/linked/node_modules")))], user: 0 }
+}
+
+/// Adds the links among the packages at `store`.
+priv fn Machine.follow(mut m: Machine, store: str) needs { std.os.Libc, Sys } {
+    let links: Vec<(std.bytes.Bytes, Vec<FileId>)> = []
+    links_out(std.bytes.of_str(store), []) { path, _ => links.push(link_at(std.bytes.Bytes.from_vec(path.to_vec()))) }
+    m.links.append_move(links)
 }
 
 /// What it says about the packages of the project in `$a/$project`.
@@ -206,10 +213,12 @@ test "a folder goes only after nobody has used it for a while" {
             }
         }
 
+        // On Linux, that's what other computers share, and only links keep away from it. A worktree often has its project there, such as in a
+        // container on a Mac.
         for (guarded, answer) in [("shop/src", "by name: Hound can't see everything that uses it"), ("linked", "by name: Hound can't see everything that uses it"), ("shop/.git", "Hound can't read what git has. A person decides."), ("tree", "goes")] {
             let m = quiet_machine(a, 200)
             m.guarded.push(std.bytes.Bytes.from_vec(std.bytes.of_str("$a/$guarded")))
-            assert m.says(a, "shop") == answer
+            assert m.says(a, "shop") == if std.os.target() is .MacOs { answer } else { "goes" }
         }
         // Everybody but root can have a folder of their own in there.
         for (lib, answer) in [("host/var/lib/web", if me == 0 { "by name: in /var/lib, where services keep their things" } else { "goes" }), ("host/var/library/web", "goes")] {
@@ -247,18 +256,48 @@ test "a folder goes only after nobody has used it for a while" {
         m.mounts.push(("0:50 overlay", [], std.bytes.of_str("$a/seen")))
         assert m.says(a, "shop") == "goes"
 
-        // Another project has a link to a part of this one among its packages, such as after `npm link`.
-        let _ = bash("cd '$a'; mkdir -p app/node_modules/@my; echo {} > app/node_modules/.package-lock.json; ln -s ../../../shop/parts/part app/node_modules/@my/part")?
-        let m = quiet_machine(a, 200)
-        m.using.insert(id_of("$a/app")?, "node (process 4711)")
-        let _ = m.decide([std.bytes.Bytes.from_vec(std.bytes.of_str("$a/app/node_modules"))])
-        assert m.says(a, "shop") == STRANGER
+        // An agent often works in a copy inside of its project. Even if that has packages of its own, those of the project stay.
+        let _ = bash("cd '$a/shop'; mkdir -p .claude/worktrees/{one,two}/src .claude/worktrees/two/node_modules; echo {} > .claude/worktrees/two/node_modules/.package-lock.json")?
+        for copy in ["one", "two"] {
+            let m = quiet_machine(a, 200)
+            m.using.insert(id_of("$a/shop/.claude/worktrees/$copy/src")?, "node (process 4711)")
+            assert m.says(a, "shop") == STRANGER
+        }
+
+        // On some overlays, a folder gets a new number as soon as nobody has it open. Then its name still counts.
+        for (path, answer) in [("shop", STRANGER), ("linked", STRANGER), ("tree", "goes"), (".", "goes")] {
+            let m = quiet_machine(a, 200)
+            m.using.insert(named(folder_at(std.bytes.of_str("$a/$path"))?.0), "node (process 4711)")
+            assert "$path: ${m.says(a, "shop")}" == "$path: $answer"
+        }
+
+        // Another project has a link to a part of this one among its packages, such as after `npm link`. And a third one has a link
+        // to that project. Whichever of them comes first, somebody who works in the third one needs these packages, too. That one is pnpm's.
+        let _ = bash("cd '$a'; mkdir -p {app,third,global,plain}/node_modules/@my; echo {} | tee {app,third}/package.json {app,plain}/node_modules/.package-lock.json; ln -s ../../../shop/parts/part app/node_modules/@my/part; ln -s ../../app third/node_modules; ln -s ../../shop global/node_modules; ln -s ./../../shop plain/node_modules")?
+        for (order, projects) in [("app first", ["app", "third"]), ("app last", ["third", "app"])] {
+            let m = quiet_machine(a, 200)
+            m.using.insert(id_of("$a/third")?, "node (process 4711)")
+            for project in projects { m.follow("$a/$project/node_modules") }
+            assert "$order: ${m.says(a, "shop")}" == "$order: $STRANGER"
+            // The way that they lead is enough, without the number.
+            m.links = m.links.map { l => (l.0.clone(), l.1.filter({ n => n.dev == NAMED })) }
+            if std.os.target() is .Linux { assert "$order: ${m.says(a, "shop")}" == "$order: $STRANGER" }
+        }
+        // npm's folder for all projects also has a link to each one where somebody typed `npm link`. But the tools in there don't need it.
+        // Somebody can also type that in a folder without a `package.json`, and then npm's list is in there.
+        // And what lies in the packages of a project that only borrows doesn't count. There can be 100,000 files.
+        for (folder, path, answer) in [("global", "global", "goes"), ("plain", "plain", STRANGER), ("third", "third/node_modules/@my", "goes")] {
+            let m = quiet_machine(a, 200)
+            m.using.insert(id_of("$a/$path")?, "node (process 4711)")
+            m.follow("$a/$folder/node_modules")
+            assert "$path: ${m.says(a, "shop")}" == "$path: $answer"
+        }
 
         // A folder can have a name that only begins like that, and a link to these packages somewhere in it.
         let _ = bash("cd '$a'; mkdir -p node_modules_old/app; ln -s ../../shop/node_modules node_modules_old/app")?
         for (path, answer) in [("node_modules_old/app", STRANGER), ("node_modules_old", "goes"), ("other", "goes")] {
             let m = quiet_machine(a, 200)
-            m.links.push(std.bytes.Bytes.from_vec(std.bytes.of_str("$a/node_modules_old/app/node_modules")))
+            m.links.push(link_at(std.bytes.Bytes.from_vec(std.bytes.of_str("$a/node_modules_old/app/node_modules"))))
             m.using.insert(id_of("$a/$path")?, "node (process 4711)")
             assert "$path: ${m.says(a, "shop")}" == "$path: $answer"
         }
@@ -368,7 +407,7 @@ test "dates tell whether somebody changed a package after npm put it there" {
 }
 
 test "a folder in the packages may be new, but not from this very second" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.os.Libc, Sys } {
         let m = quiet_machine("", 0)
         for (is_folder, is_package, date, last) in [(true, true, m.now, m.now), (true, true, m.now + 9, m.now), (true, true, m.now - 1, 0i64), (true, false, m.now, 0), (false, true, m.now - 1, m.now - 1)] {
             let u = Use {}

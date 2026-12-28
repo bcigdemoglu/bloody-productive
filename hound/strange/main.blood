@@ -18,6 +18,7 @@ pub fn main() -> u8 {
             match words.len() {
                 1 if words[0] == "rest" => { std.time.sleep(std.time.seconds(60)); 0 },
                 2 if words[0] == "hold" => if std.os.target() is .Linux { hold(words[1])? } else { 2 },
+                2 if words[0] == "renew" => if std.os.target() is .Linux { renew(words[1]) } else { 2 },
                 2 | 3 if words[0] == "stops" || words[0] == "late" => stops(words[1], if words.len() == 3 { words[2].parse_u64()? } else { std.sys.Clock.wall().ns.to_u64() / 1000 % 1000000 }, words[0] == "late")?,
                 3 | 4 if words[0] == "rounds" => rounds(words[1], words[2].parse_u64()?, if words.len() == 4 { words[3] } else { "" })?,
                 1 => if std.os.target() is .MacOs { clean_a_mac(std.sys.Fs.resolve(words[0])?)? } else {
@@ -45,6 +46,15 @@ priv shareable extern service LinuxSys {
     fn fanotify_init(kind: u32, opens: u32) -> i32 fails { std.os.Errno } = "fanotify_init";
     @target(os: "linux")
     fn fanotify_mark(asked: i32, adds: u32, what: u64, from: i32, @ptr path: [u8]) -> i32 fails { std.os.Errno } = "fanotify_mark";
+    @target(os: "linux")
+    fn mount(@ptr what: [u8], @ptr at: [u8], @ptr kind: [u8], how: u64, @ptr more: [u8]) -> i32 fails { std.os.Errno } = "mount";
+}
+
+/// Mounts the overlay at `root` as it is, again and again, until somebody stops this. Each time, Linux forgets all folders that
+/// nobody has open, just like when it needs the memory. Then they get new numbers.
+priv fn renew(root: str) -> u8 needs { LinuxSys } {
+    while (try LinuxSys.mount(b"\0", std.bytes.of_str("$root\0"), b"\0", 32, b"\0")).is_ok() { }
+    2
 }
 
 /// From now on, whoever opens `folder` waits for a word from this program, until it ends. That's before `timeout`
@@ -150,7 +160,7 @@ priv fn amount(word: str) -> str {
 /// this line is running there.
 priv fn look(case: Case, m: str, words: str) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
     let proc = if case.has_proc { "--mount-proc" } else { "" }
-    let line = "cd $m/root; ${case.limit} env -i HOME=/root PATH=$$PATH timeout -s KILL 30 unshare --mount $proc --root=$m/root --wd=${case.at} --setgid=${case.user} --setuid=${case.user} /hound $words 2>&1; echo code $$?"
+    let line = "cd $m/root; ${case.limit} env -i HOME=/root PATH=$$PATH timeout -s KILL 60 unshare --mount $proc --root=$m/root --wd=${case.at} --setgid=${case.user} --setuid=${case.user} /hound $words 2>&1; echo code $$?"
     let alone = std.sys.argv_command(["unshare", "--pid", "--fork", "--kill-child", "bash", "-c", line])
     alone.stdout = .Capture
     std.sys.Process.run(alone)?.stdout

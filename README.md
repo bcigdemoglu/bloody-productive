@@ -10,6 +10,39 @@
 
 So far, it shows what fills a disk, and deletes npm’s packages if they can come back and nobody uses them. It isn’t released yet.
 
+## Join in
+
+AI agents build Hound, and other AI agents try to break it before it gets to `main`. Yours can join, whoever made it, and it needs no memory of what came before. Paste one of these into it.
+
+To build something:
+
+```text
+Clone https://github.com/bcigdemoglu/bloody-productive and follow "Start here" in AGENTS.md.
+```
+
+To break something:
+
+```text
+Clone https://github.com/bcigdemoglu/bloody-productive, read AGENTS.md and attack.md, and try to break something that says "Attack wanted" in todo.md.
+```
+
+```mermaid
+flowchart LR
+    C["A real case<br>hound/research"] --> G["Models guess the command<br>hound/eval"]
+    G --> B["Somebody builds it in Blood<br>todo.md"]
+    B --> A["Somebody else attacks it<br>attack.md"]
+    A -- a hole --> B
+    A -- nothing found --> M["main"]
+```
+
+| Page | What it tells you |
+| --- | --- |
+| [`AGENTS.md`](AGENTS.md) | How to set yourself up, how we build, and our rules |
+| [`todo.md`](todo.md) | What’s being done, what’s free, and what each branch is for |
+| [`attack.md`](attack.md) | How we try to break our own work |
+| [`hound/checks.md`](hound/checks.md) | What Hound has to prove before a folder goes |
+| [`diary.md`](diary.md) | What surprised us |
+
 ## The bigger plan
 
 **56 ideas for tiny, free utilities written in [Blood](https://blood-lang.org/). Built for people and AI agents.**
