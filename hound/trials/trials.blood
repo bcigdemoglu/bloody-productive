@@ -40,6 +40,8 @@ pub struct Trials {
 @derive(Copy, Eq)
 priv enum Rules {
     Plain,
+    /// Somebody names the folder above the projects.
+    Above,
     /// Nobody gets its output.
     Mute,
     /// The disk is nearly full.
@@ -59,7 +61,7 @@ priv enum Rules {
 /// How to say it, after a line that somebody typed.
 priv fn Rules.said(rules: Rules) -> str {
     match rules {
-        .Plain | .Named => "",
+        .Plain | .Above | .Named => "",
         .Mute => ", when its output couldn't be written,",
         .Full => ", on a nearly full disk,",
         .Blind => ", when it couldn't see which programs run,",
@@ -77,8 +79,9 @@ const DELETES: str = "?unlink,?unlinkat,?rmdir"
 pub fn Trials.hold(mut t: Trials, all: bool) needs { std.sys.Fs, std.sys.Process } fails { Broken, std.sys.IoError } {
     fresh(t.dir)?
     t.before = look(t.dir, t.read)?
-    // The folder above the projects isn't a project, so naming it can't take more than plain `clean`.
-    let _ = t.clean(["clean $HOME", "clean"], .Plain)?
+    let _ = t.clean(["clean"], .Plain)?
+    // The folder above the projects isn't a project, so naming it can't take more than that.
+    if all || t.free() { let _ = t.clean(["clean $HOME"], .Above)? }
     if all || t.free() { let _ = t.clean(t.names(), .Named)? }
     if all || t.free() { let _ = t.clean(["", "clean"], .Full)? }
     if all || t.free() { t.guesses()? }
@@ -239,7 +242,7 @@ priv fn Case.folder(case: Case) -> str { "${case.place()[1..]}/" }
 
 /// What has to happen to a project this time.
 priv fn Case.should(case: Case, rules: Rules) -> Goes {
-    if rules == .Blind { return .Never }
+    if rules == .Blind || rules == .Above && !under(case.place(), HOME) { return .Never }
     match case.goes {
         // Its last cleanup may have changed the date of a program that Cargo built, so nothing's quiet anymore.
         .Always => if rules == .Disturbed || rules == .Rest && case.has_cargo() { .Whole } else { .Always },
@@ -252,7 +255,7 @@ priv fn Case.should(case: Case, rules: Rules) -> Goes {
 
 /// Whether a cleaner did to a project what it should have, and nothing else.
 priv fn Trials.judge(mut t: Trials, case: Case, changes: Vec<Change>, rules: Rules) {
-    let line = "`hound clean${if rules == .Named { " ${case.place()}" } else { "" }}`${rules.said()}"
+    let line = "`hound clean${match rules { .Named => " ${case.place()}", .Above => " ~", _ => "" }}`${rules.said()}"
     let parts = [part.clone() for part in case.parts() if t.before.has("${case.folder()}$part")]
     let gone: Vec<str> = []
     for change in changes {
