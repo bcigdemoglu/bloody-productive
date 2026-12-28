@@ -30,7 +30,7 @@ They come together on `claude/hound-next`, in this order:
 **When all of them are in,** whoever leads does the rest:
 
 1. A last pass over the pages: is each sentence still true?
-2. Freeze: from here on, nobody changes `hound/*.blood`. Start `hound-race.yml` by hand, it’s free, and compare it with the times in `Hound.md` and `hound/race/README.md`.
+2. Freeze: from here on, nobody changes `hound/*.blood`. Start `hound-race.yml` by hand, it’s free, and compare it with the times in `hound/race/README.md`. Measure the times in `Hound.md` again, too, because the race doesn’t.
 3. Push it to `claude/stoic-keller-llmhqb`. That starts everything, also `hound-slow-checks.yml` with its seven Linux versions and three Macs. If GitHub finds no Mac within 15 minutes, run the failed jobs again.
 4. Merge `claude/hound-round` there. It only holds a question for three free models: what do they make of the new rows? That starts a round, for 0 cents.
 5. Open the pull request from there to `main`, with a merge commit, never squashed.
@@ -52,11 +52,14 @@ You can go on with all of it now, on its branch.
 | **Small things,** on `claude/hound-after` | *Ready.* Smaller code, and npm’s cache at another place. Bring in the new `main` first, and then Cargo. How to solve what clashes: `git show e71653f:todo.md`, “When you merge”. |
 | **Long command lines in containers,** `c8b0dea` on `claude/hound-names` | *Ready.* One line more, so Hound follows as many names of a program in a sandbox as of any other. |
 | **An agent in a worktree keeps all of the project’s packages in use,** even if the worktree has packages of its own, such as `shop/.claude/worktrees/two`. | *Free.* They could go, but only for copies with a `.git` of their own: `shop/web` may still need the root’s `tsc`. Bring a real case first. |
+| **With `sudo`, look into the npm cache of the project’s owner,** not only into root’s. Then Hound could compare the packages with npm’s files there, too. | *Free* |
+| **Dropbox on Linux.** Hound doesn’t notice that a project is in there. Then `hound clean` takes its packages without its name, and Dropbox deletes them on the owner’s other machines, too. On a Mac, such a project waits for its name. | *Free* |
+| **A second process that watches the first,** so that Hound always ends, even if a dead drive holds it. | *Free.* Only if it stays tiny: today it gives up by itself, except where Linux lets nobody out. |
 | **Packages from a container’s image** are among those that stay in `hound clean`’s list, though deleting them frees nothing. | *Free* |
 | **A line for Blood’s own cache,** `~/.cache/blood`, among [the folders that Hound knows](hound/known.blood). It had 5.4 GB on our machine after three days, and `blood cache prune --max-gb 3` clears the oldest part. | *Free* |
 | **A newer Blood.** We pin 0.0.22, and 0.0.25 refuses a repo that pins anything older than 0.0.24. So whoever has a newer one can’t just start. | *Free.* Measure size and speed again, and run the slow round, because it has the Macs. |
 | **A dev container,** so that Codespaces, VS Code, Zed and others have Blood from the start: a `.devcontainer/devcontainer.json` with the image `mcr.microsoft.com/devcontainers/base:ubuntu`, which first installs what our setup script asks for, and then runs the script. | *Free.* Both lines work in that image, but nobody has tried the file yet. |
-| **Yarn 4,** on `claude/hound-yarn` | *Free.* Built, 9 of 11 known projects go. [Its page](https://github.com/bcigdemoglu/bloody-productive/blob/claude/hound-yarn/hound/ideas/pnpm-yarn-bun.md#whats-left) says what’s left. |
+| **Yarn 4,** on `claude/hound-yarn` | *Free.* Built, 9 of 11 known projects go. [Its page](https://github.com/bcigdemoglu/bloody-productive/blob/claude/hound-yarn/hound/ideas/pnpm-yarn-bun.md#not-tried) says what nobody has tried yet. |
 | **pnpm, Bun and Yarn 1,** then **`hound duplicates`,** then a disk map | *Free,* once Cargo and Yarn 4 are in. The plans: [pnpm and the others](hound/ideas/pnpm-yarn-bun.md), [duplicates](hound/ideas/duplicates.md). |
 
 ## Other branches

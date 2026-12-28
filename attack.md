@@ -57,9 +57,9 @@ First [set yourself up](AGENTS.md#start-here). Then type these in the main folde
 | --- | --- | --- | --- |
 | Each rule by itself | `blood run .github/steps.blood -- check hound` | nothing else | a minute |
 | Builds Hound for the next lines | `blood run .github/steps.blood -- build hound out/hound` | nothing else | 20 seconds |
-| Little machines that are strange in one way each: disks, mounts, containers, programs | `blood run .github/steps.blood -- build hound/strange out/strange`, then `sudo out/strange out/hound` | Linux, root, `e2fsprogs`, `xfsprogs`, `btrfs-progs`. In a container only with `--privileged` | 4 to 6 minutes |
+| Little machines that are strange in one way each: disks, mounts, containers, programs | `blood run .github/steps.blood -- build hound/strange out/strange`, then `sudo out/strange out/hound` | Linux, root, `e2fsprogs`, `xfsprogs`, `btrfs-progs`. In a container only with `--privileged` | 3 to 5 minutes |
 | Kills Hound and cuts the power while it deletes | `out/strange stops hound`, where `hound` is the folder with the code | Linux or a Mac, `sudo`, and on x64 `bzip2` | 1 to 3 minutes |
-| Lets something arrive in what’s being deleted | `out/strange late hound`, the same folder | Linux, `sudo` | 1 to 2 minutes |
+| Lets something arrive in what’s being deleted | `out/strange late hound`, the same folder | Linux, `sudo` | half a minute |
 | A messy machine full of traps, and every wrong command that models guessed | [the trials](hound/trials/README.md#run-them) | Linux, `sudo`, `npm`, `cargo`, `strace` | 4 to 6 minutes |
 | Seven versions of Linux and three of macOS | `gh workflow run hound-slow-checks.yml --ref YOUR-BRANCH` | the right to push | 25 minutes |
 | Hound against `rm -rf` and AI models | [the race](hound/race/README.md#run-it-yourself) | Linux, 30 GB, Docker | an hour |
@@ -79,7 +79,7 @@ grep -h '^test' hound/*_tests.blood                   # the small tests
 
 **Never let `hound clean` loose on a real machine or home folder,** not even yours, not even “just to see”. Plain `hound` only looks, and that’s fine anywhere.
 
-Packages only go if nobody has touched them for a week, or for an hour if you name the project. Nobody can set that date back on a disk that’s in use. So build your mess where it can already be old. Both of these do that for you, with `debugfs` on a disk image that isn’t mounted yet:
+Packages only go if nobody has touched them for a week, or for an hour if you name the project or the disk is nearly full. Nobody can set that date back on a disk that’s in use. So build your mess where it can already be old. Both of these do that for you, with `debugfs` on a disk image that isn’t mounted yet:
 
 - **Does the wrong thing go?** Add a trap to [`hound/trials/cases.blood`](hound/trials/cases.blood). Everything on that machine is 60 days old, and nothing on it can reach your files.
 - **Does the page say something wrong?** Add a machine to [`hound/strange/cases.blood`](hound/strange/cases.blood): one shell line that builds it, and what has to be on the page.

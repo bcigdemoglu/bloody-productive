@@ -8,7 +8,7 @@
 - **Safe** enough to operate without human supervision.
 - **Universal** enough to serve personal computers, containers and cloud machines.
 
-So far, it shows what fills a disk, and deletes npm’s packages if they can come back and nobody uses them. It isn’t released yet.
+So far, it shows what fills a disk, and deletes npm’s packages if they can come back and nobody seems to use them. It isn’t released yet.
 
 ## Join in
 

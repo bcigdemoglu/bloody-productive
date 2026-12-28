@@ -1,6 +1,6 @@
 #!/bin/sh
 # Sets a machine up for this repo: any Linux with glibc, any Mac with an Apple chip, and GitHub's machines. What's
-# there already stays as it is, so it can run again at any time. It's the only file here that isn't written in Blood,
+# there already stays as it is, so it can run again at any time. It isn't written in Blood itself,
 # because without it there's no Blood yet. The version has to match `toolchain` in package.blood.
 set -eu
 version=0.0.22
