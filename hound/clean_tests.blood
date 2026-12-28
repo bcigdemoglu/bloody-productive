@@ -165,7 +165,7 @@ priv fn new_cleaning() -> Cleaning { Cleaning { out: Out {}, heading: "", gone: 
 
 /// Does something in a folder. `work` starts a program there.
 priv fn act(folder: str, what: str) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
-    bash("work() { tail -f /dev/null \"$$@\" > /dev/null 2>&1 & echo $$! > \"$$top/pid\"; until ps -o args= -p $$! | grep -q '^tail'; do sleep 0.01; done; }
+    bash("work() { tail -f /dev/null \"$$@\" > /dev/null 2>&1 & echo $$! > \"$$top/pid\"; until { cat /proc/$$!/cmdline 2> /dev/null || ps -o args= -p $$!; } | grep -q '^tail'; do sleep 0.01; done; }
 cd '$folder' || exit; top=$$PWD; $what")?
 }
 
@@ -249,10 +249,11 @@ echo $$(for d in */node_modules; do [ ! -d $$d ] || echo $$d$$([ -z \"$$(find $$
         for i in 0..11 { c.failed.push(Row { bytes: 3, what: "whole $i", note: "can't be moved" }) }
         lines.push("      3 B  1 more\n")
         let locked = bash("cd '$a'; mkdir -p locked/.git new/ms; echo | tee locked/.git/HEAD > new/ms/x; set -- $$(ls -di new); mv new locked/.git/hound-$$1; cd locked/.git/hound-$$1; echo $$PWD
-chattr +i ms/x 2> /dev/null || chflags uchg ms/x 2> /dev/null || { chmod 555 ms; [ $$EUID != 0 ] || echo no; }")?.trim().split("\n")
-        // Some containers don't let root lock it.
+chattr +i ms/x 2> /dev/null || chflags uchg ms/x 2> /dev/null || chmod 555 ms
+mv ms/x ms/y 2> /dev/null && mv ms/y ms/x && echo open || true")?.trim().split("\n")
+        // Many containers don't let root lock a file.
         let (is_locked, locked) = (locked.len() == 1, locked[0].clone())
-        if is_locked { lines.push("      1 B  locked    couldn't be deleted completely: $locked/ms (") }
+        if is_locked { lines.push("      1 B  locked    couldn't be deleted completely: $locked/ms (") } else { std.sys.Stdio.eprintln("Left out: packages that can't be deleted, because root may not use chattr here") }
         provide { std.sys.Stdio.Capture } {
             let code = c.run(m, FileId { dev: 0, ino: 0 }, [(bytes_of(locked), Row { bytes: 1, what: "locked", note: "" })], [], [])
             let page = std.sys.Stdio.CaptureControl.stdout_text()?

@@ -14,25 +14,28 @@ concurrency:
 
 jobs:
   box:
-    name: ${{ matrix.image }} ${{ matrix.who }} ${{ matrix.os }}
+    name: ${{ matrix.image }} ${{ matrix.who }} ${{ matrix.newer }} ${{ matrix.os }}
     strategy:
       fail-fast: false
       max-parallel: 14
       matrix:
         os: [ubuntu-24.04]
+        # The first ones are what our colleague asked for.
+        image: ["debian:stable-slim", "node:24-slim", "ubuntu:24.04", "ubuntu:22.04", "ubuntu:26.04", "fedora:latest", "mcr.microsoft.com/devcontainers/base:ubuntu"]
         who: [root, user]
-        image: ["ubuntu:24.04", "debian:stable-slim", "node:24-slim", "fedora:latest", "ghcr.io/openai/codex-universal:latest", "mcr.microsoft.com/devcontainers/base:ubuntu"]
+        newer: [""]
         include:
+          - { os: ubuntu-24.04, who: root, image: "debian:stable-slim", newer: newer }
+          - { os: ubuntu-24.04, who: user, image: "debian:stable-slim", newer: newer }
+          - { os: ubuntu-24.04, who: root, image: "ghcr.io/openai/codex-universal:latest" }
           - { os: ubuntu-24.04, who: user, image: "mcr.microsoft.com/devcontainers/universal:linux" }
-          - { os: ubuntu-24.04, who: root, image: "ubuntu:22.04" }
-          - { os: ubuntu-24.04, who: root, image: "debian:bookworm-slim" }
-          - { os: ubuntu-24.04, who: root, image: "amazonlinux:2023" }
           - { os: ubuntu-24.04, who: root, image: "archlinux:latest" }
+          - { os: ubuntu-24.04, who: root, image: "amazonlinux:2023" }
           - { os: ubuntu-24.04, who: root, image: "rockylinux/rockylinux:10" }
           - { os: ubuntu-24.04, who: root, image: "alpine:latest" }
           - { os: ubuntu-24.04-arm, who: root, image: "ubuntu:24.04" }
-          - { os: ubuntu-24.04-arm, who: user, image: "ubuntu:24.04" }
-          - { os: ubuntu-24.04-arm, who: root, image: "debian:stable-slim" }
+          - { os: ubuntu-24.04-arm, who: user, image: "debian:stable-slim" }
+          - { os: ubuntu-24.04-arm, who: user, image: "node:24-slim" }
           - { os: ubuntu-24.04-arm, who: root, image: "fedora:latest" }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
@@ -40,20 +43,24 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: bash try/box.sh '${{ matrix.image }}' ${{ matrix.who }}
+      - run: bash try/box.sh '${{ matrix.image }}' ${{ matrix.who }} ${{ matrix.newer }}
 
-  least:
+  # Root on GitHub's own machine may lock files, so nothing may be left out there.
+  root:
     strategy:
       fail-fast: false
       matrix:
-        image: ["ubuntu:24.04", "debian:stable-slim", "fedora:latest"]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: bash try/least.sh '${{ matrix.image }}'
+      - run: sudo sh .github/install-blood.sh
+      - run: blood run .github/steps.blood -- check hound
+      - run: sudo blood run .github/steps.blood -- check hound
+        if: ${{ !cancelled() }}
 
   mac:
     strategy:
@@ -67,20 +74,3 @@ jobs:
         with:
           persist-credentials: false
       - run: bash try/mac.sh
-
-  # Do the strange machines and the trials need the file that runs anywhere?
-  own:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 25
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - run: sh .github/install-blood.sh
-      - run: cd hound && blood build -o ../out/hound && cd strange && blood build -o ../../out/strange && cd ../trials && blood build -o ../../out/trials
-      - if: ${{ !cancelled() }}
-        run: sudo out/strange out/hound
-      - if: ${{ !cancelled() }}
-        run: out/strange stops hound
-      - if: ${{ !cancelled() }}
-        run: rustup toolchain install 1.99.0 --profile minimal --no-self-update && sudo apt-get install --update --yes --no-install-recommends strace && cd hound/trials && RUSTUP_TOOLCHAIN=1.99.0 ../../out/trials ../../out/hound
