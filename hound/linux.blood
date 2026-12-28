@@ -220,7 +220,7 @@ pub fn links_out(store: [u8], guarded: Vec<std.bytes.Bytes>, each: ([u8], [u8]) 
     // What they're on has just answered. But a Mac would ask a person.
     let elsewhere = guarded.filter { g => inside(real, g).is_none() }
     if is_mac && elsewhere.len() < guarded.len() { return }
-    let (target, waiting): ([u8; 4096], Vec<(std.bytes.Bytes, std.bytes.Bytes, str)>) = ([0u8; 4096], [(std.bytes.Bytes.from_vec(store.to_vec()), real, "../")])
+    let (target, waiting): ([u8; 4096], Vec<(std.bytes.Bytes, std.bytes.Bytes, u64)>) = ([0u8; 4096], [(std.bytes.Bytes.from_vec(store.to_vec()), real, 1)])
     while waiting.try_pop() is .Some((here, real, out)) {
         let .Ok(folder) = (try std.os.DirFd.open_path_bytes(here, true)) else { continue }
         let _ = (try std.os.Libc.fcntl(folder.raw_fd(), std.os.F_SETFL, NO_TRACE)).is_ok()
@@ -228,11 +228,12 @@ pub fn links_out(store: [u8], guarded: Vec<std.bytes.Bytes>, each: ([u8], [u8]) 
         std.os.DirFd.close_quiet(move folder)
         for e in all {
             let path = under(here, std.bytes.of_str(e.name))
-            if e.kind is .Dir && e.name.starts_with("@") { waiting.push((path, under(real, std.bytes.of_str(e.name)), "../../")) }
+            if e.kind is .Dir && e.name.starts_with("@") { waiting.push((path, under(real, std.bytes.of_str(e.name)), 2)) }
             else if e.kind is .Symlink && (try LinuxSys.readlink(ending_in_zero(path), mut target)) is .Ok(len) {
                 let goal: [u8] = target[0..len.to_u64()]
-                let dot = std.bytes.find(goal, 0, goal.len, b"node_modules/.")
-                if (goal.starts_with(b"/") || std.bytes.find(goal, 0, goal.len, std.bytes.of_str(out)) < goal.len) && std.bytes.find(goal, dot, goal.len, b"/node_modules/") == goal.len && !leads_into(elsewhere, real, goal) { each(path, goal) }
+                let (dot, ups) = (std.bytes.find(goal, 0, goal.len, b"node_modules/."), 0u64)
+                for i in 0..goal.len { if goal[i..goal.len].starts_with(b"../") { ups += 1 } }
+                if (goal.starts_with(b"/") || ups >= out) && std.bytes.find(goal, dot, goal.len, b"/node_modules/") == goal.len && !leads_into(elsewhere, real, goal) { each(path, goal) }
             }
         }
     }
