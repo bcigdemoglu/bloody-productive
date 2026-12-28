@@ -22,7 +22,7 @@ test "Hound sees which program uses a file or a folder, under any name" {
             ("exec sleep 20", "src", ""),
             ("cd ../p/src; exec sleep 20", "src", "sleep"),
             // People know a program by its first word, unless there's none. Some write a whole line in there.
-            ("exec -a '/bin/no)de --key=x' '../p/to) ol' 20", "to) ol", "'no)de'"), ("exec '$a/p/to) ol' 20", "to) ol", "'to) ol'"), ("exec -a '' '../p/to) ol' 20", "to) ol", "'to) ol'"),
+            ("exec -a '/bin/no)de --key=x' '../p/to) ol' 20", "to) ol", "'no)de'"), ("exec -a 'nginx: worker process' '../p/to) ol' 20", "to) ol", "nginx"), ("exec '$a/p/to) ol' 20", "to) ol", "'to) ol'"), ("exec -a '' '../p/to) ol' 20", "to) ol", "'to) ol'"),
             ("exec tail -f '$a/link/src/index'", "src/index", "tail"), ("exec tail -f linked", "src/index", "tail"), ("cd ..; exec tail -f p/src/index", "src/index", "tail"),
             ("cd .$$(printf '/%s' {1..30}); exec sleep 20", "node_modules", "sleep"), ("exec tail -f cli.js", "node_modules", "tail"),
             // Node also looks there from a file or folder that its line names. Hound can't tell whether it's Node, or what the file is for.
@@ -111,12 +111,15 @@ test "Hound finds what a program uses that has its own /, but only root can star
         defer { std.r#test.TempDir.close_quiet(move t) }
         let a = t.path().clone()
         let (line, root) = if (std.os.current_euid() ?? 1) == 0 { ("chroot . /bin/tail", "") } else { ("/bin/tail", a.clone()) }
-        // With its own `/`, `shop.js` leads somewhere only in there. But what it has in memory, Linux lists as Hound sees it.
-        let number = bash("cd '$a'; mkdir -p shop/node_modules tool/node_modules; touch shop/cli.js; ln -s '$root/shop/cli.js' shop.js; cp --parents /bin/tail $$(ldd /bin/tail | grep -o '/[^ ]*') .; cp $$(grep -om1 '/.*\\.so[.0-9]*$$' /proc/self/maps) tool/node_modules/x.node
+        // With its own `/`, `shop.js` leads somewhere only in there. But what it has in memory, Linux lists as Hound sees it, and also a deleted file.
+        let number = bash("cd '$a'; fallocate -l 2M gone; exec 5< gone; rm gone; mkdir -p shop/node_modules tool/node_modules; touch shop/cli.js; ln -s '$root/shop/cli.js' shop.js; cp --parents /bin/tail $$(ldd /bin/tail | grep -o '/[^ ]*') .; cp $$(grep -om1 '/.*\\.so[.0-9]*$$' /proc/self/maps) tool/node_modules/x.node
 LD_PRELOAD='$root/tool/node_modules/x.node' $line -f '$root/shop.js' > /dev/null 2>&1 & while ! grep -q x.node /proc/$$!/maps; do sleep 0.01; done; echo $$!")?.trim().clone()
         let users = users_of(["$a/shop/node_modules", "$a/tool/node_modules/x.node"], "self")?
+        let (start, gone): ((std.bytes.Bytes, Entry), Vec<Gone>) = (folder_at(std.bytes.of_str(a))?, [])
+        let _ = in_use("self", mut gone, [Disk { path: start.0.clone(), room: room_at(start.0), is_minor: false, folders: [start] }])
         let _ = bash("kill -9 $number")?
         assert users == ["tail (process $number)", "tail (process $number)"]
+        assert gone.any({ g => g.place == std.bytes.of_str("$a/gone") })
     }
 }
 
