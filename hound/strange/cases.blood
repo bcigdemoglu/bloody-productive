@@ -29,6 +29,8 @@ priv const MAKE: str = "make() { mkdir -p $$1/node_modules/a; (cd $$1; echo '{\"
 priv const BIG: str = "cd ..; cp --sparse=always ../old.img .; resize2fs -f old.img 3G &> /dev/null; mkdir disk; mount -o loop old.img disk";
 /// And how `/` gets a layer there, which has these projects. It's older than all packages in it, or they'd look like a part of the image.
 priv const LAYER: str = "$BIG; mv disk/home disk/upper-actual; mkdir disk/upper-actual/home disk/workdir-actual; mv disk/upper-actual/me disk/upper-actual/home; mv disk/root disk/upper-actual; mount -t overlay overlay -o lowerdir=root,upperdir=disk/upper-actual,workdir=disk/workdir-actual root";
+/// Three projects, each with a link to the next one among its packages, as pnpm makes them. The last one is from npm, and only that one is old.
+priv const LINKS: str = "$BIG; mv disk/root root; cd disk/home/me; for p in app web; do mkdir -p $$p/src $$p/node_modules/{.pnpm/x@1/node_modules/x,@my}; echo '{}' > $$p/package.json; ln -s .pnpm/x@1/node_modules/x $$p/node_modules; done; ln -s ../../../web app/node_modules/@my; ln -s ../../shop web/node_modules; cd ../../..; mount --bind disk/home root/home";
 /// A machine of Fly, laid out like the list in https://community.fly.io/t/25838/21. There, Docker's folder is a mount of the overlay itself. The
 /// link only has the layer's name.
 priv const FLY: str = "$LAYER; mkdir root/{.fly-upper-layer,data}; mount --move disk root/.fly-upper-layer; mkdir -p root/var/lib/docker; mount --bind root/var/lib/docker root/var/lib/docker; mount -t tmpfs tmpfs root/data; ln -s / root/data/upper-actual";
@@ -350,9 +352,12 @@ pub fn cases() -> Vec<Case> {
         },
         Case {
             about: "the same with links as pnpm makes them, over a third project, and nobody names any of them",
-            build: "$BIG; mv disk/root root; cd disk/home/me; for p in app web; do mkdir -p $$p/src $$p/node_modules/{.pnpm/x@1/node_modules/x,@my}; echo '{}' > $$p/package.json; ln -s .pnpm/x@1/node_modules/x $$p/node_modules; done; ln -s ../../../web app/node_modules/@my; ln -s ../../shop web/node_modules; cd ../../..; mount --bind disk/home root/home",
-            limit: "(cd home/me/app/src; exec sleep 99) & sleep 0.3;",
+            build: LINKS, limit: "(cd home/me/app/src; exec sleep 99) & sleep 0.3;",
             looks: "", shows: ["\nDeleted. ", "  /home/me/other/node_modules    \"npm ci\" next to it brings it back from npm's cache\n", "  /home/me/shop/node_modules    sleep (process 2) is running in there. A person decides.\n"], words: "clean /home/me",
+        },
+        Case {
+            about: "the same, but nothing runs, and somebody has only just worked in the first one",
+            build: LINKS, looks: "", shows: ["\nDeleted. ", "  /home/me/other/node_modules    \"npm ci\" next to it brings it back from npm's cache\n", "  /home/me/shop/node_modules    used just now, needs an hour without use\n"], words: "clean /home/me",
         },
         Case {
             about: "a part of a btrfs that isn't mounted anywhere",
