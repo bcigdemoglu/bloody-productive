@@ -1,0 +1,69 @@
+/// Picks the few places that explain most of the space.
+namespace hound
+
+/// All `node_modules` that don't lie in another one, or in one of the `leftovers`.
+pub fn Found.node_modules(f: Found, leftovers: Vec<(std.bytes.Bytes, Row)> = []) -> Vec<u32> {
+    let all: Vec<u32> = []
+    for i in 1..f.places.len() {
+        let place = f.places[i]
+        // If Hound was asked about it, its name is a whole path.
+        if !place.is_folder || !place.name.view_of().ends_with(b"node_modules") { continue }
+        let path = f.path(i.to_u32())
+        if path.view_of().ends_with(b"/node_modules") && std.bytes.find(path, 0, path.len(), b"/node_modules/") == path.len() && !leftovers.any({ l => inside(path, l.0).is_some() }) { all.push(i.to_u32()) }
+    }
+    all
+}
+
+/// Biggest first, at most ten, and no more than it takes to explain nine tenths of everything.
+/// None of them lies inside another, and all are bigger than `small`.
+pub fn Found.biggest(f: Found, small: u64, home: [u8]) -> Vec<u32> {
+    let big: Vec<u32> = []
+    for i in 1..f.places.len() { if f.places[i].bytes > small { big.push(i.to_u32()) } }
+    big.sort_by { a, b =>
+        match f.places[b.to_u64()].bytes.cmp(f.places[a.to_u64()].bytes) {
+            // Always in the same order, whichever worker came first. And a folder before its parts.
+            .Equal => std.bytes.cmp(f.path(a), f.path(b)),
+            other => other,
+        }
+    }
+    let wanted = f.parts(0, big, home)
+    let explained: u64 = 0
+    let few: Vec<u32> = []
+    for p in big {
+        if few.len() == 10 || explained >= nine_tenths(f.places[0].bytes) { break }
+        if !wanted.contains(p) { continue }
+        let parts = f.parts(p, big, home)
+        if parts.is_empty() {
+            explained += f.places[p.to_u64()].bytes
+            few.push(p)
+        }
+        wanted.append_copy(parts)
+    }
+    few
+}
+
+/// What says more than `place` itself, if anything does. A folder gives way to its parts when three
+/// of them make up nine tenths of it. When it holds many that are alike, it says more than they do.
+priv fn Found.parts(f: Found, place: u32, big: Vec<u32>, home: [u8]) -> Vec<u32> {
+    let it = f.places[place.to_u64()]
+    let path = f.path(place)
+    // The names of these say nothing: what Hound was asked about, a disk, a home, and what's around homes.
+    let homes = std.bytes.of_str(HOMES)
+    let is_known = about(path, home).is_some()
+    let is_vague = (it.around == 0 && (!is_known || path == f.places[0].name.view_of())) || inside(home, path).is_some() || path == homes || f.path(it.around) == homes
+    // Nobody would use or delete only a part of these. And nobody reads an endless path.
+    let is_one_thing = it.is_project || is_known || it.name == b".git" || it.name == b"node_modules" || it.name == b"target" || path.len() > 300
+    let most = nine_tenths(it.bytes)
+    let three: u64 = 0
+    let parts: Vec<u32> = []
+    for i in big {
+        let part = f.places[i.to_u64()]
+        // A single file says little, unless it's nearly all there is.
+        if part.around != place || !(is_vague || part.is_folder || part.bytes >= most) { continue }
+        if parts.len() < 3 { three += part.bytes }
+        parts.push(i)
+    }
+    if is_vague || (three >= most && !is_one_thing) { parts } else { [] }
+}
+
+priv fn nine_tenths(bytes: u64) -> u64 { bytes - bytes / 10 }
