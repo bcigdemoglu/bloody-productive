@@ -26,7 +26,11 @@ try offline "sandbox-exec -p '$off' curl -sS -m 5 https://github.com" 1
 must build "sandbox-exec -p '$off' blood run .github/steps.blood -- build hound out/hound" 3
 must own-build "cd hound && blood build -o ../out/hound-own"
 must check-rest "sandbox-exec -p '$off' blood run .github/steps.blood -- check .github hound/strange hound/eval hound/race hound/trials" 3
-try check-hound-offline "sandbox-exec -p '$off' blood run .github/steps.blood -- check hound" 3
+must check-hound-offline "sandbox-exec -p '$off' blood run .github/steps.blood -- check hound" 3
+[ $code = 0 ] || red
+echo "--- the folders of the tests on a disk of its own, in memory"
+ram=$(hdiutil attach -nomount ram://4194304 | tr -d " \t"); diskutil eraseDisk APFS ram "$ram" | tail -1; df -k / "$TMPDIR" /Volumes/ram; mkdir /Volumes/ram/tmp
+must check-hound-ram "TMPDIR=/Volumes/ram/tmp blood run .github/steps.blood -- check hound" 3
 [ $code = 0 ] || red
 echo "--- a stranger with a plain PATH"; h=$(mktemp -d); bare="env -i HOME=$h PATH=/usr/bin:/bin:/usr/sbin:/sbin"
 must bare "$bare sh .github/install-blood.sh" 8

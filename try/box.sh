@@ -1,13 +1,18 @@
 #!/bin/bash
-# box.sh IMAGE root|user [newer|old-clang]: a stranger with a fresh clone in a bare image. They type the script, then what it
+# box.sh IMAGE root|user [newer|old-clang|memory|volumes]: a stranger with a fresh clone in a bare image. They type the script, then what it
 # says, then the script again, and then step 2 of AGENTS.md. Each line gets a new shell, as harnesses do it. It's red
 # unless step 2 is green. `newer`: their own, newer Blood comes first in PATH. `old-clang`: they have all but a new Clang.
+# `memory`: /tmp is in memory. `volumes`: it's a volume, on the same disk as another one that comes before it.
 set -u
 image=$1 who=$2 newer=${3:-} prefix= sum= bad=
 s=$(date +%s)
 docker pull -q "$image" >/dev/null || { echo "SUMMARY|$image|$who|no such image"; exit 1; }
 echo "### $image as $who $newer: pulled in $(($(date +%s) - s)) s, $(docker image inspect -f '{{.Size}}' "$image" | numfmt --to=si), its own user: '$(docker image inspect -f '{{.Config.User}}' "$image")'"
-docker run -d --name box --entrypoint "" "$image" sleep 100000 >/dev/null
+more=()
+[ "$newer" != memory ] || more=(--tmpfs /tmp:exec)
+[ "$newer" != volumes ] || more=(-v /aaa -v /tmp)
+docker run -d --name box "${more[@]}" --entrypoint "" "$image" sleep 100000 >/dev/null
+docker exec -u 0 box chmod 1777 /tmp; docker exec box sh -c 'df -PT / /tmp'
 git clone -q -b "$GITHUB_REF_NAME" "https://github.com/$GITHUB_REPOSITORY" /tmp/repo
 docker exec -u 0 box mkdir -p /work && docker cp -q /tmp/repo box:/work/repo
 user=root
