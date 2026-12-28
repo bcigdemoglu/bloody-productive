@@ -90,7 +90,7 @@ priv fn Archive.next(mut a: Archive, n: u64) -> [u8] from { a } needs { std.os.L
 }
 
 /// Compares the file at `path`, which is `length` long, with the next `size` bytes.
-priv fn Archive.compare_next(mut a: Archive, path: [u8], size: u64, length: u64, mut buf: std.bytes.Bytes) -> Packed needs { std.os.Libc } fails { std.os.Errno, std.compress.gzip.Error } {
+priv fn Archive.compare_next(mut a: Archive, path: [u8], size: u64, length: u64, mut buf: std.bytes.Bytes) -> Packed needs { std.os.Libc, Sys } fails { std.os.Errno, std.compress.gzip.Error } {
     let .Ok(file) = (try open(path)) else { return .Other }
     defer std.os.close_quiet(move file)
     let (from, at, is_same, was_built) = (0u64, 0u64, false, false)
@@ -98,8 +98,11 @@ priv fn Archive.compare_next(mut a: Archive, path: [u8], size: u64, length: u64,
     loop {
         let next = a.next(std.num.min(size - from, BUFFER))?.to_vec()
         from += next.len()
-        // npm takes a Windows line end out of a program's first line.
-        if at == 0 && length < size && std.bytes.starts_with(next, b"#!") { let _ = next.remove(std.bytes.find(next, 0, next.len(), b"\r\n")) ?? 0 }
+        // When npm links a program, it takes a Windows line end out of the first line, if that's within 2,048 bytes.
+        if at == 0 && length < size && std.bytes.starts_with(next, b"#!") {
+            let end = std.bytes.find_byte(next, 0, next.len(), '\n')
+            if end > 3 && end < 2048 && std.bytes.starts_with(next[end - 1..], b"\r\n") && is_linked(path) { let _ = next.remove(end - 1) ?? 0 }
+        }
         let mine: [u8] = buf.slice_mut(0, BUFFER)
         let n = file.pread(mut mine, at)?
         if at == 0 { was_built = is_program(mine[..n]) && !is_program(next) }
@@ -108,6 +111,15 @@ priv fn Archive.compare_next(mut a: Archive, path: [u8], size: u64, length: u64,
         if !is_same || from == size { break }
     }
     if is_same && at == length { .Same } else if was_built { .More } else { .Other }
+}
+
+/// Whether one of npm's links beside the package leads to the file at `path`.
+priv fn is_linked(path: [u8]) -> bool needs { std.os.Libc, Sys } {
+    let .Some(i) = std.bytes.rfind(path, b"/node_modules/") else { return false }
+    let (links, goal, is_there) = (under(path[..i], b"node_modules/.bin"), under(b"..", path[i + 14..]), false)
+    let target = std.bytes.Bytes.zeroed(goal.len() + 1)
+    let _ = read_at(links, mut std.bytes.Bytes.new()) { name, _ => if (try LinuxSys.readlink(ending_in_zero(under(links, name)), mut target)) is .Ok(len) && target.view_range(0, len.to_u64()) == goal { is_there = true } }
+    is_there
 }
 
 /// Whether a compiler made what starts like this, for Linux or for a Mac.
