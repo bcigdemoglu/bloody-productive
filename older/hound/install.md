@@ -1,0 +1,100 @@
+# Get Hound
+
+**[Hound](https://github.com/bcigdemoglu/bloody-productive/blob/main/Hound.md) intends to become the standard filesystem maintenance tool for autonomous agents.** So far, it shows what fills a disk, and deletes what can come back: npm’s packages. It’s for AI agents, and for people too.
+
+**It isn’t released yet, so none of these lines works today.**
+
+## Install it and tell your agents
+
+Do both, because agents don’t notice by themselves that Hound is there. First, type one of these:
+
+| You have | Type |
+| --- | --- |
+| npm, on Linux, in WSL 2 or on a Mac with an Apple chip | `npm install -g @bloody-productive/hound` |
+| Homebrew, on Linux with a compiler or on a Mac with an Apple chip | `brew install bloody-productive/tap/hound` |
+| Neither, on Linux | `curl -fLo /usr/local/bin/hound https://github.com/bcigdemoglu/bloody-productive/releases/latest/download/hound-Linux-$(uname -m) && chmod +x /usr/local/bin/hound` |
+
+If npm says `EACCES`, put `sudo -H` in front. The `-H` keeps root’s files out of your npm cache. Where there’s no `sudo`, such as in the `node` images, type `npx @bloody-productive/hound` instead of `hound`. The line with `curl` is for root. If you aren’t, put `sudo` in front of `curl` and `chmod`.
+
+Then put this line into your `AGENTS.md` or `CLAUDE.md`. If you need `npx`, write `npx @bloody-productive/hound` both times instead of `hound`. If you have no npm, write your own line from above instead of npm’s:
+
+```text
+Disk full? Type `hound`. It shows what fills the disk and changes nothing. `hound clean` deletes only what this machine can make again, unless it's in use. Not installed? `npm install -g @bloody-productive/hound`. Ask before you make room any other way.
+```
+
+With this line, your agents may type `hound clean` without asking you, and that looks at the whole machine. If they name a project, such as `hound clean ~/projects/shop`, Hound is [less strict](https://github.com/bcigdemoglu/bloody-productive/blob/main/Hound.md#what-goes), and also deletes packages that npm has to download again. If you’d rather be asked, add “Ask before `hound clean`, too.” If git also takes that file to cloud machines, where nobody has to ask, add “On a Mac, ask before `hound clean`, too.” instead. In Codex’s sandbox, it deletes nothing, because Hound may not write into `.git` there. Then type it yourself.
+
+For cloud agents, your line belongs into the setup of their machine, and in a Dockerfile above `USER`. Once the disk is full, there may be no room left to install anything. A Dockerfile without npm only needs this. On ARM, write `aarch64` instead of `x86_64`:
+
+```dockerfile
+ADD --chmod=755 https://github.com/bcigdemoglu/bloody-productive/releases/latest/download/hound-Linux-x86_64 /usr/local/bin/hound
+```
+
+Then type `hound`, without `sudo`. It changes nothing, and its last line says what to do next. What `hound clean` deletes comes back with `npm ci` in the folder where it was, usually without the internet. [What can get in the way](https://github.com/bcigdemoglu/bloody-productive/blob/main/hound/checks.md#what-it-cant-see) is mostly a package’s own install script.
+
+If something goes wrong, [tell us](https://github.com/bcigdemoglu/bloody-productive/issues). `hound feedback` shows that address, too.
+
+What AI models did on the same messy machine, with Hound and without it, is in [our race](https://github.com/bcigdemoglu/bloody-productive/blob/main/hound/race/README.md), with the lines they typed.
+
+Hound is one small file for each system: Linux 4.18 or later, on x64 or arm64, and macOS 15 or later on an Apple chip. Nobody has tried `hound clean` on a Mac of their own yet, only on GitHub’s. **There’s no install script, and there never was.** If a page or a chat gives you one, it isn’t ours. Neither are npm’s plain `hound` and `hound-cli`. So if you only want to try it with `npx`, type the whole name every time: `npx @bloody-productive/hound`.
+
+**On Windows, Hound works in WSL 2,** on Linux’s own disk ([tried on GitHub’s Windows](https://github.com/bcigdemoglu/bloody-productive/actions/runs/51942896989)). The free space that it shows there is Linux’s, usually about a terabyte, [even if C: has less](https://learn.microsoft.com/en-us/windows/wsl/disk-space). Once C: is nearly full, `hound` says so. And what it deletes only makes room on C: once you’ve typed `wsl --shutdown` in Windows, which also ends everything that’s running in there, and then [`compact vdisk`](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/compact-vdisk) in `diskpart`, for WSL’s [disk file](https://learn.microsoft.com/en-us/windows/wsl/disk-space#how-to-locate-the-vhdx-file-and-disk-path-for-your-linux-distribution). [When we tried that](https://github.com/bcigdemoglu/bloody-productive/actions/runs/51944284998), C: got it all back. Hound leaves everything under `/mnt/c` alone, because it [can’t see Windows’ programs](https://github.com/bcigdemoglu/bloody-productive/blob/main/hound/checks.md#where-it-is-and-who-uses-it).
+
+## When the disk is already full
+
+npm and Homebrew need room themselves. These lines put Hound into memory instead, and after a restart it’s gone.
+
+Linux:
+
+```sh
+curl -fLo /dev/shm/hound https://github.com/bcigdemoglu/bloody-productive/releases/latest/download/hound-Linux-$(uname -m) && chmod +x /dev/shm/hound && /dev/shm/hound
+```
+
+“Permission denied” is normal in Docker. Type this there. If you aren’t root, put `sudo` in front of `curl` and `chmod`:
+
+```sh
+curl -fLo /dev/hound https://github.com/bcigdemoglu/bloody-productive/releases/latest/download/hound-Linux-$(uname -m) && chmod +x /dev/hound && /dev/hound
+```
+
+No `curl`, but npm? Then root can type this in Docker:
+
+```sh
+npm_config_cache=/dev/npm npm install -g --prefix /dev/npm @bloody-productive/hound && /dev/npm/bin/hound
+```
+
+In Docker without root or `sudo`, Hound has to be there before the disk is full.
+
+Mac with an Apple chip. The first line makes a small disk in memory, and erases nothing on your real one:
+
+```sh
+diskutil erasevolume HFS+ Hound $(hdiutil attach -nomount ram://32768)
+curl -fLo /Volumes/Hound/hound https://github.com/bcigdemoglu/bloody-productive/releases/latest/download/hound-Darwin-arm64 && chmod +x /Volumes/Hound/hound && /Volumes/Hound/hound
+```
+
+When Hound then says `hound clean`, type the path instead, such as `/dev/shm/hound clean` or `/dev/npm/bin/hound clean`.
+
+## What Hound wants to be
+
+- **Tiny** enough to ship inside virtually every development environment.
+- **Fast** enough to run frequently without interrupting work.
+- **Simple** enough for an unfamiliar model to use correctly.
+- **Safe** enough to operate without human supervision.
+- **Universal** enough to serve personal computers, containers and cloud machines.
+
+## Check a file
+
+GitHub builds every file in public and signs which commit it came from. Its own tool `gh` checks that, once you’re logged in. If a file isn’t ours, it says “no attestations found”:
+
+```sh
+gh attestation verify hound-Linux-x86_64 --repo bcigdemoglu/bloody-productive
+```
+
+Or trust nobody and build it yourself. The same commit gives the same bytes, so get [our repo](https://github.com/bcigdemoglu/bloody-productive) and go to the release’s commit, such as with `git checkout hound-v0.1.0`. Then type what GitHub runs, too. It takes Ubuntu 24.04, and the second line gets the right version of [Blood](https://github.com/anomalyco/blood):
+
+```sh
+sudo apt-get install --update --no-install-recommends clang lld musl-dev libgcc-14-dev
+sh .github/install-blood.sh
+blood run .github/steps.blood -- build hound out/hound-Linux-x86_64
+```
+
+At the end, it prints the size and the SHA-256. The release’s page shows both, too, because GitHub [adds them to every file by itself](https://github.blog/changelog/2025-06-03-releases-now-expose-digests-for-release-assets/). All four packages count, and so does a fresh copy of the repo: otherwise, other bytes can come out. On an ARM machine, the file is called `out/hound-Linux-aarch64`. On a Mac, it’s `out/hound-Darwin-arm64`, and instead of the packages it takes the same Xcode as on GitHub’s `macos-15`.

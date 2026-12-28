@@ -1,0 +1,68 @@
+/// Only for this try on GitHub's Macs: what takes long goes into a file, with the time and the process.
+namespace hound
+
+priv shareable extern service TraceSys {
+    fn clock_gettime(clock: i32, mut now: Moment) -> i32 = "clock_gettime";
+    fn system(@ptr command: [u8]) -> i32 = "system";
+    fn open(@ptr path: [u8], how: i32, ...mode: u32) -> i32 = "open";
+    fn write(file: i32, bytes: [u8]) -> i64 = "write";
+    fn close(file: i32) -> i32 = "close";
+}
+
+@repr(C)
+priv struct Moment { priv seconds: i64, priv nanos: i64 }
+
+/// The real clock, also in a test that has one of its own.
+pub fn nanos() -> u64 needs { Sys } {
+    let now = Moment { seconds: 0, nanos: 0 }
+    let _ = TraceSys.clock_gettime(if std.os.target() is .MacOs { 6 } else { 1 }, mut now)
+    now.seconds.to_u64() * 1000000000 + now.nanos.to_u64()
+}
+
+/// Adds a line.
+pub fn trace(text: str) needs { Sys } {
+    let how = if std.os.target() is .MacOs { 1 | 0x8 | 0x200 } else { 1 | 0x40 | 0x400 }
+    let file = TraceSys.open(ending_in_zero(b"/tmp/hound-try.log"), how, 0x1B6)
+    if file < 0 { return }
+    let _ = TraceSys.write(file, std.bytes.of_str("${nanos() / 1000000} ${std.os.current_pid()} $text\n"))
+    let _ = TraceSys.close(file)
+}
+
+/// Lets macOS write down what all threads of this process are doing, without waiting for it.
+pub fn sample() needs { Sys } {
+    let (me, at) = (std.os.current_pid(), nanos() / 1000000)
+    let _ = TraceSys.system(ending_in_zero(std.bytes.of_str("(/usr/bin/sample $me 1 5 -mayDie -file /tmp/hound-try-sample-$me-$at.txt; sudo -n /usr/sbin/spindump $me 1 10 -o /tmp/hound-try-spin-$me-$at.txt) > /dev/null 2>&1 < /dev/null &")))
+}
+
+/// The parts of the question who's running, and how long each took, in all and at worst.
+pub const PARTS: [str; 13] = ["list", "words", "folder", "numbers", "pipes", "file", "file's number", "open files", "note", "volumes", "mounts", "links", "rest"]
+
+pub struct Parts { pub part: u64 = 9, pub since: u64 = 0, pub number: i32 = 0, pub sums: [u64; 13] = [0u64; 13], pub worst: [u64; 13] = [0u64; 13], pub whose: [i32; 13] = [0i32; 13] }
+
+/// From now on, it's about this `part` of the program `number`. Whoever waits can read that from `mark`.
+pub fn Parts.go(mut p: Parts, mark: std.sync.Atomic<u64>, number: i32, part: u64) needs { Sys } {
+    let now = nanos()
+    let took = if p.since == 0 { 0 } else { now - p.since }
+    p.sums[p.part] += took
+    if took > p.worst[p.part] { p.worst[p.part] = took; p.whose[p.part] = p.number }
+    if took > 300000000 { trace("slow: ${PARTS[p.part]} of program ${p.number} took ${took / 1000000} ms, ${file_of(p.number)}") }
+    p.part = part
+    p.number = number
+    p.since = now
+    mark.store(number.to_u64() << 8 | part, .Relaxed)
+}
+
+/// One line for all.
+pub fn Parts.line(p: Parts) -> str {
+    let text = ""
+    for i in 0..13 { if p.sums[i] > 1000000 { text.push(", ${PARTS[i]} ${p.sums[i] / 1000000} ms (worst ${p.worst[i] / 1000000} for ${p.whose[i]})") } }
+    text
+}
+
+/// The file that a program runs, or nothing.
+priv fn file_of(number: i32) -> str needs { Sys } {
+    if std.os.target() is .Linux || number <= 0 { return "" }
+    let answer = [0u8; 4096]
+    let len = std.num.max(MacSys.proc_pidpath(number, mut answer, 4096), 0).to_u64()
+    std.text.from_utf8_lossy(answer[0..len])
+}

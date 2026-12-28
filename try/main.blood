@@ -1,0 +1,55 @@
+/// Only for this try: runs Hound's tests again and again on one of GitHub's Macs, and shows how long each took and
+/// what Hound noted meanwhile.
+///
+///     blood run try/main.blood -- hound 2 5
+namespace try_it
+
+priv const RED: str = "hound.every list has its reason, and the numbers add up"
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let words = std.os.args()
+        if words.len() != 3 { std.sys.Stdio.eprintln("say which folder, how often all tests, and how often the red one"); return 2 }
+        let (all, red) = (std.text.parse_u64(words[1]) ?? 1, std.text.parse_u64(words[2]) ?? 1)
+        try {
+            for line in ["sw_vers", "sysctl hw.ncpu hw.memsize kern.maxvnodes vfs.vnstats", "mount", "df -h /", "uptime", "ps -axo pid,ppid,user,etime,time,args"] { let _ = (try run(".", line.split(" "))).is_ok() }
+            for i in 0..all { round(words[0], "all tests, ${i + 1} of $all", [])? }
+            for i in 0..red { round(words[0], "the red one alone, ${i + 1} of $red", [RED])? }
+            for line in ["sysctl kern.num_vnodes kern.maxvnodes", "vm_stat", "uptime", "ps -axo pid,ppid,user,etime,time,args"] { let _ = (try run(".", line.split(" "))).is_ok() }
+        } catch { std.sys.IoError { path, kind } => std.sys.Stdio.eprintln("try: $path: $kind") }
+        0
+    }
+}
+
+/// One round of tests, then what Hound noted, and what its threads did when nothing went on.
+priv fn round(folder: str, what: str, only: Vec<str>) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.eprintln("\n######## $folder: $what")
+    let words: Vec<str> = ["env", "BLOOD_NO_VERDICT_CACHE=1", "blood", "test", "--timeout", "90", "--show-output", "--slowest", "150"]
+    words.append_move(only.clone())
+    run(folder, words)?
+    if std.sys.Fs.exists("/tmp/hound-try.log")? {
+        std.sys.Stdio.eprintln("######## noted")
+        run(".", ["cat", "/tmp/hound-try.log"])?
+        run(".", ["rm", "/tmp/hound-try.log"])?
+    }
+    // They get written a moment later.
+    run(".", ["sleep", "15"])?
+    let files = [f.name.clone() for f in std.sys.Fs.list("/tmp")? if f.name.starts_with("hound-try-")]
+    for i in 0..files.len() {
+        if i < 8 { std.sys.Stdio.eprintln("######## ${files[i]}"); run(".", ["head", "-n", "500", "/tmp/${files[i]}"])? }
+        run(".", ["sudo", "rm", "/tmp/${files[i]}"])?
+    }
+}
+
+/// Starts a program in a folder, and shows what it prints, but not each test that just passed.
+priv fn run(folder: str, words: Vec<str>) needs { std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    let command = std.sys.argv_command(words)
+    command.cwd = folder.clone()
+    command.stdout = .Capture
+    command.stderr = .MergeStdout
+    let out = std.sys.Process.run_status(command)?
+    let lines = [line.clone() for line in out.stdout.split("\n") if !line.is_empty()]
+    let i: u64 = 0
+    while i < lines.len() { if i + 1 < lines.len() && lines[i + 1].starts_with("  pass ") { i += 3 } else { std.sys.Stdio.eprintln(lines[i]); i += 1 } }
+    std.sys.Stdio.eprintln("(${std.text.join(words, " ")}: ${out.elapsed_ms} ms, ${out.status})")
+}

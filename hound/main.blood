@@ -74,11 +74,15 @@ priv fn answer(words: Vec<std.bytes.Bytes>) -> u8 needs { std.sys.Stdio, std.sys
     }
 
     let so_far = if is_all { " of ${size(used)}" } else { "" }
+    let walk = nanos()
     let found = look(disks, so_far, home.0, start.0, !typed.wants_clean || typed.unknown.is_some())
     // Whoever needs packages from here can be on any disk, such as an agent with a copy of its own in `/tmp`. But without a project, none can go.
     let (links, stores): (Vec<(std.bytes.Bytes, Vec<FileId>)>, Vec<std.bytes.Bytes>) = ([], [found.path(p) for p in found.node_modules()])
     found.add_links(mut links)
+    trace("walked ${start.0.clone().into_str_lossy()}: ${found.places.len()} places in ${(nanos() - walk) / 1000000} ms, wide $is_wide, clean ${typed.wants_clean}, aside ${aside.len()}, links ${links.len()}")
+    let walk = nanos()
     if !aside.is_empty() && stores.any({ s => project_of(around(s)).is_some() }) { look(aside).add_links(mut links) }
+    trace("aside took ${(nanos() - walk) / 1000000} ms, links ${links.len()}")
     // Another copy of the one that somebody named can borrow its packages at the same place, wherever git says that copy is.
     if !named.is_empty() && git_folder(named, guarded) is .Some(git) { for copy in copies_with(git) { for s in stores { links.push((under(copy, inside(s, named) ?? b""), [])) } } }
     // Whatever another Hound moves after the question who's running, this one can't judge. So it may only know
@@ -94,12 +98,12 @@ priv fn answer(words: Vec<std.bytes.Bytes>) -> u8 needs { std.sys.Stdio, std.sys
 /// system doesn't tell.
 @inline
 pub fn with_programs(m: Machine, disks: Vec<Disk>, asked: FileId, then: (Option<Machine>, Vec<Gone>) -> u8) -> u8 needs { std.sys.Clock, std.os.Libc, Sys, std.tasks.Tasks } {
-    let (is_back, steps, code) = (std.sync.WaitFlag.new(), std.sync.Atomic.new(0u64), 0u8)
+    let (is_back, steps, code, mark, asked_at) = (std.sync.WaitFlag.new(), std.sync.Atomic.new(0u64), 0u8, std.sync.Atomic.new(0u64), nanos())
     scope {
-        let programs = fork { let gone: Vec<Gone> = []; let now = m.right_now(in_use("self", mut gone, disks, steps, m.guarded), asked); is_back.notify_all(); (now, gone) }
+        let programs = fork { let began = (nanos() - asked_at) / 1000000; let gone: Vec<Gone> = []; let using = in_use("self", mut gone, disks, steps, m.guarded, mark); let known = (nanos() - asked_at) / 1000000; mark.store(11, .Relaxed); let now = m.right_now(using, asked); trace("answer: began after $began ms, programs known after $known ms, links (${m.links.len()}) after ${(nanos() - asked_at) / 1000000} ms, guarded ${m.guarded.len()}"); is_back.notify_all(); (now, gone) }
         // A network drive whose server is gone can hold up that question forever. A busy machine only makes it slow:
         // 40 seconds with 50 programs waiting for each processor.
-        let is_stuck = !comes_back(is_back, steps, 10000000000)
+        let is_stuck = !comes_back_with(is_back, steps, mark, 10000000000)
         let (now, gone): (Option<Machine>, Vec<Gone>) = if is_stuck { std.tasks.Task.cancel(move programs); (.None, []) } else { std.tasks.Task.join_ok(move programs) }
         code = then(now, gone)
         // At the end of this block, Hound would wait for that drive, too.
@@ -109,14 +113,32 @@ pub fn with_programs(m: Machine, disks: Vec<Disk>, asked: FileId, then: (Option<
     code
 }
 
-/// Waits until `is_back` is set, and answers whether that happened. It gives up once `steps` doesn't go up for a
-/// whole `period`, in nanoseconds.
+/// The old one, for everybody else.
 priv fn comes_back(is_back: std.sync.WaitFlag, steps: std.sync.Atomic<u64>, period: u64) -> bool {
     let before = steps.load(.Relaxed)
     while !is_back.wait_timeout(period) {
         let now = steps.load(.Relaxed)
         if now == before { return false }
         before = now
+    }
+    true
+}
+
+/// Waits until `is_back` is set, and answers whether that happened. It gives up once `steps` doesn't go up for a
+/// whole `period`, in nanoseconds.
+priv fn comes_back_with(is_back: std.sync.WaitFlag, steps: std.sync.Atomic<u64>, mark: std.sync.Atomic<u64>, period: u64) -> bool needs { Sys } {
+    let (before, start) = (steps.load(.Relaxed), nanos())
+    let (turn, seen, since, has_sampled) = (start, before, start, false)
+    while !is_back.wait_timeout(500000000) {
+        let (now, time, at) = (steps.load(.Relaxed), nanos(), mark.load(.Relaxed))
+        let where = "step $now, ${PARTS[at & 255]} of program ${at >> 8}, ${(time - start) / 1000000} ms after the question"
+        if now != seen { seen = now; since = time; has_sampled = false }
+        else if time - since > 2000000000 && !has_sampled { has_sampled = true; trace("no step for ${(time - since) / 1000000} ms: $where"); sample() }
+        if time - turn >= period {
+            if now == before { trace("GAVE UP: $where"); return false }
+            before = now
+            turn = time
+        }
     }
     true
 }
