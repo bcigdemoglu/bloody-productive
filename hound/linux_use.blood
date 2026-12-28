@@ -149,18 +149,20 @@ priv fn look_into(mut all: Map<FileId, str>, mut outputs: Vec<FileId>, mut seen:
 }
 
 /// Where the deleted file with this disk number was that a program has open as `file`, by the names that folders have here. `None` if
-/// that isn't in what Hound looks at on `disks`. `off` are the mounts without any of that, such as what's only in memory.
+/// that isn't in what Hound looks at on `disks`. `off` are the mounts without any of that, such as `/dev/shm`.
 priv fn place_of(number: str, file: str, dev: u64, proc: std.os.DirFd, here: Vec<(str, Vec<u8>, Vec<u8>)>, disks: Vec<Disk>, mut off: Vec<str>) -> Option<std.bytes.Bytes> needs { std.os.Libc, Sys } {
     let (link, top) = ([0u8; 4096], [0u8; 4096])
     let path: [u8] = link[0..std.os.readlinkat(proc, "$number/fd/$file", mut link) ?? 0]
-    if !path.ends_with(b" (deleted)") { return .None }
+    // Browsers can have hundreds of files that are only in memory.
+    if !path.ends_with(b" (deleted)") || path.starts_with(b"/memfd:") { return .None }
     // Such as `mnt_id:	29`.
     let mount = read_plain(std.bytes.of_str("/proc/$number/fdinfo/$file"))?.into_str_lossy().lines().find({ l => l.starts_with("mnt_id:") })?
     let key = "$mount $dev"
     if off.contains(key) { return .None }
-    let (id, names, is_here): (str, Vec<(std.bytes.Bytes, Vec<u8>)>, bool) = ("${mount[8..]} ", [], false)
-    // A program in a jail only has the mounts in there, but Hound may have the one around it.
+    let (id, names, may_be_here): (str, Vec<(std.bytes.Bytes, Vec<u8>)>, bool) = ("${mount[8..]} ", [], true)
+    // A program in a jail only has the mounts in there. Hound may have the one around it, or if not, another program may.
     for whose in [number.clone(), "self"] { if (mount_list(whose) ?? "").lines().find({ l => l.starts_with(id) }) is .Some(line) {
+        may_be_here = false
         let its = mount_in_line(line)
         let on_disk = under(its.1, inside(path[0..path.len - 10], under(top[0..std.os.readlinkat(proc, "$whose/root", mut top) ?? 0], its.2[1..]))?)
         // A container has other names for its folders, and what's new in its own layer is in a folder of the disk below.
@@ -173,9 +175,9 @@ priv fn place_of(number: str, file: str, dev: u64, proc: std.os.DirFd, here: Vec
     for (name, top) in names {
         // With overlays the file has another number than its folder, and with btrfs a folder can have another one than what's mounted.
         let around = at(proc, top).0.id.dev
-        for d in disks { for f in d.folders { if f.1.id.dev == around || f.1.id.dev == dev { is_here = true; if inside(name, f.0).is_some() { return .Some(name.clone()) } } } }
+        for d in disks { for f in d.folders { if f.1.id.dev == around || f.1.id.dev == dev { may_be_here = true; if inside(name, f.0).is_some() { return .Some(name.clone()) } } } }
     }
-    if !is_here { off.push(key) }
+    if !may_be_here { off.push(key) }
     .None
 }
 

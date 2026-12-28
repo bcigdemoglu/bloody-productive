@@ -152,6 +152,14 @@ Others only wait for the next `npm install`:
 
 **How much room WSL really has.** Its own disk is a file, usually on C:, and Linux claims about a terabyte for it. [Somebody’s Linux](https://github.com/Latand/delegatus/issues/4734) showed 917 GB when Windows had 5 GB left. And [when agents’ builds had filled C:](https://github.com/noahdgrant/nightshift/issues/529), WSL crashed twice, and the agents with it. So once such a drive is nearly full, `hound` says so, though not with `virtiofs=true`. It doesn’t look in there: all of C: [took 15 minutes](https://github.com/bcigdemoglu/bloody-productive/actions/runs/51945605929).
 
+**Deleted files that a program still has open.** They’re in no folder any more, but their room only comes back once the program lets go of them. `hound` lists each one that takes more than a fiftieth of everything, with the program’s name. These it doesn’t list:
+- Those of other people’s programs, unless Hound runs as root, and those of programs outside its container. From outside, it also misses those of programs in gVisor, and in a few other jails (`chroot`).
+- Those that a program only runs or only has in memory, such as its own old version after an update.
+- Those that only the system itself has, such as the file behind a virtual disk.
+- Many small ones, as [Filebeat can have](https://www.elastic.co/guide/en/beats/filebeat/8.6/faq-deleted-files-are-not-freed.html).
+
+If more than 1 GB and more than a tenth of what’s in use stays unexplained, `hound` says so, and names such files as one possible reason. If you ask about one folder, it doesn’t.
+
 **What came with an image.** Only dates tell. If somebody set the clock back after a container was made, what’s new looks older than the container, until the clock is there again. Hound takes it for a part of the image then. If a folder got its first change in that time, such as the home folder, that goes for whatever lands in there later, too. `hound` doesn’t list any of it, and `hound clean` deletes nothing of it. The other way round, it lists what came with the image if that has later dates than the container, or if the disk has none. And if a whole system runs in a layer on top of somebody’s own, such as with `overlayroot`, Hound calls that an image, too.
 
 **Folders that never open.** If a network drive’s server is gone, or a Mac asks on its screen and nobody is there, other programs wait forever. Hound shows what it has found by then, names the folder, and ends without deleting anything, usually within 20 seconds. But if only git’s folder or npm’s cache is on such a drive, it waits, too, and so it does if it’s started in there or your home folder is there. If a server disappears in the middle of a cleaning, Hound puts back what it has just moved, and ends.
