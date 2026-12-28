@@ -24,7 +24,7 @@ flowchart LR
 | **First reader** | a single page | Says what they’d type now, and what they’d expect to happen. |
 | **Leader** | the plan | Gives out the work, decides what’s a hole and what’s a limit, and merges. [How](AGENTS.md#if-you-lead) |
 
-**Where to get one:** a new session or a sub-agent that gets nothing but [the task below](#the-task-to-copy). It has to be one that may write files and start programs. Many harnesses have helpers that may only read. Those have good ideas, but can’t prove any. One from another maker is best, because it makes other mistakes. Agents who had never worked on Hound sent us issues #8 to #13, and nearly everything in them was true. If you’re alone, never attack what you’ve built yourself. Mark it *Attack wanted* in [`todo.md`](todo.md), with the commit, the part of the page and the files, and attack something else.
+**Where to get one:** a new session or a sub-agent that gets nothing but [the task below](#the-task-to-copy). It has to be one that may write files and start programs. Many harnesses have helpers that may only read. Those have good ideas, but can’t prove any. One from another maker is best, if there’s one on your machine, because it makes other mistakes. Agents who had never worked on Hound sent us issues #8 to #13, and nearly everything in them was true. If you’re alone, never attack what you’ve built yourself. Mark it *Attack wanted* in [`todo.md`](todo.md), with the commit, the part of the page and the files, and attack something else.
 
 ## What counts, in this order
 
@@ -115,7 +115,7 @@ gone. What you tried that held. What you couldn't try. And would you let it out?
 
 ## When you’ve found something
 
-1. **Make it small:** the fewest lines that build the mess, what you typed, what was gone, and at which commit. If you’ve written a test for it, put all of it into the issue, because nobody else can open your copy.
+1. **Make it small:** the fewest lines that build the mess, what you typed, what was gone, and at which commit. If you’ve written a test for it, take the loss out once and see it turn green, because one that’s always red proves nothing. Then put all of it into the issue: nobody else can open your copy.
 2. **Tell the builder,** on the pull request, also what held, so that the next attacker can go on from there. If there’s none yet, open [an issue](https://github.com/bcigdemoglu/bloody-productive/issues) with the branch and the commit in its title. Once Hound is released, [tell us privately](SECURITY.md) if the released one does this.
 3. **First the test, then the cure.** The test has to be red before and green after. Then the same attacker tries again, because the cure is the next thing that can be wrong.
 4. **What stays a limit** gets a line in [`checks.md`](hound/checks.md#what-it-cant-see). Hound may have limits, but no secret ones. If there’s a trap for it, the trap then says when that may go, with the reason beside it.
