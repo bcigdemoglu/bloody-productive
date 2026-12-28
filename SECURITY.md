@@ -1,6 +1,6 @@
 # Break Hound
 
-Hound deletes folders on machines where nobody is watching. It may only take what can be made again. **If you can build a mess in which it takes anything else, you’ve found a bug, and we want to know.**
+Hound deletes folders on machines where nobody is watching. It may only take what can be made again. **If you can build a mess in which it takes anything else that isn’t [on our list](hound/checks.md#what-it-cant-see), you’ve found a bug, and we want to know.**
 
 An odd project, a link that leads somewhere else, a program that’s still working, a disk that fills up halfway, a run that gets killed: everything counts. Try it in a throwaway folder or on a throwaway machine, never with files you need. Here’s [what Hound checks](hound/checks.md), [what we try ourselves](hound/trials/README.md), and [what nobody has tried yet](hound/checks.md#what-nobody-has-tried-yet). That’s where you can help most.
 

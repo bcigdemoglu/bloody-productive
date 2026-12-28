@@ -28,7 +28,7 @@ None of this costs anything or makes Hound public. If somebody else has one of t
 In this order, because npm and Homebrew need what step 4 makes public. You release what’s on `main`, and we’ve merged everything there.
 
 1. **Read what’s open:** the [issues](https://github.com/bcigdemoglu/bloody-productive/issues), the [pull requests](https://github.com/bcigdemoglu/bloody-productive/pulls) and the [private reports](https://github.com/bcigdemoglu/bloody-productive/security/advisories). If one says that Hound deletes what it shouldn’t, and nobody has answered that it’s fixed, stop and tell us.
-2. **Build.** [Hound release](https://github.com/bcigdemoglu/bloody-productive/actions/workflows/hound-release.yml) → **Run workflow** → branch `main` → **Run workflow**. GitHub builds and tests everything in 6 to 17 minutes, then makes a draft that isn’t public yet. If all went well and there’s no draft, it was another branch or another account. GitHub is short of Macs and gives up after 15 to 20 minutes without one. Then open the run and click **Re-run jobs** → **Re-run failed jobs**. If anything else is red, stop and tell us.
+2. **Build.** [Hound release](https://github.com/bcigdemoglu/bloody-productive/actions/workflows/hound-release.yml) → **Run workflow** → branch `main` → **Run workflow**. GitHub builds and tests everything in 5 to 40 minutes, because it sometimes has to wait for a Mac, and then makes a draft that isn’t public yet. We couldn’t try that last step, because only you can start it. If it fails, nothing is out, and we mend it. If all went well and there’s no draft, it was another branch or another account. GitHub is short of Macs and gives up after 15 to 30 minutes without one. Then open the run and click **Re-run jobs** → **Re-run failed jobs**. If anything else is red, stop and tell us.
    *Take it back:* delete the draft. Do that before you build again, too, or there are two that look the same.
 3. **Try the draft’s file on your own Mac,** if it has an Apple chip and macOS 15 or later. GitHub’s Macs don’t show everything, and so far nobody has run Hound on a person’s own. This only looks. In Terminal, with GitHub’s [`gh`](https://cli.github.com) and the release’s number, after `gh auth login` as this repo’s owner, because others don’t see the draft:
    ```sh
@@ -57,7 +57,7 @@ In this order, because npm and Homebrew need what step 4 makes public. You relea
 6. **Homebrew.** Download `hound.rb` from the release. It has to be called exactly that, and not `hound (1).rb`. In [`homebrew-tap`](https://github.com/bloody-productive/homebrew-tap): **Add file** → **Upload files** → drop it there → **Commit changes**.
    *Take it back:* delete that file.
 7. **Try what everybody gets,** on your Mac: `npx @bloody-productive/hound`, then `brew install bloody-productive/tap/hound` and `hound`. Hound only looks then, and deletes nothing.
-8. **Tell us.** We take “released yet” off every page. That’s ready on the branch `claude/hound-released`, so any agent can merge it.
+8. **Tell us.** We take “released yet” off every page. The branch `claude/hound-released` does that. Any agent can bring it up to date and merge it.
 
 ## If this repo ever moves
 
