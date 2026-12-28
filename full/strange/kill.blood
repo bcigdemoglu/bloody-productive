@@ -177,6 +177,131 @@ priv const EIGHT: str = "for k in 1 2 3 4 5 6 7 8; do (
 priv const LOOKS: str = "echo blocks: $$(btrfs inspect-internal dump-tree -t extent full.img | grep -o '([0-9]* BLOCK_GROUP_ITEM' | tr -dc '0-9\n'); echo in the list: $$(btrfs inspect-internal dump-tree -t 10 full.img | grep -o '([0-9]* FREE_SPACE_INFO' | tr -dc '0-9\n')
     btrfs check --readonly full.img 2>&1 | grep -v '^Opening\\|^Checking\\|^UUID\\|^\\[' | head -n 8"
 
+/// How many names there are below a folder.
+priv fn below(all: Map<str, Fact>, folder: str) -> u64 {
+    let n = 0u64
+    for path in all.keys_view() { if path.starts_with("$folder/") { n += 1 } }
+    n
+}
+
+/// Lets Hound clean on `times` copies of a broken disk, killed at a different moment each time, and once more. Where Linux doesn't let anybody write any more
+/// after that, somebody mounts the disk again, in two ways: as always, and with `clear_cache`. Says what's there then, and what the next Hound can do about it.
+priv fn mounted_again(home: str, times: u64, took: u64) needs { std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero } {
+    let (before, moves) = whole(home, "full.img")?
+    let shut = 0u64
+    // For each of the two ways: how often something was wrong right after the mount, how often the next one finished, and how often the disk got shut again.
+    let sums: Vec<(u64, u64, u64)> = [(0, 0, 0), (0, 0, 0)]
+    let (unmountable, healed) = ([0u64, 0], 0u64)
+    let (places, gits, whole_ones) = (0u64, 0u64, 0u64)
+    for n in 0..times {
+        let stop = if n == 0 { "" } else { "while [ $$(($${EPOCHREALTIME/[.,]} - s)) -lt ${took * n / times} ]; do :; done; kill -KILL -- -$$!;" }
+        let answer = on_a_copy(home, "full.img", "is_shut() { grep -c \" $$PWD/now btrfs ro\" /proc/mounts; }; echo 'hound-strange mounts again' > /dev/kmsg
+            (clean exec setsid) > /dev/null 2>&1 & $WAIT; $stop wait; clean > said; code=$$?
+            if [ $$(is_shut) = 0 ]; then echo fine; echo ----; else
+                echo shut; echo ----; cat said; echo code $$code; echo ----
+                over() { umount -R now; for i in {1..500}; do [ \"$$(losetup -j now.img; losetup -j other.img)\" ] || break; sleep 0.01; done; }
+                over; cp --sparse=always now.img other.img
+                for it in now.img: other.img:,clear_cache; do
+                    mount -o loop$${it#*:} $${it%:*} now; can=$$?; mount --bind hound now/hound; mount -t proc proc now/proc
+                    list; clean > said; echo code $$?; is_shut; echo $$can; echo ----; cat said; echo ----; list; over
+                done; $SAYS; echo ----; btrfs check --readonly other.img 2>&1 | grep -c 'no error found'; mount -t tmpfs tmpfs now
+            fi")?
+        if answer[0].trim() != "shut" { continue }
+        shut += 1
+        if answer[answer.len() - 1].trim() == "1" { healed += 1 }
+        if shut < 3 { std.sys.Stdio.write_out("    A page on such a disk, after ${if n == 0 { "a whole run" } else { "a kill" }}:\n        ${answer[1].trim().replace("\n", "\n        ")}\n")? }
+        for i in 0..2 {
+            let part = 2 + i * 4
+            let there = facts_in(answer[part], moves)
+            let faults = compare(before, there, true, mut [])
+            let end = answer[part + 1].trim().split("\n")
+            let last = what_stays(before, facts_in(answer[part + 3], moves), [])
+            if !faults.is_empty() { sums[i].0 += 1 }
+            if end[0] == "code 0" && last.is_empty() { sums[i].1 += 1 }
+            if end[1] != "0" { sums[i].2 += 1 }
+            if end[2] != "0" { unmountable[i] += 1 }
+            if i == 0 { for (folder, _) in goes() { match there.get_view(folder) {
+                .Some(f) => {
+                    let (all, now) = (below(before, folder), below(there, folder))
+                    if f.is_moved { gits += 1 } else { places += 1 }
+                    if all == now { whole_ones += 1 }
+                },
+                .None => {},
+            } } }
+            if shut < 4 {
+                let how = if i == 0 { "again" } else { "with clear_cache" }
+                std.sys.Stdio.write_out("    Mounted $how: ${if faults.is_empty() { "nothing else is lost" } else { faults[0].clone() }}. The next one ends with ${end[0]}, shut ${end[1]}${if last.is_empty() { ", and everything is gone that may go" } else { ", but ${last[0]}" }}\n")?
+                if end[0] != "code 0" { std.sys.Stdio.write_out("        ${answer[part + 2].trim().replace("\n", "\n        ")}\n")? }
+            }
+        }
+    }
+    std.sys.Stdio.write_out("AGAIN: $shut of $times disks were shut. After the next mount, $places package folders were in their place and $gits in git's folder, $whole_ones of all these with everything in them.\n")?
+    for i in 0..2 { std.sys.Stdio.write_out("AGAIN, ${if i == 0 { "mounted as always" } else { "mounted with clear_cache" }}: something else was wrong ${sums[i].0} times, the next Hound finished everything ${sums[i].1} times, the disk was shut again ${sums[i].2} times, and it couldn't be mounted ${unmountable[i]} times.\n")? }
+    std.sys.Stdio.write_out("AGAIN: after clear_cache, btrfs check found no error on $healed of $shut.\n")?
+}
+
+/// CRC-32C, which btrfs uses.
+priv fn crc32c(bytes: [u8]) -> u64 {
+    let crc = 0xFFFFFFFFu64
+    for byte in bytes {
+        crc = crc ^ byte.to_u64()
+        for _ in 0..8 { crc = if crc & 1 == 1 { (crc >> 1) ^ 0x82F63B78 } else { crc >> 1 } }
+    }
+    crc ^ 0xFFFFFFFF
+}
+
+/// A number of `n` bytes that starts with its smallest one.
+priv fn little(bytes: [u8], at: u64, n: u64) -> u64 {
+    let sum = 0u64
+    for i in 0..n { sum = sum * 256 + bytes[at + n - 1 - i].to_u64() }
+    sum
+}
+
+priv fn put_little(mut bytes: Vec<u8>, at: u64, n: u64, value: u64) { for i in 0..n { bytes[at + i] = (value >> (8 * i) & 255).to_u8() } }
+
+/// A page of btrfs' list of free room without its entries for one block, as if Linux had never written them. Such a page starts with 101 bytes about
+/// itself. The first four are its checksum, and at 96 there's the number of entries. Then come 25 bytes for each entry: whose it is, its kind, its length, and
+/// where the rest of it is and how long. All these rests come from the end of the page.
+priv fn without(page: [u8], block: u64, long: u64) -> Vec<u8> {
+    let made: Vec<u8> = [0 for _ in 0..page.len()]
+    for i in 32..101 { made[i] = page[i] }
+    let (n, end) = (0u64, page.len() - 101)
+    for i in 0..little(page, 96, 4) {
+        let from = 101 + 25 * i
+        let whose = little(page, from, 8)
+        if whose >= block && whose < block + long { continue }
+        let (rest, size, to) = (101 + little(page, from + 17, 4), little(page, from + 21, 4), 101 + 25 * n)
+        end -= size
+        for k in 0..25 { made[to + k] = page[from + k] }
+        for k in 0..size { made[101 + end + k] = page[rest + k] }
+        put_little(mut made, to + 17, 4, end)
+        n += 1
+    }
+    put_little(mut made, 96, 4, n)
+    let sum = crc32c(made.slice(32, made.len()))
+    put_little(mut made, 0, 4, sum)
+    made
+}
+
+priv const BY_HAND: [str; 2] = ["one entry gone", "all entries there"]
+
+/// Breaks a disk on purpose in the way that Linux broke the found ones: fills it completely, lets it grow by one block, and takes that block's entry out of
+/// the list of free room before anybody writes there, unless it `stays`. Says what btrfs' own tools think of it.
+priv fn by_hand(home: str, stays: bool) needs { std.sys.Process, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError, std.sys.Nonzero } {
+    let at = bash("cd $home; (${fill("4K", 16)}) > /dev/null
+        for i in {1..40}; do
+            for n in {1..500}; do [ \"$$(losetup -j full.img)\" ] || break; sleep 0.01; done
+            mount -o loop full.img now; fallocate -l 64M now/home/me/more 2> /dev/null; touch now/home/me; umount now; btrfs inspect-internal dump-tree -t 10 full.img > tree
+            it=$$(grep -o '([0-9]* FREE_SPACE_\\(INFO\\|EXTENT\\) [0-9]*' tree | tr -d '(' | sed 's/ FREE_SPACE_[A-Z]* / /' | sort -n | uniq -d | tail -n 1); [ \"$$it\" ] && break
+        done; echo $$it | tr ' ' '\\n'
+        btrfs-map-logical -l $$(sed -n 's/^leaf \\([0-9]*\\) items.*/\\1/p' tree) full.img | sed -n 's/^mirror 1 .*physical \\([0-9]*\\) device.*/\\1/p'")?.trim().split("\n")
+    if at.len() != 3 { std.sys.Stdio.write_out("no block is completely free: ${at[0]}\n")?; return }
+    let page = (at[2].parse_u64() ?? 0) / 4096
+    let _ = bash("cd $home; dd if=full.img of=page bs=4096 skip=$page count=1 status=none")?
+    if !stays { std.sys.Fs.write("$home/page", without(std.sys.Fs.read("$home/page")?, at[0].parse_u64() ?? 0, at[1].parse_u64() ?? 0))? }
+    std.sys.Stdio.write_out("BY HAND: the block at ${at[0]} with ${at[1]} bytes is free, and its entry ${if stays { "stays" } else { "is gone now" }}:\n    ${bash("cd $home; dd if=page of=full.img bs=4096 seek=$page count=1 conv=notrunc status=none; $LOOKS")?.trim().replace("\n", "\n    ")}\n")?
+}
+
 /// Makes full disks until one has room that Linux has forgotten, or until `end`. Answers with their number, and 0 at the end.
 priv fn search(home: str, end: u64) -> u64 needs { std.sys.Process, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError, std.sys.Nonzero } {
     let (made, odd, low, high) = (0u64, 0u64, 999999u64, 0u64)
@@ -199,22 +324,25 @@ priv fn search(home: str, end: u64) -> u64 needs { std.sys.Process, std.sys.Stdi
 /// then starts it once more. Says how often Linux doesn't let anybody write on that disk any more, and what the kernel says about it. With `natural`, all
 /// disks are as full as in the slow round, and only those count that have room for a new name all the same. With `tight`, the memory below the disk runs out,
 /// so that Linux can't write there. With `grown`, the disk is completely full and then grows.
-pub fn opposite(hound: str, dir: str, how: str, minutes: u64) needs { std.sys.Process, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError, std.sys.Nonzero } {
+pub fn opposite(hound: str, dir: str, how: str, minutes: u64) needs { std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Fs } fails { std.sys.IoError, std.sys.Nonzero } {
     let end = std.sys.Clock.now() + minutes * 60000000000
     let home = "$dir/round"
     let _ = bash("mkdir $home; mount -t tmpfs ${if how == "tight" { "-o size=700M " } else { "" }}tmpfs $home; cd $home; touch hound; mount --bind $hound hound; big=1; $PROJECTS")?
     let sums: Vec<(u64, u64, u64)> = [(0, 0, 0) for _ in 0..40]
     let disks: Vec<(u64, u64)> = [(0, 0) for _ in 0..10]
     let told: Vec<u64> = [0, 0, 0, 0, 0]
-    let steps = if how == "broken" { 25u64 } else { 5 }
+    let is_broken = how == "broken" || how == "by-hand"
+    let steps = if is_broken { 25u64 } else { 5 }
     let round = 0u64
     while std.sys.Clock.now() < end {
         let more = if how == "grown" { MORE[round % 10] } else { 0 }
-        let level = if how == "natural" || how == "broken" { 9 } else if how == "grown" { match more { 15 => 0, 4 => 1, 30 => 2, _ => 3 } } else { round % 10 }
+        let level = if how == "natural" || is_broken { 9 } else if how == "grown" { match more { 15 => 0, 4 => 1, 30 => 2, _ => 3 } } else { round % 10 }
         let about = if how == "grown" { "full, and then $more MB more" } else { LEVELS[level].clone() }
         round += 1
         if how == "broken" && search(home, end)? == 0 { break }
-        let made: Vec<str> = if how == "broken" { "? 0".split(" ") } else { bash("cd $home; ${fill(if how == "grown" { "4K and names" } else { LEVELS[level] }, more)}")?.trim().split("\n") }
+        let stays = how == "by-hand" && round % 2 == 0
+        if how == "by-hand" { by_hand(home, stays)?; level = if stays { 1 } else { 0 }; about = BY_HAND[level].clone() }
+        let made: Vec<str> = if is_broken { "? 0".split(" ") } else { bash("cd $home; ${fill(if how == "grown" { "4K and names" } else { LEVELS[level] }, more)}")?.trim().split("\n") }
         let facts = on_a_copy(home, "full.img", "df -k --output=avail now | tail -n 1; btrfs filesystem df -k now | tr '\\n' ' '; echo; mv now/home/me/shop/node_modules now/home/me/shop/.git/hound-1 2> /dev/null && echo room || echo 'no room'")?[0].trim().split("\n")
         let has_room = facts[2] == "room"
         disks[level] = (disks[level].0 + 1, disks[level].1 + if has_room { 1 } else { 0 })
@@ -225,7 +353,7 @@ pub fn opposite(hound: str, dir: str, how: str, minutes: u64) needs { std.sys.Pr
         let took: Vec<u64> = []
         for (_, way) in WAYS { took.push(on_a_copy(home, "full.img", "($way) > /dev/null 2>&1 & $WAIT; wait; echo $$(($${EPOCHREALTIME/[.,]} - s))")?[0].trim().parse_u64() ?? 0) }
         let bad: Vec<(u64, u64, u64)> = [(0, 0, 0) for _ in WAYS]
-        if how == "broken" {
+        if is_broken {
             let shut = 0u64
             for _ in 0..5 { if on_a_copy(home, "full.img", "head -c 8M /dev/zero > now/home/me/new 2> /dev/null; sync; grep -c \" $$PWD/now btrfs ro\" /proc/mounts")?[0].trim() != "0" { shut += 1 } }
             std.sys.Stdio.write_out("    One new file of 8 MB shuts it $shut of 5 times.\n")?
@@ -253,13 +381,122 @@ pub fn opposite(hound: str, dir: str, how: str, minutes: u64) needs { std.sys.Pr
             line.push("; ${WAYS[i].0} (${took[i] / 1000} ms) ${if bad[i].0 + bad[i].1 > 0 { "SHUT" } else { "shut" }} ${bad[i].0} + ${bad[i].1}, left ${bad[i].2}")
         }
         std.sys.Stdio.write_out("$line\n")?
+        if is_broken && !stays { mounted_again(home, 50, took[0])? }
     }
     for level in 0..10 {
         if disks[level].0 == 0 { continue }
-        let line = "ALL ${if how == "grown" { "full, and then ${[15u64, 4, 30, 1][level]} MB more" } else { LEVELS[level].clone() }}: ${disks[level].0} disks, ${disks[level].1} with room for a new name"
+        let line = "ALL ${if how == "by-hand" { BY_HAND[level].clone() } else if how == "grown" { "full, and then ${[15u64, 4, 30, 1][level]} MB more" } else { LEVELS[level].clone() }}: ${disks[level].0} disks, ${disks[level].1} with room for a new name"
         for i in 0..WAYS.len() { let sum = sums[level * 4 + i]; line.push("; ${WAYS[i].0} ${sum.0} + ${sum.1}, left ${sum.2}") }
         std.sys.Stdio.write_out("$line\n")?
     }
+}
+
+/// Fills eight small disks at once, and says for each whether Linux wrote down a wrong counter for one of its blocks. If so, all big files on it get real data
+/// before it's unmounted, so that damage would show.
+priv const LANES: str = "for k in 1 2 3 4 5 6 7 8; do (
+        mkdir -p p$$k/now; cd p$$k; truncate -s 150M full.img; mkfs.btrfs -q -f --mixed --rootdir ../old full.img
+        for i in 1 2 3 4 5 6 7 8 9; do mount -o loop full.img now 2> /dev/null && break; sleep 0.0$$RANDOM; done
+        grep -q \" $$PWD/now btrfs\" /proc/mounts || { echo $$k odd; exit; }
+        n=0; for size in 64M 32M 16M 8M 4M 2M 1M 512K 256K 128K 64K 32K 16K 8K 4K; do while fallocate -l $$size now/home/me/rest$$((n++)); do :; done; done 2> /dev/null
+        sync; cp --sparse=always full.img copy.img; is=fine
+        if [ $${by_hand:-0} = $$k ] || btrfs check --readonly copy.img 2>&1 | grep -q 'used .* but extent items used'; then
+            is=bad; at=0; for f in $$(find now/home/me -name 'rest*' -size +1000k | sort -V); do
+                size=$$(stat -c %s $$f); dd if=../random of=$$f bs=1M skip=$$((at >> 20)) count=$$((size >> 20)) conv=notrunc status=none || is=unwritten; at=$$((at + size))
+            done
+        fi
+        umount now; echo $$k $$is
+    ) & done; wait"
+
+/// Each file that nobody deletes, and its checksum if it can be read.
+priv const SUMS: str = "sums() { find now/home/me -xdev \\( -name node_modules -o -name 'hound-*' \\) -prune -o -type f -printf '%P\\n' | sort | while read -r f; do echo \"$$f $$(sha256sum 2> /dev/null < \"now/home/me/$$f\" | cut -c 1-64)\"; done; echo ----; }"
+
+/// What somebody does on such a disk.
+priv const WRITERS: [(str, str); 4] = [("nothing", ":"), ("touch", "touch now/home/me/mine/notes"), ("a new folder", "mkdir now/home/me/mine/new"), ("a new file of 8 MB", "head -c 8M /dev/zero > now/home/me/mine/new")]
+
+/// Does by hand what Linux did on the found disks: sets the counter of the last block of 16 MB to 0, though it's full.
+priv fn set_to_0(place: str) needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError, std.sys.Nonzero } {
+    let at = bash("cd $place; btrfs inspect-internal dump-tree -t extent full.img > tree; b=$$(sed -n 's/.*key (\\([0-9]*\\) BLOCK_GROUP_ITEM 16777216).*/\\1/p' tree | tail -n 1); echo $$b
+        l=$$(sed -n \"/^leaf [0-9]* items/h;/key ($$b BLOCK_GROUP_ITEM/{x;s/^leaf \\([0-9]*\\) items.*/\\1/p;q}\" tree); btrfs-map-logical -l $$l full.img | sed -n 's/^mirror 1 .*physical \\([0-9]*\\) device.*/\\1/p'")?.trim().split("\n")
+    let (block, page) = (at[0].parse_u64() ?? 0, (at[1].parse_u64() ?? 0) / 4096)
+    let _ = bash("cd $place; dd if=full.img of=page bs=4096 skip=$page count=1 status=none")?
+    let bytes = std.sys.Fs.read("$place/page")?
+    // The number of entries stands at 96. Each has 25 bytes, from 101 on: whose it is, its kind, and at 17 where the rest of it is. That starts with the counter.
+    for i in 0..little(bytes, 96, 4) { if little(bytes, 101 + 25 * i, 8) == block && bytes[101 + 25 * i + 8] == 192 { put_little(mut bytes, 101 + little(bytes, 101 + 25 * i + 17, 4), 8, 0) } }
+    let sum = crc32c(bytes.slice(32, bytes.len()))
+    put_little(mut bytes, 0, 4, sum)
+    std.sys.Fs.write("$place/page", bytes)?
+    let _ = bash("cd $place; dd if=page of=full.img bs=4096 seek=$page count=1 conv=notrunc status=none")?
+}
+
+/// The files of the first list that are gone in the second, that can't be read there, or that have something else in them.
+priv fn damaged(before: str, after: str) -> Vec<str> {
+    let now: Map<str, str> = Map.new()
+    for line in after.lines() { let words = line.split(" "); if words.len() == 2 { now.insert(words[0].clone(), words[1].clone()) } }
+    let bad: Vec<str> = []
+    for line in before.lines() {
+        let words = line.split(" ")
+        if words.len() != 2 || words[0].ends_with("/new") { continue }
+        match now.get_view(words[0]) {
+            .Some(sum) => if sum != words[1] { bad.push("${words[0]} ${if sum.is_empty() { "can't be read" } else { "has something else in it" }}") },
+            .None => bad.push("${words[0]} is gone"),
+        }
+    }
+    bad
+}
+
+/// Looks for small full disks that Linux broke by itself. On copies of each, somebody writes something, deletes the packages or starts Hound, and everything gets
+/// written down. Says how often Linux doesn't let anybody write there any more, and how often a file that nobody touched was damaged. Then the same after a mount
+/// with `clear_cache`, and after `btrfs check --repair`.
+pub fn damage(hound: str, dir: str, minutes: u64, by_hand: bool) needs { std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Fs } fails { std.sys.IoError, std.sys.Nonzero } {
+    let end = std.sys.Clock.now() + minutes * 60000000000
+    let home = "$dir/damage"
+    let _ = bash("mkdir $home; mount -t tmpfs tmpfs $home; cd $home; touch hound; mount --bind $hound hound; big=1; $PROJECTS")?
+    let _ = bash("cd $home; mkdir old; mount -o loop,ro old.img old; head -c 170M /dev/urandom > random")?
+    let ways: Vec<(str, str)> = []
+    for (name, way) in WRITERS { ways.push((name.clone(), way.clone())) }
+    for (name, way) in WAYS { ways.push((name.clone(), "($way) > /dev/null 2>&1")) }
+    let sums: Vec<(u64, u64, u64)> = [(0, 0, 0) for _ in 0..ways.len()]
+    let (made, odd, found, told) = (0u64, 0u64, 0u64, 0u64)
+    while std.sys.Clock.now() < end {
+        for lane in bash("cd $home; echo 'hound-strange fills eight disks' > /dev/kmsg; ${if by_hand { "by_hand=1;" } else { "" }} $LANES")?.lines() {
+            let words = lane.split(" ")
+            if words.len() != 2 || words[1] == "odd" { odd += 1; continue }
+            made += 1
+            if words[1] == "fine" { continue }
+            found += 1
+            if by_hand { set_to_0("$home/p${words[0]}")? }
+            let say = bash("cd $home; cp --sparse=always p${words[0]}/full.img full.img; btrfs check --readonly full.img 2>&1 | grep 'used .* but'; true")?
+            std.sys.Stdio.write_out("FOUND number $found after $made disks, ${words[1]}: ${if say.is_empty() { "but btrfs check has no complaint after the unmount\n" } else { say }}")?
+            let before = on_a_copy(home, "full.img", "$SUMS; sums")?[0].clone()
+            // First as it is, then after `clear_cache`, then after a repair.
+            for (state, times, prepare) in [("as it is", 10u64, ""), ("clear_cache", 3, "umount -R now; mount -o loop,clear_cache now.img now 2> /dev/null; mount --bind hound now/hound 2> /dev/null; mount -t proc proc now/proc 2> /dev/null;"), ("repaired", 3, "umount -R now; for n in {1..500}; do [ \"$$(losetup -j now.img)\" ] || break; sleep 0.01; done; btrfs check --repair --force now.img > said 2>&1; mount -o loop now.img now; mount --bind hound now/hound; mount -t proc proc now/proc;")] {
+                let line = "    $state:"
+                for i in 0..ways.len() {
+                    let (shut, bad, lost) = (0u64, 0u64, 0u64)
+                    for _ in 0..times {
+                        let answer = on_a_copy(home, "full.img", "$SUMS; $prepare echo 'hound-strange writes' > /dev/kmsg
+                            grep -c \" $$PWD/now btrfs\" /proc/mounts; ${ways[i].1}; sync; grep -c \" $$PWD/now btrfs ro\" /proc/mounts; echo ----
+                            umount -R now; for n in {1..500}; do [ \"$$(losetup -j now.img)\" ] || break; sleep 0.01; done; mount -o loop,ro now.img now; sums; dmesg | tac | sed '/hound-strange/q' | tac | grep -i 'missing free\\|aborted\\|corrupt\\|csum failed\\|critical' | cut -c 1-170 | head -n 3")?
+                        let is = answer[0].trim().split("\n")
+                        if is[0] == "0" { lost += 1 }
+                        if is[is.len() - 1] != "0" { shut += 1 }
+                        let faults = damaged(before, answer[1])
+                        if !faults.is_empty() { bad += 1 }
+                        if (!faults.is_empty() || is[is.len() - 1] != "0") && told < 24 {
+                            told += 1
+                            std.sys.Stdio.write_out("        $state, ${ways[i].0}: shut ${is[is.len() - 1]}, ${if faults.is_empty() { "no file damaged" } else { "${faults.len()} damaged: ${faults[0]}" }}\n            ${answer[2].trim().replace("\n", "\n            ")}\n")?
+                        }
+                    }
+                    if state == "as it is" { sums[i] = (sums[i].0 + times, sums[i].1 + shut, sums[i].2 + bad) }
+                    line.push(" ${ways[i].0} shut $shut, damaged $bad of $times${if lost > 0 { ", couldn't be mounted $lost" } else { "" }};")
+                }
+                std.sys.Stdio.write_out("$line\n")?
+            }
+            if std.sys.Clock.now() >= end { break }
+        }
+    }
+    std.sys.Stdio.write_out("DAMAGE: $made full disks, $found of them broken by Linux itself, and $odd couldn't be made\n")?
+    if found > 0 { for i in 0..ways.len() { std.sys.Stdio.write_out("DAMAGE, ${ways[i].0}: ${sums[i].0} times, shut ${sums[i].1}, a file damaged that nobody touched ${sums[i].2}\n")? } }
 }
 
 /// What a page says has gone, and then what it says about the rest, if there's any.
