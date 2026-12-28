@@ -32,6 +32,31 @@ around() { echo \"{$$2}\" > ../package.json;echo \"{\\\"packages\\\":{\\\"node_m
 $change")?
 }
 
+/// How many milliseconds after the last file the first link was made.
+priv fn gap_in(a: str) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let (file, link) = if std.os.target() is .MacOs { ("stat -f %Fm", "stat -f %FB") } else { ("stat -c %.9Y", "stat -c %.9W") }
+    bash("cd '$a/shop/node_modules'; echo $$($link .bin/ms) $$($file ms/index.js) | awk '{ printf \"%.1f\", ($$1 - $$2) * 1000 }'")?.trim().clone()
+}
+
+test "gaps between the last file and the first link" {
+    provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
+        let start = "mv node_modules ../old; mkdir -p node_modules/{ms/node_modules/deep,@types/node,.bin}; sleep 0.02; for p in ms ms/node_modules/deep @types/node; do cp ../old/$$p/*.js* node_modules/$$p; done"
+        let end = "ln -s ../parts/part node_modules/part; sleep 0.02; cp ../old/.package-lock.json node_modules; sleep 0.02"
+        let ways = [
+            ("as it is", "fresh; install"),
+            ("without the sleep", "$start; echo 3 > node_modules/ms/index.js; ln -s ../ms/index.js node_modules/.bin/ms; $end; install"),
+            ("one cp for both", "mkdir -p ../new/{ms,.bin}; echo 3 > ../new/ms/index.js; ln -s ../ms/index.js ../new/.bin/ms; $start; cp -PR ../new/ms ../new/.bin node_modules; $end; install"),
+        ]
+        for _i in 0..12 { for (name, change) in ways {
+            let t = std.r#test.TempDir.with_prefix("hound")?
+            defer { std.r#test.TempDir.close_quiet(move t) }
+            make_shop(t.path(), change)?
+            let said = quiet_machine(t.path(), 200).says(t.path(), "shop")
+            trace("gap: ${gap_in(t.path())?} ms, $name, ${said == "goes"}")
+        } }
+    }
+}
+
 /// What Hound knows if nothing special is going on, some hours after now.
 priv fn quiet_machine(a: str, hours: i64) -> Machine needs { std.sys.Clock, std.os.Libc, Sys } {
     let npm_cache = std.bytes.Bytes.from_vec(std.bytes.of_str("$a/cache"))
@@ -234,6 +259,7 @@ test "where npm has the archive, that says whether somebody changed a package" {
                 defer { std.r#test.TempDir.close_quiet(move t) }
                 make_shop(t.path(), change)?
                 said = quiet_machine(t.path(), 200).says(t.path(), "shop")
+                if tries > 1 { trace("gap in the test: ${gap_in(t.path())?} ms, $change, ${said == answer}") }
                 if said == answer { break }
             }
             assert "$change: $said" == "$change: $answer"
