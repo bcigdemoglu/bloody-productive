@@ -31,7 +31,7 @@ priv fn disks_in(list: str, asked: Vec<std.bytes.Bytes>) -> (Vec<Disk>, Vec<std.
     let guarded = [d.path.clone() for d in all if d.is_far && !all.any({ m => m.disk == d.disk && asked.any({ a => inside(a, m.path).is_some() }) })]
     let (mounts, own, upper): (Vec<(Mount, Entry)>, str, std.bytes.Bytes) = ([], "", std.bytes.Bytes.new())
     for m in move all {
-        let is_disk = (m.source.starts_with("/dev/") && !m.is_far && (!m.kind.starts_with("fuse") || m.kind == "fuseblk")) || m.kind == "zfs" || m.kind.ends_with("tmpfs") || m.is_windows
+        let is_disk = (m.source.starts_with("/dev/") && !m.is_far) || m.kind == "zfs" || m.kind.ends_with("tmpfs") || m.is_windows
         // A container's own disk has any name, and a sandbox in there has parts of it at their own places. Nobody gets to a disk in a network drive
         // without that.
         if !(is_disk || m.path == b"/" || mounts.any({ x => x.0.disk == m.disk })) || guarded.any({ g => inside(m.path, g).is_some() }) { continue }
@@ -306,8 +306,9 @@ priv fn is_same_word(a: [u8], b: [u8]) -> bool {
     true
 }
 
-/// Whether a drive at `path` belongs to the system or to an app. Every desktop has some of those, and nobody keeps a project there.
-pub fn is_the_systems(path: [u8]) -> bool { path.starts_with(b"/tmp/.mount_") || std.bytes.find(path, 0, path.len, b"/Library/") < path.len || "/dev /etc /proc /run /sys".split(" ").any({ f => inside(path, std.bytes.of_str(f)).is_some() }) }
+/// Whether a drive at `path` belongs to the system or to an app. Every desktop has some of those, and nobody keeps a project there. But everybody may
+/// use `/dev/shm`.
+pub fn is_the_systems(path: [u8]) -> bool { path.starts_with(b"/tmp/.mount_") || std.bytes.find(path, 0, path.len, b"/Library/") < path.len || (inside(path, b"/dev/shm").is_none() && "/dev /etc /proc /run /sys".split(" ").any({ f => inside(path, std.bytes.of_str(f)).is_some() })) }
 
 /// Where `path` leads through all links, for somebody whose `/` is at `root`. `None` if that's into something `guarded`.
 pub fn way(guarded: Vec<std.bytes.Bytes>, path: [u8], root: str = "") -> Option<std.bytes.Bytes> needs { Sys } { let (it, is_guarded) = trail(guarded, path, root); if is_guarded { .None } else { .Some(it) } }
@@ -330,18 +331,29 @@ pub fn trail(guarded: Vec<std.bytes.Bytes>, path: [u8], root: str = "", left: u6
         if name.is_empty() || name == b"." || name == b".." { continue }
         let next = under(at, name)
         if left == 0 || is_in(guarded, next) { next.push_bytes(path[end..path.len]); return (next, true) }
-        if link_text(next, mut target) is .Some(goal) {
-            let rest = under(at, goal, top)
-            // `/proc/N/cwd` says where that is among all that's mounted for N, and its `/` can be further down there. Only through `cwd`
-            // Hound gets past a folder that's closed to it.
-            let its = std.bytes.of_str(root)
-            if top.is_empty() && next.view_of() == under(around(its), b"cwd").view_of() && link_text(its, mut target) is .Some(top) && inside(rest, top) is .Some(part) { rest = under(its, part) }
-            rest.push_bytes(path[end..path.len])
-            return trail(guarded, rest, root, left - 1)
+        match (try LinuxSys.readlinkat(-1, ending_in_zero(next), mut target)) {
+            .Ok(len) => {
+                let (rest, its) = (under(at, target[0..len.to_u64()], top), std.bytes.of_str(root))
+                let is_cwd = top.is_empty() && next.view_of() == under(around(its), b"cwd").view_of()
+                if is_cwd && place_in(its) is .Some(place) { rest = place }
+                rest.push_bytes(path[end..path.len])
+                let (name, is_guarded) = trail(guarded, rest, root, left - 1)
+                // Only through `cwd` Hound gets past a folder that's closed to it.
+                return (if is_cwd && !is_guarded { std.bytes.Bytes.from_vec(path.to_vec()) } else { name }, is_guarded)
+            },
+            // Nothing can be behind what isn't there.
+            .Err(e) => if !is_closed(e.code) { next.push_bytes(path[end..path.len]); return (next, false) },
         }
         at = next
     }
     (at, false)
+}
+
+/// Where a program stands whose `/` is at `root`, which is `/proc/N/root`. `/proc/N/cwd` says where that is among all that's mounted for it, and
+/// its `/` can be further down there.
+pub fn place_in(root: [u8]) -> Option<std.bytes.Bytes> needs { Sys } {
+    let (folder, top) = ([0u8; 4096], [0u8; 4096])
+    .Some(under(root, inside(link_text(under(around(root), b"cwd"), mut folder)?, link_text(root, mut top)?)?))
 }
 
 /// Whether an error means that something is there but can't be opened. If it's gone, or something

@@ -92,27 +92,33 @@ pub fn link_at(guarded: Vec<std.bytes.Bytes>, move path: std.bytes.Bytes) -> (st
     if is_guarded { return (path, names_of(there)) }
     let goal = if std.os.target() is .Linux && (try folder_at(there)) is .Ok((it, _)) { names_of(it) } else { [] }
     if (try std.os.stat_bytes(there)) is .Ok(s) { goal.push(FileId { dev: std.sys.stat_dev(s), ino: std.sys.stat_ino(s) }) }
+    // On one disk of a pool, `../shop` can be on another one. But in the pool, both have the same place.
+    else { for g in guarded { for i in 0..there.len() { if there.byte(i) == '/' { goal.append_move(names_of(under(g, there.view_range(i + 1, there.len())))) } } } }
     // Such as `node_modules/@me`, for all of somebody's packages at once.
     if name_of(path).starts_with(b"@") { for e in names_at(there) { goal.push(number_at(under(there, std.bytes.of_str(e.name)), guarded)) } }
     (path, goal)
 }
 
 /// Adds the links in other copies of these projects, at the same places, wherever git says that those copies are. What a look at the disks has found
-/// already is known.
-pub fn Machine.add_copies(m: Machine, mut links: Vec<(std.bytes.Bytes, Vec<FileId>)>) needs { std.os.Libc, Sys } {
-    let (known, asked, target): (Set<Vec<u8>>, Set<Vec<u8>>, [u8; 4096]) = (Set.new(), Set.new(), [0u8; 4096])
+/// already is known. Each copy and each link in there is one of the `steps`.
+pub fn Machine.add_copies(m: Machine, mut links: Vec<(std.bytes.Bytes, Vec<FileId>)>, steps: std.sync.Atomic<u64> = std.sync.Atomic.new(0)) needs { std.os.Libc, Sys } {
+    let (known, asked): (Set<Vec<u8>>, Set<Vec<u8>>) = (Set.new(), Set.new())
     for s in m.stores { let _ = known.insert(s.clone().into_vec()) }
     for (link, _) in m.links { let _ = known.insert(link.clone().into_vec()) }
     for s in m.stores { if project_of(around(s)) is .Some(p) && shared_by(p, m.guarded) is .Some(shared) { for place in [inside(s, p) ?? b"", b"node_modules"] {
         if !asked.insert(under(shared, place).into_vec()) { continue }
         for copy in copies_with(shared, m.guarded) {
+            let _ = steps.fetch_add(1, .Relaxed)
             let (its, is_guarded) = trail(m.guarded, copy)
             let code = if is_guarded { std.os.EXDEV } else { match (try folder_at(its)) { .Ok((real, _)) => { its = real; 0 }, .Err(e) => e.code } }
             // Nobody knows what's in there, but maybe who works there.
             if is_closed(code) { links.push((under(its, b"node_modules"), [named(shared)])) }
             let store = under(its, place)
             if code != 0 || known.contains(store.clone().into_vec()) { continue }
-            if link_in(m.guarded, store, "", mut target).is_some() { links.push(link_at(m.guarded, store)) } else { links_out(store, m.guarded) { path, _ => links.push(link_at(m.guarded, std.bytes.Bytes.from_vec(path.to_vec()))) } }
+            if link_in(m.guarded, store, "").is_some() { links.push(link_at(m.guarded, store)) } else { links_out(store, m.guarded) { path, _ =>
+                let _ = steps.fetch_add(1, .Relaxed)
+                links.push(link_at(m.guarded, std.bytes.Bytes.from_vec(path.to_vec())))
+            } }
         }
     } } }
 }
