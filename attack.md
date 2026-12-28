@@ -66,7 +66,7 @@ First [set yourself up](AGENTS.md#start-here). Then type these in the main folde
 | Hound against `rm -rf` and AI models | [the race](hound/race/README.md#run-it-yourself) | Linux, 30 GB, Docker | an hour |
 | What models make of Hound’s page | `run.json` in [`hound/race`](hound/race/run.json) or [`hound/eval`](hound/eval/README.md) | the owner’s OK, unless every model in it is free and it says `"cap_cents": 0` | 40 minutes |
 
-A test of your own goes to the end of the file whose helpers it uses, such as with `cat my-test >> hound/check_tests.blood`. Outside of `hound/`, Blood doesn’t find it. On a busy machine, some tests can be red without a reason. So run a red one alone before you believe it.
+A test of your own goes to the end of the file whose helpers it uses, such as with `cat my-test >> hound/check_tests.blood`. Outside of `hound/`, Blood doesn’t find it. If another program goes through all folders at that moment, such as `find /`, Hound takes it for somebody at work, and some tests turn red. So run a red one alone before you believe it.
 
 **See what has been tried before you start,** so that you try something else:
 
