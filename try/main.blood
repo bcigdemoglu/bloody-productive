@@ -1,119 +1,74 @@
-/// Only for this try: compares several versions of Hound on one of GitHub's Macs, and shows how long each took and what
-/// it noted meanwhile. Each only looks at an empty folder, while some other program is running beside it. Nothing gets
-/// deleted, because the whole machine goes away afterwards.
+/// Only for this try on one of GitHub's Macs: runs several versions of Hound in turns, and shows how long each took and what it noted meanwhile.
+/// Everything happens in new folders, and the whole machine goes away afterwards.
 ///
-///     blood run try/main.blood -- 3 2 older/hound hound
+///     blood run try/main.blood -- small out
+///     blood run try/main.blood -- whole out
+///     blood run try/main.blood -- after out
 namespace try_it
 
-priv const RED: str = "hound.every list has its reason, and the numbers add up"
-
-priv const DELETED: str = "hound.a deleted file takes room for as long as a program has it open, and counts once"
-
-/// What's beside Hound: its name, and what makes `$@`, its command line, and the folder it stands in.
-priv const BESIDE: [(str, str); 9] = [
-    ("nothing special", "true"),
-    // The same as in the test with thousands of folders inside each other.
-    ("a path of 500 parts, twice, in a folder 1000 deep", "p=$$(printf 'd/%.0s' {1..500}); for i in 1 2; do mkdir -p $$p && cd -P $$p; done; set -- \"for i in {1..2}; do mkdir -p $$p && cd -P $$p; done\""),
-    ("a path of 500 parts, once, in a usual folder", "set -- $$(printf 'd/%.0s' {1..500})"),
-    ("a path of 60 parts", "set -- $$(printf 'folder/%.0s' {1..60})"),
-    ("10 KB of code", "set -- \"$$(code 110)\""),
-    ("100 KB of code", "set -- \"$$(code 1100)\""),
-    ("500 KB of code", "set -- \"$$(code 5200)\""),
-    ("60 programs with 3 KB of flags each, as in an app with many windows", "more=59; set -- $$(for i in {1..12}; do echo \"--type=renderer$$i --user-data-dir=/Users/me/Library/Application/Editor/part$$i --standard-schemes=webview,file$$i --enable-features=A$$i,B$$i,C$$i,D$$i --field-trial-handle=1718379636,r,$${i}5539,1267,262144 --app-path=/Applications/Editor.app/Contents/Resources/app$$i\"; done)"),
-    ("programs in the packages of Homebrew's npm and in Xcode", "xcode=$$(xcode-select -p); (cd \"$$(npm root -g)/npm\" && exec node -e 'setTimeout(() => {}, 900000)' \"$$PWD/bin/npm-cli.js\") > /dev/null 2>&1 < /dev/null & echo $$!; cd \"$$xcode\"; set -- \"$$xcode/usr/bin/xcodebuild\""),
-]
+/// The versions: 5c7911e, 5306042, and 5306042 with a quicker way along each path. Those that start with `timed` note what they do.
+priv const PLAIN: [str; 3] = ["plain5c", "plain53", "plainquick"]
+priv const TIMED: [str; 3] = ["timed5c", "timed53", "timedquick"]
 
 pub fn main() -> u8 {
     provide { std.sys.Host } {
         let words = std.os.args()
-        if words.len() > 2 && words[0] == "turns" {
-            for i in 0..3 { for f in words[1..] { gaps(f, "all tests, ${i + 1} of 3") } }
-            return 0
+        if words.len() != 2 { std.sys.Stdio.eprintln("say small, whole or after, and where the programs are"); return 2 }
+        let out = text_of("cd '${words[1]}' && pwd -P").trim().clone()
+        match words[0] {
+            "small" => small(out),
+            "whole" => { whole(out); 0 },
+            "after" => after(out),
+            _ => 2,
         }
-        if words.len() > 1 && words[0] == "gaps" {
-            let _ = text_of("touch /tmp/hound-try-gaps")
-            for i in 0..3 { for f in words[1..] { gaps(f, "all tests and the gaps, ${i + 1} of 3") } }
-            return 0
-        }
-        if words.len() == 2 && words[0] == "wide" { wide(words[1]); return 0 }
-        if words.len() == 3 && words[0] == "moved" { return moved(words[1], words[2]) }
-        if words.len() > 1 && words[0] == "page" { for f in words[1..] { page(f) }; return 0 }
-        if words.len() > 2 && words[0] == "last" {
-            for f in words[1..] { let _ = (try run(f, ["env", "BLOOD_CPU=generic", "blood", "build", "--opt", "z", "-o", file_for(f)])).is_ok() }
-            pages(words[1..].to_vec())
-            let newest = words[words.len() - 1]
-            for i in 0..2 { round(newest, "all tests, ${i + 1} of 2", []) }
-            let numbers = start(BESIDE[1].1)
-            for i in 0..2 { round(newest, "the red test beside a path of 500 parts, ${i + 1} of 2", [RED]) }
-            stop(numbers)
-            let _ = text_of("touch /tmp/hound-try-gaps")
-            for i in 0..2 { gaps(newest, "all tests and the gaps, ${i + 1} of 2") }
-            return 0
-        }
-        if words.len() < 3 { std.sys.Stdio.eprintln("say how often the red test, how often all tests, and which folders"); return 2 }
-        let (red, all) = (std.text.parse_u64(words[0]) ?? 1, std.text.parse_u64(words[1]) ?? 1)
-        let folders = words[2..].to_vec()
-        for line in ["sw_vers", "sysctl hw.ncpu hw.memsize", "mount", "uptime"] { let _ = (try run(".", line.split(" "))).is_ok() }
-        for f in folders { let _ = (try run(f, ["env", "BLOOD_CPU=generic", "blood", "build", "--opt", "z", "-o", file_for(f)])).is_ok() }
-        for (what, how) in BESIDE {
-            std.sys.Stdio.eprintln("\n######## beside it: $what")
-            let numbers = start(how)
-            for i in 0..2 { for f in folders { look(f, i) } }
-            stop(numbers)
-        }
-        for i in 0..red { for f in folders {
-            // Without that program beside it, it's only luck whether one is there.
-            let numbers = start(BESIDE[1].1)
-            round(f, "the red test beside a path of 500 parts, ${i + 1} of $red", [RED])
-            stop(numbers)
-        } }
-        for i in 0..all { for f in folders { round(f, "all tests, ${i + 1} of $all", []) } }
-        0
     }
 }
 
-/// Where the program from this folder goes.
-priv fn file_for(folder: str) -> str needs { std.sys.Env } { "${base()}/hound-try-${folder.replace("/", "-")}" }
-
-/// Where all of this goes. Only a try somewhere else than on GitHub needs another place.
-priv fn base() -> str needs { std.sys.Env } { match std.os.env_bytes("HOUND_TRY_IN") { .Some(b) => b.into_str_lossy(), .None => "/tmp" } }
-
-/// Starts a program that does nothing for a while, with such a command line, in a new folder. Answers with its number.
-priv fn start(how: str) -> str needs { std.sys.Env, std.sys.Process } {
-    text_of("code() { for i in $$(seq $$1); do echo \"import { part$$i } from './components/part$$i/index.js'; // see /docs/parts/part$$i.md\"; done; }
-cd \"$$(mktemp -d ${base()}/hound-try-place.XXXXXX)\" || exit; more=0; $how
-for i in $$(seq 0 $$more); do perl -e 'sleep 900' -- \"$$@\" > /dev/null 2>&1 < /dev/null & echo $$!; done").replace("\n", " ").trim().clone()
+/// Makes `many` git projects with npm's packages in `place`, all of them twelve days old, and called `p1` and so on.
+priv fn make(place: str, many: u64) needs { std.sys.Process, std.sys.Stdio } {
+    std.sys.Stdio.eprintln(text_of("cd '$place' || exit; sw_vers; sysctl hw.ncpu hw.memsize; uptime; df -i / /System/Volumes/Data
+sudo mdutil -a -i off; sudo systemsetup -setusingnetworktime off
+mkdir seed; (cd seed && npm init --yes > /dev/null && npm install --no-fund --no-audit express)
+sudo date $$(date -v-12d +%m%d%H%M%Y.%S)
+for i in $$(seq 1 $many); do mkdir p$$i; cp seed/package.json seed/package-lock.json p$$i; (cd p$$i && echo node_modules > .gitignore && echo 'setTimeout(() => {}, 900000)' > server.js && git init -q && git add . && git -c user.name=x -c user.email=x@example.com commit -qm x && npm ci --offline --no-fund --no-audit) > /dev/null; done
+sudo date $$(date -v+12d +%m%d%H%M%Y.%S)
+date; ls -d p*/node_modules/express | wc -l").trim())
 }
 
-/// Ends those that `start` has started.
-priv fn stop(numbers: str) needs { std.sys.Process } { let _ = text_of("kill $numbers") }
-
-/// Lets the program from this folder look at an empty folder, and shows how long that took and what it said and noted.
-priv fn look(folder: str, i: u64) needs { std.sys.Env, std.sys.Process, std.sys.Stdio } {
-    let page = text_of("log=/tmp/hound-try.log; touch $$log; before=$$(wc -l < $$log); mkdir -p ${base()}/hound-try-empty; TIMEFORMAT='%R s'
-time ${file_for(folder)} ${base()}/hound-try-empty 2>&1 | grep -v '^$$' | tail -n 3; tail -n +$$((before + 1)) $$log | grep -v ' walked\\| aside' | cut -c 1-700")
-    std.sys.Stdio.eprintln("---- $folder, ${i + 1}:\n${page.trim()}")
-}
-
-/// Lets each version look at the same places, one right after the other. Shows the newest page, and what's different in the older ones.
-priv fn pages(folders: Vec<str>) needs { std.sys.Env, std.sys.Process, std.sys.Stdio } {
-    let place = text_of("cd \"$$(mktemp -d ${base()}/hound-try-shops.XXXXXX)\" && pwd -P").trim().clone()
-    let _ = text_of("cd '$place' && head -c 90000000 /dev/zero > keep && mkdir shop used && for p in shop used; do echo '{\"name\":\"x\",\"version\":\"1.0.0\",\"dependencies\":{\"typescript\":\"5.9.3\"}}' > $$p/package.json; (cd $$p && npm install --no-audit --no-fund; git init -q; git add package.json package-lock.json; git -c user.name=x -c user.email=x@example.com commit -qm x); done")
-    let number = text_of("cd '$place/used' && (exec node -e 'require(\"typescript\"); setTimeout(() => {}, 1800000)') > /dev/null 2>&1 < /dev/null & echo $$!").trim().clone()
-    let last = folders.len() - 1
-    for where in [place.clone(), "/Users/runner", ""] {
-        std.sys.Stdio.eprintln("\n######## pages: hound $where")
-        for i in 0..folders.len() { std.sys.Stdio.eprintln(text_of("TIMEFORMAT='${folders[i]}: %R s'; time ${file_for(folders[i])} $where > ${base()}/hound-try-page-$i.txt 2>&1").trim()) }
-        std.sys.Stdio.eprintln(text_of("cat ${base()}/hound-try-page-$last.txt"))
-        for i in 0..last { std.sys.Stdio.eprintln("---- ${folders[i]} (<) against ${folders[last]} (>)\n${text_of("diff ${base()}/hound-try-page-$i.txt ${base()}/hound-try-page-$last.txt && echo the same").trim()}") }
+/// `hound clean` in one small project each time, first as on GitHub's Macs, where everybody may open everything, then as on a person's Mac, where
+/// Hound leaves out 120 folders that macOS would ask about.
+priv fn small(out: str) -> u8 needs { std.sys.Process, std.sys.Stdio } {
+    let place = text_of("cd \"$$(mktemp -d \"$$HOME/hound-try-small.XXXXXX\")\" && pwd -P").trim().clone()
+    make(place, 61)
+    let rules = "$place/rules"
+    let _ = text_of("echo '(version 1) (allow default) (deny file-read-data (subpath \"/Library/Application Support/com.apple.TCC\"))' > '$rules'
+mkdir -p ~/Library/Caches/com.apple.hound-try-{1..90} ~/Library/'Application Support'/com.apple.hound-try-{1..30}")
+    let n: u64 = 0
+    for (state, before) in [("open", ""), ("guarded", "sandbox-exec -f '$rules'")] {
+        for i in 0..7 { for k in 0..3 { n += 1; clean(state, before, out, PLAIN[(k + i) % 3], "$place/p$n") } }
+        for i in 0..3 { for k in 0..3 { n += 1; clean(state, before, out, TIMED[(k + i) % 3], "$place/p$n") } }
     }
-    stop(number)
+    // This one asks twice each time, in the old way and in the new one, and notes where they differ. The paths lead through links, and to a server.
+    let numbers = text_of("cd '$place' && mkdir -p deep/er && ln -s deep/er in && for words in '/tmp/x /var/log/system.log /home/somebody/app /etc/hosts' '../../.. ../../p61 ../../in/x ../../in/.. ../../in/../../p61/server.js ../../in' '/System/Volumes/Data/home/x /home /home/../etc/hosts /usr/local/bin/node /opt/homebrew/bin/npm' '/Volumes /Volumes/../etc/../tmp/../var//log/./x /dev/null /dev/fd/0'; do (cd deep/er && exec perl -e 'sleep 900' -- $$words) > /dev/null 2>&1 < /dev/null & echo $$!; done").replace("\n", " ").trim().clone()
+    for (state, before) in [("open", ""), ("guarded", "sandbox-exec -f '$rules'")] {
+        std.sys.Stdio.eprintln(text_of("sleep 1; log=/tmp/hound-try.log; from=$$(wc -l < $$log); $before '$out/bothquick' '$place/p61' | tail -n 12
+echo '######## both ways, $state'; tail -n +$$((from + 1)) $$log | grep ' both ' | cut -d' ' -f3- | sed 's/ for .*//' | sort | uniq -c; tail -n +$$((from + 1)) $$log | grep DIFFERENT | cut -d' ' -f3- | sort | uniq -c | sort -rn | head -n 40 | cut -c 1-300").trim())
+    }
+    let _ = text_of("kill $numbers")
+    0
 }
 
-/// What Hound says about projects that somebody has moved to another disk, here an image. A link leads to them: `moved` from the Mac to that disk, and
-/// `stayed` the other way round. Of `both`, there's a copy at each place, and only the new one is in use. First with programs in there, some of which stand
-/// there and others only have it on their command line, then without, and at last without that disk. All projects are twelve days old.
-priv fn moved(hound: str, cured: str) -> u8 needs { std.sys.Env, std.sys.Process, std.sys.Stdio } {
+/// Lets one version clean this project, and shows how long that took, whether its packages are gone, and what it noted.
+priv fn clean(state: str, before: str, out: str, name: str, project: str) needs { std.sys.Process, std.sys.Stdio } {
+    std.sys.Stdio.eprintln(text_of("log=/tmp/hound-try.log; touch $$log; from=$$(wc -l < $$log); TIMEFORMAT=%R
+took=$$( { time $before '$out/$name' clean '$project' > /tmp/hound-try-page 2>&1; } 2>&1 )
+echo \"######## small $state $name $$took $$([ -e '$project/node_modules' ] && { echo stays; cat /tmp/hound-try-page; } || echo gone)\"
+tail -n +$$((from + 1)) $$log | cut -d' ' -f1,3- | cut -c 1-460").trim())
+}
+
+/// Looks through this whole Mac in turns, with programs in the projects and without. In the last job, only the looks without any took longer
+/// than a minute. Some projects are on an image, with a link that leads there, as in that job.
+priv fn whole(out: str) needs { std.sys.Process, std.sys.Stdio } {
     let other = "/Volumes/HoundTry"
     let place = text_of("cd \"$$(mktemp -d \"$$HOME/hound-try-moved.XXXXXX\")\" && pwd -P").trim().clone()
     std.sys.Stdio.eprintln(text_of("cd '$place' || exit
@@ -124,80 +79,47 @@ mkdir seed stayed both $other/moved $other/both; ln -s $other/moved moved; ln -s
 sudo date $$(date -v-12d +%m%d%H%M%Y.%S)
 for p in moved/shop moved/api $other/both/shop stayed/shop stayed/api both/shop; do mkdir $$p; cp seed/package.json seed/package-lock.json $$p; (cd $$p && echo node_modules > .gitignore && echo 'setTimeout(() => {}, 900000)' > server.js && git init -q && git add . && git -c user.name=x -c user.email=x@example.com commit -qm x && npm ci --offline --no-fund --no-audit); done
 sudo date $$(date -v+12d +%m%d%H%M%Y.%S)
-date; mount | grep HoundTry; ls -l . $other"))
-    if !text_of("mount").contains(" on $other ") { return 1 }
-    let quiet = "> /dev/null 2>&1 < /dev/null & echo $$!"
-    let numbers = text_of("cd '$place'
+date; mount | grep HoundTry"))
+    rounds(out, place, 4)
+}
+
+/// The looks themselves. The order changes, so that no version always comes first.
+priv fn rounds(out: str, place: str, many: u64) needs { std.sys.Process, std.sys.Stdio } {
+    let (other, quiet) = ("/Volumes/HoundTry", "> /dev/null 2>&1 < /dev/null & echo $$!")
+    for i in 0..many {
+        let numbers = text_of("cd '$place'
 (cd moved/shop && exec sleep 900) $quiet
 (cd / && exec node '$place/moved/api/server.js') $quiet
 (cd $other/stayed/shop && exec sleep 900) $quiet
 (cd / && exec node $other/stayed/api/server.js) $quiet
-(cd $other/both/shop && exec sleep 900) $quiet").replace("\n", " ").trim().clone()
-    std.sys.Stdio.eprintln(text_of("sleep 2; ps -o pid,command -p ${numbers.replace(" ", ",")}"))
-    for line in ["", "clean", "clean $place/moved/shop", "clean $place/moved/api", "clean $place/moved", "clean $other/stayed/shop", "clean $place/stayed/api", "$place/both/shop"] { say("with programs", hound, line) }
-    for line in ["$place/moved/shop", "$place/moved/api", "$place/stayed/shop", "$place/stayed/api", "$place/both/shop"] { say("with programs, and with the cure", cured, line) }
-    stop(numbers)
-    for line in ["", "clean $place/moved/shop", "clean $place/moved", "clean"] { say("without programs", hound, line) }
-    let number = text_of("(cd $other/both/shop && exec sleep 900) $quiet").trim().clone()
-    std.sys.Stdio.eprintln(text_of("sleep 1; hdiutil detach -force $other"))
-    for line in ["clean $place/moved/shop", "$place/stayed"] { say("without that disk, but with a program that stood there", hound, line) }
-    stop(number)
+(cd $other/both/shop && exec sleep 900) $quiet
+sleep 1").replace("\n", " ").trim().clone()
+        look("with programs", out, TIMED[1])
+        let _ = text_of("kill $numbers")
+        look("without programs", out, TIMED[1 - i % 2])
+        look("without programs", out, TIMED[i % 2])
+    }
+}
+
+/// One look through this whole Mac, with what it noted, what other programs did meanwhile, and how much was read from the disk.
+priv fn look(when: str, out: str, name: str) needs { std.sys.Process, std.sys.Stdio } {
+    std.sys.Stdio.eprintln(text_of("cd /tmp; log=/tmp/hound-try.log; touch $$log; from=$$(wc -l < $$log); users() { ps -Axo pid=,time=,comm=; }
+users > users.before; iostat -dI > disk.before; begin=$$(date +%s)
+/usr/bin/time -l '$out/$name' > page.txt 2> times.txt
+end=$$(date +%s); users > users.after; iostat -dI > disk.after
+[ $$((end - begin)) -gt 60 ] && touch /tmp/hound-try-slow
+echo \"######## whole $$(date +%H:%M:%S) $when $name:$$(awk '/ real / { printf \" %s s, user %s, sys %s\", $$1, $$3, $$5 } /block input|instructions retired|cycles elapsed|context switches|page faults|maximum resident/ { n = $$1; $$1 = \"\"; printf \",%s %s\", $$0, n }' times.txt); in use $$(grep -c 'running in there' page.txt), may go $$(grep -c 'brings it back' page.txt)\"
+echo \"load $$(uptime | sed 's/.*averages*: //'), disk before: $$(tail -n 1 disk.before), after: $$(tail -n 1 disk.after)\"
+awk 'function s(t, a, n) { n = split(t, a, \":\"); return n == 3 ? a[1] * 3600 + a[2] * 60 + a[3] : a[1] * 60 + a[2] } NR == FNR { b[$$1] = s($$2); next } { d = s($$2) - b[$$1]; if (d > 0.7) { c = $$0; sub(/^ *[0-9]+ +[0-9:.]+ +/, \"\", c); printf \"%.1f s of %s\\n\", d, c } }' users.before users.after | sort -rn | head -n 8
+tail -n +$$((from + 1)) $$log | cut -d' ' -f1,3- | cut -c 1-420").trim())
+}
+
+/// If no look took longer than a minute so far, the strange step comes first, as in the last job, and then a few more.
+priv fn after(out: str) -> u8 needs { std.sys.Process, std.sys.Stdio } {
+    if !text_of("ls /tmp/hound-try-slow 2> /dev/null").is_empty() { std.sys.Stdio.eprintln("there was one"); return 0 }
+    std.sys.Stdio.eprintln(text_of("'$out/strange' '$out/plain53' 2>&1 | tail -n 40"))
+    rounds(out, text_of("ls -d ~/hound-try-moved.* | head -n 1").trim().clone(), 3)
     0
-}
-
-/// Lets Hound do this, and shows its page.
-priv fn say(when: str, hound: str, line: str) needs { std.sys.Process, std.sys.Stdio } {
-    std.sys.Stdio.eprintln(text_of("TIMEFORMAT='(%R s)'; echo '######## $when: ${hound.split("/")[hound.split("/").len() - 1]} $line'; time '$hound' $line 2>&1").trim())
-}
-
-/// How long `hound clean` takes in four new folders where nothing may go: an empty one, an empty project, a project whose packages are new, and the
-/// folder around that one. Only there, Hound looks through all of this machine for who borrows these packages.
-priv fn wide(hound: str) needs { std.sys.Env, std.sys.Process, std.sys.Stdio } {
-    let (list, begin) = ("'{\"name\":\"x\",\"version\":\"1.0.0\",\"dependencies\":{\"ms\":\"2.1.3\"}}'", "cd \"$$(mktemp -d ${base()}/hound-try-wide.XXXXXX)\" && pwd -P")
-    let place = text_of(begin).trim().clone()
-    std.sys.Stdio.eprintln(text_of("uname -sr; df -i / /System/Volumes/Data 2> /dev/null || df -i /; cd '$place' && mkdir -p empty project around/shop && git init -q project && cd around/shop && echo $list > package.json && npm install --no-audit --no-fund && git init -q && git add package.json package-lock.json && git -c user.name=x -c user.email=x@example.com commit -qm x"))
-    for i in 0..3 { for f in ["empty", "project", "around/shop", "around"] {
-        std.sys.Stdio.eprintln(text_of("TIMEFORMAT='######## hound clean $f, ${i + 1} of 3: %R s'; time '$hound' clean '$place/$f' > '$place/page' 2>&1; cat '$place/page'").trim())
-    } }
-}
-
-/// The test about deleted files, and the page that it sees.
-priv fn page(folder: str) needs { std.sys.Process, std.sys.Stdio } {
-    std.sys.Stdio.eprintln("\n######## $folder: deleted files")
-    let before = text_of("touch /tmp/hound-try.log; wc -l < /tmp/hound-try.log").trim().clone()
-    let _ = (try run(folder, ["env", "BLOOD_NO_VERDICT_CACHE=1", "blood", "test", "--timeout", "90", "--show-output", DELETED])).is_ok()
-    std.sys.Stdio.eprintln(text_of("tail -n +$$(($before + 1)) /tmp/hound-try.log | sed -n '/PAGE/,$$p' | cut -c 1-420"))
-}
-
-/// One round of tests, then what Hound noted, and how long its questions took.
-priv fn round(folder: str, what: str, only: Vec<str>) needs { std.sys.Process, std.sys.Stdio } {
-    std.sys.Stdio.eprintln("\n######## $folder: $what")
-    let before = text_of("wc -l < /tmp/hound-try.log").trim().clone()
-    let words: Vec<str> = ["env", "BLOOD_NO_VERDICT_CACHE=1", "blood", "test", "--timeout", "90", "--show-output", "--slowest", "150"]
-    words.append_move(only.clone())
-    let _ = (try run(folder, words)).is_ok()
-    std.sys.Stdio.eprintln(text_of("news() { tail -n +$$(($before + 1)) /tmp/hound-try.log; }; news | grep 'GAVE UP\\|no step\\|went on\\|was back\\|slow' | cut -c 1-300 | head -n 60
-news | grep 'answer:' | sed -E 's/.*known after ([0-9]+) ms.*/\\1/' | sort -n | awk '{ a[NR] = $$1; s += $$1 } END { print \"questions\", NR, \"median\", a[int((NR + 1) / 2)], \"most\", a[NR], \"together\", s, \"ms\" }'"))
-}
-
-/// All tests, and each "fresh" shop that they made, with the time between its last file and its first link.
-priv fn gaps(folder: str, what: str) needs { std.sys.Process, std.sys.Stdio } {
-    let before = text_of("cat /tmp/hound-try.log 2> /dev/null | wc -l").trim().clone()
-    round(folder, what, [])
-    std.sys.Stdio.eprintln(text_of("tail -n +$$(($before + 1)) /tmp/hound-try.log | grep ' gap' | cut -d' ' -f3- | head -n 200"))
-}
-
-/// Starts a program in a folder, and shows what it prints, but not each test that just passed.
-priv fn run(folder: str, words: Vec<str>) needs { std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
-    let command = std.sys.argv_command(words)
-    command.cwd = folder.clone()
-    command.stdout = .Capture
-    command.stderr = .MergeStdout
-    let out = std.sys.Process.run_status(command)?
-    let lines = [line.clone() for line in out.stdout.split("\n") if !line.is_empty()]
-    let i: u64 = 0
-    while i < lines.len() { if i + 1 < lines.len() && lines[i + 1].starts_with("  pass ") { i += 3 } else { std.sys.Stdio.eprintln(lines[i]); i += 1 } }
-    std.sys.Stdio.eprintln("(${std.text.join(words, " ")}: ${out.elapsed_ms} ms, ${out.status})")
 }
 
 /// All that a script prints.
