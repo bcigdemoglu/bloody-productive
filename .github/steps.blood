@@ -64,11 +64,18 @@ priv fn check(package: str) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio }
 }
 
 /// Builds a package for this kind of machine, as one file that needs nothing else.
-priv fn build(package: str, file: str) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Broken, std.sys.IoError } {
+priv fn build(package: str, file: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Broken, std.sys.IoError } {
     let whole = "${std.sys.Fs.resolve(".")?}/$file"
     // Otherwise it would only run on newer processors, and with each LLVM, another file would come out.
-    let words: Vec<str> = ["env", "BLOOD_CPU=generic", "BLOOD_RELEASE_CC=clang", "blood", "build", "--opt", "z", "-o", whole]
-    if std.os.linux() { words.append_move(["--target", "${hear(".", ["uname", "-m"])?.trim()}-unknown-linux-musl"]) }
+    let words: Vec<str> = ["env", "BLOOD_CPU=generic", "BLOOD_RELEASE_CC=clang", "blood", "build", "--opt", "z", "-o", whole.clone()]
+    if std.os.linux() {
+        let machine = hear(".", ["uname", "-m"])?.trim().clone()
+        // Blood only notices at the end, and says so four lines above ours.
+        if std.sys.Env.var("BLOOD_MUSL_SYSROOT") is .None && !std.sys.Fs.exists("/usr/lib/$machine-linux-musl/libc.a")? {
+            fail Broken { what: "musl is missing, which lets the file run on every Linux: sudo apt-get install musl-dev. If it only has to run here: cd $package && blood build -o $whole" }
+        }
+        words.append_move(["--target", "$machine-unknown-linux-musl"])
+    }
     start(package, words)?
     if std.os.linux() {
         // This only says which compilers were there, down to their last update.
