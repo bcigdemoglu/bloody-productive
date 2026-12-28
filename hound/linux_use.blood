@@ -61,7 +61,7 @@ pub struct Gone { pub id: FileId, pub place: std.bytes.Bytes, pub bytes: u64, pu
 /// of the same line, such as `| tail`. `None` if Linux doesn't tell. `hound` is Hound's number, or `self`.
 /// `steps` goes up with every program, so others can see that Hound isn't stuck. Deleted files on `disks` go into `gone`.
 pub fn in_use(move hound: str, mut gone: Vec<Gone>, disks: Vec<Disk> = [], steps: std.sync.Atomic<u64> = std.sync.Atomic.new(0)) -> Option<Map<FileId, str>> needs { std.os.Libc, Sys } {
-    if std.os.target() is .MacOs { return mac_in_use(std.os.current_pid().to_i32(), steps) }
+    if std.os.target() is .MacOs { return mac_in_use(std.os.current_pid().to_i32(), mut gone, disks, steps) }
     let ours: Vec<str> = []
     while program(hound) is .Some(p) {
         ours.push(p.0)
@@ -120,12 +120,9 @@ priv fn look_into(mut all: Map<FileId, str>, mut outputs: Vec<FileId>, mut seen:
     let buf = [0u8; 4096]
     for o in open {
         let (e, kind) = at(proc, std.bytes.of_str("$number/fd/${o.name}"))
-        let disk = std.bytes.of_str("disk ${e.id.dev}")
-        if kind == PLAIN && e.links == 0 && e.bytes >= SMALL && !used.contains(e.id) && !disks.is_empty() && !seen.contains(disk) {
+        if kind == PLAIN && e.links == 0 && e.bytes >= SMALL && !used.contains(e.id) && !disks.is_empty() {
             if gone.find_index({ g => g.id == e.id }) is .Some(i) { gone[i].others += 1 }
-            else if place_of(number, o.name, proc, here, disks) is .Some(place) { gone.push(Gone { id: e.id, place, bytes: e.bytes, who: called(p.1, std.text.from_utf8_lossy(words), number) }) }
-            // Browsers have hundreds that are only in memory.
-            else if !disks.any({ d => d.has(e.id.dev) }) { let _ = seen.insert(disk) }
+            else if place_of(number, o.name, proc, here, disks, mut seen) is .Some(place) { gone.push(Gone { id: e.id, place, bytes: e.bytes, who: called(p.1, std.text.from_utf8_lossy(words), number) }) }
         }
         if kind is FOLDER | PLAIN { used.push(e.id) }
         if kind == FOLDER { used.append_move(names_of(buf[0..(try std.os.readlinkat(proc, "$number/fd/${o.name}", mut buf)).unwrap_or(0)])) }
@@ -153,13 +150,16 @@ priv fn look_into(mut all: Map<FileId, str>, mut outputs: Vec<FileId>, mut seen:
 
 /// Where the deleted file was that a program has open as `file`, by the names that folders have here. `None` if that isn't on
 /// `disks`, such as if it's only in memory.
-priv fn place_of(number: str, file: str, proc: std.os.DirFd, here: Vec<(str, Vec<u8>, Vec<u8>)>, disks: Vec<Disk>) -> Option<std.bytes.Bytes> needs { std.os.Libc, Sys } {
+priv fn place_of(number: str, file: str, proc: std.os.DirFd, here: Vec<(str, Vec<u8>, Vec<u8>)>, disks: Vec<Disk>, mut seen: Set<Vec<u8>>) -> Option<std.bytes.Bytes> needs { std.os.Libc, Sys } {
     let (link, top) = ([0u8; 4096], [0u8; 4096])
     let path: [u8] = link[0..std.os.readlinkat(proc, "$number/fd/$file", mut link) ?? 0]
-    if !path.ends_with(b" (deleted)") { return .None }
-    // Such as `mnt_id:	29`. A program in a jail only has the mounts in there, but Hound may have the one around it.
-    let id = read_plain(std.bytes.of_str("/proc/$number/fdinfo/$file"))?.into_str_lossy().lines().find({ l => l.starts_with("mnt_id:") })?.replace("mnt_id:\t", "")
-    for whose in [number.clone(), "self"] { if (mount_list(whose) ?? "").lines().find({ l => l.starts_with("$id ") }) is .Some(line) {
+    // Browsers have hundreds that are only in memory.
+    if !path.ends_with(b" (deleted)") || path.starts_with(b"/memfd:") { return .None }
+    // Such as `mnt_id:	29`.
+    let mount = read_plain(std.bytes.of_str("/proc/$number/fdinfo/$file"))?.into_str_lossy().lines().find({ l => l.starts_with("mnt_id:") })?
+    if seen.contains(std.bytes.of_str(mount)) { return .None }
+    // A program in a jail only has the mounts in there, but Hound may have the one around it.
+    for whose in [number.clone(), "self"] { if (mount_list(whose) ?? "").lines().find({ l => l.starts_with("${mount[8..]} ") }) is .Some(line) {
         let its = mount_in_line(line)
         let on_disk = under(its.1, inside(path[0..path.len - 10], under(top[0..std.os.readlinkat(proc, "$whose/root", mut top) ?? 0], its.2[1..]))?)
         // A container has other names for its folders, and what's new in its own layer is in a folder of the disk below.
@@ -168,8 +168,9 @@ priv fn place_of(number: str, file: str, proc: std.os.DirFd, here: Vec<(str, Vec
         if upper.len() > 1 { places.push((its.0.clone(), [47], unescape(upper[1].split(",")[0]).into_vec())) }
         for m in places { if m.0 == its.0 && inside(on_disk, m.1) is .Some(rest) {
             let dev = at(proc, m.2).0.id.dev
-            if disks.any({ d => d.has(dev) }) { return .Some(under(m.2, rest)) }
+            if disks.any({ d => d.folders.any({ f => f.1.id.dev == dev }) }) { return .Some(under(m.2, rest)) }
         } }
+        let _ = seen.insert(std.bytes.of_str(mount))
     } }
     .None
 }
