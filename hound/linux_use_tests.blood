@@ -78,7 +78,7 @@ test "Hound sees which program uses a file or a folder, under any name" {
     }
 }
 
-test "links that lead in a circle don't hold Hound up" {
+test "links that lead in a circle don't hold Hound up, and whoever started it doesn't run from what they lead to" {
     provide { std.sys.Host, std.os.Libc, Sys } {
         let t = std.r#test.TempDir.with_prefix("hound")?
         defer { std.r#test.TempDir.close_quiet(move t) }
@@ -87,6 +87,13 @@ test "links that lead in a circle don't hold Hound up" {
         // The program sees something there, such as one in a container. Hound only sees the links.
         note(mut all, mut Set.new(), [], "node", "1", false, std.bytes.of_str("node\0${t.path()}/loop"), b"/", []) { _ => FileId { dev: 1, ino: 1 } }
         assert [id for id in all.keys_view() if id.dev != NAMED].len() == 1
+        // Against having two Reacts, its makers recommend that a library borrows the one of the project that borrows the library.
+        let _ = bash("cd '${t.path()}'; mkdir -p shop/node_modules/react lib/node_modules; touch {shop,lib}/package.json; ln -s ../../lib shop/node_modules; ln -s ../../shop/node_modules/react lib/node_modules")?
+        for (is_ours, who) in [(true, "-"), (false, "node (process 1)")] {
+            let all: Map<FileId, str> = Map.new()
+            note(mut all, mut Set.new(), [], "node", "1", is_ours, std.bytes.of_str("node\0${t.path()}/shop"), b"/", []) { path => number_at(path) }
+            assert (all.get_view(number_at(std.bytes.of_str("${t.path()}/shop/node_modules/react"))) ?? "-") == who
+        }
     }
 }
 
@@ -118,13 +125,16 @@ test "Hound finds what a program uses that has its own /, but only root can star
         let t = std.r#test.TempDir.with_prefix("hound")?
         defer { std.r#test.TempDir.close_quiet(move t) }
         let a = t.path().clone()
-        let (line, root) = if (std.os.current_euid() ?? 1) == 0 { ("chroot . /bin/tail", "") } else { ("/bin/tail", a.clone()) }
+        let is_root = (std.os.current_euid() ?? 1) == 0
+        let (line, root) = if is_root { ("chroot . /bin/tail", "") } else { ("/bin/tail", a.clone()) }
         // With its own `/`, `shop.js` leads somewhere only in there. But what it has in memory, Linux lists as Hound sees it.
-        let number = bash("cd '$a'; mkdir -p shop/node_modules tool/node_modules; touch shop/cli.js; ln -s '$root/shop/cli.js' shop.js; cp --parents /bin/tail $$(ldd /bin/tail | grep -o '/[^ ]*') .; cp $$(grep -om1 '/.*\\.so[.0-9]*$$' /proc/self/maps) tool/node_modules/x.node
-LD_PRELOAD='$root/tool/node_modules/x.node' $line -f '$root/shop.js' > /dev/null 2>&1 & while ! grep -q x.node /proc/$$!/maps; do sleep 0.01; done; echo $$!")?.trim().clone()
-        let users = users_of(["$a/shop/node_modules", "$a/tool/node_modules/x.node"], "self")?
-        let _ = bash("kill -9 $number")?
-        assert users == ["tail (process $number)", "tail (process $number)"]
+        // The link in `app` leads somewhere only in there, too, as after `yarn link`. And Hound first gets to somebody else who stands in `app`.
+        let numbers = bash("cd '$a'; mkdir -p {shop,tool,app,lib}/node_modules; touch shop/cli.js app/package.json; ln -s '$root/shop/cli.js' shop.js; ln -s '$root/lib' app/node_modules; (cd app; exec sleep 20) > /dev/null 2>&1 & echo $$!; cd '$a'; cp --parents /bin/tail $$(ldd /bin/tail | grep -o '/[^ ]*') .; cp $$(grep -om1 '/.*\\.so[.0-9]*$$' /proc/self/maps) tool/node_modules/x.node
+LD_PRELOAD='$root/tool/node_modules/x.node' $line -f '$root/shop.js' '$root/app/package.json' > /dev/null 2>&1 & while ! grep -q x.node /proc/$$!/maps; do sleep 0.01; done; echo $$!")?.trim().split("\n")
+        let users = users_of(["$a/shop/node_modules", "$a/tool/node_modules/x.node", "$a/lib/node_modules"], "self")?
+        let _ = bash("kill -9 ${std.text.join(numbers, " ")}")?
+        let (sleep, tail) = ("sleep (process ${numbers[0]})", "tail (process ${numbers[1]})")
+        assert users == [tail.clone(), tail.clone(), if is_root { tail } else { sleep }]
     }
 }
 
