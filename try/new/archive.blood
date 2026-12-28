@@ -1,0 +1,102 @@
+/// Whether a package is still what npm unpacked. Dates can't always tell, but npm keeps its archives.
+namespace hound
+
+/// Whether everything in the package at `top` is in its `archive`, and the other way round. All its `folders` are in
+/// there. `None` if the archive is missing, broken or huge.
+pub fn is_as_packed(archive: [u8], top: [u8], folders: Vec<std.bytes.Bytes>) -> Option<bool> needs { std.os.Libc, Sys } {
+    let .Ok(file) = (try open(archive)) else { return .None }
+    let is_same = (try compare(file.borrow(), top, folders)).ok()
+    std.os.close_quiet(move file)
+    is_same
+}
+
+priv fn compare(move archive: std.os.BorrowedFd, top: [u8], folders: Vec<std.bytes.Bytes>) -> bool needs { std.os.Libc, Sys } fails { std.os.Errno, std.compress.gzip.Error } {
+    // What's there, and what of it is the same in the archive.
+    let (all, seen): (Set<FileId>, Set<FileId>) = (Set.new(), Set.new())
+    let (buf, long) = (std.bytes.Bytes.zeroed(BUFFER), std.bytes.Bytes.new())
+    for folder in folders {
+        // Python keeps what it has read in there, such as when it compiles another package.
+        if name_of(folder) == b"__pycache__" { continue }
+        let saw_all = read_at(folder, mut buf) { _, e => if !e.is_folder { let _ = all.insert(e.id) } }
+        if !saw_all { return false }
+    }
+    let a = Archive { zip: std.compress.gzip.Reader.with_options(move archive, std.compress.gzip.Options { max_out: HUGE }) }
+    loop {
+        while a.left > 0 { let _ = a.next(std.num.min(a.left, BUFFER))? }
+        // 512 bytes say what comes next. At the end, they're empty.
+        let head = a.next(BLOCK)?.to_vec()
+        if head[0] == 0 { break }
+        let (kind, size) = (head[156], 0u64)
+        for b in head[124..136] { if b >= '0' && b < '8' { size = size * 8 + (b - '0').to_u64() } }
+        // Whatever size a folder claims to have, nothing follows.
+        a.left = if kind == '5' { 0 } else { (size + BLOCK - 1) / BLOCK * BLOCK }
+        // A long name comes before its file, as a file of its own.
+        if kind == 'x' || kind == 'L' {
+            let more = text(a.next(std.num.min(size, BUFFER))?)
+            let from = if kind == 'L' { 0 } else { std.bytes.find(more, 0, more.len, b" path=") + 6 }
+            if from < more.len { long = std.bytes.Bytes.from_vec(more[from..if kind == 'L' { more.len } else { std.bytes.find_byte(more, from, more.len, '\n') }].to_vec()) }
+            continue
+        }
+        let name = if head[262] == 0 && head[345] != 0 { under(text(head[345..500]), text(head[..100])) } else { std.bytes.Bytes.from_vec(text(head[..100]).to_vec()) }
+        if !long.is_empty() { name = std.mem.take(mut long) }
+        // npm leaves out links, and the folder around everything.
+        if !(kind == '0' || kind == '7' || kind == 0) || name.view_of().ends_with(b"/") { continue }
+        let (start, path) = (std.bytes.find_byte(name, 0, name.len(), '/'), std.bytes.Bytes.from_vec(top.to_vec()))
+        path.push_bytes(name.view_range(start, name.len()))
+        if path.view_of().ends_with(b"/.gitignore") { path.truncate(path.len() - 9); path.push_str("npmignore") }
+        match (try std.os.lstat_bytes(path)) {
+            .Ok(s) => {
+                let id = FileId { dev: std.sys.stat_dev(s), ino: std.sys.stat_ino(s) }
+                if all.contains(id) && (std.sys.stat_mode(s) & 0xF000) == PLAIN && a.is_same(path, size, std.sys.stat_size(s).to_u64(), mut buf)? { let _ = seen.insert(id) }
+            },
+            // Of the packages that it brings along, npm only keeps what it needs.
+            .Err(_) => if !name.view_range(start, name.len()).starts_with(b"/node_modules/") || folders.any({ f => f == around(path) }) { return false },
+        }
+    }
+    // Only the end tells whether the archive is whole.
+    while a.zip.next(mut a.all, BUFFER)? is .Some(_) { a.all.clear() }
+    seen.len() == all.len()
+}
+
+/// An archive, and what's unpacked of it. Small machines can't hold a big one as a whole.
+priv struct Archive { priv zip: std.compress.gzip.Reader, priv all: Vec<u8> = [], priv at: u64 = 0, priv left: u64 = 0 }
+
+/// The next `n` bytes, at most `BUFFER`.
+priv fn Archive.next(mut a: Archive, n: u64) -> [u8] from { a } needs { std.os.Libc } fails { std.os.Errno, std.compress.gzip.Error } {
+    if a.at >= BUFFER { a.all = a.all[a.at..].to_vec(); a.at = 0 }
+    while a.all.len() < a.at + n { if a.zip.next(mut a.all, BUFFER)? is .None { fail std.compress.gzip.Error.Truncated } }
+    a.at += n
+    a.left = a.left.saturating_sub(n)
+    a.all[a.at - n..a.at]
+}
+
+/// Whether the file at `path`, which is `length` long, is the same as the next `size` bytes.
+priv fn Archive.is_same(mut a: Archive, path: [u8], size: u64, length: u64, mut buf: std.bytes.Bytes) -> bool needs { std.os.Libc } fails { std.os.Errno, std.compress.gzip.Error } {
+    let .Ok(file) = (try open(path)) else { return false }
+    defer std.os.close_quiet(move file)
+    let (from, at, is_same) = (0u64, 0u64, true)
+    while is_same && from < size {
+        let next = a.next(std.num.min(size - from, BUFFER))?.to_vec()
+        from += next.len()
+        // npm takes a Windows line end out of a program's first line.
+        if at == 0 && length < size && std.bytes.starts_with(next, b"#!") { let _ = next.remove(std.bytes.find(next, 0, next.len(), b"\r\n")) ?? 0 }
+        let mine: [u8] = buf.slice_mut(0, next.len())
+        is_same = file.pread(mut mine, at)? == next.len() && mine == next
+        at += next.len()
+    }
+    is_same && at == length
+}
+
+/// Opens a file without renewing the date of its last reading, as far as Hound may. A pipe doesn't make it wait.
+priv fn open(path: [u8]) -> std.os.Fd needs { std.os.Libc } fails { std.os.Errno } {
+    let file = std.os.open_bytes(path, std.os.O_CLOEXEC | std.os.O_NONBLOCK, 0)?
+    let _ = (try std.os.Libc.fcntl(file.borrow().raw_fd(), std.os.F_SETFL, NO_TRACE)).is_ok()
+    file
+}
+
+/// What's before the first zero.
+priv fn text(raw: [u8]) -> [u8] from { raw } { raw[..std.bytes.find_byte(raw, 0, raw.len, 0)] }
+
+priv const BLOCK: u64 = 512
+/// No package comes near that.
+priv const HUGE: u64 = 1 << 32

@@ -1,0 +1,158 @@
+/// What npm can make again.
+namespace hound
+
+/// npm keeps two lists of packages, both written the same way. `package-lock.json` is the recipe,
+/// and `node_modules/.package-lock.json` says what npm put there. They call a package by its path,
+/// such as `node_modules/a/node_modules/b`.
+@derive(std.Json)
+pub struct NpmList { packages: Map<str, Package> }
+
+@derive(std.Json, std.Eq)
+pub struct Package {
+    /// An address, a path, or nothing if the package came inside another one.
+    resolved: str = "",
+    /// The checksum, such as `sha512-…`.
+    integrity: str = "",
+    link: bool = false,
+    /// npm only runs a package's own script if its list says so.
+    @std.Json(rename: "hasInstallScript") has_script: bool = false,
+    @std.Json(rename: "inBundle") is_inside: bool = false,
+    optional: bool = false,
+    extraneous: bool = false,
+}
+
+/// The list in the file at `path`, if it's one.
+pub fn npm_list(path: [u8]) -> Option<NpmList> needs { std.os.Libc } {
+    let list = try { std.json.decode<NpmList>(read_plain(path)?.into_str()?)? } catch { std.json.Bad { .. } | std.Malformed { .. } => return .None }
+    // npm doesn't install what nothing needs any more, even if it's in there.
+    list.packages.retain { _, p => !p.extraneous }
+    .Some(list)
+}
+
+/// What speaks against npm bringing back what's at `path` now, a file, a folder or a link. Only what's
+/// there matters, because npm lists some packages that it never installed.
+pub fn npm_doubt(installed: NpmList, recipe: NpmList, path: [u8], kind: u16) -> Option<str> {
+    let name = std.text.from_utf8_lossy(path)
+    let .Some(p) = installed.packages.get_view(name) else { return .Some("npm didn't put ${quoted(path)} there") }
+    // pnpm and Deno link to a hidden folder in here, and npm can, too. If npm installs over pnpm's, its recipe has only
+    // the links, and the next time they lead nowhere.
+    if kind == LINK && (!p.link || p.resolved.starts_with("node_modules/")) { return .Some("${quoted(path)} is a link") }
+    if kind != (if p.link { LINK } else { FOLDER }) { return .Some("something else than npm put ${quoted(path)} there") }
+    if recipe.packages.get_view(name) != .Some(p) { return .Some("package-lock.json doesn't have the same ${quoted(path)}") }
+    // A link to a part of the project comes back, and what's inside another package comes with that.
+    if p.link || installed.brings_along(p, name) { return .None }
+    // From git, npm doesn't look at the checksum. Without an address, it asks its usual server.
+    let is_from_a_server = p.resolved.is_empty() || p.resolved.starts_with("http")
+    if is_from_a_server && !p.integrity.is_empty() { .None } else { .Some("${quoted(path)} may exist nowhere else") }
+}
+
+/// Why `npm ci` may refuse to work in `top`, such as after somebody changed a version in `package.json`, and npm
+/// hasn't written that into its recipe yet.
+pub fn npm_refusal(top: [u8], recipe: NpmList) -> Option<str> needs { std.os.Libc } {
+    let list = read_text(top, "package-lock.json")
+    let text = std.bytes.of_str(list)
+    let start = 0
+    for at in recipe.packages.keys_view() {
+        // What's outside of the project has recipes of its own.
+        if at.contains("node_modules/") || at.starts_with("..") { continue }
+        let file = if at.is_empty() { "package.json" } else { "$at/package.json" }
+        if !at.is_empty() && is_missing(under(top, std.bytes.of_str(file))) { continue }
+        let own = read_text(top, file)
+        // It isn't a package from npm's list, but this says whether it's JSON.
+        if (try std.json.decode<Package>(own)) is .Err(_) { return .Some("Hound can't read ${quoted(std.bytes.of_str(file))}") }
+        // npm notes in the recipe what the project and each of its parts want, word for word.
+        start = std.bytes.find(text, start, text.len(), std.bytes.of_str("\"$at\": {"))
+        let end = std.bytes.find(text, start, text.len(), b"\"node_modules/")
+        let wishes = wishes(own)
+        for (kind, name, version) in wishes {
+            if kind == OPTIONAL || std.bytes.find(text, start, end, std.bytes.of_str("\"$name\": \"$version\"")) < end { continue }
+            let nearest = "$at/node_modules/$name"
+            let there = recipe.packages.get_view(if recipe.packages.contains_str(nearest) { nearest } else { "node_modules/$name" })
+            // npm has many rules for versions. These need none: any, such as `*` or `latest`, and exactly the one that's
+            // there. A part of the project says its version itself.
+            let exact = version.trim_matches("^~=")
+            let fits = match there {
+                .Some(p) => version.trim_matches("*abcdefghijklmnopqrstuvwxyz").is_empty() || p.resolved.ends_with("-$exact.tgz")
+                    || (p.link && read_text(top, "${p.resolved}/package.json").contains("\"version\": \"$exact\"")),
+                // npm doesn't miss an optional one that others should bring.
+                .None => kind == "peerDependencies" && wishes.any({ w => w.0 == OPTIONAL && w.1 == name }),
+            }
+            if !fits { return .Some("\"npm ci\" may refuse: package-lock.json doesn't have the ${quoted(std.bytes.of_str(name))} that ${quoted(std.bytes.of_str(file))} wants. \"npm install\" fixes that") }
+        }
+    }
+    .None
+}
+
+const OPTIONAL: str = "peerDependenciesMeta"
+
+/// The packages that a `package.json` names: in which of its lists, the name, and the version. It has to be JSON.
+/// Reading them into a struct would take 11 KB more, and fail if a list is `null`, which npm doesn't mind.
+priv fn wishes(text: str) -> Vec<(str, str, str)> {
+    let found: Vec<(str, str, str)> = []
+    let (depth, kind) = (0i64, "")
+    // Without those that belong to a word, quotes only stand around words. So every second piece is one.
+    let words = text.replace("\\\\", "").replace("\\\"", "").replace("\\/", "/").split("\"")
+    for i in 0..words.len() {
+        if i % 2 == 0 {
+            for b in std.bytes.of_str(words[i]) { if b == '{' || b == '[' { depth += 1 } else if b == '}' || b == ']' { depth -= 1 } }
+        } else if depth == 1 {
+            kind = words[i].clone()
+        } else if words[i + 1].contains(":") && ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies", OPTIONAL].any({ k => k == kind }) {
+            found.push((kind.clone(), words[i].clone(), if words[i + 1].trim() == ":" { words[i + 2].clone() } else { "?" }))
+        }
+    }
+    found
+}
+
+priv fn read_text(top: [u8], file: str) -> str needs { std.os.Libc } { (read_plain(under(top, std.bytes.of_str(file))) ?? std.bytes.Bytes.new()).into_str_lossy() }
+
+/// Whether the package around `p` brings it along. A project can bundle some, too, even one that somebody made by
+/// hand. npm marks those the same way, but then nothing is around them, or a package that has the mark and an address.
+priv fn NpmList.brings_along(list: NpmList, p: Package, path: str) -> bool {
+    let around = path[..path.rfind("/node_modules/") ?? 0]
+    p.is_inside && p.resolved.is_empty() && around.contains("node_modules/") && !(list.packages.get_view(around) is .Some(it) && it.is_inside && !it.resolved.is_empty())
+}
+
+/// Whether npm can follow the recipe in `folder` without the internet, from its cache. That's usually
+/// `~/.npm`. It wants everything in there, even what nobody installed here.
+pub fn is_in_npm_cache(cache: [u8], recipe: NpmList, folder: [u8]) -> bool needs { std.os.Libc } {
+    for i in 0..recipe.packages.len() {
+        let name = recipe.packages.keys_view()[i]
+        let p = recipe.packages.values_view()[i]
+        // A part of the project is there, and what's inside another package comes with that one.
+        if p.link || !name.contains("node_modules/") || recipe.brings_along(p, name) { continue }
+        // An optional one that nobody installed is for another system.
+        if !(p.is_cached(cache) || (p.optional && kind(under(folder, std.bytes.of_str(name))) == 0)) { return false }
+    }
+    true
+}
+
+priv fn Package.is_cached(p: Package, cache: [u8]) -> bool needs { std.os.Libc } {
+    // Without an address, npm asks its server first. Without a checksum, it can't find the file.
+    if p.resolved.is_empty() || p.integrity.is_empty() { return false }
+    let file = p.archive(cache)
+    // A computer that lost its power can leave an empty file.
+    kind(file) == PLAIN && (try { std.sys.stat_size(std.os.lstat_bytes(file)?) > 0 } catch { std.os.Errno { .. } => false })
+}
+
+/// Where npm keeps the archive that it unpacks. The file's name is the checksum, but in hex and with a slash after the
+/// first and second byte. Blood can decode that, too, but takes 18 KB for it.
+pub fn Package.archive(p: Package, cache: [u8]) -> std.bytes.Bytes {
+    let sum = std.bytes.of_str(p.integrity)
+    let dash = std.bytes.find_byte(sum, 0, sum.len(), '-')
+    let file = under(cache, b"_cacache/content-v2/")
+    file.push_bytes(sum[..dash])
+    let (bits, n) = (0u64, 0u64)
+    for b in sum[dash..] {
+        let six = std.bytes.find_byte(BASE64, 0, 64, b)
+        if six == 64 { continue }
+        bits = (bits << 6 | six) & 0xFFFF
+        n += 6
+        if n % 8 == 6 { continue }
+        if n <= 24 { file.push_byte('/') }
+        file.push_hex(bits >> n % 8 & 255, 2, .Lower)
+    }
+    file
+}
+
+priv const BASE64: [u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"

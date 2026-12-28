@@ -1,0 +1,52 @@
+/// How sizes and paths look on the screen.
+namespace hound
+
+/// Rounded up, just like `df -h` and `du -h` do it, because people compare.
+pub fn size(bytes: u64) -> str {
+    let units = ["B", "KB", "MB", "GB", "TB", "PB"]
+    let i: u64 = 0
+    let unit: u64 = 1
+    while i < 5 && bytes > unit * 1023 {
+        i += 1
+        unit *= 1024
+    }
+    let tenths = bytes / unit * 10 + (bytes % unit * 10 + unit - 1) / unit
+    if i > 0 && tenths < 100 { "${tenths / 10}.${tenths % 10} ${units[i]}" } else { "${(tenths + 9) / 10} ${units[i]}" }
+}
+
+/// What's left of `path` after `folder`, or `None` if it isn't in there.
+pub fn inside(path: [u8], folder: [u8]) -> Option<[u8]> from { path } {
+    let end = if folder.len > 0 && folder[folder.len - 1] == '/' { folder.len - 1 } else { folder.len }
+    if path.len < end || path[0..end] != folder[0..end] { return .None }
+    if path.len == end { return .Some(path[end..end]) }
+    if path[end] == '/' { .Some(path[end + 1..path.len]) } else { .None }
+}
+
+/// `word` the way a shell takes it for one word and nothing else, and readers see all of it.
+pub fn quoted(word: [u8]) -> str {
+    // From `+` to `9` there's also the comma, the dot and the slash.
+    let is_plain = word.all { b => (b >= '+' && b <= '9') || (b >= '@' && b <= 'Z') || b == '_' || (b >= 'a' && b <= 'z') }
+    let is_visible = is_visible(word)
+    let out = std.bytes.Bytes.new()
+    if !is_plain || word.is_empty() { out.push_str(if is_visible { "'" } else { "$'" }) }
+    for b in word {
+        // Three digits are the one way to write a byte that all shells agree on.
+        if !is_visible && (b < ' ' || b > '~' || b == '\'' || b == '\\') { out.push_str("\\${b / 64}${b / 8 % 8}${b % 8}") }
+        else if b == '\'' { out.push_str("'\\''") }
+        else { out.push_byte(b) }
+    }
+    if !is_plain || word.is_empty() { out.push_byte('\'') }
+    out.into_str_lossy()
+}
+
+/// Whether readers can see each character for what it is.
+priv fn is_visible(word: [u8]) -> bool {
+    // Control characters, strange spaces, and what's invisible or changes the direction.
+    let hidden = [
+        (0u32, 0x1Fu32), (0x7F, 0xA0), (0xAD, 0xAD), (0x61C, 0x61C), (0x115F, 0x1160), (0x2000, 0x200F), (0x2028, 0x202F),
+        (0x205F, 0x206F), (0x3164, 0x3164), (0xFE00, 0xFE0F), (0xFEFF, 0xFEFF), (0xFFA0, 0xFFA0), (0xE0000, 0xE0FFF),
+    ]
+    let text = try { std.text.from_utf8_slice(word)? } catch { std.Malformed { .. } => return false }
+    for c in text.chars() { if hidden.any({ r => c >= r.0 && c <= r.1 }) { return false } }
+    true
+}
