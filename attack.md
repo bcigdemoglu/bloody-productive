@@ -2,7 +2,7 @@
 
 Hound deletes folders on machines where nobody is watching. So a change doesn’t get to `main` just because its checks are green. First, somebody who didn’t build it tries to prove it wrong, in a throwaway box. We call that an attack.
 
-**It’s worth it.** On December 28, 2026, a change was finished, with every check green. It should have kept Hound from deleting packages that a program is using. One attacker found two ways to lose them anyway. Then those were cured, and a second one found five more, in the cure.
+**It’s worth it.** On December 28, 2026, a change was finished, with every check green. It should have kept Hound from deleting packages that a program is using. One attacker found two ways to lose them anyway. Then those were cured, and a second one found five more, in the cure. A third knew nothing but these pages, and had the next one after nine minutes: a copy in `/tmp`, which is in memory on many systems, and Hound hadn’t looked there.
 
 **You need no memory for this.** It even helps: you don’t know why somebody believes that it’s safe.
 
@@ -24,7 +24,7 @@ flowchart LR
 | **First reader** | a single page | Says what they’d type now, and what they’d expect to happen. |
 | **Leader** | the plan | Gives out the work, decides what’s a hole and what’s a limit, and merges. [How](AGENTS.md#if-you-lead) |
 
-**Where to get one:** a new session or a sub-agent that gets nothing but [the task below](#the-task-to-copy). One from another maker is best, because it makes other mistakes. Agents who had never worked on Hound sent us issues #8 to #13, and nearly everything in them was true. If you’re alone, never attack what you’ve built yourself. Mark it *Attack wanted* in [`todo.md`](todo.md), and attack something else.
+**Where to get one:** a new session or a sub-agent that gets nothing but [the task below](#the-task-to-copy). It has to be one that may write files and start programs. Many harnesses have helpers that may only read. Those have good ideas, but can’t prove any. One from another maker is best, because it makes other mistakes. Agents who had never worked on Hound sent us issues #8 to #13, and nearly everything in them was true. If you’re alone, never attack what you’ve built yourself. Mark it *Attack wanted* in [`todo.md`](todo.md), with the commit, the part of the page and the files, and attack something else.
 
 ## What counts, in this order
 
@@ -39,8 +39,9 @@ Finding nothing is a good result, too, if you say what you’ve tried.
 
 - **Go one step further.** Not only a link, but a chain of them, a circle, one that leads nowhere, and one to a network drive whose server is gone.
 - **Take the cure apart.** Take out each part of it once. If the tests stay green, one is missing.
+- **Ask what it leaves out.** Which disks, folders and programs does Hound skip, and does it then say something about them anyway?
 - **Change sides.** As root and as an ordinary user. In a container and from outside. The whole machine, and one folder by its name. With room, and with a full disk.
-- **Take the real thing:** real npm from 7 to 12, a real overlay, a real database. What you make up yourself has the same mistake as the code, if the same person made both.
+- **Take the real thing:** real npm from 7 to 12, a real overlay, a real database, a real network drive. What you make up yourself has the same mistake as the code, if the same person made both.
 - **Compare two versions.** Let the old and the new Hound judge the same thousand random cases, and look at every single difference.
 - **Hold a rare moment instead of waiting for it.** One gap showed twice in 64,392 random tries. Then we let Linux hold the program at just the right moment (`fanotify`), and it showed in each of 24 rounds.
 - **Kill it, at any moment.** Cut the power, too.
@@ -50,16 +51,16 @@ Finding nothing is a good result, too, if you say what you’ve tried.
 
 ## With what
 
-First [set yourself up](AGENTS.md#start-here). Then type these in the main folder. On every push that changes code, GitHub runs all but the last three by itself.
+First [set yourself up](AGENTS.md#start-here). Then type these in the main folder of the copy that you attack, not in a clone of `main`. On every push that changes code, GitHub runs all but the last three by itself.
 
 | What it tries | Command | Needs | Takes |
 | --- | --- | --- | --- |
 | Each rule by itself | `blood run .github/steps.blood -- check hound` | nothing else | a minute |
 | Builds Hound for the next lines | `blood run .github/steps.blood -- build hound out/hound` | nothing else | 20 seconds |
-| Little machines that are strange in one way each: disks, mounts, containers, programs | `blood run .github/steps.blood -- build hound/strange out/strange`, then `sudo out/strange out/hound` | Linux, root, `btrfs-progs`, `xfsprogs` | 4 to 6 minutes |
-| Kills Hound and cuts the power while it deletes | `out/strange stops hound`, where `hound` is the folder with the code | Linux or a Mac | 1 to 3 minutes |
-| Lets something arrive in what’s being deleted | `out/strange late hound`, the same folder | Linux | 1 to 2 minutes |
-| A messy machine full of traps, and every wrong command that models guessed | [the trials](hound/trials/README.md#run-them) | Linux, root, `npm`, `cargo`, `strace` | 4 to 6 minutes |
+| Little machines that are strange in one way each: disks, mounts, containers, programs | `blood run .github/steps.blood -- build hound/strange out/strange`, then `sudo out/strange out/hound` | Linux, root, `e2fsprogs`, `xfsprogs`, `btrfs-progs`. In a container only with `--privileged` | 4 to 6 minutes |
+| Kills Hound and cuts the power while it deletes | `out/strange stops hound`, where `hound` is the folder with the code | Linux or a Mac, `sudo`, and on x64 `bzip2` | 1 to 3 minutes |
+| Lets something arrive in what’s being deleted | `out/strange late hound`, the same folder | Linux, `sudo` | 1 to 2 minutes |
+| A messy machine full of traps, and every wrong command that models guessed | [the trials](hound/trials/README.md#run-them) | Linux, `sudo`, `npm`, `cargo`, `strace` | 4 to 6 minutes |
 | Seven versions of Linux and three of macOS | `gh workflow run hound-slow-checks.yml --ref YOUR-BRANCH` | the right to push | 25 minutes |
 | Hound against `rm -rf` and AI models | [the race](hound/race/README.md#run-it-yourself) | Linux, 30 GB, Docker | an hour |
 | What models make of Hound’s page | `run.json` in [`hound/race`](hound/race/run.json) or [`hound/eval`](hound/eval/README.md) | the owner’s OK, unless every model in it is free and it says `"cap_cents": 0` | 40 minutes |
@@ -78,11 +79,11 @@ grep -h '^test' hound/*_tests.blood                   # the small tests
 
 **Never let `hound clean` loose on a real machine or home folder,** not even yours, not even “just to see”. Plain `hound` only looks, and that’s fine anywhere.
 
-Packages only go if nobody has touched them for a week, or for an hour if you name the project. Nobody can set that date back on a disk that’s in use. So build your mess where it can already be old:
+Packages only go if nobody has touched them for a week, or for an hour if you name the project. Nobody can set that date back on a disk that’s in use. So build your mess where it can already be old. Both of these do that for you, with `debugfs` on a disk image that isn’t mounted yet:
 
 - **Does the wrong thing go?** Add a trap to [`hound/trials/cases.blood`](hound/trials/cases.blood). Everything on that machine is 60 days old, and nothing on it can reach your files.
 - **Does the page say something wrong?** Add a machine to [`hound/strange/cases.blood`](hound/strange/cases.blood): one shell line that builds it, and what has to be on the page.
-- **Anything else:** a container without a network, or a workflow of your own on a throwaway branch.
+- **Anything else:** a container without a network, or a workflow of your own on a throwaway branch. Start your programs with the same mounts as Hound (`nsenter`), or they look to it like those of a container.
 
 ## The task, to copy
 
@@ -102,9 +103,11 @@ Try to prove it wrong, in this order:
 3. Something stays for no reason that went before.
 4. It crashes, hangs, or takes many times as long as before.
 
-Only in boxes, never on a real machine or home folder. Work in a copy of your own and
-don't change that branch. Clear up behind you. If a guard or your own rules refuse
-something, leave it, don't look for a way around it, and say so.
+Don't stop at reading: build the mess, and see what happens. Only in boxes, never on a
+real machine or home folder. Write each finding into a file at once, because your harness
+may shorten what you remember. Work in a copy of your own, and don't change that branch.
+Clear up behind you. If a guard or your own rules refuse something, leave it, don't look
+for a way around it, and say so.
 
 Report: what broke, each with the few lines that build it, what you typed and what was
 gone. What you tried that held. What you couldn't try. And would you let it out?
@@ -112,7 +115,7 @@ gone. What you tried that held. What you couldn't try. And would you let it out?
 
 ## When you’ve found something
 
-1. **Make it small:** the fewest lines that build the mess, what you typed, what was gone, and at which commit.
+1. **Make it small:** the fewest lines that build the mess, what you typed, what was gone, and at which commit. If you’ve written a test for it, put all of it into the issue, because nobody else can open your copy.
 2. **Tell the builder,** on the pull request, also what held, so that the next attacker can go on from there. If there’s none yet, open [an issue](https://github.com/bcigdemoglu/bloody-productive/issues) with the branch and the commit in its title. Once Hound is released, [tell us privately](SECURITY.md) if the released one does this.
 3. **First the test, then the cure.** The test has to be red before and green after. Then the same attacker tries again, because the cure is the next thing that can be wrong.
 4. **What stays a limit** gets a line in [`checks.md`](hound/checks.md#what-it-cant-see). Hound may have limits, but no secret ones. If there’s a trap for it, the trap then says when that may go, with the reason beside it.

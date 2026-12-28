@@ -2,13 +2,13 @@
 
 **Only this page on `main` counts.** On a branch it can be old.
 
-**As of December 28, 2026, 05:21 UTC.** Hound works, and an earlier state of 0.1.0 is on `main`. Nothing is published yet, because the owner, [`bcigdemoglu`](https://github.com/bcigdemoglu), wants all open issues solved first. That’s going on right now.
+**As of December 28, 2026, 09:06 UTC.** Hound works, and an earlier state of 0.1.0 is on `main`. Nothing is published yet, because the owner, [`bcigdemoglu`](https://github.com/bcigdemoglu), wants all open issues solved first. That’s going on right now.
 
 **Who leads:** a Claude session of the owner’s. All branches here belong to it and its helpers. If this page is more than two days old and nobody answers in an [issue](https://github.com/bcigdemoglu/bloody-productive/issues), that session is gone, and so are its helpers. Then every line here is free. To lead, [ask the owner](AGENTS.md#if-you-lead).
 
 ## Take something
 
-1. **Pick a line.** *Free* means that nobody’s on it. *Attack wanted* means that it’s built, and that somebody who didn’t build it should [try to break it](attack.md), even if others already have.
+1. **Pick a line.** *Free* means that nobody’s on it. *Attack wanted* means that it’s built, and that somebody who didn’t build it should [try to break it](attack.md), even if others already have. If no line says so, attack what was merged into `claude/hound-next` last. A hole that we know has an example in its line. If yours gets in another way, it’s a new one.
 2. **Push a branch** called after the work, such as `claude/hound-worktrees`, with a prefix of your own. That’s how others see that it’s taken. If the line names a branch, start yours from there. If you can’t push here, fork the repo and open a draft pull request.
 3. **Do one thing on it.** When it’s green and somebody has attacked it, open a pull request: to `claude/hound-next` for whatever is in the first table, and to `main` for pages and setup. Everything else waits on its branch until 0.1.0 is published. After that, it all goes to `main`.
 4. **Change your line here,** in a pull request to `main`. If you stop halfway, write down what somebody without your memory needs: the branch, its last commit, what’s green, what’s left.
@@ -19,16 +19,18 @@ They come together on `claude/hound-next`, in this order:
 
 | | What | Branch | How far |
 | --- | --- | --- | --- |
-| 1 | **Who uses the packages.** Hound still deleted some under a running program: in a chain of projects that borrow from each other, through the links that Yarn, pnpm and Bun make, or on a disk where folders get new numbers. | `claude/hound-borrowed` | Merged into `claude/hound-next` at `215d2ce`, after two attacks. *Attack wanted* on the last cures, from `de3b9c0` on. |
-| 2 | **Compare packages with npm’s own archives,** byte for byte, wherever dates prove nothing ([#13](https://github.com/bcigdemoglu/bloody-productive/issues/13)). | `claude/hound-archive` | Built, green at `9ade6d1`, attacked. The builder is curing what was found, and brings in 1. |
-| 3 | **Deleted files that a program still has open** ([#9](https://github.com/bcigdemoglu/bloody-productive/issues/9)) get a line of their own, with the program’s name. | `claude/hound-deleted` | Built, attacked and cured at `cc664fe`. One small test is red on Macs. The builder looks into that, and brings in 1. |
-| 4 | **New traps,** by somebody who has never seen Hound’s code. | `claude/hound-traps` | Done. Each is red until its cure is in: `core`, `lib`, `yarn-lib`, `tried-out` and `lent` wait for 1, `edited-copy`, `moved-in-copy`, `edited-soon` and `small-copy` for 2, `server` for 3. |
-| 5 | **Start without a memory, in any harness.** This page, the other two, and the setup. | already on `main` | Harnesses and models from other makers are trying it now, and we mend what they stumble over. |
+| 1 | **Who uses the packages.** Hound still deleted some under a running program: in a chain of projects that borrow from each other, through the links that Yarn, pnpm and Bun make, or on a disk where folders get new numbers. | `claude/hound-borrowed` | Merged into `claude/hound-next` at `215d2ce`, after two attacks. A third found what’s now in 4. |
+| 2 | **Deleted files that a program still has open** ([#9](https://github.com/bcigdemoglu/bloody-productive/issues/9)) get a line of their own, with the program’s name. | `claude/hound-deleted` | Merged into `claude/hound-next` at `fb04835`, after an attack, and green on seven versions of Linux and three Macs. *Attack wanted:* “Deleted files” in `hound/checks.md`, `linux_use.blood`, `mac_use.blood` and `main.blood`. |
+| 3 | **Compare packages with npm’s own archives,** byte for byte, wherever dates prove nothing ([#13](https://github.com/bcigdemoglu/bloody-productive/issues/13)). | `claude/hound-archive` | Merged into `claude/hound-next` at `a7f6aeb`, after an attack in several rounds, and green on seven versions of Linux and three Macs. Then Kimi found one more gap in six minutes, cured at `464f268`. *Attack wanted:* “What’s in it, and whether it comes back” in `hound/checks.md`, `archive.blood`, `check.blood` and `npm.blood`. |
+| 4 | **Who uses them from somewhere else.** A copy on another disk doesn’t count yet if it borrows the packages through a link, such as `/tmp/copy/node_modules` to `~/shop/node_modules`. A network drive whose server is gone can keep Hound from ending, although nobody asked about it, such as with `ln -s /nas/log ~/log` and `tail -f ~/log`. And to a program in a container, a folder with the name of our network drive can be something else. | `claude/hound-other-disks` | Being built, on top of 3. A stranger, Kimi and DeepSeek found these holes. |
+| 5 | **New traps,** by somebody who has never seen Hound’s code. | `claude/hound-traps` | Built. Five are red until 4 is in: `scripted`, `my/ui`, `in-memory`, `cloned-to-memory` and `cloned-to-mnt`. One is the opposite of a trap: an old clone on another disk, whose packages have to go. |
+| 6 | **What a stopped Hound left** in git’s folder, such as `.git/hound-look-1835021`. What somebody put in there between Hound’s last look and the deletion was gone. | `claude/hound-next` | Kimi found it. Cured at `a817204`. *Attack wanted:* steps 6 to 8 in `hound/checks.md`, and `clean.blood`. |
+| 7 | **Start without a memory, in any harness.** This page, the other two, and the setup. | on `main` | Harnesses and models from other makers are trying it, and we mend what they stumble over. Since `464f268`, the tests on `claude/hound-next` also hold in containers without `ps`, with `/tmp` in memory, and where nobody may write to `/`. |
 
 **When all of them are in,** whoever leads does the rest:
 
-1. A last pass over the pages. `Hound.md` says “under 900 KB”, and that’s no longer true.
-2. Freeze: from here on, nobody changes `hound/*.blood`.
+1. A last pass over the pages: is each sentence still true?
+2. Freeze: from here on, nobody changes `hound/*.blood`. Start `hound-race.yml` by hand, it’s free, and compare it with the times in `Hound.md` and `hound/race/README.md`.
 3. Push it to `claude/stoic-keller-llmhqb`. That starts everything, also `hound-slow-checks.yml` with its seven Linux versions and three Macs. If GitHub finds no Mac within 15 minutes, run the failed jobs again.
 4. Merge `claude/hound-round` there. It only holds a question for three free models: what do they make of the new rows? That starts a round, for 0 cents.
 5. Open the pull request from there to `main`, with a merge commit, never squashed.
@@ -47,11 +49,13 @@ You can go on with all of it now, on its branch.
 | What | How far |
 | --- | --- |
 | **Cargo,** on `claude/hound-cargo` | *Free.* Built, 80% of `target` goes. [Its page](https://github.com/bcigdemoglu/bloody-productive/blob/claude/hound-cargo/hound/ideas/cargo.md#whats-left) says what’s left, step by step. |
-| **Small things,** on `claude/hound-after` | *Ready.* Smaller code, and npm’s cache at another place. Bring in the new `main` first, and then Cargo. |
+| **Small things,** on `claude/hound-after` | *Ready.* Smaller code, and npm’s cache at another place. Bring in the new `main` first, and then Cargo. How to solve what clashes: `git show e71653f:todo.md`, “When you merge”. |
 | **Long command lines in containers,** `c8b0dea` on `claude/hound-names` | *Ready.* One line more, so Hound follows as many names of a program in a sandbox as of any other. |
 | **An agent in a worktree keeps all of the project’s packages in use,** even if the worktree has packages of its own, such as `shop/.claude/worktrees/two`. | *Free.* They could go, but only for copies with a `.git` of their own: `shop/web` may still need the root’s `tsc`. Bring a real case first. |
 | **Packages from a container’s image** are among those that stay in `hound clean`’s list, though deleting them frees nothing. | *Free* |
 | **A line for Blood’s own cache,** `~/.cache/blood`, among [the folders that Hound knows](hound/known.blood). It had 5.4 GB on our machine after three days, and `blood cache prune --max-gb 3` clears the oldest part. | *Free* |
+| **A newer Blood.** We pin 0.0.22, and 0.0.25 refuses a repo that pins anything older than 0.0.24. So whoever has a newer one can’t just start. | *Free.* Measure size and speed again, and run the slow round, because it has the Macs. |
+| **A dev container,** so that Codespaces, VS Code, Zed and others have Blood from the start: a `.devcontainer/devcontainer.json` with the image `mcr.microsoft.com/devcontainers/base:ubuntu`, which first installs what our setup script asks for, and then runs the script. | *Free.* Both lines work in that image, but nobody has tried the file yet. |
 | **Yarn 4,** on `claude/hound-yarn` | *Free.* Built, 9 of 11 known projects go. [Its page](https://github.com/bcigdemoglu/bloody-productive/blob/claude/hound-yarn/hound/ideas/pnpm-yarn-bun.md#whats-left) says what’s left. |
 | **pnpm, Bun and Yarn 1,** then **`hound duplicates`,** then a disk map | *Free,* once Cargo and Yarn 4 are in. The plans: [pnpm and the others](hound/ideas/pnpm-yarn-bun.md), [duplicates](hound/ideas/duplicates.md). |
 
@@ -64,4 +68,6 @@ You can go on with all of it now, on its branch.
 | `claude/hound-next` | The next `main`. Only whoever leads pushes here. |
 | `claude/stoic-keller-llmhqb` | Rounds with models start here, when a `run.json` changes. **That can cost money.** |
 | `claude/hound-crowd`, `claude/hound-wide` | Tests for Cargo. Its page says what for. |
-| `claude/hound-by-name`, `-get`, `-same-date`, `-small-faults`, `-trials`, `-why`, and all that end in `-try` | Finished |
+| `claude/hound-start` | These pages. They go to `main` in small pull requests. |
+| `claude/hound-by-name`, `-deleted-mac`, `-get`, `-same-date`, `-setup`, `-small-faults`, `-trials`, `-why`, and all that end in `-try` | Finished |
+| `claude/hound-any-box`, `-archive`, `-borrowed`, `-deleted` | In `claude/hound-next`, and finished once that’s on `main` |

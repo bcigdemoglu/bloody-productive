@@ -1,6 +1,6 @@
 # Hound
 
-**Shows what fills a disk, and deletes what can come back: npm’s packages, so far.** A tiny, free command-line tool, for AI agents first and people second, on [Linux cloud machines](hound/research/where-agents-run.md) and on Macs with an Apple chip. All in [Blood](https://github.com/anomalyco/blood), one file under 900 KB for each system. npm’s package has all three, 1.3 MB to download, and even that fits on a floppy disk.
+**Shows what fills a disk, and deletes what can come back: npm’s packages, so far.** A tiny, free command-line tool, for AI agents first and people second, on [Linux cloud machines](hound/research/where-agents-run.md) and on Macs with an Apple chip. All in [Blood](https://github.com/anomalyco/blood), one file under 1 MB for each system. npm’s package has all three, 1.4 MB to download, and even that fits on a floppy disk.
 
 [Bloody Productive](README.md) · [Get Hound](hound/install.md) · **It isn’t released yet.** Everything on this page works, except for what’s under “Later”. Nobody has tried `hound clean` on a Mac of their own yet, only on cloud machines and on GitHub’s Macs.
 
@@ -23,7 +23,7 @@ There’s nothing else to learn, because **a word that Hound doesn’t know can�
 One kind of folder so far: npm’s `node_modules`, if it passes three checks. If Hound can’t make one of them, the folder stays. A few things no check can see, and [we’ve listed them](hound/checks.md#what-it-cant-see).
 
 1. **This machine can make it again.** Git tracks the recipe, `package-lock.json`, and npm still has every package from it in its own cache. So `npm ci` usually brings the folder back without the internet. What can get in the way, mostly a package’s own install script, is on that list, too.
-2. **Nothing in it looks like your work.** Every package in there comes from the recipe, git tracks nothing in there, and no file’s date says that somebody changed it after the install. But what starts with a dot right in there, such as `.env`, doesn’t stop Hound.
+2. **Nothing in it looks like your work.** Every package in there comes from the recipe, git tracks nothing in there, and nobody has changed a file after the install. Where the dates don’t prove that, Hound compares every file with npm’s own archives. But what starts with a dot right in there, such as `.env`, doesn’t stop Hound.
 3. **Nothing says that it’s in use.** For a week, no file in the project changed, and nobody read the packages, as far as the disk notes that. (A Mac’s hardly does.) If the disk was nearly full at the start (under 10% and under 20 GB usable, or nearly out of inodes), an hour is enough. No program works there, and you didn’t start Hound in there. Other open terminals don’t count.
 
 **Name the project,** or a folder in it, such as `hound clean ~/projects/shop`, and Hound is less strict. (`~/projects` alone names none of them.) Then one quiet hour is always enough, even if you’re in there or have just typed `git status`. The packages also go if npm has to download them again, or if Hound can’t see everybody who uses them. iCloud and Dropbox then delete them on your other machines, too. A running program, or anything that looks like your work, still stops it. `hound` says which projects need their name, and why.

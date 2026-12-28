@@ -116,8 +116,9 @@ test "every list has its reason, and the numbers add up" {
             assert page.contains("\n\n\"hound clean $a\" checks again, also who uses these from elsewhere, and then deletes them without asking, 89 MB. Hound found nothing made by hand in them,\nno program running in these projects, and no change there for at least an hour:\n    89 MB  $a/1/shop/node_modules    \"npm ci\" next to it brings it back from npm's cache\n\n")
             assert page.contains("\n\nThese stay, 50 MB, unless you type the folder after \"hound clean\". Then only that one goes:\n    50 MB  $a/2/shop/node_modules    a package was compiled for this machine\n\n")
             assert page.contains("\n\nIn use, so not now, 30 MB:\n    30 MB  $a/3/shop/node_modules    used just now, needs an hour without use\n\n")
-            // Those three don't count twice.
-            assert page.contains("\n\nHound leaves the rest of $a alone, 31 MB, biggest first:\n    21 MB  the rest of $a/4/shop    A person decides.\n   9.4 MB  $a/4/shop/node_modules    npm didn't put node_modules/mine there. A person decides.\n")
+            // Those three don't count twice. Folders only take room on some disks, so `du` knows what it comes to.
+            let rest = du(a)? - du("$a/1/shop/node_modules")? - du("$a/2/shop/node_modules")? - du("$a/3/shop/node_modules")?
+            assert page.contains("\n\nHound leaves the rest of $a alone, ${size(rest)}, biggest first:\n    21 MB  the rest of $a/4/shop    A person decides.\n   9.4 MB  $a/4/shop/node_modules    npm didn't put node_modules/mine there. A person decides.\n")
             assert page.ends_with("\n\nNext: hound clean $a\n0")
             // Now these count as projects, too, and what's on the rest of this machine doesn't matter.
             for folder in ["$a", "$a/2"] { put("$folder/.git/x", 1)? }
@@ -135,7 +136,11 @@ test "every list has its reason, and the numbers add up" {
             assert page.ends_with("\n\nNothing was deleted.\n\nThese stay, 50 MB, unless you type the folder after \"hound clean\". Then only that one goes:\n    50 MB  $a/2/shop/node_modules    a package was compiled for this machine\n\nNot enough room? Ask a person what else can go. This shows what's there: hound\n0")
 
             page = hound("clean $a")?
-            assert page.contains(" usable on / at the start.\n")
+            // On most machines that's `/`. But `/tmp` can be a disk of its own, and in a sandbox, nobody may write to `/`.
+            let start = folder_at(bytes_of(a))?
+            let (all, _) = disks([start.0.clone(), start.0.clone(), start.0.clone()])
+            let on = disks_for(start, start, move all).0
+            assert page.contains(" usable on ${quoted(on[0].path)} at the start.\n")
             assert page.contains("\n\nDeleted. Hound found nothing made by hand in them, no program running in these projects, and no change there for at least an hour:\n    89 MB  $a/1/shop/node_modules    \"npm ci\" next to it brings it back from npm's cache\n")
             assert page.contains("\n\nHound leaves these alone, 40 MB:\n    30 MB  $a/3/shop/node_modules    used just now, needs an hour without use\n   9.4 MB  $a/4/shop/node_modules    npm didn't put node_modules/mine there. A person decides.\n\nThese stay, 50 MB, unless you type the folder after \"hound clean\". Then only that one goes:\n    50 MB  $a/2/shop/node_modules    a package was compiled for this machine\n\nNot enough room? Ask a person what else can go. This shows what's there: hound\n0")
             page = hound("clean $a/2/shop")?
@@ -174,7 +179,7 @@ test "a deleted file takes room for as long as a program has it open, and counts
         // One still has a name, one is mostly a hole, and the last one is really called that. A Mac fills small holes. The third program only has
         // the little one and `keep`.
         let numbers = bash("cd '$a' || exit; mkdir logs; fallocate -l 60000K keep; fallocate -l 9000K logs/app; fallocate -l 2000K logs/old; fallocate -l 8000K logs/one; ln logs/one two; dd if=/dev/zero of=logs/hole bs=1 count=1 seek=1073741824 2> /dev/null; fallocate -l 1100K logs/little; fallocate -l 8200K 'logs/x (deleted)'
-exec 3< keep 4< logs/app 5< logs/app 6< logs/one 7< logs/hole 8< logs/little 9< 'logs/x (deleted)' 10< logs/old; rm logs/app logs/one logs/hole logs/little logs/old; for i in 1 2 3; do [ $$i != 3 ] || exec 4<&- 5<&- 10<&-; sleep 60 > /dev/null 2>&1 & echo $$!; until ps -o comm= -p $$! | grep -q sleep; do :; done; done | sort -n")?.trim().split("\n")
+exec 3< keep 4< logs/app 5< logs/app 6< logs/one 7< logs/hole 8< logs/little 9< 'logs/x (deleted)' 10< logs/old; rm logs/app logs/one logs/hole logs/little logs/old; for i in 1 2 3; do [ $$i != 3 ] || exec 4<&- 5<&- 10<&-; sleep 60 > /dev/null 2>&1 & echo $$!; until { cat /proc/$$!/comm 2> /dev/null || lsof -p $$!; } | grep -q ^sleep; do :; done; done | sort -n")?.trim().split("\n")
         defer { let _: Option<str> = try bash("kill ${numbers[0]} ${numbers[1]} ${numbers[2]}") }
         provide { std.sys.Env.Test, std.sys.Stdio.Capture } {
             let note = "    deleted, but still open in sleep (process ${numbers[0]})"
