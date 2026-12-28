@@ -32,6 +32,24 @@ test "a folder on a Mac has the name that people know" {
 }
 
 @target(os: "macos")
+test "one question tells a Mac where a path leads, unless there's a link or a guarded folder on the way" {
+    provide { std.sys.Host, std.os.Libc, Sys } {
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        let a = folder_at(std.bytes.of_str(t.path()))?.0.clone().into_str_lossy()
+        let _ = bash("cd '$a'; mkdir -p real/in closed; echo > real/in/file; ln -s real link; ln -s nowhere dead; ln -s file real/in/also")?
+        for (path, leads) in [
+            ("real/in/file", "real/in/file"), ("real//./in/../in/", "real/in"), ("real/none", "real/none"), ("real/none/file", "real/none/file"), ("closed2", "closed2"),
+            ("link", ""), ("link/in/file", ""), ("real/../link/in", ""), ("dead", ""), ("real/in/also", ""), ("closed", ""), ("CLOSED/any", ""), ("closed/../real", ""),
+        ] {
+            let there = match (try facts_about(std.bytes.of_str("$a/$path"), 0)) { .Ok(f) => f.1.id, .Err(_) => FileId { dev: 0, ino: 0 } }
+            let answer = match mac_straight([bytes_of("$a/closed")], std.bytes.of_str("$a/$path")) { .Some(it) => "${it.0.into_str_lossy()} ${it.1 == there}", .None => "" }
+            assert "$path: $answer" == "$path: ${if leads.is_empty() { "" } else { "$a/$leads true" }}"
+        }
+    }
+}
+
+@target(os: "macos")
 test "guarded folders are left out until somebody names them" {
     provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
         let t = std.r#test.TempDir.with_prefix("hound")?

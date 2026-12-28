@@ -181,7 +181,7 @@ pub fn Cleaning.go_on(mut c: Cleaning, m: Machine, move held: Vec<Held>, first: 
         }
         c.pass(move it, doubt, is_error, mut quiet)
     }
-    if !has_moved || quiet.is_empty() { return quiet }
+    if !has_moved { return quiet }
     // Whoever was already on the way there arrives now, while everything is still whole. Nobody ever opens this
     // latch, and with `sleep`, Hound would be 11 KB bigger.
     let _ = std.sync.Latch.new(1).wait_timeout(std.time.millis(50))
@@ -203,8 +203,8 @@ pub fn Machine.who_uses(m: Machine, project: Map<FileId, i64>) -> str {
 /// with 0, with an error, or with `ALL_GONE` if a small project never made enough room.
 pub fn Machine.make_room(m: Machine, mut it: Held, seen: Map<FileId, i64>, mut doubt: str) -> i32 needs { std.os.Libc, Sys } {
     let all = entries_of(it.packages)
-    // Files free next to nothing. And if this one is stopped, the next `hound clean` needs npm's list.
-    arrange(mut all, { a, b => (a.1 && !b.1) || (b.0 == LIST && a.0 != LIST) })
+    // If this one is stopped, the next `hound clean` needs npm's list. So that goes last.
+    arrange(mut all, { _, b => b.0 == LIST })
     for (name, is_folder) in all {
         let is_old = (try facts_of(it.packages, name)) is .Ok(e) && !it.is_new(seen, e.id, e.changed)
         doubt = if !is_it(it.from, PACKAGES, it.id) { GONE.clone() } else if !is_old { USED.clone() }
@@ -241,7 +241,7 @@ priv fn Cleaning.stay(mut c: Cleaning, mut it: Held, doubt: str, is_error: bool)
         let code = rename(it.git, name_of(it.path), it.from, it.before)
         // Somebody else can take it out of there. Or something new has its old name by now, or the folder around
         // that is gone, because git changed to a branch without it.
-        if code == std.os.ENOENT && (try facts_of(it.git, name_of(it.path))) is .Err(e) && e.code == code { why = GONE.clone() }
+        if code == std.os.ENOENT && (try facts_of(it.git, name_of(it.path))).is_err() { why = GONE.clone() }
         else if code != 0 { it.row.needs_line = true; why = "$why, and it can't go back. It's in ${quoted(it.path)} now. $DECIDES" }
     }
     if it.missing > 0 {
@@ -396,14 +396,14 @@ pub fn Found.leftovers(mut f: Found) -> Vec<(std.bytes.Bytes, Row)> needs { std.
     let all: Vec<(std.bytes.Bytes, Row)> = []
     for i in 1..f.places.len() {
         // If Hound was asked about it, its name is a whole path.
-        if !f.places[i].is_folder || std.bytes.find(f.places[i].name, 0, f.places[i].name.len(), HOUND) == f.places[i].name.len() { continue }
+        if !f.places[i].is_folder || !name_of(f.places[i].name).starts_with(HOUND) { continue }
         let path = f.path(i.to_u32())
         // Every folder of git's has a HEAD. Whoever takes something out of there wants to keep it. But what git knows of another
         // copy has one, too, and `hound-1` can be the first half of a branch's name there. With a `.git` in it, it's somebody's worktree.
         if all.any({ l => inside(path, l.0).is_some() }) || kind(under(around(path), b"HEAD")) == 0 || kind(under(path, b".git")) != 0 || std.bytes.find(path, 0, path.len(), b"/refs/remotes/") < path.len() { continue }
         // In some containers, a folder has another number after each start. Then it still gets its line, but it stays.
         let last = path.view_of()[path.len() - 1]
-        if name_of(path).starts_with(HOUND) && last >= '0' && last <= '9' { all.push((path.clone(), Row { needs_line: true, ..f.take(i.to_u32(), "") })) }
+        if last >= '0' && last <= '9' { all.push((path.clone(), Row { needs_line: true, ..f.take(i.to_u32(), "") })) }
     }
     all
 }
@@ -417,7 +417,7 @@ pub fn Found.leftovers_elsewhere(f: Found, asked: [u8], guarded: Vec<std.bytes.B
     for p in projects {
         let .Some(git) = git_folder(p, guarded) else { continue }
         let .Ok((git, _)) = (try folder_at(git)) else { continue }
-        if inside(git, asked).is_none() { let _ = read_at(git, mut std.bytes.Bytes.new(), guarded) { name, e => if e.is_folder && name.starts_with(HOUND) { folders.push((under(git, name), e.clone())) } } }
+        if inside(git, asked).is_none() { let _ = read_at(git, mut std.bytes.Bytes.new(), guarded) { name, e => if name.starts_with(HOUND) { folders.push((under(git, name), e.clone())) } } }
     }
     if folders.is_empty() { return [] }
     let found = look([Disk { path: folders[0].0.clone(), room: room_at(asked), is_minor: false, folders }])
