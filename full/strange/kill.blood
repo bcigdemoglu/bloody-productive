@@ -139,43 +139,79 @@ priv const WAYS: [(str, str); 4] = [
 /// Waits until something has changed in the first folder. `s` is when, in microseconds.
 priv const WAIT: str = "p=now/home/me/shop; while [ -e /proc/$$! ] && [ -d $$p/node_modules ] && ! [ $$p/node_modules -nt $$p/package.json ]; do :; done; s=$${EPOCHREALTIME/[.,]}"
 
-/// The opposite test, on a small btrfs without any room for a new name. Kills each way at 50 moments of its run, and then starts it once more, up to its
-/// end. Says how often Linux doesn't let anybody write on that disk any more, and what the kernel says about it. For 20 minutes, with a new disk each round.
-pub fn opposite(hound: str, dir: str) needs { std.sys.Process, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError, std.sys.Nonzero } {
-    let end = std.sys.Clock.now() + 1200000000000
-    let sums: Vec<(u64, u64, u64)> = [(0, 0, 0), (0, 0, 0), (0, 0, 0), (0, 0, 0)]
+/// How full the disk gets: with files down to this size, and at the last level also with names, as in the slow round.
+priv const LEVELS: [str; 10] = ["8M", "4M", "2M", "1M", "512K", "256K", "64K", "16K", "4K", "4K and names"]
+
+/// What the kernel says about disks since the last time that somebody wrote "hound-strange" there.
+priv const SAYS: str = "dmesg | tac | sed '/hound-strange/q' | tac | grep -i 'btrfs\\|loop\\|i/o\\|abort' | grep -v 'first mount of\\|using crc32c\\|using free\\|last unmount\\|disk space caching\\|skinny\\|device fsid\\|flagging fs\\|capacity change\\|mixed group\\|enabling\\|device label' | cut -c 1-190 | head -n 14"
+
+/// Makes `full.img` as `FULL` does, but maybe not completely full. Says how many names there are in one folder, whether Linux has shut the disk by then, and what the
+/// kernel says about it.
+priv fn fill(level: str) -> str {
+    let names = if level.ends_with("names") { "while sync; mv now/home/me/rest0 now/home/me/rest && mv now/home/me/rest now/home/me/rest0; do while mkdir now/home/me/rest$$((n++)); do :; done; done 2> /dev/null" } else { "" }
+    "truncate -s 0 full.img; truncate -s 150M full.img; mount -o loop,ro old.img now; mkfs.btrfs -q --mixed --rootdir now full.img; umount now
+        echo 'hound-strange fills a disk' > /dev/kmsg; mount -o loop full.img now; n=0
+        for size in 64M 32M 16M 8M 4M 2M 1M 512K 256K 128K 64K 32K 16K 8K 4K; do while fallocate -l $$size now/home/me/rest$$((n++)); do :; done; [ $$size != ${level.split(" ")[0]} ] || break; done 2> /dev/null
+        $names
+        ls now/home/me | wc -l; grep -c \" $$PWD/now btrfs ro\" /proc/mounts; umount now; $SAYS"
+}
+
+/// The opposite test, on small btrfs disks with more or less room. Starts each way on each of them, kills it at one of five moments or lets it finish, and
+/// then starts it once more. Says how often Linux doesn't let anybody write on that disk any more, and what the kernel says about it. With `natural`, all
+/// disks are as full as in the slow round, and only those count that have room for a new name all the same. With `tight`, the memory below the disk runs out,
+/// so that Linux can't write there.
+pub fn opposite(hound: str, dir: str, how: str) needs { std.sys.Process, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError, std.sys.Nonzero } {
+    let end = std.sys.Clock.now() + 1320000000000
+    let home = "$dir/round"
+    let _ = bash("mkdir $home; mount -t tmpfs ${if how == "tight" { "-o size=700M " } else { "" }}tmpfs $home; cd $home; touch hound; mount --bind $hound hound; big=1; $PROJECTS")?
+    let sums: Vec<(u64, u64, u64)> = [(0, 0, 0) for _ in 0..40]
+    let disks: Vec<(u64, u64)> = [(0, 0) for _ in 0..10]
+    let told: Vec<u64> = [0, 0, 0, 0, 0]
     let round = 0u64
     while std.sys.Clock.now() < end {
+        let level = if how == "natural" { 9 } else { round % 10 }
         round += 1
-        // The first one is in the same place as in the slow round, beside everything that came before it. The others have some memory of their own.
-        let at_home = if round == 1 { "$dir/small" } else { "$dir/round" }
-        if round > 1 { let _ = bash("mkdir -p $at_home; mount -t tmpfs tmpfs $at_home; cd $at_home; touch hound; mount --bind $hound hound; big=1; $PROJECTS; $FULL")? }
-        let line = "round $round at ${bash("date +%T")?.trim()}"
+        let made = bash("cd $home; ${fill(LEVELS[level])}")?.trim().split("\n")
+        let facts = on_a_copy(home, "full.img", "df -k --output=avail now | tail -n 1; btrfs filesystem df -k now | tr '\\n' ' '; echo; mv now/home/me/shop/node_modules now/home/me/shop/.git/hound-1 2> /dev/null && echo room || echo 'no room'")?[0].trim().split("\n")
+        let has_room = facts[2] == "room"
+        disks[level] = (disks[level].0 + 1, disks[level].1 + if has_room { 1 } else { 0 })
+        let line = "round $round at ${bash("date +%T")?.trim()}, ${LEVELS[level]}: ${made[0]} names, ${facts[0].trim()} KB, ${facts[2]}, ${facts[1]}${if made[1] != "0" { "SHUT WHILE FILLING" } else { "" }}"
+        if made.len() > 2 && told[4] < 4 { told[4] += 1; for i in 2..made.len() { line.push("\n        ${made[i]}") } }
+        if how == "natural" && !has_room { if round % 20 == 1 { std.sys.Stdio.write_out("$line\n")? }; continue }
+        let (ballast, end_of_it) = if how == "tight" { ("fallocate -l $$(( $$(df -k --output=avail . | tail -n 1) - ${[64u64, 256, 1024, 4096][round / 10 % 4]} ))K ballast;", "; truncate -s 0 ballast") } else { ("", "") }
         let took: Vec<u64> = []
-        for (_, way) in WAYS { took.push(on_a_copy(at_home, "full.img", "($way) > /dev/null 2>&1 & $WAIT; wait; echo $$(($${EPOCHREALTIME/[.,]} - s))")?[0].trim().parse_u64() ?? 0) }
-        let bad: Vec<(u64, u64, u64)> = [(0, 0, 0), (0, 0, 0), (0, 0, 0), (0, 0, 0)]
-        for n in 0..50 { for i in 0..WAYS.len() {
+        for (_, way) in WAYS { took.push(on_a_copy(home, "full.img", "($way) > /dev/null 2>&1 & $WAIT; wait; echo $$(($${EPOCHREALTIME/[.,]} - s))")?[0].trim().parse_u64() ?? 0) }
+        let bad: Vec<(u64, u64, u64)> = [(0, 0, 0) for _ in WAYS]
+        for n in 0..6 { for i in 0..WAYS.len() {
             let (name, way) = WAYS[i]
-            let moment = took[i] * n / 50
-            let answer = on_a_copy(at_home, "full.img", "is_shut() { grep -c \" $$PWD/now btrfs ro\" /proc/mounts; }; dmesg -C
-                ($way) > /dev/null 2>&1 & $WAIT; while [ $$(($${EPOCHREALTIME/[.,]} - s)) -lt $moment ]; do :; done; kill -KILL -- -$$!; wait; is_shut; echo ----
+            let moment = took[i] * n / 5
+            let stop = if n == 5 { "" } else { "while [ $$(($${EPOCHREALTIME/[.,]} - s)) -lt $moment ]; do :; done; kill -KILL -- -$$!;" }
+            let answer = on_a_copy(home, "full.img", "is_shut() { grep -c \" $$PWD/now btrfs ro\" /proc/mounts; }; $ballast echo 'hound-strange deletes' > /dev/kmsg
+                ($way) > /dev/null 2>&1 & $WAIT; $stop wait; is_shut; list > /dev/null; echo ----
                 ($way) > said 2>&1; echo $$?; is_shut; find now/home/me -xdev \\( -name 'hound-*' -o -name node_modules \\) -prune -not -path '*/native/*' | wc -l; echo ----
-                grep -i 'only\\|error\\|space' said | cut -c 1-200 | head -n 2; echo ...; dmesg | cut -c 1-200 | head -n 14; echo ...; df -m $dir | tail -n 1; grep 'MemAvailable\\|Shmem:' /proc/meminfo")?
+                grep -i 'only\\|error\\|space' said | cut -c 1-200 | head -n 2; echo ...; $SAYS; echo ...; df -m $home | tail -n 1$end_of_it")?
             let (is_first, second) = (answer[0].trim() != "0", answer[1].trim().split("\n"))
-            let is_shut = is_first || second[1] != "0"
+            let is_shut = is_first || second[1] != "0" || answer[2].contains("forced readonly") || answer[2].contains("ransaction aborted")
             if is_first { bad[i].0 += 1 } else if is_shut { bad[i].1 += 1 }
             if second[2].trim() != "0" { bad[i].2 += 1 }
-            if is_shut && bad[i].0 + bad[i].1 < 3 { std.sys.Stdio.write_out("    $name, killed after $moment of ${took[i]} microseconds. The disk is shut after the ${if is_first { "first" } else { "second" }} one:\n        ${answer[2].trim().replace("\n", "\n        ")}\n")? }
+            if is_shut && told[i] < 3 {
+                told[i] += 1
+                std.sys.Stdio.write_out("    $name, ${if n == 5 { "not killed" } else { "killed after $moment of ${took[i]} microseconds" }}. The disk is shut after the ${if is_first { "first" } else { "second" }} one:\n        ${answer[2].trim().replace("\n", "\n        ")}\n")?
+            }
         } }
         for i in 0..WAYS.len() {
-            sums[i] = (sums[i].0 + bad[i].0, sums[i].1 + bad[i].1, sums[i].2 + bad[i].2)
-            line.push("; ${WAYS[i].0} (${took[i] / 1000} ms) shut ${bad[i].0} + ${bad[i].1}, left ${bad[i].2}")
+            let sum = sums[level * 4 + i]
+            sums[level * 4 + i] = (sum.0 + bad[i].0, sum.1 + bad[i].1, sum.2 + bad[i].2)
+            line.push("; ${WAYS[i].0} (${took[i] / 1000} ms) ${if bad[i].0 + bad[i].1 > 0 { "SHUT" } else { "shut" }} ${bad[i].0} + ${bad[i].1}, left ${bad[i].2}")
         }
         std.sys.Stdio.write_out("$line\n")?
-        // Linux may still be busy with the last copy.
-        if round > 1 { let _ = bash("umount -R -l $at_home")? }
     }
-    for i in 0..WAYS.len() { std.sys.Stdio.write_out("ALL ${round * 50} kills of ${WAYS[i].0}: shut after the first one ${sums[i].0} times and after the second one ${sums[i].1} times. Something was left ${sums[i].2} times.\n")? }
+    for level in 0..10 {
+        if disks[level].0 == 0 { continue }
+        let line = "ALL ${LEVELS[level]}: ${disks[level].0} disks, ${disks[level].1} with room for a new name"
+        for i in 0..WAYS.len() { let sum = sums[level * 4 + i]; line.push("; ${WAYS[i].0} ${sum.0} + ${sum.1}, left ${sum.2}") }
+        std.sys.Stdio.write_out("$line\n")?
+    }
 }
 
 /// What a page says has gone, and then what it says about the rest, if there's any.
