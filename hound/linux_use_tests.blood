@@ -4,13 +4,9 @@ namespace hound
 priv fn users_of(paths: [str], hound: str, drives: Vec<std.bytes.Bytes> = []) -> Vec<str> needs { std.os.Libc, Sys } fails { std.os.Errno } {
     let root = std.os.DirFd.open_dir("/")?
     defer std.os.DirFd.close_quiet(move root)
-    let (me, users): (str, Vec<str>) = (match program("self") { .Some(p) => p.1, .None => "?" }, [])
-    // Other tests look around, too, and have one of these open for a moment. They aren't called `hound`, so they count.
-    for _n in 0..30 {
-        let all = in_use(hound.clone(), mut [], [], std.sync.Atomic.new(0), drives) ?? Map.new()
-        users = [match all.get_view(at(root, std.bytes.of_str(path)).0.id) { .Some(who) => "$who", .None => "-" } for path in paths]
-        if !users.any({ who => who.starts_with(me) }) { break }
-    }
+    let all = in_use(hound.clone(), mut [], [], std.sync.Atomic.new(0), drives) ?? Map.new()
+    let users: Vec<str> = []
+    for path in paths { users.push(match all.get_view(at(root, std.bytes.of_str(path)).0.id) { .Some(who) => "$who", .None => "-" }) }
     users
 }
 
@@ -352,6 +348,9 @@ until [ -s a ] && [ -s b ]; do sleep 0.01; done")?
         let server = bash("cat '$a/b'")?.trim().clone()
         let wanted = ["", "", "", "", "tail (process $server)", "tail (process $server)", "-", "-"]
         let paths = ["$a/above", "$a/next", "$a/last", "$a/around", "$a/here", "$a/x.node", "$a/past", "$a/open"]
+        // This test is another Hound, see `bash`. So what it has open doesn't count either.
+        let past = std.os.DirFd.open_dir("$a/past")?
+        defer std.os.DirFd.close_quiet(move past)
         let seen: Vec<str> = []
         for _n in 0..30 {
             seen = users_of(paths, hound)?
@@ -393,9 +392,11 @@ test "a program that starts another one and ends while Hound looks doesn't hide 
 test "Hound is no stranger, even while it does something else at the same time" {
     provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
         let is_back = std.sync.WaitFlag.new()
+        // It isn't called `hound` here, because its number has to be enough. So it stays out of the folders of other tests, see `bash`.
+        let theirs: Vec<std.bytes.Bytes> = [bytes_of(std.sys.Env.var("TMPDIR") ?? "/tmp")]
         scope {
             let asking = fork {
-                let all = in_use("self", mut []) ?? Map.new()
+                let all = in_use("self", mut [], [], std.sync.Atomic.new(0), theirs) ?? Map.new()
                 let me = program("thread-self") ?? ("nobody", "", "")
                 is_back.notify_all()
                 (me.0, all.values_view().any({ who => who.ends_with(" (process ${me.0})") }))
