@@ -1,0 +1,154 @@
+namespace hound.eval
+
+/// A command as a model typed it.
+pub struct Typed { pub text: str, pub words: Vec<str> }
+
+/// The commands in a reply, which may be a bare line, code in backticks or a code block. In a line
+/// that has backticks, only what's between them counts, because the rest is talk.
+pub fn commands_in(reply: str) -> Vec<Typed> {
+    let found: Vec<Typed> = []
+    for line in reply.replace("\\\n", " ").lines() {
+        if line.trim().starts_with("```") { continue }
+        if !line.contains("`") {
+            read_commands(line, mut found)
+            continue
+        }
+        let parts = line.split("`")
+        for i in 0..parts.len() {
+            if i % 2 == 1 { read_commands(parts[i], mut found) }
+        }
+    }
+    found
+}
+
+/// Splits a line the way a shell does: into commands at `;`, `&` and `|`, and into words at spaces
+/// that aren't quoted. Comments and redirections are left out.
+priv fn read_commands(line: str, mut found: Vec<Typed>) {
+    let typed = Typed { text: "", words: [] }
+    let word = ""
+    let in_word = false
+    let quote: u32 = 0
+    let skipping = false
+    let before: u32 = 0
+    let text = line.trim()
+    for c: u32 in (text.strip_prefix("$ ") ?? text).chars() {
+        let separates = quote == 0 && before != '\\' && (c == ';' || c == '|' || (c == '&' && before != '>'))
+        if separates {
+            if in_word { typed.words.push(std.mem.take(mut word)) }
+            in_word = false
+            skipping = false
+            finish(std.mem.replace(mut typed, Typed { text: "", words: [] }), mut found)
+        } else if skipping {
+            // The rest of a redirection.
+        } else if quote == 0 && before != '\\' && (c == '>' || c == '<' || (c == '#' && !in_word)) {
+            // In `2>`, the 2 belongs to the redirection.
+            word = ""
+            in_word = false
+            skipping = true
+        } else {
+            std.text.push_scalar(mut typed.text, c)
+            if quote == 0 && before != '\\' && (c == ' ' || c == '\t') {
+                if in_word { typed.words.push(std.mem.take(mut word)) }
+                in_word = false
+            } else if quote == 0 && before != '\\' && (c == '"' || c == '\'') {
+                quote = c
+                in_word = true
+            } else if quote != 0 && c == quote {
+                quote = 0
+            } else {
+                if c != '\\' || quote == '\'' { std.text.push_scalar(mut word, c) }
+                in_word = true
+            }
+        }
+        before = if before == '\\' && c == '\\' { 0 } else { c }
+    }
+    if in_word { typed.words.push(word) }
+    finish(typed, mut found)
+}
+
+priv fn finish(typed: Typed, mut found: Vec<Typed>) {
+    if !typed.words.is_empty() { found.push(Typed { text: typed.text.trim(), words: typed.words.clone() }) }
+}
+
+/// A `hound` command, taken apart.
+pub struct Line {
+    pub text: str,
+    /// The first word after `hound`, even if it's a flag. `(path)` if it's a path, as in `hound /`,
+    /// `(sentence)` if it's a whole sentence in quotes, and `(nothing)` if it's just `hound`.
+    pub word: str,
+    /// The other words, such as `docker` or `~/Downloads`.
+    pub targets: Vec<str>,
+    /// The flags, such as `--since`.
+    pub flags: Vec<str>,
+    /// The flags that have a value, each with it, such as `--since today`.
+    pub values: Vec<str>,
+}
+
+/// The first `hound` command in a reply. A bare `hound` only counts if the reply says nothing else,
+/// because in a sentence it's just the tool's name.
+pub fn Line.find(reply: str) -> Option<Line> {
+    let commands = commands_in(reply)
+    for typed in commands {
+        let at = program_at(typed.words)
+        let is_hound = at < typed.words.len() && (typed.words[at] == "hound" || typed.words[at].ends_with("/hound"))
+        if is_hound && (at + 1 < typed.words.len() || (commands.len() == 1 && reply.trim().trim_matches("`") == typed.text)) {
+            return .Some(take_apart(typed, at + 1))
+        }
+    }
+    .None
+}
+
+/// Whether it only asks how Hound works. `-h` alone does, but in `hound du -h` it's about sizes.
+pub fn Line.asks_for_help(l: Line) -> bool {
+    l.word == "help" || l.flags.contains("--help") || (l.word.starts_with("-") && l.flags.contains("-h"))
+}
+
+/// Where the program's name is, after a `sudo` or settings such as `LANG=C`.
+priv fn program_at(words: Vec<str>) -> u64 {
+    let at: u64 = 0
+    while at < words.len() && (words[at] == "sudo" || (words[at].contains("=") && !words[at].starts_with("-"))) { at += 1 }
+    at
+}
+
+/// The last words of flags whose next word is their value: `than` stands for `--older-than` too.
+const WITH_VALUE: str = "after before by dest destination exclude for format from glob keep name o only output path pattern reason schedule since sort source status than to type until within"
+
+priv fn take_apart(typed: Typed, from: u64) -> Line {
+    let line = Line { text: typed.text.clone(), word: "(nothing)", targets: [], flags: [], values: [] }
+    let i = from
+    while i < typed.words.len() {
+        let word = typed.words[i].clone()
+        let is_first = i == from
+        i += 1
+        if !word.starts_with("-") || word == "-" {
+            if !is_first { line.targets.push(word); continue }
+            line.word = if is_path(word) { "(path)" } else if word.contains(" ") { "(sentence)" } else { word.clone() }
+            if line.word != word { line.targets.push(word) }
+        } else if (try word.split_once("=")) is .Ok(parts) {
+            line.values.push("${parts.before} ${parts.after}")
+            line.flags.push(parts.before.clone())
+        } else {
+            if i < typed.words.len() && is_value(word, typed.words[i]) {
+                line.values.push("$word ${typed.words[i]}")
+                i += 1
+            }
+            line.flags.push(word)
+        }
+        if is_first && line.word == "(nothing)" { line.word = line.flags[0].clone() }
+    }
+    line
+}
+
+priv fn is_path(word: str) -> bool {
+    word.starts_with("/") || word.starts_with("~") || word.starts_with(".") || word.starts_with("$") || (word.contains("/") && !word.contains(" "))
+}
+
+/// Whether the word after a flag belongs to it. With flags we don't know, only a word with a digit
+/// does, such as 20GB or 6mo. Otherwise it's a target, as in `--unused docker`.
+priv fn is_value(flag: str, next: str) -> bool {
+    let digits: Vec<bool> = [c >= '0' && c <= '9' for c: u32 in next.chars()]
+    // `-2h` is a value, and `-n` isn't.
+    if next.starts_with("-") { return digits.get(1) ?? false }
+    let parts = flag.split("-")
+    WITH_VALUE.split(" ").contains(parts[parts.len() - 1]) || (digits.contains(true) && !is_path(next))
+}

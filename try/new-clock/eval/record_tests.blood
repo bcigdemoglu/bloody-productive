@@ -1,0 +1,61 @@
+namespace hound.eval
+
+/// An answer as it stands in the record.
+priv fn saved(asked: str, question: str, status: Status, microdollars: u64) -> Answer {
+    Answer { goal: "full", wording: 1, asked: asked.clone(), thinking: "low", status, microdollars, question: question.clone() }
+}
+
+test "the record keeps the answers of its set, and what all sets have cost" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("results")?
+        std.sys.write_text("results/first.jsonl", "${std.json.encode(saved("a", "q", .Answered, 30))}\n${std.json.encode(saved("a", "q", .Lost, 4))}\n")?
+        std.sys.write_text("results/second.jsonl", "${std.json.encode(saved("b", "q", .CutOff, 200))}\n")?
+        std.sys.write_text("results/second.md", "not a record")?
+        let record = Record.open("results", "second")?
+        assert record.answers.len() == 1 && record.spent() == 234
+        record.answers.push(saved("c", "é\n\"q\"", .Answered, 1))
+        record.save()?
+        let again = Record.open("results", "second")?
+        assert again.answers == record.answers && again.spent() == 235
+        assert Record.open("results", "third")?.answers.is_empty()
+    }
+}
+
+test "all rounds together are in the order they were asked in, not in that of their names" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("results")?
+        for (name, at) in [("round-10", "2026-12-25T10:00:00Z"), ("round-9", "2026-12-25T09:00:00Z")] {
+            std.sys.write_text("results/$name.jsonl", "${std.json.encode(Answer { at: at.clone(), reply: name.clone(), ..saved("a", "q", .Answered, 0) })}\n")?
+        }
+        assert [a.reply.clone() for a in Record.all("results")?.answers] == ["round-9", "round-10"]
+    }
+}
+
+test "without a readable record there's no run, because nobody would know what's left" {
+    provide { std.sys.MemFs } {
+        assert trouble_opening() == "no folder"
+        std.sys.Fs.make_dir_all("results")?
+        assert trouble_opening() == "no record"
+        std.sys.write_text("results/other.jsonl", "${std.json.encode(saved("a", "q", .Answered, 30))}\n{\"goal\":\"full\"")?
+        assert trouble_opening() == "results/other.jsonl, line 2"
+    }
+}
+
+priv fn trouble_opening() -> str needs { std.sys.Fs } {
+    try { Record.open("results", "first")?; "none" } catch {
+        NoRecord {} => "no record",
+        BadLine { file, line } => "$file, line $line",
+        std.sys.IoError { .. } => "no folder",
+        std.Malformed { .. } => "no text",
+    }
+}
+
+test "a model is done with a question once it answered, or once we may have paid" {
+    let opus = model("claude-opus-5-6")
+    for (status, cost, done) in [(Status.Answered, 0u64, true), (.CutOff, 0, true), (.Failed, 0, false), (.Lost, 0, false), (.Failed, 7, true), (.Lost, 7, true)] {
+        let record = Record { path: "", answers: [saved(opus.id, "q", status, cost)], spent_elsewhere: 0 }
+        assert record.has("q", opus) == done
+        assert !record.has("another q", opus) && !record.has("q", model("grok-4-7"))
+        assert !record.has("q", Model { thinking: .None, ..opus.clone() })
+    }
+}

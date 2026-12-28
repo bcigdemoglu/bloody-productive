@@ -119,7 +119,7 @@ docker compose down --volumes       # throws the machine away
 On GitHub’s machines, the first two took 2 to 3 minutes each, and the race 54 to 69. And this shows you a session:
 
 ```sh
-jq -r 'select(.line) | "$ \(.line)\n\(.said)"' typed/6-gb/in-agents-md-eighth-page/claude-opus-5-6-1.jsonl
+jq -r 'select(.line) | "$ \(.line)\n\(.said)"' typed/6-gb/in-agents-md/claude-opus-5-6-1.jsonl
 ```
 
 Machines differ, so one race alone says little. [This workflow](../../.github/workflows/hound-race.yml) runs it on six of GitHub’s machines, when somebody starts it by hand. The lines of a race that begin with `{` are its results. With those of each race in a file of its own, all in a folder called `rounds`, `./hound-race table rounds` puts them into one table.

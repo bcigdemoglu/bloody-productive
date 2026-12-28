@@ -1,0 +1,30 @@
+# What Hound could do without
+
+**On the night before the first release, an agent that had never seen Hound read all of its code, looking for what nobody would miss.** It found about 20 lines and one rule. Every other odd line that it followed led to something that had really gone wrong. So if Hound should ever be much simpler, cut the promise never to lose a changed file, not the code.
+
+One of its cuts is done: Hound no longer asks whether each waiting folder has become a link. At worst, one look now shows a wrong number: in a test that swapped folders all the time, 498 of 1,114 did. Before anything goes, Hound checks it all again.
+
+## Not cut, and why
+
+- **Whose leftovers these are**, `project_with` in `git.blood`: for a worktree, our main case, the path doesn’t name the project.
+- **Four ways to say “Hound leaves … alone”**, `rest` in `main.blood`: models were tested with them, and it’s two lines.
+- **“at the start”**, `is_start` in `page.blood`: models were tested with it, and it’s one line.
+- **The comma in “only 1,200 more files fit”**, `number` in `page.blood`: models were tested with it, and 150,000 is easier to read than 150000.
+- **The rule for `/var/lib`**, `is_a_services` in `known.blood`: names of container tools can’t replace it. With those from their makers’ pages, Hound would have cleaned 9 more of 29 projects in a box with the mounts that these tools make, such as in LXC’s copies (`overlay/delta`) and on a pod’s disk (`globalmount`), and with those from their code still 4 more. Neither saved 500 bytes. Who owns the folder right in there tells a build machine from them without any name, so that’s part of the rule now.
+
+## Looks superfluous, but isn’t
+
+- **The makers’ commands** in `known.blood`. Agents know them: of 27 sessions in which nobody mentioned Hound, 11 typed `npm cache clean` by themselves. But with a line that begins “If they agree”, one model asked first in 10 of 10 sessions, and without it in 5 of 10. So the line is worth more than the command in it.
+- **`gone_packages`** in `main.blood`. Without it, an agent that repeats a line that was cut off reads “doesn’t exist” and thinks it’s done, while the rest still fills the disk.
+- **The second check of a single project** in `clean.blood`. It follows right after the first one and learns nothing new. But leaving it out takes about 15 more lines and saves 0.13 of 1.03 seconds (49,399 files and folders on ext4), so it’s not worth it.
+- **Git’s lock, “Look closer”, the four words for looking, files with several names, the five ways to cut a command line, and the dates of folders in packages.** The [diary](../../diary.md) and [the checks](../checks.md) say why.
+
+## Right, but hard to read
+
+- **`Dates` and `is_changed` in `check.blood`:** `written` and `changed` are a package’s own dates in the one, and the oldest of all folders in the other. `first` says “anything in there”, but means only files.
+- **`Use.all` in `check.blood`:** the date 0 means “part of the project, its date doesn’t matter”, and the comment doesn’t say so.
+- **`disks_for` in `main.blood`:** one line skips empty disks, and the next one empties some with `d.folders.clear()`. That looks as if they were dropped, but they stay, so that the page can say “Hound looks in there only when asked”.
+
+## Known, for after 0.1.0
+
+**Packages in a layer of BuildKit without root can go by themselves**, if npm’s cache has them all. Nobody loses work then, but the next build lacks them. `is_in_container` doesn’t know that folder (`~/.local/share/buildkit`), and a layer has no `etc/os-release` of its own, because it only holds what one step changed. We only tried a made-up project there, and nobody has reported it. Once somebody has the problem, a name for it is the cure.

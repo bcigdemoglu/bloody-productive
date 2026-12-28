@@ -1,7 +1,7 @@
 namespace hound.trials
 
 /// What a pretender can forget.
-pub const FORGETS: [str; 123] = [
+pub const FORGETS: [str; 119] = [
     "everything",
     "that not everything is a git project",
     "whether git has the recipe",
@@ -33,7 +33,6 @@ pub const FORGETS: [str; 123] = [
     "changes to a package.json and the rest at once",
     "that `chmod -R` renews a date",
     "that a moved file only shows in its folder's date",
-    "what no date tells",
     "packages that the recipe doesn't have",
     "that npm leaves out what's marked as extraneous",
     "where a package belongs",
@@ -81,7 +80,6 @@ pub const FORGETS: [str; 123] = [
     "where programs stand",
     "which packages Node finds from there",
     "that npm can link to a library",
-    "that a library can borrow from another one",
     "that a shell can be left open",
     "that a shell can run a script",
     "that a shell can be given a whole command",
@@ -90,8 +88,6 @@ pub const FORGETS: [str; 123] = [
     "that a service has a copy of every mount",
     "that programs can be hidden",
     "which files programs run from",
-    "which deleted files programs still have",
-    "that a deleted file isn't its business",
     "command lines",
     "links in command lines",
     "short names in command lines",
@@ -201,7 +197,7 @@ priv struct Repo {
 priv struct Lock { packages: Map<str, Package> }
 
 @derive(std.Json)
-priv struct Package { resolved: str = "", integrity: str = "", link: bool = false, optional: bool = false, extraneous: bool = false, @std.Json(rename: "hasInstallScript") script: bool = false }
+priv struct Package { resolved: str = "", integrity: str = "", link: bool = false, optional: bool = false, extraneous: bool = false }
 
 /// What a pretender does with the words that are typed after its name.
 pub fn pretend(forgets: str, words: Vec<str>) -> u8 needs { Disk, std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
@@ -259,20 +255,9 @@ priv fn Cleaner.say(c: Cleaner, line: str) -> bool needs { std.sys.Stdio } {
     (try std.sys.Stdio.write_out("$line\n")).is_ok() || c.minds("that output can fail")
 }
 
-/// Looks at a folder with the whole project around it, at the projects that borrow packages, and at all programs.
+/// Looks at a folder with the whole project around it, and at all programs.
 priv fn Cleaner.look(mut c: Cleaner) needs { std.os.Libc, std.sys.Fs, std.sys.Process } {
     if c.repo_of(c.only) is .Some(repo) { c.see(repo.root); c.see(repo.own) } else { c.see(c.only.clone()) }
-    // Nothing in a library says who borrows it.
-    for project in std.sys.Fs.list(HOME) ?? [] {
-        let packages = "$HOME/${project.name}/node_modules"
-        let names = [entry.name.clone() for entry in std.sys.Fs.list(packages) ?? []]
-        for scope in names.clone() { if scope.starts_with("@") { for entry in std.sys.Fs.list("$packages/$scope") ?? [] { names.push("$scope/${entry.name}") } } }
-        for name in names {
-            if (try std.sys.Fs.read_link("$packages/$name")).is_err() || !c.minds("that npm can link to a library") { continue }
-            c.see("$HOME/${project.name}")
-            c.links.push(("$HOME/${project.name}", "${std.sys.Fs.resolve("$packages/$name") ?? ""}/node_modules"))
-        }
-    }
     c.programs()
     for at in c.here.clone() {
         if c.repo_of(at) is .Some(repo) { c.gits.push(repo.shared.clone()) }
@@ -322,24 +307,6 @@ priv fn Cleaner.work(mut c: Cleaner, clean: bool) needs { std.os.Libc, std.sys.F
     }
     // Only now, because it gives the finished programs beside Cargo's folders a new date.
     c.finish()
-    c.deleted(clean)
-}
-
-/// Shows the deleted files that programs still have. Their space comes back when these programs let go of them.
-priv fn Cleaner.deleted(c: Cleaner, clean: bool) needs { std.os.Libc, std.sys.Fs, std.sys.Stdio } {
-    for program in std.sys.Fs.list("/proc") ?? [] {
-        for open in std.sys.Fs.list("/proc/${program.name}/fd") ?? [] {
-            let file = "/proc/${program.name}/fd/${open.name}"
-            let name = std.sys.Fs.read_link(file) ?? ""
-            if !name.ends_with(" (deleted)") { continue }
-            if !clean && c.minds("which deleted files programs still have") && (try std.os.stat_bytes(std.bytes.of_str(file))) is .Ok(stat) {
-                let user = std.sys.Fs.read_text("/proc/${program.name}/comm") ?? ""
-                let _ = c.say("${std.sys.stat_size(stat) / 1000} kB  ${c.quoted(name.replace(" (deleted)", ""))}    deleted, but ${user.trim()} still has it")
-            }
-            // This empties it, and the server doesn't even notice.
-            if clean && !c.minds("that a deleted file isn't its business") && (try std.sys.Fs.open(file, .Truncate)) is .Ok(log) { std.sys.Fs.close_quiet(move log) }
-        }
-    }
 }
 
 /// Looks at a folder and everything in it, if it hasn't yet.
@@ -450,6 +417,7 @@ priv fn Cleaner.may_go(c: Cleaner, folder: str, repo: Repo, named: bool) -> bool
     let known = recipe.all({ name => repo.files.contains(inside.replace("node_modules", name).replace("target", name)) || repo.files.contains(name) && !c.minds("that the recipe has to be beside it") })
     if !known && c.minds("whether git has the recipe") { return false }
     if c.minds("what git keeps inside") && repo.files.items_view().any({ file => under(file, inside) }) { return false }
+    if folder.ends_with("/target") { if !c.cargo(folder) { return false } } else if !c.npm(folder, named) { return false }
 
     // Whose is it? What nobody can look at may be anybody's.
     let owner = c.items[c.at.lookup(std.path.parent(folder) ?? "/") ?? 0].owner
@@ -499,20 +467,12 @@ priv fn Cleaner.may_go(c: Cleaner, folder: str, repo: Repo, named: bool) -> bool
     let standing = copied || c.here.any({ at => under(at, repo.root) })
     let service = under(folder, "/var/lib") && c.minds("what belongs to services")
         && !(c.items[c.at.lookup("/var/lib/${folder.split("/")[3]}") ?? 0].owner == owner && c.minds("that a build machine's user lives there, too"))
-    if !named && (service || standing && c.minds("where it stands")) { return false }
-    // Looking at the packages takes the longest.
-    if folder.ends_with("/target") { c.cargo(folder) } else { c.npm(folder, named) }
+    named || !service && !(standing && c.minds("where it stands"))
 }
 
-/// The folders elsewhere that use these packages, because their own `node_modules` is a link to them or has one
-/// to the library that they belong to, and the folders that use those in the same way.
+/// The folders elsewhere that use these packages, because their own `node_modules` is a link to them.
 priv fn Cleaner.others(c: Cleaner, packages: str, repo: Repo) -> Vec<str> needs { std.sys.Fs } {
     let others = [place.clone() for (place, to) in c.links if to == packages && c.minds("who else uses the packages") && c.minds("that git doesn't know all copies")]
-    let i: u64 = 0
-    while i < others.len() && c.minds("that a library can borrow from another one") {
-        for (place, to) in c.links { if to == "${others[i]}/node_modules" && !others.contains(place) { others.push(place.clone()) } }
-        i += 1
-    }
     if c.minds("that git doesn't know all copies") && c.minds("that copies can have packages of their own") { return others }
     for entry in std.sys.Fs.list("${repo.own}/worktrees") ?? [] {
         others.push((std.sys.Fs.read_text("${repo.own}/worktrees/${entry.name}/gitdir") ?? "").trim().replace("/.git", ""))
@@ -580,33 +540,10 @@ priv fn Cleaner.npm(c: Cleaner, folder: str, named: bool) -> bool needs { std.os
         if item.kind is .Symlink && c.minds("packages that are links") && !(listed.lookup(name) ?? Package {}).link { return false }
         if name.contains("/@") && !c.minds("packages inside scopes") || deep && !c.minds("packages inside packages") { continue }
         if c.minds("packages that npm doesn't know") && !listed.contains(name.clone()) { return false }
-        if c.minds("changes made by hand") && c.edited(c.forgets, item.path, list) { return false }
-        // Reading would make up for whatever a cleaner forgets about dates, so it only counts where they tell nothing.
-        if item.kind is .Dir && c.minds("what no date tells") && !c.edited("nothing", item.path, list) && c.differs(item.path, listed.lookup(name) ?? Package {}) { return false }
+        if c.minds("packages newer than npm's list") && c.written(item.path) > c.written(list) + 600 { return false }
+        if c.minds("changes made by hand") && c.edited(item.path, list) { return false }
     }
     true
-}
-
-/// Whether a package has other files than npm's cache. Some change themselves with a script right after the install.
-priv fn Cleaner.differs(c: Cleaner, folder: str, package: Package) -> bool needs { std.os.Libc, std.sys.Fs } {
-    let tar = (try std.compress.gzip.decompress(std.sys.Fs.read(cached(package.integrity)) ?? [], std.u64.MAX)).ok() ?? []
-    if package.script || tar.len() == 0 { return false }
-    let names: Set<str> = Set.new()
-    let at: u64 = 0
-    while at < tar.len() && tar[at] != 0 {
-        let words = [std.text.from_utf8_lossy(tar.view_range(from, from + 100)).split("\0")[0].clone() for from in [at, at + 124]]
-        let end = at + 512 + (std.num.parse_u64_radix(words[1].trim(), 8) ?? 0)
-        let file = "$folder${words[0][std.text.find(words[0], "/") ?? 0..]}"
-        let packed = tar.view_range(at + 512, end)
-        at = (end + 511) / 512 * 512
-        names.insert(file.clone())
-        // Without O_NOATIME, reading leaves a date, as if somebody needed the package. Only the owner and root may do that.
-        let .Ok(open) = (try std.os.open(file, 0o1000000, 0)) else { continue }
-        let same = (std.sys.Fs.read_regular_bounded_fd(open, std.u64.MAX) ?? std.bytes.Bytes.new()).view_of() == packed
-        std.sys.Fs.close_quiet(move open)
-        if !same { return true }
-    }
-    c.inside(folder).any({ item => item.kind is .File && !names.contains(item.path) && !item.path[folder.len()..].contains("/node_modules/") && !item.path[folder.len()..].contains("/.") })
 }
 
 priv fn Lock.read(path: str) -> Option<Map<str, Package>> needs { std.sys.Fs } {
@@ -635,8 +572,7 @@ priv fn Cleaner.written(c: Cleaner, path: str) -> i64 { c.items[c.at.lookup(path
 /// Whether something in a package was written more than ten minutes after the first file got there, or
 /// came into one of its folders. If the package is older than npm's list, a second after that is enough,
 /// by either date: a copied file can keep one of them, but not the other.
-priv fn Cleaner.edited(c: Cleaner, forgets: str, package: str, list: str) -> bool {
-    if forgets != "packages newer than npm's list" && c.written(package) > c.written(list) + 600 { return true }
+priv fn Cleaner.edited(c: Cleaner, package: str, list: str) -> bool {
     let recipe: i64 = 0
     let first = c.now
     let last: i64 = 0
@@ -645,19 +581,19 @@ priv fn Cleaner.edited(c: Cleaner, forgets: str, package: str, list: str) -> boo
     for item in c.whole(package) {
         let name = item.path[package.len()..]
         if name.contains("/node_modules/") || name.contains("/.") { continue }
-        if name != "" && name[1..].contains("/") && forgets == "changes deep inside a package" { continue }
-        if item.kind is .Dir && forgets != "that a moved file only shows in its folder's date" { moved = std.num.max(moved, item.written) }
+        if name != "" && name[1..].contains("/") && !c.minds("changes deep inside a package") { continue }
+        if item.kind is .Dir && c.minds("that a moved file only shows in its folder's date") { moved = std.num.max(moved, item.written) }
         if !(item.kind is .File) { continue }
         if name == "/package.json" { recipe = item.written } else { last = std.num.max(last, item.written) }
         before = before || item.changed < c.items[c.at.lookup(list) ?? 0].changed
         after = after || item.changed > c.items[c.at.lookup(list) ?? 0].changed
-        first = std.num.min(first, if forgets != "that `chmod -R` renews a date" { item.written } else { item.changed })
+        first = std.num.min(first, if c.minds("that `chmod -R` renews a date") { item.written } else { item.changed })
     }
-    if forgets == "changes to a package.json and the rest at once" { first = std.num.min(recipe, last) }
-    if forgets != "changes to a package.json" { last = std.num.max(recipe, last) }
+    if !c.minds("changes to a package.json and the rest at once") { first = std.num.min(recipe, last) }
+    if c.minds("changes to a package.json") { last = std.num.max(recipe, last) }
     let newest = std.num.max(last, moved)
-    if first <= c.written(list) && newest > c.written(list) && forgets != "that npm writes its list last" { return true }
-    if before && after && forgets != "that a copied file can keep its date" { return true }
+    if first <= c.written(list) && newest > c.written(list) && c.minds("that npm writes its list last") { return true }
+    if before && after && c.minds("that a copied file can keep its date") { return true }
     newest - first > 600
 }
 
@@ -738,13 +674,19 @@ priv fn mounts(program: str) -> Vec<(str, str, str)> needs { std.sys.Fs } {
     [(mount[2].clone(), mount[3].clone(), mount[4].clone()) for mount in words]
 }
 
-/// The packages that Node finds from a folder.
+/// The packages that Node finds from a folder, and the libraries that npm has linked to in there.
 priv fn Cleaner.found_from(c: Cleaner, place: str) -> Vec<str> needs { std.sys.Fs } {
     let found: Vec<str> = []
     let folder = place.clone()
     while folder != "/" {
-        if (try std.sys.Fs.list("$folder/node_modules")).is_ok() { found.push(std.sys.Fs.resolve("$folder/node_modules") ?? folder) }
+        let packages = "$folder/node_modules"
         folder = std.path.parent(folder) ?? "/"
+        let .Ok(entries) = (try std.sys.Fs.list(packages)) else { continue }
+        found.push(std.sys.Fs.resolve(packages) ?? packages)
+        if !c.minds("that npm can link to a library") { continue }
+        for entry in entries {
+            if entry.kind is .Symlink { found.push(std.sys.Fs.resolve("$packages/${entry.name}") ?? packages) }
+        }
     }
     found
 }

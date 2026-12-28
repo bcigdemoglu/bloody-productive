@@ -1,0 +1,149 @@
+/// `hound-trials` lets a cleaner loose on a messy little machine in a box, and checks what's gone
+/// and what's still there.
+namespace hound.trials
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.os.Libc, Disk } {
+        let words = std.os.args()
+        let word = words.get(0) ?? ""
+        let rest = words.slice(std.num.min(1, words.len()), words.len())
+        // Whatever could start a cleaner refuses to work anywhere but in the box.
+        let boxed: Vec<str> = ["box", "hamper", "become", "pretend"]
+        if boxed.contains(word) && way_out() is .Some(why) {
+            let _ = complain("this isn't the box: $why")
+            return 3
+        }
+        if (word == "beside" || word == "inside") && std.sys.Process.pid() != 1 { return complain("`$word` isn't for you") }
+        try {
+            match word {
+                "beside" => { provide { std.sys.ProcSys } { beside(rest[0], rest.slice(1, rest.len()))? }; 0 },
+                "contain" => { provide { Cage, std.sys.ProcSys } { contain(rest[0], (std.text.parse_u64(rest[1]) ?? OWNER).to_u32())? }; 0 },
+                "box" => in_the_box(rest[0], rest[1], rest.slice(2, rest.len()))?,
+                "wait" => { wait()?; 0 },
+                "meddle" => { meddle(rest[0], rest[1], rest[2])?; 0 },
+                "hamper" => hamper(rest[0], rest.slice(1, rest.len()))?,
+                "become" => { provide { std.sys.ProcSys } { become(rest[0])? }; 0 },
+                "pretend" => pretend(rest[0], rest.slice(1, rest.len()))?,
+                "inside" => hold(rest[0], rest.get_cloned(1))?,
+                "try" => { std.sys.Stdio.write_out(try_one(rest[0], rest[1], std.text.parse_u64(rest[2]) ?? OWNER)?)?; 0 },
+                // On the machine, `bash` and `tmux` are this program too, and only wait.
+                _ => match std.path.file_name(std.sys.Process.self_path()?) ?? "" { "bash" | "tmux" => { wait()?; 0 }, _ => provide { std.sys.ProcSys } { begin(words.get_cloned(0))? } },
+            }
+        } catch {
+            Broken { what } => complain(what),
+            std.sys.IoError { path, .. } => complain("can't use $path"),
+            std.os.Errno { .. } => complain("can't become another program"),
+        }
+    }
+}
+
+priv fn complain(problem: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("hound-trials: $problem")
+    2
+}
+
+/// Starts over with programs and mounts of its own. Whatever gets started or mounted from then on
+/// ends with this program, however it ends.
+priv fn begin(hound: Option<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Stdio } fails { std.os.Errno, std.sys.IoError } {
+    if !std.os.linux() { return complain("this only works on Linux") }
+    if std.os.current_euid() != .Some(0) {
+        // Only root can put a machine in a box. The tools are still those of whoever asks.
+        let words: Vec<str> = ["sudo", "--preserve-env=HOME,RUSTUP_HOME,RUSTUP_TOOLCHAIN", "env", "PATH=${std.sys.Env.var("PATH") ?? ""}", std.sys.Process.self_path()?]
+        if hound is .Some(path) { words.push(path.clone()) }
+        std.sys.exec_replace("/usr/bin/sudo", words, std.sys.Env.snapshot())?
+    }
+    if !std.sys.Fs.exists("projects")? { return complain("start it in the folder hound/trials, because its projects are there") }
+    let dir = "${std.sys.Env.var("TMPDIR") ?? "/tmp"}/hound-trials-${std.sys.Process.pid()}"
+    std.sys.Fs.create_dir_mode(dir, 0o700)?
+    let rustup = std.sys.Env.var("RUSTUP_HOME") ?? "${std.sys.Env.var("HOME") ?? "/root"}/.rustup"
+    let settings = "HOME=$HOME TMPDIR=$HOME/tmp CARGO_HOME=$HOME/.cargo RUSTUP_HOME=$rustup NODE_DISABLE_COMPILE_CACHE=1 npm_config_audit=false npm_config_fund=false npm_config_update_notifier=false"
+    for who in ["AUTHOR", "COMMITTER"] { settings.push(" GIT_${who}_NAME=ada GIT_${who}_EMAIL=ada@example.com GIT_${who}_DATE=2026-01-01T00:00:00Z") }
+    let words = "env $settings unshare --mount --pid --fork --kill-child --mount-proc ${std.sys.Process.self_path()?} inside $dir".split(" ")
+    if hound is .Some(path) { words.push(std.sys.Fs.resolve(path)?) }
+    let command = std.sys.argv_command(words)
+    command.stdout = .Inherit
+    command.stderr = .Inherit
+    let out = std.sys.Process.run_status(command)?
+    std.sys.Fs.remove_tree(dir)?
+    match out.status { .Code(code) => code, _ => complain("the trials were killed") }
+}
+
+/// Holds the trials: for the cleaners that are known to be bad, and then for Hound.
+priv fn hold(dir: str, hound: Option<str>) -> u8 needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Broken, std.sys.IoError } {
+    // Everything happens in memory. That's faster, and nothing stays behind if somebody kills this.
+    run("/", "sudo mount -t tmpfs tmpfs $dir")?
+    build(dir, hound)?
+    // The ones that take longest come first. A careful cleaner shows that the traps are fair, for root too.
+    let users = [OWNER, 0]
+    let jobs = [trial_of(dir, "/usr/bin/trials pretend nothing", user)? for user in users]
+    if hound is .Some(_) { for user in users { jobs.push(trial_of(dir, "/usr/bin/hound", user)?) } }
+    for forgets in FORGETS {
+        // Nobody but root can take what's Bob's.
+        let user = if forgets == "whose cache it is" { 0 } else { OWNER }
+        jobs.push(trial_of(dir, "/usr/bin/trials pretend ${plain(std.bytes.of_str(forgets))}", user)?)
+    }
+    let verdicts: Vec<Verdict> = []
+    for out in std.sys.run_batch(jobs, 8)? {
+        verdicts.push(std.json.decode<Verdict>(out.stdout) ?? fail Broken { what: "the trials of one cleaner broke: ${out.stderr} (${out.status})" })
+    }
+
+    let bad = false
+    for verdict in verdicts.slice(0, 2) {
+        for fault in verdict.faults { std.sys.Stdio.write_out("A trap is unfair, it catches a careful cleaner: ${fault.about}: ${fault.said}\n")?; bad = true }
+    }
+    let rest = verdicts.slice(verdicts.len() - FORGETS.len, verdicts.len())
+    let caught: Map<str, Vec<str>> = Map.new()
+    for i in 0..FORGETS.len {
+        if rest[i].faults.len() == 0 { std.sys.Stdio.write_out("No trap catches a cleaner that forgets ${FORGETS[i]}\n")?; bad = true }
+        for fault in rest[i].faults { if !(caught.lookup(fault.about) ?? []).contains(FORGETS[i]) { caught.push_entry(fault.about.clone(), FORGETS[i].clone()) } }
+    }
+    std.sys.Stdio.write_out("What each trap catches, by what the cleaner forgets:\n")?
+    for (about, forgets) in caught.entries() { std.sys.Stdio.write_out("  $about: ${std.text.join(forgets, ", ")}\n")? }
+    for case in cases() {
+        if case.goes != .Whole && (caught.lookup(case.name) ?? ["everything"]) == ["everything"] { std.sys.Stdio.write_out("Only `rm -rf` falls into the trap ${case.name}\n")?; bad = true }
+    }
+    let lost: Map<str, u64> = Map.new()
+    for name in rest[0].lost { let place = name.split("/")[2].clone(); lost.insert(place.clone(), (lost.lookup(place) ?? 0) + 1) }
+    let most = lost.entries()
+    most.sort_by_key({ entry => (rest[0].lost.len() - entry.1, entry.0.clone()) })
+    std.sys.Stdio.write_out("`rm -rf` of everything called node_modules or target loses ${rest[0].lost.len()} files and folders for good: ${std.text.join(["$count in $place" for (place, count) in most], ", ")}\n")?
+
+    if hound is .Some(_) {
+        let yet: Vec<str> = []
+        for i in 0..2 {
+            for fault in verdicts[2 + i].faults {
+                if !(fault.missing && not_there_yet(kind(fault.about)) || not_there_yet(fault.about)) {
+                    std.sys.Stdio.write_out("Hound failed, typed by ${["an ordinary user", "root"][i]}: ${fault.about}: ${fault.said}\n")?
+                    bad = true
+                } else if !yet.contains(fault.about) { yet.push(fault.about.clone()) }
+            }
+        }
+        if yet.len() > 0 { std.sys.Stdio.write_out("Not there yet: ${std.text.join(yet, ", ")}\n")? }
+        let went = verdicts[2].went.clone()
+        std.Vec.append_cloned(mut went, verdicts[3].went)
+        let news = [word.clone() for word in NOT_THERE_YET if went.any({ name => kind(name) == word }) || went.len() > 0 && kind(word) != "" && !yet.contains(word)]
+        if news.len() > 0 { std.sys.Stdio.write_out("Hound can do this now, so take it off the list NOT_THERE_YET in cases.blood: ${std.text.join(news, ", ")}\n")?; bad = true }
+    }
+    if bad { 1 } else { 0 }
+}
+
+/// This program again, holding the trials of one cleaner, so that several can run side by side.
+priv fn trial_of(dir: str, cleaner: str, user: u64) -> std.sys.Command needs { std.sys.Process } fails { std.sys.IoError } {
+    let command = std.sys.argv_command(["unshare", "--mount", std.sys.Process.self_path()?, "try", dir.clone(), cleaner.clone(), "$user"])
+    command.stdout = .Capture
+    command.stderr = .Capture
+    command
+}
+
+/// Holds the trials of one cleaner, on a disk of its own, and hands over the verdict.
+priv fn try_one(dir: str, cleaner: str, user: u64) -> str needs { std.sys.Fs, std.sys.Process } fails { Broken, std.sys.IoError } {
+    let own = "$dir/${std.sys.Process.pid()}"
+    std.sys.Fs.create_dir(own)?
+    run(own, "sudo mkdir disk look beside")?
+    let t = Trials { dir: own.clone(), cleaner: cleaner.clone(), user }
+    t.hold(cleaner == "/usr/bin/hound")?
+    if cleaner.ends_with(" everything") { t.count_the_loss()? }
+    run(own, "sudo umount -R look beside disk")?
+    std.sys.Fs.remove_tree(own)?
+    std.json.encode(t.verdict)
+}

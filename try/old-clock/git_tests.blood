@@ -1,0 +1,108 @@
+namespace hound
+
+/// Lets git make a project in `$a/p` that has all kinds of names, does `change` to it, and then
+/// writes down in `$a/want` which names git sees.
+priv fn make(a: str, init: str, change: str) needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let _ = bash("set -e
+export HOME='$a' GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@b GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@b
+git init -q $init '$a/p'; cd '$a/p'; mkdir -p a/b 'with space' packages/x
+echo 1 | tee package.json package-lock.json a/b/c packages/x/package.json 'with space/ü\"q' $$'new\\nline' > /dev/null
+for i in 1 2 3 4 5 6 7 8 9; do echo $$i > a/$$i$$(printf 'x%.0s' $$(seq $$i)); done
+ln -s a link; git add .; git commit -qm one; one=$$(git rev-parse :package.json)
+git update-index --add --cacheinfo 100644,$$one,$$'caf\\xe9'
+$change
+git ls-files -z > '$a/want'")?
+}
+
+test "Hound finds the same names in git's list as git, however it's written" {
+    provide { std.sys.Host, std.os.Libc } {
+        for (init, change, can_tell) in [
+            ("", "", true),
+            // Added by name only, so this one is version 3.
+            ("", "echo > z; git add -N z", true),
+            ("--object-format=sha256", "", true), ("--object-format=sha256", "echo > z; git add -N z", true),
+            // Too long for the place where git keeps the length of a name.
+            ("", "git update-index --add --cacheinfo 100644,$$one,$$(printf 'n%.0s' $$(seq 5000)); echo > z; git add z", true),
+            // Another project inside this one.
+            ("", "git update-index --add --cacheinfo 160000,$$(git rev-parse HEAD),inner", true),
+            // So many that git writes them with several threads.
+            ("", "git config index.threads 4; printf \"100644 $$one\\tmany/%s\\n\" $$(seq 1 25000) | git update-index --index-info", true),
+            ("", "git config feature.manyFiles true; git config index.skipHash true; echo > z; git add z", true),
+            ("", "git checkout -qb b; echo b > package.json; git commit -qam b; git checkout -q -; echo c > package.json; git commit -qam c; git merge -q b > /dev/null || true", true),
+            ("", "git update-index --untracked-cache; git status > /dev/null; git update-index --skip-worktree package.json", true),
+            // Here, some names are in another list, only the name of their folder is there, or they're cut short.
+            ("", "git update-index --split-index; echo > z; git add z", false), ("", "git sparse-checkout set --cone --sparse-index a", false), ("", "git update-index --index-version 4", false),
+        ] {
+            let t = std.r#test.TempDir.with_prefix("hound")?
+            defer { std.r#test.TempDir.close_quiet(move t) }
+            let a = t.path().clone()
+            make(a, init, change)?
+            let names = git_names(read_plain(std.bytes.of_str("$a/p/.git/index")) ?? std.bytes.Bytes.new())
+            assert names.is_some() == can_tell
+            if names is .Some(n) { assert n.view_range(1, n.len()) == (read_plain(std.bytes.of_str("$a/want")) ?? std.bytes.Bytes.new()).view_of() }
+        }
+    }
+}
+
+test "a list that's cut off or damaged never makes Hound miss a name, or stop" {
+    provide { std.sys.Host, std.os.Libc } {
+        for change in ["", "echo > z; git add -N z", "git config index.skipHash true; echo > z; git add z"] {
+            let t = std.r#test.TempDir.with_prefix("hound")?
+            defer { std.r#test.TempDir.close_quiet(move t) }
+            let a = t.path().clone()
+            make(a, "", change)?
+            let list = read_plain(std.bytes.of_str("$a/p/.git/index")) ?? std.bytes.Bytes.new()
+            let names = git_names(list) ?? std.bytes.Bytes.new()
+            assert names.len() > 100
+            for n in 0..list.len() { if git_names(list.view_range(0, n)) is .Some(some) { assert some.view_of() == names.view_of() } }
+            for i in 0..list.len() {
+                let was = list.byte(i)
+                for other in [0u8, 1, 0x40, 0x7F, 0x80, 0xFF] {
+                    list.set(i, other)
+                    // The first four letters say that it's git's list.
+                    assert git_names(list) is .None || i > 3
+                }
+                list.set(i, was)
+            }
+        }
+    }
+}
+
+test "git must have the recipe, and nothing in the folder" {
+    let recipe = ["package.json", "package-lock.json"]
+    for (names, folder, doubt) in [
+        ("package-lock.json package.json src/a", "node_modules", ""), ("package-lock.json package.json node_modules_2/a a/node_modules/b", "node_modules", ""),
+        ("package-lock.json package.json node_modules/a/b", "node_modules", "git has files in it"), ("package-lock.json package.json Node_Modules/a", "node_modules", "git has files in it"),
+        // A project of its own, or a link.
+        ("package-lock.json package.json node_modules", "node_modules", "git has files in it"),
+        ("package.json src/package-lock.json", "node_modules", "git doesn't have package-lock.json"),
+        ("package-lock.json package.json.old", "node_modules", "git doesn't have package.json"), ("", "node_modules", "git doesn't have package.json"),
+        ("a/package-lock.json a/package.json", "a/node_modules", ""), ("package-lock.json package.json", "a/node_modules", "git doesn't have a/package.json"),
+        ("a/package-lock.json a/package.json A/node_modules/b", "a/node_modules", "git has files in it"),
+    ] { assert (git_doubt(small(std.bytes.of_str(" $names ".replace(" ", "\0"))), std.bytes.of_str(folder), recipe) ?? "") == doubt }
+}
+
+test "Hound finds the project and git's folder for it" {
+    provide { std.sys.Host, std.os.Libc, Sys } {
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        // On a Mac, that's behind a link, and git writes down where it leads.
+        let a = bash("cd '${t.path()}' && pwd -P")?.trim().clone()
+        make(a, "", "git worktree add -q ../tree 2> /dev/null; git worktree add -q packages/copy 2> /dev/null
+git -c protocol.file.allow=always submodule --quiet add ../p packages/inner; mkdir ../odd ../odd/text ../odd/pipe ../odd/link
+echo hello there > ../odd/text/.git; mkfifo ../odd/pipe/.git; ln -s ../../p/.git ../odd/link/.git")?
+        for (folder, project) in [
+            ("p", "p"), ("p/a/b", "p"), ("p/packages/x", "p"), ("tree/a/b", "tree"), ("p/packages/copy", "p/packages/copy"), ("p/packages/copy/a", "p/packages/copy"), ("p/packages/inner/a/b", "p/packages/inner"),
+        ] {
+            assert project_of(std.bytes.of_str("$a/$folder")) == .Some(std.bytes.of_str("$a/$project"))
+            let git = bash("git -C '$a/$project' rev-parse --absolute-git-dir")?.trim().clone()
+            let own = folder_at(git_folder(std.bytes.of_str("$a/$project")) ?? std.bytes.Bytes.new())?
+            assert own.0 == folder_at(std.bytes.of_str(git))?.0.view_of()
+        }
+        assert project_of(std.bytes.of_str(a)) is .None
+        for odd in ["", "/odd/text", "/odd/pipe", "/odd/link", "/no"] { assert git_folder(std.bytes.of_str("$a$odd")) is .None }
+        // It would fill the memory.
+        let _ = bash("dd if=/dev/zero of='$a/huge' bs=1 count=1 seek=300000000 2> /dev/null")?
+        assert read_plain(std.bytes.of_str("$a/huge")) is .None
+    }
+}

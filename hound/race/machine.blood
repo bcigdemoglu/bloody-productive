@@ -167,7 +167,7 @@ pub fn build() needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Brok
     ada(LOG)?
     for thing in things() { ada(thing.make)? }
     root("umount /home")?
-    let dates = age(root("find $DISK -xdev -exec stat --printf '%i %Y %X %Z %W\\n' {} +")?, ready)
+    let dates = age(root("find $DISK -xdev -printf '%i %Ts\\n'")?, ready)
     std.sys.write_text("/media/dates", dates)?
     let _ = root("umount $DISK && debugfs -w -f /media/dates $NEW")?
 }
@@ -196,15 +196,16 @@ pub fn plug_in(image: str) needs { std.sys.Process } fails { Broken } {
 }
 
 /// New dates for everything on the disk, with a week between the projects. Nobody can set the date of
-/// the last change back while the disk is in use, but `debugfs` can while it isn't. A file's four dates
-/// all go back by the same time, so they still fit together the way npm left them.
-priv fn age(files: str, ready: Vec<i64>) -> str {
+/// the last change back while the disk is in use, but `debugfs` can while it isn't.
+priv fn age(files: str, ready: Vec<i64>) -> str needs { std.sys.Clock } {
+    let now = std.sys.Clock.wall().ns / 1_000_000_000
     let dates = ""
     for file in files.lines() {
         let parts = file.split(" ")
-        let were = [(std.text.parse_u64(date) ?? 0).to_i64() for date in parts.slice(1, 5)]
-        let back = ready.fold(OLD) { back, time => if were[0] <= time { back + WEEK } else { back } }
-        for i in 0..4 { dates.push("sif <${parts[0]}> ${["mtime", "atime", "ctime", "crtime"][i]} @${were[i] - back}\n") }
+        let written = (std.text.parse_u64(parts[1]) ?? 0).to_i64()
+        let back = ready.fold(OLD) { back, time => if written <= time { back + WEEK } else { back } }
+        dates.push("sif <${parts[0]}> mtime @${written - back}\n")
+        for date in ["atime", "ctime", "crtime"] { dates.push("sif <${parts[0]}> $date @${now - back}\n") }
     }
     dates
 }
