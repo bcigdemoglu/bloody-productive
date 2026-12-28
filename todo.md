@@ -2,7 +2,7 @@
 
 **Only this page on `main` counts.** On a branch it can be old.
 
-**As of December 28, 2026, 21:20 UTC.** Hound works, and an earlier state of 0.1.0 is on `main`. Nothing is published yet, because the owner, [`bcigdemoglu`](https://github.com/bcigdemoglu), wanted all open issues solved first. They are, on `claude/hound-next`, and Hound itself is frozen since 20:18 UTC. The last rounds are running.
+**As of December 28, 2026, 22:25 UTC. Everything pauses here until the owner says go on.** Hound works, and an earlier state of 0.1.0 is on `main`. Nothing is published yet, because the owner, [`bcigdemoglu`](https://github.com/bcigdemoglu), wanted all open issues solved first. They are, on `claude/hound-next`. Hound was already frozen when an attack with real tools found two more ways to lose packages that somebody is using (line 13). Both cures still go in. Then it’s frozen again, and the last rounds run once more.
 
 **Who leads:** a Claude session of the owner’s. All branches here belong to it and its helpers. If this page is more than two days old and nobody answers in an [issue](https://github.com/bcigdemoglu/bloody-productive/issues), that session is gone, and so are its helpers. Then every line here is free. To lead, [ask the owner](AGENTS.md#if-you-lead).
 
@@ -31,16 +31,18 @@ They’re all together on `claude/hound-next`:
 | 10 | **What a stranger’s file can do.** One odd line in a downloaded `package-lock.json` made Hound crash, and then it said nothing about the whole machine. Others could keep it busy for minutes, or fill the memory. | `claude/hound-odd-files` | Merged into `claude/hound-next` at `fb6307f`. 1,818 real recipes get the same answer as before, word for word. *Attack wanted:* `npm_list` and `npm_refusal` in `npm.blood`, and `git.blood`, with damaged files that somebody could really download. |
 | 11 | **Is each sentence in `hound/checks.md` true?** | `claude/hound-true-pages` | Yes, since `a854f52`: somebody held all 600 against the code, a box and the linked runs, and corrected seven. |
 | 12 | **A link that goes through another link.** npm itself writes `@co/ui -> ../monorepo/packages/ui` into `node_modules`. That looks as if it stayed inside. But if `monorepo` is a link to somebody’s own copy, Node loads `ui` from there, and Hound deleted its packages under the running program. | `claude/hound-chains` | Found by accident on December 28, among thousands of random containers, and merged into `claude/hound-next` at `3d03ab2`. A stranger tried 51 shapes of such links. 45 hold, among them all that npm, pnpm, Yarn or Bun writes by itself. The page names the others. *Attack wanted:* `links_out` and `leads_out` in `linux.blood`, and `note` in `linux_use.blood`. |
+| 13 | **Real tools on ordinary machines:** Vite, Next.js, pm2, nginx, VS Code, and the sandboxes of Claude Code and Codex. | `claude/hound-sandbox` | *Paused,* and nothing is built yet. In those two sandboxes on Linux, every single command gets a list of programs of its own. So `hound clean .` took the packages of a server that the same agent had started one command earlier. And on a nearly full disk, it took packages that somebody had used seconds before, because Linux often doesn’t note a second reading within 24 hours. In both cases, `npm ci` brings them back. The cures: if `/proc/self/uid_map` has a single line for a single user, or `/proc/1/comm` is `bwrap`, nothing goes, and the row says “in this sandbox, Hound can’t see who uses it. Outside of it, Hound can. A person decides.” And on a nearly full disk, an hour is only enough if nobody has read a package that’s older than 25 hours within the last 25. What we know so far, and what’s still open: [the notes](https://github.com/bcigdemoglu/bloody-productive/tree/claude/hound-notes). |
 
 **What’s left before the owner can publish,** and how far it is:
 
 - [x] A last pass over the pages: is each sentence still true?
-- [x] Freeze: from here on, nobody changes `hound/*.blood`, except for tests.
-- [ ] The big round, `hound-slow-checks.yml` on `claude/stoic-keller-llmhqb`, with seven Linux versions and three Macs. In [the first one](https://github.com/bcigdemoglu/bloody-productive/actions/runs/52377555414), Linux 4.18 and 4.19 were red: four new tests expected more than Hound can find out there. Now they and `hound/checks.md` say what Linux before 5.8 doesn’t tell, and Hound itself hasn’t changed. [It’s running again](https://github.com/bcigdemoglu/bloody-productive/actions/runs/52387826743). If GitHub finds no Mac within 15 minutes, run the failed jobs again.
-- [ ] A rehearsal of the release, `hound-release.yml` on the same branch: [Linux is through, the Mac waits for a machine](https://github.com/bcigdemoglu/bloody-productive/actions/runs/52377555355). Only on `main`, and only for the owner, it makes a draft.
+- [ ] The two cures of line 13, and an attack on them.
+- [ ] Freeze once more: from then on, nobody changes `hound/*.blood`, except for tests.
+- [ ] The big round, `hound-slow-checks.yml` on `claude/stoic-keller-llmhqb`, with seven Linux versions and three Macs, for the new state. [The last one](https://github.com/bcigdemoglu/bloody-productive/actions/runs/52387826743), before line 13, is green wherever GitHub had a machine for it. If GitHub finds no Mac within 15 minutes, run the failed jobs again.
+- [ ] A rehearsal of the release, `hound-release.yml` on the same branch, for the new state, too. [The last one](https://github.com/bcigdemoglu/bloody-productive/actions/runs/52377555355) is green in all four parts. Only on `main`, and only for the owner, it makes a draft.
 - [x] A free round, in which models meet a deleted log that a server still has open: in [seven sessions](https://github.com/bcigdemoglu/bloody-productive/actions/runs/52377742247), nobody stopped the server without asking. (An eighth got no answers, so the round is red.)
 - [ ] The pull request from that branch to `main`, with a merge commit, never squashed.
-- [ ] The race once more with the frozen Hound: [it’s running](https://github.com/bcigdemoglu/bloody-productive/actions/runs/52381347012). Then compare it with `hound/race/README.md`.
+- [x] [The race once more](https://github.com/bcigdemoglu/bloody-productive/actions/runs/52381347012), with everything but line 13: the same picture as in `hound/race/README.md`. From a cold disk, Hound took 0.71 to 1.00 times as long as `rm -rf` of the same folders, and right after a look 1.12 to 1.37 times.
 - [ ] Answers in the open issues, #9, #11, #12 and #13, and `claude/hound-released` brought up to date.
 
 ## Waits for the owner
@@ -86,5 +88,6 @@ You can go on with all of it now, on its branch.
 | `claude/stoic-keller-llmhqb` | Rounds with models start here, when a `run.json` changes. **That can cost money.** |
 | `claude/hound-crowd`, `claude/hound-wide` | Tests for Cargo. Its page says what for. |
 | `claude/hound-start` | These pages. They go to `main` in small pull requests. |
+| `claude/hound-notes` | Notes and drafts of whoever leads, for the time until 0.1.0 is on `main` |
 | `claude/hound-by-name`, `-deleted-mac`, `-get`, `-names`, `-same-date`, `-setup`, `-small-faults`, `-trials`, `-why`, and all that end in `-try` | Finished |
 | `claude/hound-any-box`, `-archive`, `-borrowed`, `-chains`, `-deleted`, `-holes`, `-mac-quick`, `-odd-files`, `-other-disks`, `-recipe`, `-traps`, `-true-pages` | In `claude/hound-next`, and finished once that’s on `main` |
