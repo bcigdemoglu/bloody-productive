@@ -2,7 +2,7 @@ namespace hound
 
 /// Makes a project in `$a/shop` whose packages may go, and does `change` to it. It has a package in a
 /// package, one of its own parts, and what tools leave behind.
-priv fn make_shop(a: str, change: str) needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+priv fn make_shop(a: str, change: str) needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError, std.sys.Nonzero } {
     let _ = bash("set -e
 export HOME='$a' GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@b GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@b
 cd '$a'; mkdir -p shop/src shop/parts/part shop/node_modules/{ms/node_modules/deep,@types/node,.cache/tool} cache/package cache/_cacache/content-v2/sha1/32/b7
@@ -88,19 +88,23 @@ test "a folder goes if nothing speaks against it, and one thing is enough to kee
             ("wants dependencies part ^9.0.0", "\"npm ci\" may refuse: package-lock.json doesn't have the part that package.json wants. \"npm install\" fixes that"),
             ("swap https://server/x-2.1.3.tgz parts/part; echo '{\"version\": \"9.0.0\"}' > parts/part/package.json; wants dependencies ms ^9.0.0", "\"npm ci\" may refuse: package-lock.json doesn't have the ms that package.json wants. \"npm install\" fixes that"),
             ("echo '{\"peerDependencies\":{\"new\":\"1\"},\"peerDependenciesMeta\":{\"new\":{\"optional\":true}}}' > package.json", "goes"),
+            // The same with `format-package-lock=false`, where npm writes no blanks.
+            ("swap '\": {' '\":{'; echo '{\"peerDependencies\":{\"new\":\"1\"},\"peerDependenciesMeta\":{\"new\":{\"optional\":true}}}' > package.json", "goes"),
             ("echo '{\"peerDependencies\":{\"new\":\"1\"}}' > package.json", "\"npm ci\" may refuse: package-lock.json doesn't have the new that package.json wants. \"npm install\" fixes that"),
             ("echo '{\"devDependencies\":{\"new\":\"1\"},\"peerDependenciesMeta\":{\"new\":{\"optional\":true}}}' > package.json", "\"npm ci\" may refuse: package-lock.json doesn't have the new that package.json wants. \"npm install\" fixes that"),
             ("echo '{\"peerDependencies\":{\"new\":\"1\",\"ms\":\"*\"},\"peerDependenciesMeta\":{\"ms\":{\"optional\":true}}}' > package.json", "\"npm ci\" may refuse: package-lock.json doesn't have the new that package.json wants. \"npm install\" fixes that"),
             ("wants dependencies part next", "goes"),
             // What only another package wants, or only the project itself. And what's outside of it has a recipe of its own.
-            ("swap '\"version\"' '\"dependencies\": {\"new\": \"1\"},&'; wants dependencies new 1", "\"npm ci\" may refuse: package-lock.json doesn't have the new that package.json wants. \"npm install\" fixes that"),
-            ("swap '\"name\":\"shop\"' '\"dependencies\": {\"new\": \"1\"}'; wants dependencies new 1 parts/part", "\"npm ci\" may refuse: package-lock.json doesn't have the new that parts/part/package.json wants. \"npm install\" fixes that"),
+            ("swap '\"version\"' '\"dependencies\": {\"ms\": \">1\"},&'; wants dependencies ms '>1'", "\"npm ci\" may refuse: package-lock.json doesn't have the ms that package.json wants. \"npm install\" fixes that"),
+            ("swap '\"name\":\"shop\"' '\"dependencies\": {\"ms\": \">1\"}'; wants dependencies ms '>1' parts/part", "\"npm ci\" may refuse: package-lock.json doesn't have the ms that parts/part/package.json wants. \"npm install\" fixes that"),
             // What only another part wants, further down in the recipe, or a package in the second list that npm 7 and 8 add there.
-            ("swap '\"parts/part\": {}' '\"parts/part\": {},\"parts/web\": {\"dependencies\": {\"new\": \"1\"}}'; wants dependencies new 1 parts/part", "\"npm ci\" may refuse: package-lock.json doesn't have the new that parts/part/package.json wants. \"npm install\" fixes that"),
-            ("swap '\"parts/part\": {}' '\"parts/part\": {\"dependencies\": {\"new\": \"1\"}}'; wants dependencies new 1", "\"npm ci\" may refuse: package-lock.json doesn't have the new that package.json wants. \"npm install\" fixes that"),
-            ("swap 'true}}}' 'true},\"parts/web\": {}},\"dependencies\": {\"ms\": {\"requires\": {\"new\": \"1\"},\"dependencies\": {\"new\": \"1\"}}}}'; mkdir parts/web; wants dependencies new 1 parts/web", "\"npm ci\" may refuse: package-lock.json doesn't have the new that parts/web/package.json wants. \"npm install\" fixes that"),
-            // The same words can be about something else. And an optional package may never have come.
-            ("swap '\"parts/part\": {}' '\"parts/part\": {\"engines\": {\"new\": \"1\"}}'; wants dependencies new 1 parts/part", "\"npm ci\" may refuse: package-lock.json doesn't have the new that parts/part/package.json wants. \"npm install\" fixes that"),
+            ("swap '\"parts/part\": {}' '\"parts/part\": {},\"parts/web\": {\"dependencies\": {\"ms\": \">1\"}}'; wants dependencies ms '>1' parts/part", "\"npm ci\" may refuse: package-lock.json doesn't have the ms that parts/part/package.json wants. \"npm install\" fixes that"),
+            ("swap '\"parts/part\": {}' '\"parts/part\": {\"dependencies\": {\"ms\": \">1\"}}'; wants dependencies ms '>1'", "\"npm ci\" may refuse: package-lock.json doesn't have the ms that package.json wants. \"npm install\" fixes that"),
+            ("swap 'true}}}' 'true},\"parts/web\": {}},\"dependencies\": {\"ms\": {\"requires\": {\"ms\": \">1\"},\"dependencies\": {\"ms\": \">1\"}}}}'; mkdir parts/web; wants dependencies ms '>1' parts/web", "\"npm ci\" may refuse: package-lock.json doesn't have the ms that parts/web/package.json wants. \"npm install\" fixes that"),
+            // The same words can be about something else, the same version about another package, and the package can have another one. And an optional one may never have come.
+            ("swap '\"parts/part\": {}' '\"parts/part\": {\"engines\": {\"ms\": \">1\"}}'; wants dependencies ms '>1' parts/part", "\"npm ci\" may refuse: package-lock.json doesn't have the ms that parts/part/package.json wants. \"npm install\" fixes that"),
+            ("swap '\"parts/part\": {}' '\"parts/part\": {\"dependencies\": {\"ms\": \">1\"}}'; wants dependencies part '>1' parts/part", "\"npm ci\" may refuse: package-lock.json doesn't have the part that parts/part/package.json wants. \"npm install\" fixes that"),
+            ("swap '\"name\":\"shop\"' '\"dependencies\": {\"ms\": \">1\"}'; wants dependencies ms '>2'", "\"npm ci\" may refuse: package-lock.json doesn't have the ms that package.json wants. \"npm install\" fixes that"),
             ("swap '\"parts/part\": {}' '\"parts/part\": {\"optionalDependencies\": {\"new\": \"1\"}}'; wants dependencies new 1 parts/part", "\"npm ci\" may refuse: package-lock.json doesn't have the new that parts/part/package.json wants. \"npm install\" fixes that"),
             ("swap '\"parts/part\": {}' '\"parts/part\": {\"optionalDependencies\": {\"new\": \"1\"}}'; wants optionalDependencies new 1 parts/part", "goes"),
             // `--legacy-peer-deps` notes what a part wants from others, but leaves it out.
@@ -156,6 +160,8 @@ test "without npm's archive, dates say whether somebody changed a package" {
             // Somebody changed a file right after the install, emptied it, took one away, or put an old one there.
             ("install; echo 'module.exports = 2' >> node_modules/ms/index.js", "node_modules/ms"), ("install; : > node_modules/ms/index.js", "node_modules/ms"),
             ("install; mkdir node_modules/.vite; mv node_modules/ms/old.js ..", "node_modules/ms"), ("install; mv node_modules/.cache/tool/old.js node_modules/ms/index.js", "node_modules/ms"),
+            // The same, while all that Hound can read last is new. Older folders still say that this wasn't a copy.
+            ("install; touch node_modules/{ms/node_modules/deep,.cache/tool}; sleep 0.02; mv node_modules/@types/node/old.js ..", "node_modules/@types/node"),
             // The same between two installs, also in its `package.json`. The second one can bring a package in which a script unpacks files with old dates.
             ("first; echo 2 >> node_modules/ms/index.js; install", "node_modules/ms"), ("first; echo {} | tee node_modules/ms/package.json > node_modules/ms/index.js; install", "node_modules/ms"),
             ("first; install", ""), ("first; cp -R node_modules/ms new; rm -r node_modules/ms; mv new node_modules/ms; touch -t 200001010000 node_modules/ms/old.js; install", ""),
@@ -442,9 +448,11 @@ mkdir -p lost src/node_modules/mine; echo gitdir: /nowhere/shop/.git/worktrees/l
 
         // Another project has a link to a part of this one among its packages, such as after `npm link`. And a third one has a link
         // to that project. Whichever of them comes first, somebody who works in the third one needs these packages, too. That one is pnpm's.
-        let _ = bash("cd '$a'; mkdir -p {app,third,lib,scripts,plain}/node_modules/@my; echo {} | tee {app,third}/package.json {app,plain}/node_modules/.package-lock.json; ln -s ../../../shop/parts/part app/node_modules/@my/part; ln -s ../../app third/node_modules; ln -s ../../shop lib/node_modules; ln -s ../../shop scripts/node_modules; ln -s ./../../shop plain/node_modules
+        // With `ms` beside it, another worker reads `@my`.
+        let _ = bash("cd '$a'; mkdir -p {app,third,lib,scripts,plain}/node_modules/@my app/node_modules/ms; echo {} | tee {app,third}/package.json {app,plain}/node_modules/.package-lock.json; ln -s ../../../shop/parts/part app/node_modules/@my/part; ln -s ../../app third/node_modules; ln -s ../../shop lib/node_modules; ln -s ../../shop scripts/node_modules; ln -s ./../../shop plain/node_modules
 mkdir -p {deep/node_modules/holder,chain,scope}/node_modules chain/node_modules/holder; ln -s ../../../../shop deep/node_modules/holder/node_modules; ln -s ../../../shop chain/node_modules/holder/goal; ln -s holder/goal chain/node_modules/dep; ln -s ../.. scope/node_modules/@my
-mkdir -p mono/{app/node_modules,src} around/node_modules; git init -q mono; ln -s ../../../shop mono/app/node_modules; ln -s ../.. around/node_modules/all")?
+mkdir -p mono/{app/node_modules,src} around/node_modules; git init -q mono; ln -s ../../../shop mono/app/node_modules; ln -s ../.. around/node_modules/all
+mkdir -p {on,scoped,through,itself}/node_modules/@my itself/node_modules/real/sub; ln -s ../.. on/node_modules/all; ln -s all/shop/parts/part on/node_modules/part; ln -s ../.. scoped/node_modules/all; ln -s ../all/shop/parts/part scoped/node_modules/@my/part; ln -s ../../.. through/node_modules/@my/all; ln -s ./@my/all/shop through/node_modules/shop; ln -s real/sub itself/node_modules/x")?
         for (order, projects) in [("app first", ["app", "third"]), ("app last", ["third", "app"])] {
             let m = quiet_machine(a, 200)
             m.using.insert(id_of("$a/third")?, "node (process 4711)")
@@ -463,6 +471,8 @@ mkdir -p mono/{app/node_modules,src} around/node_modules; git init -q mono; ln -
             ("mono/app", "mono/src", STRANGER), ("around", "around", "goes"),
             // The link can also be in one of the packages, or one of them leads to it. And one link can stand for all packages of somebody.
             ("deep", "deep", STRANGER), ("chain", "chain", STRANGER), ("scope", "scope", STRANGER),
+            // It can also go on from one to a folder with everything in it. But most such links stay in there.
+            ("on", "on", STRANGER), ("scoped", "scoped", STRANGER), ("through", "through", STRANGER), ("itself", "itself", "goes"),
         ] {
             let m = quiet_machine(a, 200)
             m.using.insert(id_of("$a/$path")?, "node (process 4711)")

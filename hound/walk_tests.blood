@@ -13,7 +13,7 @@ priv fn look_in(path: str) -> Found needs { std.os.Libc, Sys, std.tasks.Tasks, s
 }
 
 /// What `du` says about it, in bytes.
-priv fn du(path: str) -> u64 needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero, std.Malformed, std.Overflow } {
+priv fn du(path: str) -> u64 needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError, std.sys.Nonzero, std.Malformed, std.Overflow } {
     std.num.parse_u64(bash("du -sk '$path' 2>/dev/null | cut -f1")?.trim())? * 1024
 }
 
@@ -88,8 +88,16 @@ test "links are never followed" {
         // But these are remembered, because somebody can use another project's packages through them.
         assert look_in(a)?.places.any({ p => p.name == b"node_modules" && !p.is_folder })
         std.sys.Fs.make_dir_all("$a/app/node_modules")?
+        // What's only called a bit like that isn't one.
+        std.sys.Fs.make_dir_all("$a/old_node_modules")?
         std.os.symlink("../../library", "$a/app/node_modules/library")?
         assert look_in(a)?.node_modules().len() == 1
+        // So is one that goes on from there, but not each of the hundreds in `.bin`.
+        std.sys.Fs.make_dir_all("$a/app/node_modules/.bin")?
+        for (goal, name) in [("library/part", "part"), ("../ms/cli.js", ".bin/ms"), (".pnpm/b@1/node_modules/b", "b"), ("../../part/cli.js", ".bin/part")] { std.os.symlink(goal, "$a/app/node_modules/$name")? }
+        let names = [std.text.from_utf8_lossy(p.name) for p in look_in(a)?.places if p.is_link]
+        names.sort()
+        assert names == ["library", "node_modules", "part", "part"]
         // Only one that somebody names is.
         assert look_in("$a/folder")?.places[0].bytes == du("${t.path()}/big")?
     }
