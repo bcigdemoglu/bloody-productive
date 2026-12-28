@@ -13,7 +13,9 @@ priv const REAL: str = "
 \"node_modules/from-git\":{\"version\":\"0.0.8\",\"resolved\":\"git+ssh://git@github.com/substack/minimist.git#3754568bfd43a841d2d72d7fb54598635aea8fa4\",\"integrity\":\"sha512-dYEyruIho8J+fbL60i3+R+9WbvX0YIN2uomWgCr06hT0AHu9O6BhIl5z5FRiJUgykJ1dzb092eR/FjBtnKEb8w==\"},
 \"node_modules/bundled\":{\"version\":\"1.0.0\",\"resolved\":\"file:../part\",\"inBundle\":true,\"dependencies\":{\"ms\":\"2.1.3\"}},
 \"node_modules/ours\":{\"version\":\"1.0.0\",\"inBundle\":true}, \"node_modules/debug/node_modules/ours\":{\"version\":\"1.0.0\",\"inBundle\":true}, \"packages/part/node_modules/ours\":{\"version\":\"1.0.0\",\"inBundle\":true},
-\"node_modules/from-deno\":{\"resolved\":\"node_modules/.deno/ms@2.1.3/node_modules/ms\",\"link\":true}"
+\"node_modules/ms/node_modules/ours\":{\"version\":\"1.0.0\"},
+\"node_modules/from-deno\":{\"resolved\":\"node_modules/.deno/ms@2.1.3/node_modules/ms\",\"link\":true},
+\"node_modules/left\":{\"version\":\"6.0.0\",\"integrity\":\"sha512-Wu1VHeILBK8KAWJUAiSZQX94GmOE45Rg6/538fKwiloUu21KncEkYGPqob2oSZ5mUT73vLGrHQjKw3KMPwfDzg==\",\"extraneous\":true}"
 
 priv fn list_with(folder: str, entries: str) -> NpmList needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError, std.NotFound } {
     std.sys.Fs.write("$folder/list", std.bytes.of_str("{\"lockfileVersion\":3,\"packages\":{$entries}}"))?
@@ -31,6 +33,8 @@ test "a package comes back if both lists say the same and it came from somewhere
         for (path, kind, doubt) in [
             ("ms", FOLDER, ""), ("no-address", FOLDER, ""), ("our-part", LINK, ""), ("npm/node_modules/@gar/promise-retry", FOLDER, ""),
             ("mine", FOLDER, "npm didn't put node_modules/mine there"), ("ms/node_modules/ms", FOLDER, "npm didn't put node_modules/ms/node_modules/ms there"),
+            // Nothing needs it any more, so npm leaves it out.
+            ("left", FOLDER, "npm didn't put node_modules/left there"),
             // With `install-strategy=linked`, npm 10 lists such a link like a folder, and later ones do it like Deno.
             ("ms", LINK, "node_modules/ms is a link"), ("from-deno", LINK, "node_modules/from-deno is a link"), ("our-part", FOLDER, "something else than npm put node_modules/our-part there"),
             // A single file in the place of a package or a link.
@@ -39,6 +43,8 @@ test "a package comes back if both lists say the same and it came from somewhere
             ("copied", FOLDER, "node_modules/copied may exist nowhere else"), ("packed", FOLDER, "node_modules/packed may exist nowhere else"),
             ("from-git", FOLDER, "node_modules/from-git may exist nowhere else"), ("bundled", FOLDER, "node_modules/bundled may exist nowhere else"),
             ("ansi-styles", FOLDER, "node_modules/ansi-styles may exist nowhere else"),
+            // Somebody made this one by hand and put it into a package, and that takes what's there.
+            ("ms/node_modules/ours", FOLDER, "node_modules/ms/node_modules/ours may exist nowhere else"),
             // The project's own `package.json` can bundle what somebody made by hand.
             ("ours", FOLDER, "node_modules/ours may exist nowhere else"), ("debug", FOLDER, ""), ("debug/node_modules/ours", FOLDER, "node_modules/debug/node_modules/ours may exist nowhere else"),
         ] { assert (npm_doubt(installed, recipe, std.bytes.of_str("node_modules/$path"), kind) ?? "") == doubt }
@@ -82,6 +88,9 @@ test "npm needs no internet if its cache has something for every checksum in the
             let list = list_with(t.path(), "\"\":{\"name\":\"shop\"}, \"node_modules/a\":{\"resolved\":\"https://server/a.tgz\",\"integrity\":\"$integrity\"}")?
             assert is_in_npm_cache(std.bytes.of_str(t.path()), list, std.bytes.of_str(t.path())) == is_there
         }
+        // Without an address, npm asks its server first.
+        let list = list_with(t.path(), "\"node_modules/a\":{\"integrity\":\"sha1-MrePUkTdcFkcKxDlJz9+YEq02Bc=\"}")?
+        assert !is_in_npm_cache(std.bytes.of_str(t.path()), list, std.bytes.of_str(t.path()))
     }
 }
 
@@ -92,7 +101,9 @@ test "only what the recipe can do without may be missing in npm's cache" {
         put("${t.path()}/node_modules/here/package.json", 1)?
         for (entry, is_fine) in [
             ("\"packages/part\":{\"version\":\"1.0.0\"}, \"node_modules/part\":{\"resolved\":\"packages/part\",\"link\":true}", true),
-            ("\"node_modules/npm/node_modules/ms\":{\"version\":\"2.1.3\",\"inBundle\":true}", true),
+            ("\"node_modules/npm/node_modules/cross-spawn\":{\"version\":\"7.0.3\",\"inBundle\":true}, \"node_modules/npm/node_modules/cross-spawn/node_modules/which\":{\"version\":\"2.0.2\",\"inBundle\":true}", true),
+            // If the other package doesn't bring it along after all, npm fetches it.
+            ("\"node_modules/npm/node_modules/ms\":{\"resolved\":\"https://server/ms.tgz\",\"integrity\":\"sha512-eA==\",\"inBundle\":true}", false),
             // For another system, or for this one.
             ("\"node_modules/there\":{\"resolved\":\"https://server/there.tgz\",\"integrity\":\"sha512-eA==\",\"optional\":true}", true),
             ("\"node_modules/here\":{\"resolved\":\"https://server/here.tgz\",\"integrity\":\"sha512-eA==\",\"optional\":true}", false),
