@@ -1,10 +1,10 @@
 namespace hound
 
-/// Who uses each of these paths, as seen by the program with the number `hound`. `-` if nobody does.
-priv fn users_of(paths: [str], hound: str) -> Vec<str> needs { std.os.Libc, Sys } fails { std.os.Errno } {
+/// Who uses each of these paths, as seen by the program with the number `hound`, if this machine has these drives. `-` if nobody does.
+priv fn users_of(paths: [str], hound: str, drives: Vec<std.bytes.Bytes> = []) -> Vec<str> needs { std.os.Libc, Sys } fails { std.os.Errno } {
     let root = std.os.DirFd.open_dir("/")?
     defer std.os.DirFd.close_quiet(move root)
-    let all = in_use(hound.clone(), mut []) ?? Map.new()
+    let all = in_use(hound.clone(), mut [], [], std.sync.Atomic.new(0), drives) ?? Map.new()
     let users: Vec<str> = []
     for path in paths { users.push(match all.get_view(at(root, std.bytes.of_str(path)).0.id) { .Some(who) => "$who", .None => "-" }) }
     users
@@ -176,11 +176,11 @@ test "Hound finds what a program uses that has its own /, but only root can star
         let (line, root) = if is_root { ("chroot . /bin/tail", "") } else { ("/bin/tail", a.clone()) }
         // With its own `/`, `shop.js` leads somewhere only in there. But what it has in memory, Linux lists as Hound sees it, and also a deleted file.
         // The links in `app` and `tool` lead somewhere only in there, too, as after `yarn link`. And Hound first gets to somebody else, who stands
-        // in `app` and has the same file in memory.
+        // in `app` and has the same file in memory. This machine could have a drive at `/far`, but that isn't theirs.
         let numbers = bash("cd '$a'; fallocate -l 2M gone; exec 5< gone; rm gone; mkdir -p {shop,tool,app,lib,far}/node_modules; touch shop/cli.js {app,tool}/package.json; ln -s '$root/shop/cli.js' shop.js; ln -s '$root/lib' app/node_modules; ln -s '$root/far' tool/node_modules; cp --parents /bin/tail $$(ldd /bin/tail | grep -o '/[^ ]*') .; cp $$(grep -om1 '/.*\\.so[.0-9]*$$' /proc/self/maps) tool/node_modules/x.node
-(cd app; LD_PRELOAD='$a/tool/node_modules/x.node' exec sleep 20) > /dev/null 2>&1 & while ! grep -q x.node /proc/$$!/maps; do sleep 0.01; done; echo $$!
+(cd app; LD_PRELOAD='$a/tool/node_modules/x.node' exec sleep 20 5<&-) > /dev/null 2>&1 & while ! grep -q x.node /proc/$$!/maps; do sleep 0.01; done; echo $$!
 LD_PRELOAD='$root/tool/node_modules/x.node' $line -f '$root/shop.js' '$root/app/package.json' > /dev/null 2>&1 & while ! grep -q x.node /proc/$$!/maps; do sleep 0.01; done; echo $$!")?.trim().split("\n")
-        let users = users_of(["$a/shop/node_modules", "$a/tool/node_modules/x.node", "$a/lib/node_modules", "$a/far/node_modules"], "self")?
+        let users = users_of(["$a/shop/node_modules", "$a/tool/node_modules/x.node", "$a/lib/node_modules", "$a/far/node_modules"], "self", [under(b"/", b"far")])?
         let (start, gone): ((std.bytes.Bytes, Entry), Vec<Gone>) = (folder_at(std.bytes.of_str(a))?, [])
         let _ = in_use("self", mut gone, [Disk { path: start.0.clone(), room: room_at(start.0), is_minor: false, folders: [start] }])
         let _ = bash("kill -9 ${std.text.join(numbers, " ")}")?
