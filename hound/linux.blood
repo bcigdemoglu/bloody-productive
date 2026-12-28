@@ -238,17 +238,24 @@ pub fn links_out(store: [u8], guarded: Vec<std.bytes.Bytes>, each: ([u8], [u8]) 
     }
 }
 
-/// Whether a link in `folder` that says `goal` leads into something `guarded`, maybe through other links. Hound finds out without touching
-/// that, because the answer can take forever once its server is gone.
+/// Whether a link in `folder` that says `goal` leads into something `guarded`, maybe through other links. Hound goes there step by step, but
+/// never touches that, because the answer can take forever once its server is gone.
 pub fn leads_into(guarded: Vec<std.bytes.Bytes>, folder: [u8], goal: [u8], left: u64 = 40) -> bool needs { Sys } {
-    let (from, rest, target) = (folder, goal, [0u8; 4096])
-    while rest.starts_with(b"../") { from = around(from); rest = rest[3..rest.len] }
-    let place = under(from, rest)
-    if guarded.any({ g => inside(place, g).is_some() }) { return true }
-    for i in place.len() - rest.len..place.len() {
-        if left == 0 || (i + 1 < place.len() && place.byte(i + 1) != '/') { continue }
-        let part = place.view_range(0, i + 1)
-        if (try LinuxSys.readlink(ending_in_zero(part), mut target)) is .Ok(len) { return leads_into(guarded, around(part), under(target[0..len.to_u64()], place.view_range(std.num.min(i + 2, place.len()), place.len())), left - 1) }
+    let (at, start, target) = (std.bytes.Bytes.from_vec(folder.to_vec()), 0u64, [0u8; 4096])
+    if goal.starts_with(b"/") { at.clear() }
+    for end in 0..goal.len + 1 {
+        if end < goal.len && goal[end] != '/' { continue }
+        let name = goal[start..end]
+        start = end + 1
+        if name == b".." { at.truncate(around(at).len) }
+        if name.is_empty() || name == b"." || name == b".." { continue }
+        at = under(at, name)
+        if guarded.any({ g => inside(at, g).is_some() }) { return true }
+        if left > 0 && (try LinuxSys.readlink(ending_in_zero(at), mut target)) is .Ok(len) {
+            let rest = under(target[0..len.to_u64()], b".")
+            rest.push_bytes(goal[end..goal.len])
+            return leads_into(guarded, around(at), rest, left - 1)
+        }
     }
     false
 }
