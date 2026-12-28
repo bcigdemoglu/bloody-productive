@@ -108,7 +108,7 @@ priv fn read_text(top: [u8], file: str) -> str needs { std.os.Libc } { (read_pla
 
 /// Whether the package around `p` brings it along. A project can bundle some, too, even one that somebody made by
 /// hand. npm marks those the same way, but then nothing is around them, or a package that has the mark and an address.
-priv fn NpmList.brings_along(list: NpmList, p: Package, path: str) -> bool {
+pub fn NpmList.brings_along(list: NpmList, p: Package, path: str) -> bool {
     let around = path[..path.rfind("/node_modules/") ?? 0]
     p.is_inside && p.resolved.is_empty() && around.contains("node_modules/") && !(list.packages.get_view(around) is .Some(it) && it.is_inside && !it.resolved.is_empty())
 }
@@ -129,15 +129,32 @@ pub fn is_in_npm_cache(cache: [u8], recipe: NpmList, folder: [u8]) -> bool needs
 
 priv fn Package.is_cached(p: Package, cache: [u8]) -> bool needs { std.os.Libc } {
     // Without an address, npm asks its server first. Without a checksum, it can't find the file.
-    if p.resolved.is_empty() { return false }
-    let .Ok(dash) = (try p.integrity.find("-")) else { return false }
-    // The file's name is the checksum, but in hex and with a slash after the first and second byte.
-    let file = under(cache, std.bytes.of_str("_cacache/content-v2/${p.integrity[..dash]}/"))
-    let sum = std.enc.base64_decode_vec(std.bytes.of_str(p.integrity[dash + 1..]), .Standard) ?? []
-    for i in 0..sum.len() {
-        if i == 1 || i == 2 { file.push_byte('/') }
-        file.push_hex(sum[i].to_u64(), 2, .Lower)
-    }
+    if p.resolved.is_empty() || p.integrity.is_empty() { return false }
+    let file = p.archive(cache)
     // A computer that lost its power can leave an empty file.
     kind(file) == PLAIN && (try { std.sys.stat_size(std.os.lstat_bytes(file)?) > 0 } catch { std.os.Errno { .. } => false })
 }
+
+/// Where npm keeps the archive that it unpacks. The file's name is the checksum, but in hex and with a slash after the
+/// first and second byte. Blood can decode that, too, but takes 18 KB for it.
+pub fn Package.archive(p: Package, cache: [u8]) -> std.bytes.Bytes {
+    let sum = std.bytes.of_str(p.integrity)
+    let dash = std.bytes.find_byte(sum, 0, sum.len(), '-')
+    let file = under(cache, b"_cacache/content-v2/")
+    file.push_bytes(sum[..dash])
+    let (bits, n, count) = (0u64, 0u64, 0u64)
+    for b in sum[dash..] {
+        let six = std.bytes.find_byte(BASE64, 0, 64, b)
+        if six == 64 { continue }
+        bits = (bits << 6 | six) & 0xFFFF
+        n += 6
+        if n < 8 { continue }
+        n -= 8
+        if count < 3 { file.push_byte('/') }
+        file.push_hex(bits >> n & 255, 2, .Lower)
+        count += 1
+    }
+    file
+}
+
+priv const BASE64: [u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"

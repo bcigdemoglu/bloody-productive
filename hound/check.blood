@@ -218,9 +218,9 @@ priv fn Case.no(mut c: Case, why: str) { if c.doubt.is_empty() { c.doubt = why.c
 
 /// Where something lies in a `node_modules`: between the packages, in one of them and maybe right at
 /// its top, or in what some tool keeps there under a name that starts with a dot. If the packages are
-/// in another one, it also says when their folder was written.
+/// in another one, it also says when their folder was written, and which one that is.
 @derive(Copy)
-priv enum Where { Between(i64), In(u64, bool), Kept }
+priv enum Where { Between(i64, u64), In(u64, bool), Kept }
 
 /// What the dates in a package say.
 priv struct Dates {
@@ -243,10 +243,19 @@ priv struct Dates {
     priv folder: i64,
     /// Whether a script of its own writes some of its files.
     priv has_script: bool = false,
+    /// The last change of anything in there, in nanoseconds.
+    priv last: i64 = 0,
+    /// Which package's archive it comes from, because some bring others along. That one has the folders of all of them.
+    priv source: u64 = 0,
+    priv folders: Vec<std.bytes.Bytes> = [],
+    /// Whether Hound has to look into that archive, and what it found.
+    priv is_asked: bool = false,
+    priv is_same: Option<bool> = .None,
 }
 
 /// Notes the dates of something in there. Its `package.json` is the recipe.
 priv fn note_dates(mut d: Dates, e: Entry, is_recipe: bool) {
+    d.last = std.num.max(d.last, e.touched)
     if e.is_folder { d.inner = std.num.max(d.inner, e.written); d.changed = std.num.max(d.changed, e.changed); d.folder = std.num.max(d.folder, e.nanos); return }
     // Only links have no date for reading. `chmod -R` leaves them out, so they can be older. Some
     // copies give them a new date, but not the files.
@@ -277,6 +286,11 @@ priv fn is_changed(d: Dates, listed: i64, written: i64, changed: i64) -> bool {
     ].any({ p => p.0.saturating_sub(p.1) > TEN_MINUTES })
 }
 
+/// Whether the dates prove that it's what npm put there. After that, npm `linked` the programs and then made its list, which was `born` by that. If
+/// somebody deletes that list, the next install makes a new one, whatever is there. But the links stay. Whoever
+/// gives a file an old date can't do that with its last change, and npm never took a minute for one package.
+priv fn is_untouched(d: Dates, linked: i64, born: i64) -> bool { d.last < born && std.num.max(d.newest, d.folder) < linked && d.last / 1000000000 - d.first < 60 }
+
 /// Goes through what npm put into `folder`, and also notes who used it.
 priv fn Case.look(mut c: Case, m: Machine, project: [u8], folder: [u8], mut u: Use) needs { std.os.Libc, Sys } {
     let .Some(installed) = npm_list(under(folder, LIST)) else { c.no("Hound can't read npm's own list"); return }
@@ -296,9 +310,11 @@ priv fn Case.look(mut c: Case, m: Machine, project: [u8], folder: [u8], mut u: U
     }
     let packages: Vec<Dates> = []
     let list = start.clone()
+    // When npm put the first file into a package, and when it made its links to programs.
+    let (made, links): (i64, Vec<i64>) = (i64.MAX, [])
     let (written, changed, folders) = (start.written, start.changed, start.nanos)
     let buf = std.bytes.Bytes.new()
-    let waiting: Vec<(std.bytes.Bytes, Where)> = [(std.bytes.Bytes.from_vec(folder.to_vec()), .Between(0))]
+    let waiting: Vec<(std.bytes.Bytes, Where)> = [(std.bytes.Bytes.from_vec(folder.to_vec()), .Between(0, 0))]
     // `npm ci` also renews what the project's own parts and libraries have. Outside of it, only parts.
     let has_no_parts = read_plain(under(around(folder), b"package.json")) is .Some(own) && !std.text.from_utf8_lossy(own).contains("\"workspaces\"")
     for p in recipe.packages.values_view() {
@@ -306,7 +322,7 @@ priv fn Case.look(mut c: Case, m: Machine, project: [u8], folder: [u8], mut u: U
         let its = std.bytes.Bytes.from_vec(beside(folder).to_vec())
         its.push_bytes(std.bytes.of_str("${p.resolved}/node_modules"))
         if kind(its) == LINK { c.no("${quoted(its.view_range(beside(folder).len, its.len()))} is a link") }
-        if !is_missing(its) { waiting.push((its, .Between(0))) }
+        if !is_missing(its) { waiting.push((its, .Between(0, 0))) }
     }
     while waiting.try_pop() is .Some((here, at)) {
         let saw_all = read_at(here, mut buf) { name, e =>
@@ -329,23 +345,29 @@ priv fn Case.look(mut c: Case, m: Machine, project: [u8], folder: [u8], mut u: U
             if name == b".git" || (name == b"HEAD" && kind(under(here, b"objects")) == FOLDER) { c.no("${quoted(around(short))} is a git project of its own") }
             let next = at
             match at {
-                .Between(since) => if short == b"node_modules/.package-lock.json" { list = e.clone() }
+                .Between(since, outer) => if short == b"node_modules/.package-lock.json" { list = e.clone() }
                     else if name[0] == '.' { next = .Kept }
                     // A folder such as `@types` only has packages in it.
                     else if !e.is_folder || name[0] != '@' {
                         if npm_doubt(installed, recipe, short, if e.is_folder { FOLDER } else { kind(path) }) is .Some(why) { c.no(why) }
                         next = .In(packages.len(), true)
-                        if e.is_folder { packages.push(Dates { path: path.clone(), first: e.changed, written: e.written, changed: e.changed, npm: since, born: e.born, folder: e.nanos, has_script: installed.packages.get_view(std.text.from_utf8_lossy(short)) is .Some(p) && p.has_script }) }
+                        if e.is_folder && installed.packages.get_view(std.text.from_utf8_lossy(short)) is .Some(p) {
+                            let source = if installed.brings_along(p, std.text.from_utf8_lossy(short)) { packages[outer].source } else { packages.len() }
+                            packages.push(Dates { path: path.clone(), first: e.changed, written: e.written, changed: e.changed, npm: since, born: e.born, folder: e.nanos, has_script: p.has_script, last: e.touched, source })
+                        } else { next = .Kept }
                     },
                 .In(i, is_top) => {
                     next = .In(i, false)
                     // npm puts packages into others, and moves them when the one around them gets another version.
-                    if e.is_folder && is_top && name == b"node_modules" { next = .Between(e.written); packages[i].npm = std.num.max(packages[i].npm, e.written) }
-                    else { note_dates(mut packages[i], e, is_top && name == b"package.json") }
+                    if e.is_folder && is_top && name == b"node_modules" { next = .Between(e.written, i); packages[i].npm = std.num.max(packages[i].npm, e.written) }
+                    else { note_dates(mut packages[i], e, is_top && name == b"package.json"); if !e.is_folder { made = std.num.min(made, e.born) } }
                 },
-                .Kept => {},
+                .Kept => if around(short) == b"node_modules/.bin" { links.push(e.born) },
             }
-            if e.is_folder { waiting.push((path, next)) }
+            if e.is_folder {
+                if next is .In(i, _) { let source = packages[i].source; packages[source].folders.push(path.clone()) }
+                waiting.push((path, next))
+            }
         }
         if !saw_all { c.no(UNSEEN) }
     }
@@ -354,14 +376,26 @@ priv fn Case.look(mut c: Case, m: Machine, project: [u8], folder: [u8], mut u: U
     // finds, so what changed last comes first.
     let last: u64 = 0
     for i in 0..packages.len() { if packages[i].changed > packages[last].changed { last = i } }
-    if last > 0 { packages.swap(0, last) }
     // Without the project's parts, because a copy or a `chmod -R` may have left them out.
     for p in packages { if inside(p.path, folder).is_some() { changed = std.num.min(changed, p.first) } }
-    for p in packages {
+    // npm makes the folders of all packages before the first file, then the files, the links to programs, and its list.
+    // Only then, the dates prove who came last. Copies go from one package to the next.
+    let early = [packages[i].born for i in 0..packages.len() if packages[i].source == i && packages[i].born < list.born]
+    let is_in_order = list.nanos >= list.born && early.len() > 1 && early.all({ b => b < made })
+    let linked: i64 = 0
+    for b in links { if b < list.born { linked = std.num.max(linked, b) } }
+    for i in 0..packages.len() { if !is_in_order || !is_untouched(packages[i], linked, list.born) { let source = packages[i].source; packages[source].is_asked = true } }
+    for i in 0..packages.len() {
+        if packages[i].is_asked && c.doubt.is_empty() && installed.packages.get_view(std.text.from_utf8_lossy(packages[i].path.view_range(beside(folder).len, packages[i].path.len()))) is .Some(it) { packages[i].is_same = is_as_packed(it.archive(m.npm_cache), packages[i].path, packages[i].folders) }
+    }
+    for k in 0..packages.len() {
+        let p = packages[(last + k) % packages.len()]
+        let its = packages[p.source]
+        if !its.is_asked || its.is_same == .Some(true) { continue }
         // npm always writes its list into the same file, so that was made when the first install was done. What had come
         // until then can't have a newer file either, unless somebody changed it before the next install. A newer folder
         // can also have another package from npm in it. And `npm rebuild` lets a package's own script write again.
-        let is_touched = !p.has_script && (is_newer(p, list.nanos, folders) || (p.born < list.born && is_newer(p, list.born, i64.MAX)))
+        let is_touched = !p.has_script && (if its.is_same is .Some(_) { !its.has_script } else { is_newer(p, list.nanos, folders) || (p.born < list.born && is_newer(p, list.born, i64.MAX)) })
         if is_touched || is_changed(p, list.written, written, changed) { c.no("${quoted(p.path.view_range(beside(folder).len, p.path.len()))} was changed after npm put it there") }
     }
     // With `sudo`, that's the cache of somebody else.
