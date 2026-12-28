@@ -32,6 +32,8 @@ priv linear struct Held {
     priv git: std.os.DirFd,
     /// The packages themselves. They're locked, so that no other Hound thinks this one was stopped.
     priv packages: std.os.DirFd,
+    /// What they were called there, and are again if they go back. In git's folder, that's what a stopped Hound called them.
+    priv before: std.bytes.Bytes,
     /// Where they are in git's folder, once they've moved.
     priv path: std.bytes.Bytes,
     priv has_moved: bool = false,
@@ -51,15 +53,7 @@ priv linear struct Held {
 /// Deletes the `leftovers` and what may go, the biggest folder first. Answers with the exit code. `known` is
 /// what Hound knew when it decided, and `asked` is the folder on its command line.
 pub fn Cleaning.run(mut c: Cleaning, known: Machine, asked: FileId, leftovers: Vec<(std.bytes.Bytes, Row)>, move goes: Vec<(std.bytes.Bytes, Row)>, disks: Vec<Disk>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Clock, std.os.Libc, Sys, std.tasks.Tasks } {
-    // Another Hound can have found the same ones, and only one of them should say that they're gone. Their dates are
-    // new because of the one that was stopped.
     c.seen.push(Map.new())
-    for (path, row) in leftovers {
-        match (try lock(path, path, row)) {
-            .Ok(it) => { it.all = entries_of(it.packages); it.since = i64.MAX; c.delete(known, move it) },
-            .Err(e) => c.keep(row.clone(), if e.code == std.os.EAGAIN { BUSY } else { GONE }),
-        }
-    }
     arrange(mut goes, { a, b => a.1.bytes > b.1.bytes })
     // A check walks through the whole project. So its folders get checked together, as many as Hound can hold.
     let jobs: Vec<(Vec<u8>, Vec<(std.bytes.Bytes, Row)>)> = []
@@ -67,11 +61,19 @@ pub fn Cleaning.run(mut c: Cleaning, known: Machine, asked: FileId, leftovers: V
         let project = (project_of(around(g.0)) ?? b"").to_vec()
         if jobs.find_index({ j => j.0 == project && j.1.len() < AT_ONCE }) is .Some(i) { jobs[i].1.push(g) } else { jobs.push((project, [g])) }
     }
-    let (m, n, code, held) = (known.clone(), 0u64, 0u8, Vec.new_linear<Held>())
-    while code == 0 && (n < jobs.len() || !held.is_empty()) {
+    let (m, n, code, held, is_first) = (known.clone(), 0u64, 0u8, Vec.new_linear<Held>(), !leftovers.is_empty())
+    while code == 0 && (is_first || n < jobs.len() || !held.is_empty()) {
         // Without an answer, everything goes back, and that's the end.
         code = with_programs(known.guarded, []) { using, _ =>
             if m.right_now(using, asked) is .Some(now) { m = now } else { c.can_tell = false }
+            if is_first { for (path, row) in leftovers {
+                match (try m.take_over(path, row, c.can_tell)) {
+                    .Ok(it) => c.delete(m, move it),
+                    // Another Hound can have found the same ones, and only one of them should say that they're gone.
+                    .Err(e) => c.keep(row.clone(), if e.code == std.os.EAGAIN { BUSY } else if e.code == std.os.ENOENT { GONE } else if c.can_tell { USED } else { UNKNOWN }),
+                }
+            } }
+            is_first = false
             let start = std.sys.Clock.now()
             held = c.go_on(m, move held)
             if held.is_empty() {
@@ -142,7 +144,7 @@ priv fn lock(path: [u8], goal: [u8], row: Row) -> Held needs { std.os.Libc } fai
     if is_taken(packages) { fail std.os.Errno { code: std.os.EAGAIN } }
     let id = facts_of(packages, b".")?.id
     if !is_ours(name_of(goal), id) { fail std.os.Errno { code: std.os.ENOENT } }
-    Held { from: move from, git: move git, packages: move packages, path: std.bytes.Bytes.from_vec(goal.to_vec()), id, since: 0, row: row.clone() }
+    Held { from: move from, git: move git, packages: move packages, before: std.bytes.Bytes.from_vec(name_of(path).to_vec()), path: std.bytes.Bytes.from_vec(goal.to_vec()), id, since: 0, row: row.clone() }
 }
 
 /// Whether another Hound has locked `folder`. If not, it's locked for this one now, until that closes it. On a
@@ -163,7 +165,7 @@ pub fn Cleaning.go_on(mut c: Cleaning, m: Machine, move held: Vec<Held>, first: 
     let quiet = Vec.new_linear<Held>()
     // This has to be quick. Somebody can start to use a project until its packages move, and then needs them back.
     for it in move held {
-        let (doubt, is_error) = (if c.can_tell { m.who_uses(c.seen[it.project]) } else { "Hound couldn't find out who uses it" }, false)
+        let (doubt, is_error) = (if c.can_tell { m.who_uses(c.seen[it.project]) } else { UNKNOWN.clone() }, false)
         if doubt.is_empty() && !has_moved {
             let code = if first == 0 { rename(it.from, PACKAGES, it.git, name_of(it.path)) } else { first }
             if is_out_of_room(code) { code = m.make_room(mut it, c.seen[it.project], mut doubt) }
@@ -229,7 +231,7 @@ priv fn Cleaning.pass(mut c: Cleaning, move it: Held, doubt: str, is_error: bool
 priv fn Cleaning.stay(mut c: Cleaning, mut it: Held, doubt: str, is_error: bool) needs { std.os.Libc } {
     let why = doubt.clone()
     if it.has_moved {
-        let code = rename(it.git, name_of(it.path), it.from, PACKAGES)
+        let code = rename(it.git, name_of(it.path), it.from, it.before)
         // Somebody else can take it out of there. Or something new has its old name by now, or the folder around
         // that is gone, because git changed to a branch without it.
         if code == std.os.ENOENT && (try facts_of(it.git, name_of(it.path))) is .Err(e) && e.code == code { why = GONE.clone() }
@@ -239,7 +241,7 @@ priv fn Cleaning.stay(mut c: Cleaning, mut it: Held, doubt: str, is_error: bool)
         it.row.needs_line = true
         // So the page doesn't say that nothing was deleted.
         let _ = c.gone.ensure(it.id.dev, 0)
-        why = "Parts of it are gone, and \"npm ci\" brings them back. First move out what's new in there, or that deletes it. The rest stays, because $why"
+        why = "Parts of it are gone${if it.before.view_of() == PACKAGES { ", and \"npm ci\" brings them back. First move out what's new in there, or that deletes it" } else { "" }}. The rest stays, because $why"
     }
     c.keep(it.row.clone(), why, is_error || it.row.needs_line)
 }
@@ -295,7 +297,7 @@ priv fn Held.is_new(it: Held, seen: Map<FileId, i64>, id: FileId, date: i64) -> 
 /// Deletes packages in git's folder, which had their last look, and says so. First they get their second name.
 /// From then on, anybody may delete them. If a full disk has no room for that, they can go with their first one,
 /// too. Only if Hound is stopped right then, a person has to decide about the rest.
-priv fn Cleaning.delete(mut c: Cleaning, m: Machine, move it: Held) needs { std.sys.Stdio, std.os.Libc, Sys, std.tasks.Tasks } {
+pub fn Cleaning.delete(mut c: Cleaning, m: Machine, move it: Held) needs { std.sys.Stdio, std.os.Libc, Sys, std.tasks.Tasks } {
     defer close(move it)
     let (first, second) = (it.path.clone(), name_for("", it.id.ino))
     if rename(it.git, name_of(first), it.git, second) == 0 { it.path = under(around(first), second) }
@@ -422,18 +424,26 @@ pub fn is_at_work(path: [u8]) -> bool needs { std.os.Libc } {
     is_taken(folder)
 }
 
-/// Whether the folder at `path`, which a stopped Hound has moved, may go. With its second name it may. With
-/// its first one, it gets its last look now. Only root can delete what somebody else's Hound has moved.
+/// Whether the folder at `path`, which a stopped Hound has moved, may go.
 pub fn Machine.may_finish(m: Machine, path: [u8], can_tell: bool) -> bool needs { std.os.Libc, Sys } {
-    let .Ok(it) = (try lock(path, path, Row { bytes: 0, what: "", note: "" })) else { return false }
-    defer close(move it)
-    let .Ok(e) = (try facts_of(it.packages, b".")) else { return false }
-    if (m.user != 0 && m.user != e.owner) || m.seen_at(path).is_some() { return false }
-    // Whatever is newer than an hour before it moved came after that Hound's check. And if the folder itself was
-    // written since, that Hound may have made room in there.
-    it.since = e.changed - HOUR
-    if e.written > it.since { it.missing = 1 }
-    !name_of(path).starts_with(b"hound-look-") || can_tell && m.last_doubt(mut it, Map.new()).is_empty()
+    let .Ok(it) = (try m.take_over(path, Row { bytes: 0, what: "", note: "" }, can_tell)) else { return false }
+    close(move it)
+    true
+}
+
+/// Opens and locks it, if it may go. With its second name it may. With its first one, it gets its last look now.
+/// Only root can delete what somebody else's Hound has moved.
+pub fn Machine.take_over(m: Machine, path: [u8], row: Row, can_tell: bool) -> Held needs { std.os.Libc, Sys } fails { std.os.Errno } {
+    let it = lock(path, path, row)?
+    errdefer close(move it)
+    let e = facts_of(it.packages, b".")?
+    if (m.user != 0 && m.user != e.owner) || m.seen_at(path).is_some() { fail std.os.Errno { code: std.os.EPERM } }
+    it.has_moved = name_of(path).starts_with(b"hound-look-")
+    // Whatever is newer than an hour before it moved came after that Hound's check. But if something came into the folder itself or
+    // left it since, nobody knows when it moved. With the second name, everything can be new because of that Hound.
+    it.since = if it.has_moved { e.changed - HOUR } else { i64.MAX }
+    if !it.has_moved { it.all = entries_of(it.packages) } else if !can_tell || e.written > it.since || !m.last_doubt(mut it, Map.new()).is_empty() { fail std.os.Errno { code: NEW } }
+    it
 }
 
 /// The names of everything right in `folder`, and whether each is a folder. It's opened anew, because whoever
@@ -483,6 +493,7 @@ priv const GONE: str = "somebody else just moved or deleted it"
 priv const BUSY: str = "another \"hound clean\" is working there"
 priv const USED: str = "somebody just used it"
 priv const UNSEEN: str = "Hound can't see everything in it"
+priv const UNKNOWN: str = "Hound couldn't find out who uses it"
 /// How many folders are out of their place at the same time, and how deep Hound looks into one. Each of the
 /// first takes three open folders, with one more during the check, and each level another one. A Mac lets a program
 /// open only 256.
