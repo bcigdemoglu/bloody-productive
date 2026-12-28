@@ -1,0 +1,403 @@
+/// `hound-time` compares how fast two versions of Hound are, side by side on the same machine. It only belongs on
+/// GitHub's throwaway machines. `hound clean` only ever runs in a box, where a disk image is the whole machine.
+///
+///     sudo --preserve-env=GITHUB_ACTIONS out/time boxes out/box out/old out/new
+///     sudo --preserve-env=GITHUB_ACTIONS out/time real IMAGE out/box out/old out/new
+///     out/time machine out/box out/old out/new
+namespace hound.time
+
+/// Something in here didn't work, so there's nothing to compare.
+priv struct Broken { priv what: str }
+
+/// How often everything is measured. The versions take turns, and each round starts with another one.
+const ROUNDS: u64 = 5
+
+/// The ten projects, the same as in the measurement of December 26.
+const PROJECTS: u64 = 10
+const PACKAGES: u64 = 800
+const FILES: u64 = 30
+
+/// How old everything on the disk is, in seconds: 60 days.
+const OLD: i64 = 5_184_000
+
+/// The user in the box, and her home.
+const ADA: u64 = 1000
+const HOME: str = "/home/ada"
+
+/// What a program took from its start to its end: nanoseconds, the processors' nanoseconds, bytes of memory at
+/// most, and the exit code.
+priv struct Took { priv ns: u64, priv work: u64, priv bytes: u64, priv code: str }
+
+/// Everything that one of them took for the same job.
+priv struct Row { priv job: str, priv who: str, priv all: Vec<Took> }
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.sys.ProcSys } {
+        let words = std.os.args()
+        try {
+            match words.get(0) ?? "" {
+                "boxes" if words.len() >= 4 => boxes(words[1], words[2], words[3], std.text.parse_u64(words.get(4) ?? "") ?? PACKAGES)?,
+                "real" if words.len() == 5 => real(words[1], words[2], words[3], words[4])?,
+                "machine" if words.len() == 4 => machine(words[1], words[2], words[3])?,
+                "install" if words.len() == 4 => install(words[1], std.text.parse_u64(words[2]) ?? 0, std.text.parse_u64(words[3]) ?? 0)?,
+                "run" if words.len() > 4 => run(std.text.parse_u64(words[1]) ?? 1, words[2], words[3], words.slice(4, words.len()))?,
+                _ => fail Broken { what: "say `boxes`, `real` or `machine`" },
+            }
+            0
+        } catch {
+            Broken { what } => { std.sys.Stdio.eprintln("hound-time: $what"); 2 },
+            std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("hound-time: $path: $kind"); 2 },
+            std.os.Errno { code } => { std.sys.Stdio.eprintln("hound-time: error $code"); 2 },
+            std.Malformed { .. } => { std.sys.Stdio.eprintln("hound-time: something isn't text"); 2 },
+        }
+    }
+}
+
+/// The stopwatch. It starts a program so many times, one after the other, and prints what each took. It's so small
+/// that its own memory doesn't show, and it runs in the box, so that the way in there doesn't count.
+priv fn run(times: u64, home: str, out: str, words: Vec<str>) needs { std.sys.Process, std.sys.ProcSys, std.sys.Stdio } fails { Broken, std.os.Errno, std.sys.IoError } {
+    for _ in 0..times {
+        let actions = std.sys.SpawnActions { words: [0; 12] }
+        let _ = std.sys.ProcSys.actions_init(mut actions)
+        let _ = std.sys.ProcSys.actions_open(mut actions, 1, out, std.os.O_WRONLY | std.os.O_CREAT | std.os.O_TRUNC, 420)
+        let (pid, line) = (std.sys.SpawnPid { value: 0 }, words.clone())
+        let env: Vec<str> = ["HOME=$home", "PATH=/usr/bin:/bin"]
+        let start = std.perf.now_ns()
+        if std.sys.ProcSys.spawn_attrs(mut pid, words[0], .Some(actions), .None, line, env)? != 0 { fail Broken { what: "can't start ${words[0]}" } }
+        let (exit, used) = std.perf.wait4_rusage(pid.value)?
+        let ns = std.perf.now_ns() - start
+        std.sys.Stdio.write_out("$ns ${used.user_ns + used.sys_ns} ${used.peak_rss_bytes ?? 0} ${match exit { .Code(code) => "$code", _ => "killed" }}\n")?
+    }
+}
+
+/// The disk image that's the whole machine in the box, and where it's mounted.
+priv struct Disk { priv image: str, priv at: str }
+
+/// Mounts it, with nothing of it in memory. Reading it goes past this machine's memory, as on December 26.
+priv fn Disk.plug_in(d: Disk) needs { std.sys.Process } fails { Broken, std.sys.IoError } {
+    let device = start(["losetup", "--show", "--find", "--direct-io=on", d.image.clone()])?.trim().clone()
+    let _ = start(["mount", "-o", "noatime", device.clone(), d.at.clone()])?
+    let _ = start(["losetup", "--detach", device])?
+    let _ = start(["sysctl", "-q", "vm.drop_caches=3"])?
+}
+
+priv fn Disk.unplug(d: Disk) needs { std.sys.Process } fails { Broken, std.sys.IoError } { let _ = start(["umount", d.at.clone()])? }
+
+/// Starts this program in the box, where the disk is the whole machine.
+priv fn Disk.inside(d: Disk, words: Vec<str>) -> str needs { std.sys.Process } fails { Broken, std.sys.IoError } {
+    let line: Vec<str> = ["unshare", "--mount", "--pid", "--fork", "--kill-child", "--mount-proc", "--net", "--root=${d.at}", "--wd=$HOME", "--setgid=$ADA", "--setuid=$ADA", "/time"]
+    line.append_move(words.clone())
+    start(line)?
+}
+
+/// Lets a program run in the box, and hands over what it took each time. What it says last is in `/tmp/out` there.
+priv fn Disk.box(d: Disk, times: u64, words: Vec<str>) -> Vec<Took> needs { std.sys.Process } fails { Broken, std.sys.IoError } {
+    let line: Vec<str> = ["run", "$times", HOME.clone(), "/tmp/out"]
+    line.append_move(words.clone())
+    took(d.inside(line)?)?
+}
+
+/// What Hound said last in the box.
+priv fn Disk.said(d: Disk) -> str needs { std.sys.Fs } fails { std.Malformed, std.sys.IoError } { std.sys.Fs.read_text("${d.at}/tmp/out")? }
+
+/// Makes everything new on the mounted disk 60 days older and unplugs it, because `debugfs` can only do that while
+/// nobody uses the disk. The fractions of a second stay, because by those, Hound sees that nobody has touched what npm
+/// put there. Answers how many files and folders there are.
+priv fn Disk.age(d: Disk) -> u64 needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Broken, std.sys.IoError } {
+    let files = start(["find", d.at.clone(), "-exec", "stat", "-c", "%i %X %Y %Z %W", "{}", "+"])?.lines()
+    d.unplug()?
+    let new = std.sys.Clock.wall().ns / 1_000_000_000 - OLD / 2
+    let (lines, names) = ("", ["", "atime", "mtime", "ctime", "crtime"])
+    for file in files {
+        let parts = file.split(" ")
+        for i in 1..5 {
+            let date = (std.text.parse_u64(parts[i]) ?? 0).to_i64()
+            if date > new { lines.push("sif <${parts[0]}> ${names[i]} @${date - OLD}\n") }
+        }
+    }
+    std.sys.write_text("${d.image}-dates", lines)?
+    let command = std.sys.argv_command(["debugfs", "-w", "-f", "${d.image}-dates", d.image.clone()])
+    command.stdout = .Null
+    command.stderr = .Null
+    if std.sys.Process.run_status(command)?.status != .Code(0) { fail Broken { what: "can't set the dates" } }
+    files.len()
+}
+
+/// Makes the disk with the ten projects. Answers how many files and folders there are.
+priv fn Disk.make(d: Disk, old: str, new: str, packages: u64) -> u64 needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Broken, std.sys.IoError } {
+    std.sys.Fs.make_dir_all(d.at)?
+    let _ = start(["truncate", "-s", "2G", d.image.clone()])?
+    let _ = start(["mkfs.ext4", "-q", "-F", "-N", "420000", "-m", "0", d.image.clone()])?
+    d.plug_in()?
+    for folder in ["proc", "tmp", "dev"] { std.sys.Fs.make_dir_all("${d.at}/$folder")? }
+    d.arm(old, new)?
+    for home in ["/root", HOME] { d.cache(home)? }
+    std.sys.Fs.make_dir_all("${d.at}$HOME/empty")?
+    let _ = start(["chown", "-R", "$ADA:$ADA", "${d.at}$HOME", "${d.at}/tmp"])?
+    for i in 0..PROJECTS { d.project("$HOME/shop$i", packages, FILES)? }
+    d.age()?
+}
+
+/// Puts the archive of all our packages into somebody's npm cache.
+priv fn Disk.cache(d: Disk, home: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let folder = "${d.at}$home/.npm/_cacache/content-v2/sha1/32/b7"
+    std.sys.Fs.make_dir_all(folder)?
+    std.sys.write_text("$folder/8f5244dd70591c2b10e5273f7e604ab4d817", "hound\n")?
+}
+
+/// Puts both versions and the stopwatch onto the mounted disk.
+priv fn Disk.arm(d: Disk, old: str, new: str) needs { std.sys.Process } fails { Broken, std.sys.IoError } {
+    for (from, to) in [(old.clone(), "old"), (new.clone(), "new"), (std.sys.Process.self_path()?, "time")] { let _ = start(["install", "-m", "755", from.clone(), "${d.at}/$to"])? }
+}
+
+/// Makes a project in git, and lets Ada install its packages.
+priv fn Disk.project(d: Disk, at: str, packages: u64, files: u64) needs { std.sys.Fs, std.sys.Process } fails { Broken, std.sys.IoError } {
+    let folder = "${d.at}$at"
+    std.sys.Fs.make_dir_all(folder)?
+    for (file, text) in [("package.json", "{}\n"), ("package-lock.json", "{\"packages\": {\"\": {}, ${listed(packages)}}}"), (".gitignore", "node_modules\n")] { std.sys.write_text("$folder/$file", text)? }
+    let steps: Vec<Vec<str>> = [["init", "-q"], ["add", "."], ["commit", "-qm", "one"]]
+    for words in steps {
+        let line: Vec<str> = ["env", "GIT_CONFIG_GLOBAL=/dev/null", "git", "-c", "init.defaultBranch=main", "-c", "user.name=Ada", "-c", "user.email=ada@example.com", "-C", folder.clone()]
+        line.append_move(words.clone())
+        let _ = start(line)?
+    }
+    let _ = start(["chown", "-R", "$ADA:$ADA", folder])?
+    let _ = d.inside(["install", at.clone(), "$packages", "$files"])?
+}
+
+/// What `npm ci` would leave in a folder, in npm's order: first the folders of all packages, then their files, then the
+/// links to programs, and a moment later npm's own list.
+priv fn install(folder: str, packages: u64, files: u64) needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
+    let names = names(packages)
+    for name in names { std.sys.Fs.make_dir_all("$folder/node_modules/$name")? }
+    // Dates only move every few milliseconds, and npm takes longer than that between its steps.
+    std.sys.Clock.sleep(std.time.millis(50))
+    for name in names {
+        let package = "$folder/node_modules/$name"
+        std.sys.write_text("$package/package.json", "{}\n")?
+        if name.ends_with("/deep") { std.sys.write_text("$package/index.js", "{}\n")?; continue }
+        std.sys.Fs.make_dir_all("$package/lib")?
+        for f in 0..files { std.sys.write_text("$package/lib/$f.js", "module.exports = $f\n")? }
+    }
+    std.sys.Fs.make_dir_all("$folder/node_modules/.bin")?
+    std.sys.Fs.symlink("../p2/lib/0.js", "$folder/node_modules/.bin/p2")?
+    std.sys.Clock.sleep(std.time.millis(200))
+    std.sys.write_text("$folder/node_modules/.package-lock.json", "{\"packages\": {${listed(packages)}}}")?
+}
+
+/// Where the packages of a project are.
+fn names(packages: u64) -> Vec<str> {
+    let names: Vec<str> = []
+    for p in 0..packages {
+        names.push(if p % 8 == 0 { "@types/p$p" } else { "p$p" })
+        if p % 8 == 1 { names.push("p$p/node_modules/deep") }
+    }
+    names
+}
+
+/// How npm lists them. Every package has the same archive in npm's cache.
+fn listed(packages: u64) -> str {
+    let fact = "{\"version\": \"2.1.3\", \"resolved\": \"https://server/x.tgz\", \"integrity\": \"sha1-MrePUkTdcFkcKxDlJz9+YEq02Bc=\"}"
+    std.text.join(["\"node_modules/$name\": $fact" for name in names(packages)], ", ")
+}
+
+/// Everything that happens in the box with the ten projects.
+priv fn boxes(place: str, old: str, new: str, packages: u64) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Broken, std.Malformed, std.sys.IoError } {
+    let d = Disk { image: "$place/image", at: "$place/disk" }
+    let things = d.make(old, new, packages)?
+    std.sys.Stdio.write_out("$things files and folders in the box, in ten projects\n")?
+    let rows: Vec<Row> = []
+    looks(d, "ten projects, from the disk", PROJECTS, mut rows)?
+
+    d.plug_in()?
+    for who in ["old", "new"] { let _ = d.box(1, ["/$who"])? }
+    let _ = took(start(du(d.at))?)?
+    for round in 0..ROUNDS {
+        for who in turns(["old", "new", "du"], round) {
+            note(mut rows, "ten projects, in memory", who, if who == "du" { took(start(du(d.at))?)? } else { d.box(3, ["/$who"])? })?
+        }
+        for who in turns(["old", "new"], round) {
+            note(mut rows, "only the start (--help)", who, d.box(200, ["/$who", "--help"])?)?
+            note(mut rows, "an empty folder in the box", who, d.box(50, ["/$who", "$HOME/empty"])?)?
+        }
+    }
+    d.unplug()?
+    std.sys.Stdio.write_out(table(rows))?
+    let cleaned: Vec<Row> = []
+    cleans(d, mut cleaned)?
+    std.sys.Stdio.write_out(table(cleaned))?
+}
+
+/// Both versions clean a small project in turns, beside everything else on the disk, because everybody there could need
+/// its packages. It's made anew each time.
+priv fn cleans(d: Disk, mut rows: Vec<Row>) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Broken, std.Malformed, std.sys.IoError } {
+    if !is_throwaway() { return }
+    let small = "${d.at}$HOME/small"
+    for (job, looks) in [("clean a small project, from the disk", false), ("clean a small project right after a look", true)] {
+        for round in 0..ROUNDS {
+            for who in turns(["old", "new"], round) {
+                d.plug_in()?
+                if std.sys.Fs.exists(small)? { std.sys.Fs.remove_tree(small)? }
+                let others = d.packages()?
+                d.project("$HOME/small", 50, 10)?
+                let _ = d.age()?
+                d.plug_in()?
+                if looks { let _ = d.box(1, ["/$who"])? }
+                note(mut rows, job, who, d.box(1, ["/$who", "clean", "$HOME/small"])?)?
+                if round == 0 { std.sys.Stdio.write_out("$job, $who:\n${d.said()?}\n")? }
+                if d.packages()? != others { fail Broken { what: "$who deleted too little or too much: ${d.said()?}" } }
+                d.unplug()?
+            }
+        }
+    }
+}
+
+/// Every folder of packages in Ada's home.
+priv fn Disk.packages(d: Disk) -> str needs { std.sys.Process } fails { Broken, std.sys.IoError } { start(["find", "${d.at}$HOME", "-name", "node_modules", "-prune"])? }
+
+/// Both versions and `du` look through the same disk in turns, each time with nothing of it in memory.
+priv fn looks(d: Disk, job: str, projects: u64, mut rows: Vec<Row>) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Broken, std.Malformed, std.sys.IoError } {
+    for round in 0..ROUNDS {
+        for who in turns(["old", "new", "du"], round) {
+            d.plug_in()?
+            note(mut rows, job, who, if who == "du" { took(start(du(d.at))?)? } else { d.box(1, ["/$who"])? })?
+            if who != "du" {
+                let page = d.said()?
+                if round == 0 { std.sys.Stdio.write_out("$job, $who:\n${top(page, 16)}\n")? }
+                let found = page.lines().fold(0u64) { n, line => if line.contains("\"npm ci\" next to it") { n + 1 } else { n } }
+                if projects > 0 && found != projects { fail Broken { what: "$who found $found projects: $page" } }
+            }
+            d.unplug()?
+        }
+    }
+}
+
+/// `du` for everything on the disk, with the same stopwatch.
+priv fn du(at: str) -> Vec<str> needs { std.sys.Process } fails { std.sys.IoError } { [std.sys.Process.self_path()?, "run", "1", "/root", "/dev/null", "du", "-sx", at.clone()] }
+
+/// The machine of our race, with ten real npm projects.
+priv fn real(image: str, place: str, old: str, new: str) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Broken, std.Malformed, std.sys.IoError } {
+    let d = Disk { image: image.clone(), at: "$place/real" }
+    std.sys.Fs.make_dir_all(d.at)?
+    d.plug_in()?
+    d.arm(old, new)?
+    d.cache(HOME)?
+    let _ = start(["chown", "-R", "$ADA:$ADA", "${d.at}$HOME/.npm/_cacache/content-v2/sha1"])?
+    let _ = d.age()?
+    d.plug_in()?
+    for (what, where) in [("on the race's machine", d.at.clone()), ("in Ada's home", "${d.at}$HOME")] { std.sys.Stdio.write_out("${start(["find", where.clone(), "-xdev", "-printf", "\n"])?.len()} files and folders $what\n")? }
+    d.unplug()?
+    let rows: Vec<Row> = []
+    looks(d, "ten real projects, from the disk", 0, mut rows)?
+    cleans(d, mut rows)?
+    std.sys.Stdio.write_out(table(rows))?
+}
+
+/// GitHub's own machine, as it is. Only looks, because this isn't a box.
+priv fn machine(place: str, old: str, new: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Broken, std.Malformed, std.sys.IoError } {
+    if !is_throwaway() { fail Broken { what: "this only belongs on GitHub's machines" } }
+    let empty = "$place/empty"
+    std.sys.Fs.make_dir_all(empty)?
+    for words in [["uname", "-rm"], ["nproc", "--all"]] { std.sys.Stdio.write_out(start([word.clone() for word in words])?)? }
+    for line in start(["lscpu"])?.lines() { if line.contains("Model name") { std.sys.Stdio.write_out("$line\n")? } }
+    // The rest of the numbers belong to the kernel.
+    let programs = std.sys.Fs.list("/proc")?.fold(0u64) { n, entry => if (std.text.parse_u64(entry.name) ?? 0) > 0 && (std.sys.Fs.read_text("/proc/${entry.name}/cmdline") ?? "") != "" { n + 1 } else { n } }
+    std.sys.Stdio.write_out("$programs programs are running, and ${start(["docker", "ps", "--quiet"])?.lines().len()} containers\n${start(["df", "--output=itotal,iused,used,target", "/"])?}")?
+    let (rows, home): (Vec<Row>, str) = ([], std.sys.Env.var("HOME") ?? "/")
+    let watch: Vec<str> = [std.sys.Process.self_path()?, "run"]
+    for round in 0..ROUNDS {
+        for who in turns(["old", "new", "du"], round) {
+            let line = watch.clone()
+            line.append_move(["50", home.clone(), "$place/page"])
+            line.append_move(if who == "du" { ["du", "-sh", empty.clone()] } else { [if who == "old" { old.clone() } else { new.clone() }, empty.clone()] })
+            note(mut rows, "an empty folder on GitHub's machine", who, took(start(line)?)?)?
+        }
+    }
+    for round in 0..ROUNDS {
+        for who in turns(["old", "new"], round) {
+            let line = watch.clone()
+            line.append_move(["1", home.clone(), "$place/page", if who == "old" { old.clone() } else { new.clone() }])
+            let _ = start(["sudo", "sysctl", "-q", "vm.drop_caches=3"])?
+            note(mut rows, "all of GitHub's machine, from the disk", who, took(start(line)?)?)?
+            if round == 0 { std.sys.Stdio.write_out("all of GitHub's machine, $who:\n${top(std.sys.Fs.read_text("$place/page")?, 12)}\n")? }
+        }
+    }
+    std.sys.Stdio.write_out(table(rows))?
+}
+
+/// Whether this is one of GitHub's machines. Nothing gets cleaned anywhere else, not even in the box.
+priv fn is_throwaway() -> bool needs { std.sys.Env } { std.sys.Env.var("GITHUB_ACTIONS") == .Some("true") }
+
+/// The same names, but each round starts with another one.
+fn turns(names: Vec<str>, round: u64) -> Vec<str> { [names[(i + round) % names.len()].clone() for i in 0..names.len()] }
+
+/// The first lines of a page.
+fn top(page: str, most: u64) -> str {
+    let lines = page.lines()
+    std.text.join(lines.slice(0, if lines.len() < most { lines.len() } else { most }), "\n")
+}
+
+/// Reads what the stopwatch printed.
+fn took(lines: str) -> Vec<Took> fails { Broken } {
+    let all: Vec<Took> = []
+    for line in lines.lines() {
+        let parts = line.split(" ")
+        if parts.len() != 4 { fail Broken { what: "the stopwatch said $line" } }
+        all.push(Took { ns: std.text.parse_u64(parts[0]) ?? 0, work: std.text.parse_u64(parts[1]) ?? 0, bytes: std.text.parse_u64(parts[2]) ?? 0, code: parts[3].clone() })
+    }
+    all
+}
+
+/// Keeps what somebody took and prints it, so that nothing is lost if this ends early.
+priv fn note(mut rows: Vec<Row>, job: str, who: str, all: Vec<Took>) needs { std.sys.Stdio } fails { Broken, std.sys.IoError } {
+    for one in all { if one.code != "0" { fail Broken { what: "$who ended with ${one.code}: $job" } } }
+    std.sys.Stdio.write_out("$job | $who | ${summary(all)}\n")?
+    for i in 0..rows.len() { if rows[i].job == job && rows[i].who == who { rows[i].all.append_move(all.clone()); return } }
+    rows.push(Row { job: job.clone(), who: who.clone(), all: all.clone() })
+}
+
+/// One line for each job, and in there the middle, the least and the most of each.
+fn table(rows: Vec<Row>) -> str {
+    let jobs: Vec<str> = []
+    for row in rows { if !jobs.contains(row.job) { jobs.push(row.job.clone()) } }
+    let lines = "\n| | old | new | du | new / old |\n|---|---|---|---|---|\n"
+    for job in jobs {
+        lines.push("| $job |")
+        let middles: Vec<u64> = []
+        for who in ["old", "new", "du"] {
+            let mine = [row.clone() for row in rows if row.job == job && row.who == who]
+            if mine.is_empty() { lines.push(" |"); continue }
+            lines.push(" ${summary(mine[0].all)} |")
+            middles.push(middle([one.ns for one in mine[0].all]))
+        }
+        let hundredths = if middles.len() > 1 && middles[0] > 0 { (middles[1] * 100 + middles[0] / 2) / middles[0] } else { 0 }
+        lines.push(" ${hundredths / 100}.${hundredths / 10 % 10}${hundredths % 10} |\n")
+    }
+    lines
+}
+
+fn summary(all: Vec<Took>) -> str {
+    let times = [one.ns for one in all]
+    times.sort()
+    let bytes = [one.bytes for one in all]
+    bytes.sort()
+    "${ms(middle(times))} ms (${ms(times[0])} to ${ms(times[times.len() - 1])}), ${all.len()} times, processors ${ms(middle([one.work for one in all]))} ms, at most ${tenths(bytes[bytes.len() - 1], 100_000)} MB"
+}
+
+fn middle(numbers: Vec<u64>) -> u64 { let all = numbers.clone(); all.sort(); all[all.len() / 2] }
+
+/// Milliseconds with two digits behind the dot.
+fn ms(ns: u64) -> str { let n = (ns + 5_000) / 10_000; "${n / 100}.${n / 10 % 10}${n % 10}" }
+
+fn tenths(amount: u64, tenth: u64) -> str { let n = (amount + tenth / 2) / tenth; "${n / 10}.${n % 10}" }
+
+/// Starts a program, waits for it, and hands over what it says.
+priv fn start(words: Vec<str>) -> str needs { std.sys.Process } fails { Broken, std.sys.IoError } {
+    let line = std.text.join(words, " ")
+    let command = std.sys.argv_command(words)
+    command.stdout = .Capture
+    command.stderr = .Capture
+    let out = std.sys.Process.run_status(command)?
+    if out.status != .Code(0) { fail Broken { what: "`$line` failed: ${out.stdout}${out.stderr}" } }
+    out.stdout
+}
