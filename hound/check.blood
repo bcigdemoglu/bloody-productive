@@ -182,7 +182,7 @@ pub fn Machine.check(m: Machine, project: [u8], folders: Vec<std.bytes.Bytes>, l
 
 /// What speaks against deleting `folder`, as far as that's quick to see. `list` is what git has.
 priv fn Machine.first_doubt(m: Machine, project: [u8], list: Option<std.bytes.Bytes>, folder: [u8]) -> Option<str> needs { std.os.Libc, Sys } {
-    if !m.can_tell_use(folder) { return .Some("on this kind of disk or in this sandbox, Hound can't tell who uses it") }
+    if !m.can_tell_use(folder) || !m.can_tell_use(project) { return .Some("on this kind of disk or in this sandbox, Hound can't tell who uses it") }
     // A container that has the whole machine at `/host` finds its own folders in there, too, among those of all containers.
     if also_in(folder, m.mounts, m.guarded, { name => is_in_container(name) && (name == folder || other_system(name, m.guarded).is_none()) }) is .Some(at) { return .Some(if at.is_empty() { "belongs to a container" } else { "also in $at, which belongs to a container" }) }
     // npm writes its own list last, even after the packages' own scripts. Without a recipe, they're another tool's.
@@ -346,7 +346,7 @@ priv fn is_changed(d: Dates, listed: i64, written: i64, changed: i64) -> bool {
     // something if it's newer than the package's folder, because then it came from npm.
     let oldest = if d.has_script || d.born == 0 || d.oldest < d.born { d.first } else { std.num.min(d.first, d.oldest / 1000000000) }
     let first = std.num.min(oldest, if d.others == 0 { d.recipe } else { std.num.min(d.recipe, d.others) })
-    [
+    d.recipe == 0 || [
         (std.num.max(d.recipe, d.others), std.num.min(first, listed)),
         (d.inner, std.num.max(d.recipe, written)),
         (d.written, std.num.max(std.num.max(d.recipe, d.npm), written)),
@@ -447,8 +447,7 @@ priv fn Case.look(mut c: Case, m: Machine, project: [u8], folder: [u8], limit: u
                     else { note_dates(mut packages[i], e, is_top && name == b"package.json"); made = std.num.min(made, e.born) }
                     if name == b"Release" && under(packages[i].path, b"build").view_of() == here { was_built = true }
                 },
-                // Whatever else is in such a folder came later.
-                .Kept => linked = std.num.min(linked, e.born),
+                .Kept => if around(short) == b"node_modules/.bin" { linked = std.num.min(linked, e.born) },
             }
             if e.is_folder {
                 if next is .In(i, _) { packages[i].folders.push(path.clone()) }

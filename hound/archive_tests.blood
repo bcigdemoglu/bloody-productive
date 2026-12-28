@@ -11,7 +11,7 @@ test "a package is the same as its archive, or it isn't" {
             // Or something else is there now: a folder, a link to a folder of their own, one to nothing, or a pipe.
             ("", "mv ms/lib/index.js .; mkdir ms/lib/index.js", "other ."), ("", "mv ms/lib other; ln -s ../other ms/lib", "other ."), ("", "mv ms/lib other; ln -s ../other ms/lib; printf '\\177ELF' > other/index.js", "other ."), ("", "mv ms/lib/index.js .; ln -s nothing ms/lib/index.js", "other lib/index.js"), ("", "mv ms/lib/index.js .; mkfifo ms/lib/index.js", "other lib/index.js"),
             // A program took the place of a script, for Linux and for a Mac. The third one had been a program already.
-            ("", "printf '\\177ELF' > ms/lib/index.js", "more lib/index.js"), ("", "printf '\\317\\372\\355\\376' > ms/lib/index.js", "more lib/index.js"), ("printf '\\177ELF1' > package/x", "printf '\\177ELF2' > ms/x", "other x"), ("echo 1 > package/x", "printf '\\177ELF' > ms/lib/index.js; echo 2 > ms/x", "other x"),
+            ("", "printf '\\177ELF' > ms/lib/index.js", "more lib/index.js"), ("", "printf '\\317\\372\\355\\376' > ms/lib/index.js", "more lib/index.js"), ("printf '\\177ELF1' > package/x", "printf '\\177ELF2' > ms/x", "other x"), ("head -c 65537 /dev/zero > package/x", "(head -c 65536 /dev/zero; printf '\\177ELF') > ms/x", "other x"), ("echo 1 > package/x", "printf '\\177ELF' > ms/lib/index.js; echo 2 > ms/x", "other x"),
             // Bun's script moves a program out of another package, to where two empty files are.
             ("printf '\\177ELF' > package/x", "mv ms/x .", "same"), ("touch package/x package/y", "printf '\\177ELF' > ms/x; ln -f ms/x ms/y", "more"),
             // Python made that, or made it anew.
@@ -31,7 +31,10 @@ test "a package is the same as its archive, or it isn't" {
             // Links, long names, strange ones, and one that's in there twice.
             ("ln -s lib package/link; ln package/lib/index.js package/lib/again; add=lib/index.js", "mv ms/link ms/lib/again .", "same"), ("mkdir package/$long; echo 1 > package/$long/$long", "", "same"), ("mkdir package/$long; echo 1 > package/$long/$long; how=pax", "", "same"),
             ("mkdir package/$long; echo 1 > package/$long/$long; how=gnu", "", "same"), ("mkdir -p package/$long/$long/$long; echo 1 > package/$long/$long/$long/ü; how=pax", "", "same"), ("mkdir -p package/$long/$long/$long; echo 1 > package/$long/$long/$long/a; how=pax", "echo 2 > ms/$long/$long/$long/a", "other $long/$long/$long/a"),
-            ("echo 1 > package/a; add=./a", "", "same"), ("mv package other; top=other", "", "same"),
+            ("echo 1 > package/a; add=./a", "", "same"), ("mv package other; top=other", "", "same"), ("mkdir package/$long; echo 1 > package/$long/$long$$'\\n'a; how=gnu", "", "same"),
+            // Of archives that some old tool made, npm can read more than these: a file of another kind, a number that something follows, and dates where others have
+            // the start of a long name.
+            ("", "patch 156 7; echo 2 > ms/lib/index.js", "other lib/index.js"), ("", "patch 135 9", "same"), ("", "patch 257 'ustar  ' 345 1", "same"),
             // Of the packages that it brings along, npm only keeps what it needs.
             ("mkdir -p package/node_modules/{a,b}; echo 1 | tee package/node_modules/a/x > package/node_modules/b/x", "mv ms/node_modules/a .", "same"), ("mkdir -p package/node_modules/a; echo 1 > package/node_modules/a/x", "echo 2 > ms/node_modules/a/x", "other node_modules/a/x"),
             ("mkdir -p package/node_modules/a; echo 1 | tee package/node_modules/a/x > package/node_modules/a/y", "mv ms/node_modules/a/x .", "other node_modules/a/x"),
@@ -44,7 +47,9 @@ test "a package is the same as its archive, or it isn't" {
             let a = "${t.path()}/node_modules"
             // A Mac's `tar` has another name for the way of GNU.
             let _ = bash("set -e; mkdir -p '$a/.bin'; cd '$a'; ln -s ../ms/cli .bin; export COPYFILE_DISABLE=1; top=package how=ustar add=; mkdir -p package/lib; echo '{}' > package/package.json; echo 1 > package/lib/index.js; $before
-if [ $$how = gnu ] && ! tar --version | grep -q GNU; then how=gnutar; fi; for x in $$add; do names=\"$$names $$top/$$x\"; done; tar --format=$$how -czf a.tgz $$names $$top; mv $$top ms; $after")?
+if [ $$how = gnu ] && ! tar --version | grep -q GNU; then how=gnutar; fi; for x in $$add; do names=\"$$names $$top/$$x\"; done; tar --format=$$how -czf a.tgz $$names $$top; mv $$top ms
+patch() { mv ms package; tar --format=ustar -cf b package/lib/index.js package/package.json; mv package ms; while [ $$# -gt 0 ]; do printf \"$$2\" | dd of=b bs=1 seek=$$1 conv=notrunc 2> /dev/null; shift 2; done; gzip < b > a.tgz; }
+$after")?
             let (packed, file) = as_packed(std.bytes.of_str("$a/a.tgz"), std.bytes.of_str("$a/ms"), all_folders("$a/ms"))
             let name = std.text.from_utf8_lossy(inside(file, std.bytes.of_str("$a/ms")) ?? b"nowhere")
             let is = "${match packed { .Same => "same", .More => "more", .Other => "other", .Unknown => "unknown" }} ${if name.is_empty() { "." } else { name }}"
