@@ -83,6 +83,7 @@ Packages only go if nobody has touched them for a week, or for an hour if you na
 
 - **Does the wrong thing go?** Add a trap to [`hound/trials/cases.blood`](hound/trials/cases.blood). Everything on that machine is 60 days old, and nothing on it can reach your files.
 - **Does the page say something wrong?** Add a machine to [`hound/strange/cases.blood`](hound/strange/cases.blood): one shell line that builds it, and what has to be on the page.
+- **Always:** put a project next to it that has to go, because nobody uses it. If that one stays, too, your box proves nothing. Perhaps npm’s cache in there has no real archives.
 - **Anything else:** a container without a network, or a workflow of your own on a throwaway branch. Start your programs with the same mounts as Hound (`nsenter`), or they look to it like those of a container.
 
 ## The task, to copy
