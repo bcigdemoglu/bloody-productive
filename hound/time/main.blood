@@ -309,6 +309,8 @@ priv fn real(image: str, place: str, old: str, new: str) needs { std.sys.Clock, 
 priv fn machine(place: str, old: str, new: str, all: bool) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Broken, std.Malformed, std.os.Errno, std.sys.IoError } {
     if !is_throwaway() { fail Broken { what: "this only belongs on GitHub's machines" } }
     let empty = "$place/empty"
+    // The new version, but it doesn't ask for one thing.
+    let without = std.path.join(std.path.parent(new) ?? ".", "without")
     std.sys.Fs.make_dir_all(empty)?
     for words in [["uname", "-rm"], ["nproc", "--all"]] { std.sys.Stdio.write_out(start([word.clone() for word in words])?)? }
     for line in start(["lscpu"])?.lines() { if line.contains("Model name") { std.sys.Stdio.write_out("$line\n")? } }
@@ -322,10 +324,11 @@ priv fn machine(place: str, old: str, new: str, all: bool) needs { std.sys.Env, 
     for more in [0u64, 100, 200] {
         while crowd.len() < more { crowd.push(sleeper()?) }
         for round in 0..ROUNDS {
-            for who in turns(["old", "new", "du"], round) {
+            for who in turns(["old", "new", "without", "du"], round) {
                 let line = watch.clone()
                 line.append_move(["50", home.clone(), "$place/page"])
-                line.append_move(if who == "du" { ["du", "-sh", empty.clone()] } else { [if who == "old" { old.clone() } else { new.clone() }, empty.clone()] })
+                let file = match who { "old" => old.clone(), "new" => new.clone(), _ => without.clone() }
+                line.append_move(if who == "du" { ["du", "-sh", empty.clone()] } else { [file, empty.clone()] })
                 note(mut rows, "an empty folder on GitHub's machine${if more == 0 { "" } else { ", with $more more programs" }}", who, took(start(line)?)?)?
             }
         }
@@ -385,11 +388,11 @@ priv fn note(mut rows: Vec<Row>, job: str, who: str, all: Vec<Took>) needs { std
 fn table(rows: Vec<Row>) -> str {
     let jobs: Vec<str> = []
     for row in rows { if !jobs.contains(row.job) { jobs.push(row.job.clone()) } }
-    let lines = "\n| | old | new | du | new / old |\n|---|---|---|---|---|\n"
+    let lines = "\n| | old | new | without | du | new / old |\n|---|---|---|---|---|---|\n"
     for job in jobs {
         lines.push("| $job |")
         let middles: Vec<u64> = []
-        for who in ["old", "new", "du"] {
+        for who in ["old", "new", "without", "du"] {
             let mine = [row.clone() for row in rows if row.job == job && row.who == who]
             if mine.is_empty() { lines.push(" |"); continue }
             lines.push(" ${summary(mine[0].all)} |")
