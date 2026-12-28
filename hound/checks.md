@@ -81,7 +81,7 @@ The last line says how much room there is right then ([measured with real npm pa
 If the move fails, the folder stays, and Hound says why. That happens when `.git` can’t be written, is on another disk, or is mounted on its own, as in some containers. Linux before 5.8 doesn’t tell Hound about the last one, so there, only `hound clean` finds out. Only if there’s no room even for a new name, which can happen on btrfs and on Macs, Hound first deletes packages in their place, one at a time, until it works. In a small project, that can be all of them. If it’s stopped right then, `npm ci` brings back what’s missing.
 
 On such a completely full disk, two more things can be lost:
-- Everybody can still get into the packages while they go one by one, which can take a second or two. Hound doesn’t notice who starts to use them right then, and they lose their packages.
+- Everybody can still get into the packages while they go one by one, which can take a second or two. Hound doesn’t notice who starts to use them right then, and they lose their packages. If somebody moves the whole folder away right then, one package is missing in it.
 - If two packages share a file, such as esbuild’s program, deleting one of them gives the file a new date. So after that, Hound only goes by the date of what’s in a file. What somebody overwrites with something older right then, such as with `cp -p`, is gone.
 
 On Linux 5.4, a completely full btrfs sometimes can’t delete either. There, `rm -rf` stops halfway with “No space left on device”, and so can Hound. It says so, and `npm ci` brings back what’s missing.
@@ -104,6 +104,7 @@ Codex’s sandbox keeps Hound from writing into `.git`, on a Mac and on Linux, s
 **Use.** If Hound misses one of these, a program stops until `npm ci` has run. Only what it writes into the packages at that very moment is lost:
 - Reading, on disks that don’t record it, and a second reading on the same day on most Linux disks. A Mac records only the first reading after a change, so there, “nobody read the packages” proves nothing. It writes the date down by itself, up to 74 seconds after the reading ([measured](https://github.com/bcigdemoglu/bloody-productive/actions/runs/51879003144)), or when somebody asks before that. So it can be a little late, but never too early.
 - What isn’t running right now, such as a job that starts every night and changes nothing in the project.
+- What somebody did while the machine’s clock was behind, as it can be right after waking up. Its dates then look older than it is.
 - Somebody who saves a file in the project between its check and its move, usually within a second, or a few if Hound has to compare much, if no program stays there. The file itself is safe.
 - What a program uses through a link further down among its packages. If somebody replaces what only another package needs with a folder of their own (`overrides`), npm can put that link into `node_modules/debug/node_modules`, and pnpm puts it into `node_modules/.pnpm`. Hound only reads the links at the top and in scopes such as `@me`.
 - Programs outside of its own container or sandbox, those of Windows if it runs in WSL, and on Linux also those of other machines that share a network drive or the disk of a cluster.
