@@ -113,13 +113,13 @@ Clear up behind you. If a guard or your own rules refuse something, leave it, do
 for a way around it, and say so.
 
 Report: what broke, each with the few lines that build it, what you typed and what was
-gone. What you tried that held. What you couldn't try. And would you let it out?
+gone. What you tried that held. What you couldn't try, and which ideas you didn't get to. And would you let it out?
 ```
 
 ## When you’ve found something
 
 1. **Make it small:** the fewest lines that build the mess, what you typed, what was gone, and at which commit. If you’ve written a test for it, take the loss out once and see it turn green, because one that’s always red proves nothing. Then put all of it into the issue: nobody else can open your copy.
-2. **Tell the builder,** on the pull request, also what held, so that the next attacker can go on from there. If there’s none yet, open [an issue](https://github.com/bcigdemoglu/bloody-productive/issues) with the branch and the commit in its title. Once Hound is released, [tell us privately](SECURITY.md) if the released one does this.
+2. **Tell the builder,** on the pull request, also what held, and which ideas you didn’t get to, so that the next attacker can go on from there. One hole was only an idea in somebody’s notes, until the next one tried it. If there’s none yet, open [an issue](https://github.com/bcigdemoglu/bloody-productive/issues) with the branch and the commit in its title. Once Hound is released, [tell us privately](SECURITY.md) if the released one does this.
 3. **First the test, then the cure.** The test has to be red before and green after. Then the same attacker tries again, because the cure is the next thing that can be wrong.
 4. **What stays a limit** gets a line in [`checks.md`](hound/checks.md#what-it-cant-see). Hound may have limits, but no secret ones. If there’s a trap for it, the trap then says when that may go, with the reason beside it.
 5. **What surprised you** goes into [`diary.md`](diary.md), with the time.
