@@ -1,0 +1,40 @@
+# Only for one question on 28 December: does a completely full btrfs also shut itself if `rm` deletes there? This branch
+# never gets merged. The steps are those of the slow round, with a copy of hound/strange that does this at the end.
+name: Try on a full disk
+
+on:
+  push:
+    branches: [claude/hound-mac-try]
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        version: [v6.6]
+        part: [1, 2, 3, 4]
+        # Without a word, everything else comes first, as in the slow round.
+        words: ["", alone]
+        include:
+          - { version: v6.1, part: 1, words: "" }
+          - { version: v6.12, part: 1, words: "" }
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    env:
+      RUSTUP_TOOLCHAIN: 1.99.0
+      BOOT: sudo vng --run ${{ matrix.version }} --force-9p --user root --cpus 4 --memory 8G --network user --
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: sh .github/install-blood.sh
+      - run: sudo apt-get install --update --yes --no-install-recommends musl-dev btrfs-progs xfsprogs strace virtme-ng qemu-system-x86 busybox-static
+      # The first one is Hound at b57f31b.
+      - run: blood run .github/steps.blood -- build full/hound out/hound
+      - run: blood run .github/steps.blood -- build full/strange out/strange
+      - run: docker create --name older ubuntu:22.04
+      - run: docker cp older:/usr/bin/unshare out/
+      - run: $BOOT env PATH=$PWD/out:$PATH $PWD/out/strange $PWD/out/hound ${{ matrix.words }}

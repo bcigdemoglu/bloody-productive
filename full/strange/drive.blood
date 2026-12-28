@@ -1,0 +1,72 @@
+/// The server of a network drive, for machines whose programs have something to do with one.
+namespace hound.strange
+
+/// Mounts a network drive at `folder`, and answers for its server. Every name in there is a folder, or a big empty file if it has a dot. Once
+/// there's something at `signal`, this writes down each question, and answers only after so many seconds, or never with 0. Whoever starts this
+/// has to stop it, too, or programs that asked something hang forever. In Linux, `include/uapi/linux/fuse.h` says what all the numbers mean.
+priv fn serve(folder: str, signal: str, after: i64) -> u8 needs { LinuxSys, std.os.Libc, std.sys.Clock, std.sys.Stdio } fails { std.os.Errno, std.sys.IoError } {
+    let asks = std.os.open("/dev/fuse", std.os.O_RDWR | std.os.O_CLOEXEC, 0)?
+    defer std.os.close_quiet(move asks)
+    let _ = LinuxSys.mount(b"me@server:/\0", std.bytes.of_str("$folder\0"), b"fuse.sshfs\0", 0, std.bytes.of_str("fd=${asks.borrow().raw_fd()},rootmode=40000,user_id=0,group_id=0,allow_other\0"))?
+    let (buf, is_quiet) = ([0u8; 9216], false)
+    loop {
+        let end = asks.read(mut buf)?
+        if end < 40 { return 1 }
+        let (kind, node, name) = (std.bytes.load_u32_le(buf, 4), std.bytes.load_u64_le(buf, 16), buf[40..end])
+        // Nobody waits for an answer to these.
+        if kind is FORGET | INTERRUPT | FORGET_MANY { continue }
+        if is_quiet || std.os.exists_bytes(std.bytes.of_str(signal))? {
+            is_quiet = true
+            // Whoever ends closes everything.
+            if !(kind is FLUSH | RELEASE | RELEASE_FOLDER) { std.sys.Stdio.write_out("asked: $kind ${std.text.from_utf8_lossy(name[0..std.bytes.find_byte(name, 0, name.len, 0)])}\n")? }
+            if after == 0 { continue }
+            std.time.sleep(std.time.seconds(after))
+        }
+        let (answer, error) = (std.bytes.Bytes.new(), 0u32)
+        match kind {
+            INIT => for n in [7u32, 19, 4096, 0, 0, 4096] { answer.push_u32_le(n) },
+            LOOKUP => {
+                // The number of a folder is odd, also that of `folder` itself.
+                let id = std.hash.wyhash(name, node) | 1
+                if std.bytes.find_byte(name, 1, name.len, '.') < name.len { id ^= 1 }
+                for n in [id, 0, 0, 0, 0] { answer.push_u64_le(n) }
+                describe(id, mut answer)
+            },
+            GETATTR | SETATTR => { for n in [0u64, 0] { answer.push_u64_le(n) }; describe(node, mut answer) },
+            OPEN | OPEN_FOLDER => for n in [0u64, 0] { answer.push_u64_le(n) },
+            STATFS => for _n in 0..10 { answer.push_u64_le(0) },
+            UNLINK | READ | READ_FOLDER | FLUSH | RELEASE | RELEASE_FOLDER | ACCESS => {},
+            _ => error = ~37,
+        }
+        let all = std.bytes.Bytes.new()
+        for n in [16 + answer.len().to_u32(), error] { all.push_u32_le(n) }
+        all.push_bytes(buf[8..16])
+        all.push_bytes(answer)
+        std.os.write_all(asks, all)?
+    }
+}
+
+/// What Linux wants to know about a file or folder.
+priv fn describe(node: u64, mut answer: std.bytes.Bytes) {
+    let is_file = node & 1 == 0
+    for n in [node, if is_file { 1 << 30 } else { 0 }, 0, 0, 0, 0] { answer.push_u64_le(n) }
+    for n in [0u32, 0, 0, if is_file { 0o100644 } else { 0o40755 }, 1, 0, 0, 0, 4096, 0] { answer.push_u32_le(n) }
+}
+
+priv const LOOKUP: u32 = 1
+priv const FORGET: u32 = 2
+priv const GETATTR: u32 = 3
+priv const SETATTR: u32 = 4
+priv const UNLINK: u32 = 10
+priv const OPEN: u32 = 14
+priv const READ: u32 = 15
+priv const STATFS: u32 = 17
+priv const RELEASE: u32 = 18
+priv const FLUSH: u32 = 25
+priv const INIT: u32 = 26
+priv const OPEN_FOLDER: u32 = 27
+priv const READ_FOLDER: u32 = 28
+priv const RELEASE_FOLDER: u32 = 29
+priv const ACCESS: u32 = 34
+priv const INTERRUPT: u32 = 36
+priv const FORGET_MANY: u32 = 42
