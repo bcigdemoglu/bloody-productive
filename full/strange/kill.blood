@@ -142,26 +142,30 @@ priv const WAIT: str = "p=now/home/me/shop; while [ -e /proc/$$! ] && [ -d $$p/n
 /// How full the disk gets: with files down to this size, and at the last level also with names, as in the slow round.
 priv const LEVELS: [str; 10] = ["8M", "4M", "2M", "1M", "512K", "256K", "64K", "16K", "4K", "4K and names"]
 
+/// By how many MB the disk grows after it was completely full. By then, Linux has given all of its room to one block group or another. Now there's some that
+/// belongs to none, like on the disk in the red round. Below 256 MB, a btrfs can't grow.
+priv const MORE: [u64; 10] = [15, 15, 4, 15, 15, 30, 15, 15, 1, 15]
+
 /// What the kernel says about disks since the last time that somebody wrote "hound-strange" there.
 priv const SAYS: str = "dmesg | tac | sed '/hound-strange/q' | tac | grep -i 'btrfs\\|loop\\|i/o\\|abort' | grep -v 'first mount of\\|using crc32c\\|using free\\|last unmount\\|disk space caching\\|skinny\\|device fsid\\|flagging fs\\|capacity change\\|mixed group\\|enabling\\|device label' | cut -c 1-190 | head -n 14"
 
 /// Makes `full.img` as `FULL` does, but maybe not completely full. Says how many names there are in one folder, whether Linux has shut the disk by then, and what the
 /// kernel says about it.
-priv fn fill(level: str) -> str {
+priv fn fill(level: str, more: u64) -> str {
     let names = if level.ends_with("names") { "while sync; mv now/home/me/rest0 now/home/me/rest && mv now/home/me/rest now/home/me/rest0; do while mkdir now/home/me/rest$$((n++)); do :; done; done 2> /dev/null" } else { "" }
-    "truncate -s 0 full.img; truncate -s 150M full.img; mount -o loop,ro old.img now; mkfs.btrfs -q --mixed --rootdir now full.img; umount now
+    "truncate -s 0 full.img; truncate -s ${if more > 0 { 285 - more } else { 150 }}M full.img; mount -o loop,ro old.img now; mkfs.btrfs -q --mixed --rootdir now full.img; umount now
         echo 'hound-strange fills a disk' > /dev/kmsg; mount -o loop full.img now; n=0
-        for size in 64M 32M 16M 8M 4M 2M 1M 512K 256K 128K 64K 32K 16K 8K 4K; do while fallocate -l $$size now/home/me/rest$$((n++)); do :; done; [ $$size != ${level.split(" ")[0]} ] || break; done 2> /dev/null
+        for size in ${if more > 0 { "128M " } else { "" }}64M 32M 16M 8M 4M 2M 1M 512K 256K 128K 64K 32K 16K 8K 4K; do while fallocate -l $$size now/home/me/rest$$((n++)); do :; done; [ $$size != ${level.split(" ")[0]} ] || break; done 2> /dev/null
         $names
-        ls now/home/me | wc -l; grep -c \" $$PWD/now btrfs ro\" /proc/mounts; umount now; $SAYS"
+        ls now/home/me | wc -l; grep -c \" $$PWD/now btrfs ro\" /proc/mounts; umount now${if more > 0 { "; truncate -s 285M full.img; mount -o loop full.img now; btrfs filesystem resize max now > /dev/null; umount now" } else { "" }}; $SAYS"
 }
 
 /// The opposite test, on small btrfs disks with more or less room. Starts each way on each of them, kills it at one of five moments or lets it finish, and
 /// then starts it once more. Says how often Linux doesn't let anybody write on that disk any more, and what the kernel says about it. With `natural`, all
 /// disks are as full as in the slow round, and only those count that have room for a new name all the same. With `tight`, the memory below the disk runs out,
-/// so that Linux can't write there.
-pub fn opposite(hound: str, dir: str, how: str) needs { std.sys.Process, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError, std.sys.Nonzero } {
-    let end = std.sys.Clock.now() + 1320000000000
+/// so that Linux can't write there. With `grown`, the disk is completely full and then grows.
+pub fn opposite(hound: str, dir: str, how: str, minutes: u64) needs { std.sys.Process, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError, std.sys.Nonzero } {
+    let end = std.sys.Clock.now() + minutes * 60000000000
     let home = "$dir/round"
     let _ = bash("mkdir $home; mount -t tmpfs ${if how == "tight" { "-o size=700M " } else { "" }}tmpfs $home; cd $home; touch hound; mount --bind $hound hound; big=1; $PROJECTS")?
     let sums: Vec<(u64, u64, u64)> = [(0, 0, 0) for _ in 0..40]
@@ -169,13 +173,15 @@ pub fn opposite(hound: str, dir: str, how: str) needs { std.sys.Process, std.sys
     let told: Vec<u64> = [0, 0, 0, 0, 0]
     let round = 0u64
     while std.sys.Clock.now() < end {
-        let level = if how == "natural" { 9 } else { round % 10 }
+        let more = if how == "grown" { MORE[round % 10] } else { 0 }
+        let level = if how == "natural" { 9 } else if how == "grown" { match more { 15 => 0, 4 => 1, 30 => 2, _ => 3 } } else { round % 10 }
+        let about = if how == "grown" { "full, and then $more MB more" } else { LEVELS[level].clone() }
         round += 1
-        let made = bash("cd $home; ${fill(LEVELS[level])}")?.trim().split("\n")
+        let made = bash("cd $home; ${fill(if how == "grown" { "4K and names" } else { LEVELS[level] }, more)}")?.trim().split("\n")
         let facts = on_a_copy(home, "full.img", "df -k --output=avail now | tail -n 1; btrfs filesystem df -k now | tr '\\n' ' '; echo; mv now/home/me/shop/node_modules now/home/me/shop/.git/hound-1 2> /dev/null && echo room || echo 'no room'")?[0].trim().split("\n")
         let has_room = facts[2] == "room"
         disks[level] = (disks[level].0 + 1, disks[level].1 + if has_room { 1 } else { 0 })
-        let line = "round $round at ${bash("date +%T")?.trim()}, ${LEVELS[level]}: ${made[0]} names, ${facts[0].trim()} KB, ${facts[2]}, ${facts[1]}${if made[1] != "0" { "SHUT WHILE FILLING" } else { "" }}"
+        let line = "round $round at ${bash("date +%T")?.trim()}, $about: ${made[0]} names, ${facts[0].trim()} KB, ${facts[2]}, ${facts[1]}${if made[1] != "0" { "SHUT WHILE FILLING" } else { "" }}"
         if made.len() > 2 && told[4] < 4 { told[4] += 1; for i in 2..made.len() { line.push("\n        ${made[i]}") } }
         if how == "natural" && !has_room { if round % 20 == 1 { std.sys.Stdio.write_out("$line\n")? }; continue }
         let (ballast, end_of_it) = if how == "tight" { ("fallocate -l $$(( $$(df -k --output=avail . | tail -n 1) - ${[64u64, 256, 1024, 4096][round / 10 % 4]} ))K ballast;", "; truncate -s 0 ballast") } else { ("", "") }
@@ -208,7 +214,7 @@ pub fn opposite(hound: str, dir: str, how: str) needs { std.sys.Process, std.sys
     }
     for level in 0..10 {
         if disks[level].0 == 0 { continue }
-        let line = "ALL ${LEVELS[level]}: ${disks[level].0} disks, ${disks[level].1} with room for a new name"
+        let line = "ALL ${if how == "grown" { "full, and then ${[15u64, 4, 30, 1][level]} MB more" } else { LEVELS[level].clone() }}: ${disks[level].0} disks, ${disks[level].1} with room for a new name"
         for i in 0..WAYS.len() { let sum = sums[level * 4 + i]; line.push("; ${WAYS[i].0} ${sum.0} + ${sum.1}, left ${sum.2}") }
         std.sys.Stdio.write_out("$line\n")?
     }
