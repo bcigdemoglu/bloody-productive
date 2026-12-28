@@ -33,6 +33,6 @@ A trap is a project whose packages must stay. Add it to the list in [`cases.bloo
 Case { name: "notes", goes: .Never, loss: "a file that somebody put beside the packages", change: ["cp src/index.js node_modules/notes.js"] },
 ```
 
-Everything else stays in order, so that only one check stands between Hound and the loss. All files are 60 days old. If yours needs a newer one, a broken one, a running program or a mount, there are `dates`, `broken`, `near` and `start`. `/mnt` is a second disk, and what a trap puts in `~/memory` turns up in `/tmp`, which is in memory.
+Everything else stays in order, so that only one check stands between Hound and the loss. All files are 60 days old. If yours needs a newer one, a broken one, a running program or a mount, there are `dates`, `broken`, `near` and `start`. `/mnt` is a second disk. What a trap puts in `~/memory` turns up in `/tmp`, which is in memory, so nothing in there can be old.
 
 **A trap that can’t snap is worthless.** That’s why every run also starts cleaners from [`pretend.blood`](pretend.blood) that forget one check each. If only `rm -rf` falls into your trap, the run fails until you add one that does too. The careful one, which forgets nothing, has to get through.

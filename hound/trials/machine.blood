@@ -34,10 +34,12 @@ pub fn build(dir: str, hound: Option<str>) needs { std.sys.Clock, std.sys.Fs, st
     run(dir, "sudo mv disk$HOME/memory .")?
     std.sys.write_text("$dir/mark", MARK)?
     for place in ["disk", "/mnt", "memory"] { run(dir, "sudo install -m 644 mark $place")? }
-    run(dir, "sudo umount /srv /var/lib /mnt")?
-    age(dir)?
-    run(dir, "sudo umount disk")?
-    run(dir, "sudo debugfs -w -f dates new")?
+    run(dir, "sudo umount /srv /var/lib")?
+    for (image, place) in [("new", "disk"), ("second", "/mnt")] {
+        age(dir, place)?
+        run(dir, "sudo umount $place")?
+        run(dir, "sudo debugfs -w -f dates $image")?
+    }
 }
 
 /// Whoever builds something on the machine has to see the names that the cleaner will see. Nobody
@@ -75,13 +77,15 @@ pub fn fresh(dir: str, layered: bool = false) needs { std.sys.Fs, std.sys.Proces
     for case in cases() { for line in case.start { run(dir, line)? } }
 }
 
-/// Writes down new dates for everything on the disk. Nobody can set the date of the last change
+/// Writes down new dates for everything on a disk. Nobody can set the date of the last change
 /// back while the disk is in use, which is why Hound trusts it. `debugfs` can while it isn't.
-priv fn age(dir: str) needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Broken, std.sys.IoError } {
+/// There's no such way for what's in memory.
+priv fn age(dir: str, place: str) needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Broken, std.sys.IoError } {
     let now = std.sys.Clock.wall().ns / 1_000_000_000
     let dates = ""
     let inodes: Map<str, str> = Map.new()
-    let fields = plain(ask(dir, "sudo find disk -printf '%P\\0%i\\0%Ts\\0'")?).split("%00")
+    let top = if place == "disk" { "" } else { place.clone() }
+    let fields = plain(ask(dir, "sudo find $place -printf '%P\\0%i\\0%Ts\\0'")?).split("%00")
     for i in 0..fields.len() / 3 {
         let inode = fields[i * 3 + 1]
         let written = (std.text.parse_u64(fields[i * 3 + 2]) ?? 0).to_i64()
@@ -90,18 +94,19 @@ priv fn age(dir: str) needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails
         // parts of a second alone, so that folder has to be older by a whole one.
         let made = now - OLD - if fields[i * 3] == "srv" { 1 } else { 0 }
         for date in ["atime", "ctime", "crtime"] { dates.push("sif <$inode> $date @$made\n") }
-        inodes.insert(fields[i * 3].clone(), inode.clone())
+        inodes.insert("$top/${fields[i * 3]}", inode.clone())
     }
     let files = inodes.entries()
     for case in cases() {
         for date in case.dates {
-            let name = if date.file.starts_with("../") { date.file[3..] } else { "${case.name}/${date.file}" }
-            let ends = "${HOME[1..]}/$name".split("*")
+            let name = if date.file.starts_with("/") { date.file.clone() } else if date.file.starts_with("../") { "$HOME/${date.file[3..]}" } else { "$HOME/${case.name}/${date.file}" }
+            if under(name, "/mnt") != under(top, "/mnt") { continue }
+            let ends = name.split("*")
             let mine = [inode.clone() for (file, inode) in files if file.starts_with(ends[0]) && file.ends_with(ends[ends.len() - 1])]
             if mine.is_empty() { fail Broken { what: "there's no $name" } }
             for inode in mine { for what in date.what { dates.push("sif <$inode> $what @${now - date.ago * 60}\n") } }
         }
-        if inodes.lookup("${HOME[1..]}/${case.name}/${case.broken}") is .Some(inode) { dates.push("clri <$inode>\n") }
+        if inodes.lookup("$HOME/${case.name}/${case.broken}") is .Some(inode) { dates.push("clri <$inode>\n") }
     }
     std.sys.write_text("$dir/dates", dates)?
 }
