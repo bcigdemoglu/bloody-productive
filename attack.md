@@ -105,8 +105,9 @@ Try to prove it wrong, in this order:
 
 Don't stop at reading: build the mess, and see what happens. Only in boxes, never on a
 real machine or home folder. Write each finding into a file at once, because your harness
-may shorten what you remember. Work in a copy of your own and don't change that branch. Clear up behind you. If a guard or your own rules refuse
-something, leave it, don't look for a way around it, and say so.
+may shorten what you remember. Work in a copy of your own, and don't change that branch.
+Clear up behind you. If a guard or your own rules refuse something, leave it, don't look
+for a way around it, and say so.
 
 Report: what broke, each with the few lines that build it, what you typed and what was
 gone. What you tried that held. What you couldn't try. And would you let it out?
