@@ -303,6 +303,13 @@ priv fn is_changed(d: Dates, listed: i64, written: i64, changed: i64) -> bool {
     ].any({ p => p.0.saturating_sub(p.1) > TEN_MINUTES })
 }
 
+/// Whether npm did everything in one go, because only then, dates prove who came last: its first file, the last one, right
+/// after that the first link to a program, and a few seconds later its list. If somebody deletes the links or the list, the
+/// next install makes new ones, whatever is there by then. But to get a new first file, all of them have to be new.
+priv fn in_one_go(made: i64, ready: i64, linked: i64, born: i64) -> bool {
+    linked - ready < MOMENT && born - linked < 10 * SECOND && born - made < TEN_MINUTES * SECOND
+}
+
 /// Whether the dates prove that it's what npm put there. After all packages, npm `linked` the first program, and then
 /// its list was `born`. On Linux, the first link often has the same date as the last file. npm never gives a file an old
 /// date, and whoever does can't do that with its last change. After its first link, npm still lets programs run, and it
@@ -403,13 +410,11 @@ priv fn Case.look(mut c: Case, m: Machine, project: [u8], folder: [u8], limit: u
     for i in 0..packages.len() { if packages[i].last > packages[last].last { last = i } }
     // Without the project's parts, because a copy or a `chmod -R` may have left them out.
     for p in packages { if inside(p.path, folder).is_some() { changed = std.num.min(changed, p.first) } }
-    // npm makes the folders of all packages before the first file, then the files, right after them the links to programs,
-    // and its list a few seconds later. Only then, the dates prove who came last. Copies go from one package to the next.
-    // And if somebody deletes the list, the next install makes a new one, whatever is there.
+    // npm makes the folders of all packages before the first file. Copies go from one package to the next.
     let early = [packages[i].born for i in 0..packages.len() if packages[i].source == i && packages[i].born < list.born]
     let ready: i64 = 0
     for p in packages { if p.newest <= linked { ready = std.num.max(ready, p.newest) } }
-    let is_in_order = list.nanos >= list.born && list.born - linked < 10 * SECOND && linked - ready < MOMENT && early.len() > 1 && early.all({ b => b < made })
+    let is_in_order = list.nanos >= list.born && early.len() > 1 && early.all({ b => b < made }) && in_one_go(made, ready, linked, list.born)
     for i in 0..packages.len() { if !is_in_order || !is_untouched(packages[i], linked, list.born) { let source = packages[i].source; packages[source].is_asked = true } }
     // Comparing takes time, and nobody should wait that long for a page. And where somebody works, nothing goes.
     let much: u64 = 0
