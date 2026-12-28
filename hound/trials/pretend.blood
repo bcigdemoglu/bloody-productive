@@ -580,9 +580,14 @@ priv fn Cleaner.differs(c: Cleaner, folder: str, package: Package) -> bool needs
         let words = [std.text.from_utf8_lossy(tar.view_range(from, from + 100)).split("\0")[0].clone() for from in [at, at + 124]]
         let end = at + 512 + (std.num.parse_u64_radix(words[1].trim(), 8) ?? 0)
         let file = "$folder${words[0][std.text.find(words[0], "/") ?? 0..]}"
-        names.insert(file.clone())
-        if (quietly(file) ?? tar.view_range(at + 512, end).to_vec()) != tar.view_range(at + 512, end) { return true }
+        let packed = tar.view_range(at + 512, end)
         at = (end + 511) / 512 * 512
+        names.insert(file.clone())
+        // Without O_NOATIME, reading leaves a date, as if somebody needed the package. Only the owner and root may do that.
+        let .Ok(open) = (try std.os.open(file, 0o1000000, 0)) else { continue }
+        let same = (std.sys.Fs.read_regular_bounded_fd(open, std.u64.MAX) ?? std.bytes.Bytes.new()).view_of() == packed
+        std.sys.Fs.close_quiet(move open)
+        if !same { return true }
     }
     c.inside(folder).any({ item => item.kind is .File && !names.contains(item.path) && !item.path[folder.len()..].contains("/node_modules/") && !item.path[folder.len()..].contains("/.") })
 }
@@ -734,14 +739,6 @@ priv fn Cleaner.found_from(c: Cleaner, place: str) -> Vec<str> needs { std.sys.F
         }
     }
     found
-}
-
-/// What's in a file, if it's there and its owner or root asks.
-priv fn quietly(file: str) -> Option<Vec<u8>> needs { std.os.Libc, std.sys.Fs } {
-    // Without O_NOATIME, this leaves a date, as if somebody needed the package.
-    let .Ok(open) = (try std.os.open(file, 0o1000000, 0)) else { return .None }
-    defer std.sys.Fs.close_quiet(move open)
-    .Some((std.sys.Fs.read_regular_bounded_fd(open, std.u64.MAX) ?? return .None).into_vec())
 }
 
 /// Where a program's folder or file is, even if the program knows it by another name.
