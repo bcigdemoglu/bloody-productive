@@ -2,7 +2,7 @@
 
 Hound deletes folders on machines where nobody is watching. So a change doesn’t get to `main` just because its checks are green. First, somebody who didn’t build it tries to prove it wrong, in a throwaway box. We call that an attack.
 
-**It’s worth it.** On December 28, 2026, a change was finished, with every check green. It should have kept Hound from deleting packages that a program is using. One attacker found two ways to lose them anyway. Then those were cured, and a second one found five more, in the cure.
+**It’s worth it.** On December 28, 2026, a change was finished, with every check green. It should have kept Hound from deleting packages that a program is using. One attacker found two ways to lose them anyway. Then those were cured, and a second one found five more, in the cure. A third knew nothing but these pages, and had the next one after nine minutes: a copy in `/tmp`, which is in memory on many systems, and Hound hadn’t looked there.
 
 **You need no memory for this.** It even helps: you don’t know why somebody believes that it’s safe.
 
@@ -24,7 +24,7 @@ flowchart LR
 | **First reader** | a single page | Says what they’d type now, and what they’d expect to happen. |
 | **Leader** | the plan | Gives out the work, decides what’s a hole and what’s a limit, and merges. [How](AGENTS.md#if-you-lead) |
 
-**Where to get one:** a new session or a sub-agent that gets nothing but [the task below](#the-task-to-copy). One from another maker is best, because it makes other mistakes. Agents who had never worked on Hound sent us issues #8 to #13, and nearly everything in them was true. If you’re alone, never attack what you’ve built yourself. Mark it *Attack wanted* in [`todo.md`](todo.md), and attack something else.
+**Where to get one:** a new session or a sub-agent that gets nothing but [the task below](#the-task-to-copy). One from another maker is best, because it makes other mistakes. Agents who had never worked on Hound sent us issues #8 to #13, and nearly everything in them was true. If you’re alone, never attack what you’ve built yourself. Mark it *Attack wanted* in [`todo.md`](todo.md), with the commit, the part of the page and the files, and attack something else.
 
 ## What counts, in this order
 
@@ -39,8 +39,9 @@ Finding nothing is a good result, too, if you say what you’ve tried.
 
 - **Go one step further.** Not only a link, but a chain of them, a circle, one that leads nowhere, and one to a network drive whose server is gone.
 - **Take the cure apart.** Take out each part of it once. If the tests stay green, one is missing.
+- **Ask what it leaves out.** Which disks, folders and programs does Hound skip, and does it then say something about them anyway?
 - **Change sides.** As root and as an ordinary user. In a container and from outside. The whole machine, and one folder by its name. With room, and with a full disk.
-- **Take the real thing:** real npm from 7 to 12, a real overlay, a real database. What you make up yourself has the same mistake as the code, if the same person made both.
+- **Take the real thing:** real npm from 7 to 12, a real overlay, a real database, a real network drive. What you make up yourself has the same mistake as the code, if the same person made both.
 - **Compare two versions.** Let the old and the new Hound judge the same thousand random cases, and look at every single difference.
 - **Hold a rare moment instead of waiting for it.** One gap showed twice in 64,392 random tries. Then we let Linux hold the program at just the right moment (`fanotify`), and it showed in each of 24 rounds.
 - **Kill it, at any moment.** Cut the power, too.
@@ -78,11 +79,11 @@ grep -h '^test' hound/*_tests.blood                   # the small tests
 
 **Never let `hound clean` loose on a real machine or home folder,** not even yours, not even “just to see”. Plain `hound` only looks, and that’s fine anywhere.
 
-Packages only go if nobody has touched them for a week, or for an hour if you name the project. Nobody can set that date back on a disk that’s in use. So build your mess where it can already be old:
+Packages only go if nobody has touched them for a week, or for an hour if you name the project. Nobody can set that date back on a disk that’s in use. So build your mess where it can already be old. Both of these do that for you, with `debugfs` on a disk image that isn’t mounted yet:
 
 - **Does the wrong thing go?** Add a trap to [`hound/trials/cases.blood`](hound/trials/cases.blood). Everything on that machine is 60 days old, and nothing on it can reach your files.
 - **Does the page say something wrong?** Add a machine to [`hound/strange/cases.blood`](hound/strange/cases.blood): one shell line that builds it, and what has to be on the page.
-- **Anything else:** a container without a network, or a workflow of your own on a throwaway branch.
+- **Anything else:** a container without a network, or a workflow of your own on a throwaway branch. Start your programs with the same mounts as Hound (`nsenter`), or they look to it like those of a container.
 
 ## The task, to copy
 

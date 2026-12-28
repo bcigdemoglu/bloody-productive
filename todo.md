@@ -2,7 +2,7 @@
 
 **Only this page on `main` counts.** On a branch it can be old.
 
-**As of December 28, 2026, 05:21 UTC.** Hound works, and an earlier state of 0.1.0 is on `main`. Nothing is published yet, because the owner, [`bcigdemoglu`](https://github.com/bcigdemoglu), wants all open issues solved first. That’s going on right now.
+**As of December 28, 2026, 07:10 UTC.** Hound works, and an earlier state of 0.1.0 is on `main`. Nothing is published yet, because the owner, [`bcigdemoglu`](https://github.com/bcigdemoglu), wants all open issues solved first. That’s going on right now.
 
 **Who leads:** a Claude session of the owner’s. All branches here belong to it and its helpers. If this page is more than two days old and nobody answers in an [issue](https://github.com/bcigdemoglu/bloody-productive/issues), that session is gone, and so are its helpers. Then every line here is free. To lead, [ask the owner](AGENTS.md#if-you-lead).
 
@@ -19,11 +19,12 @@ They come together on `claude/hound-next`, in this order:
 
 | | What | Branch | How far |
 | --- | --- | --- | --- |
-| 1 | **Who uses the packages.** Hound still deleted some under a running program: in a chain of projects that borrow from each other, through the links that Yarn, pnpm and Bun make, or on a disk where folders get new numbers. | `claude/hound-borrowed` | Merged into `claude/hound-next` at `215d2ce`, after two attacks. *Attack wanted* on the last cures, from `de3b9c0` on. |
-| 2 | **Compare packages with npm’s own archives,** byte for byte, wherever dates prove nothing ([#13](https://github.com/bcigdemoglu/bloody-productive/issues/13)). | `claude/hound-archive` | Built, green at `9ade6d1`, attacked. The builder is curing what was found, and brings in 1. |
-| 3 | **Deleted files that a program still has open** ([#9](https://github.com/bcigdemoglu/bloody-productive/issues/9)) get a line of their own, with the program’s name. | `claude/hound-deleted` | Built, attacked and cured at `cc664fe`. One small test is red on Macs. The builder looks into that, and brings in 1. |
-| 4 | **New traps,** by somebody who has never seen Hound’s code. | `claude/hound-traps` | Done. Each is red until its cure is in: `core`, `lib`, `yarn-lib`, `tried-out` and `lent` wait for 1, `edited-copy`, `moved-in-copy`, `edited-soon` and `small-copy` for 2, `server` for 3. |
-| 5 | **Start without a memory, in any harness.** This page, the other two, and the setup. | already on `main` | Harnesses and models from other makers are trying it now, and we mend what they stumble over. |
+| 1 | **Who uses the packages.** Hound still deleted some under a running program: in a chain of projects that borrow from each other, through the links that Yarn, pnpm and Bun make, or on a disk where folders get new numbers. | `claude/hound-borrowed` | Merged into `claude/hound-next` at `215d2ce`, after two attacks. A third found what’s now in 3. |
+| 2 | **Deleted files that a program still has open** ([#9](https://github.com/bcigdemoglu/bloody-productive/issues/9)) get a line of their own, with the program’s name. | `claude/hound-deleted` | Built, attacked and cured, last at `f473ca8`, with 1 in it. The Macs are trying it. |
+| 3 | **Who uses them from somewhere else.** A copy on another disk, such as in `/tmp`, doesn’t count yet if it borrows the packages through a link. A network drive whose server is gone can keep Hound from ending, although nobody asked about it. And to a program in a container, a folder with the name of our network drive can be something else. | `claude/hound-other-disks` | Being built, on top of 2. |
+| 4 | **Compare packages with npm’s own archives,** byte for byte, wherever dates prove nothing ([#13](https://github.com/bcigdemoglu/bloody-productive/issues/13)). | `claude/hound-archive` | Built, attacked and cured, last at `5781040`. The same attacker is trying again. |
+| 5 | **New traps,** by somebody who has never seen Hound’s code. | `claude/hound-traps` | Done. Each is red until its cure is in: `edited-copy`, `moved-in-copy`, `edited-soon` and `small-copy` wait for 4, `server` for 2. |
+| 6 | **Start without a memory, in any harness.** This page, the other two, and the setup. | on `main`, and `claude/hound-setup` | Harnesses and models from other makers are trying it now, and we mend what they stumble over. |
 
 **When all of them are in,** whoever leads does the rest:
 
@@ -47,7 +48,7 @@ You can go on with all of it now, on its branch.
 | What | How far |
 | --- | --- |
 | **Cargo,** on `claude/hound-cargo` | *Free.* Built, 80% of `target` goes. [Its page](https://github.com/bcigdemoglu/bloody-productive/blob/claude/hound-cargo/hound/ideas/cargo.md#whats-left) says what’s left, step by step. |
-| **Small things,** on `claude/hound-after` | *Ready.* Smaller code, and npm’s cache at another place. Bring in the new `main` first, and then Cargo. |
+| **Small things,** on `claude/hound-after` | *Ready.* Smaller code, and npm’s cache at another place. Bring in the new `main` first, and then Cargo. How to solve what clashes: `git show e71653f:todo.md`, “When you merge”. |
 | **Long command lines in containers,** `c8b0dea` on `claude/hound-names` | *Ready.* One line more, so Hound follows as many names of a program in a sandbox as of any other. |
 | **An agent in a worktree keeps all of the project’s packages in use,** even if the worktree has packages of its own, such as `shop/.claude/worktrees/two`. | *Free.* They could go, but only for copies with a `.git` of their own: `shop/web` may still need the root’s `tsc`. Bring a real case first. |
 | **Packages from a container’s image** are among those that stay in `hound clean`’s list, though deleting them frees nothing. | *Free* |

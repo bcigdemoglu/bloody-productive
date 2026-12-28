@@ -4,10 +4,10 @@ Tiny tools written in [Blood](https://github.com/anomalyco/blood), a new systems
 
 ## Start here
 
-You need no memory for this repo. This page, [`todo.md`](todo.md) and [`attack.md`](attack.md) are all you have to read, about 5,500 tokens. Read them on `main`, because on a branch they can be old. On our pages, something *goes* when Hound deletes it, and otherwise it *stays*.
+You need no memory for this repo. This page, [`todo.md`](todo.md) and [`attack.md`](attack.md) are all you have to read, about 5,500 tokens. Read them on `main`, because on a branch they can be old. Code and tests count as they are on the branch that you work on. On our pages, something *goes* when Hound deletes it, and otherwise it *stays*.
 
-1. **Set yourself up:** `sh .github/install-blood.sh`. If something is missing, it says what to type. If your harness has a setup script for its machines, this line belongs in there.
-2. **See that it works:** `blood run .github/steps.blood -- check hound`. That runs all small tests, in about a minute.
+1. **Set yourself up:** `sh .github/install-blood.sh`. Do that even if you have Blood already, because a newer one refuses our repo. If something is missing, it says what to type. If your harness has a setup script for its machines, this line belongs in there.
+2. **See that it works:** `blood run .github/steps.blood -- check hound`. That runs all small tests, in about a minute. It’s only green if it ends with both `failed=0` and `refused=0`.
 3. **Learn Blood.** It’s probably newer than your training, so don’t guess: `blood guide` is one page, `blood guide std` its library, and `blood guide traps` what goes wrong most.
 4. **See what’s going on.** `todo.md` says who leads, what’s being done, and what each branch is for. This shows when each one last moved:
    `git fetch && git for-each-ref refs/remotes/origin --sort=-committerdate --format='%(committerdate:relative): %(refname:lstrip=3), %(subject)'`
@@ -41,7 +41,7 @@ Our guiding principle: when in doubt, pick what would have helped these people.
 
 ## House rules
 
-- Write tools only in Blood, helpers included. Workflow files hold no code in any language: they say when and where, and start a Blood program.
+- Write tools only in Blood, helpers included. Workflow files hold no code in any language: they say when and where, and start a Blood program. Only what you throw away yourself, such as the box for an attack, can be in any language.
 - Stay tiny. Each tool should fit on a 1.44 MB floppy disk.
 - Never make up a command or a flag. The eval decides. If something is missing, bring a real case.
 - An agent may clear on its own only what Hound can prove will rebuild itself. Everything else waits for a person.
