@@ -9,6 +9,9 @@ pub struct NpmList { packages: Map<str, Package> }
 
 @derive(std.Json, std.Eq)
 pub struct Package {
+    /// npm goes by this when it decides whether a package fits, whatever its address says. In a part of the project, it can
+    /// also be a number or `null`.
+    @std.Json(raw: true) version: str = "",
     /// An address, a path, or nothing if the package came inside another one.
     resolved: str = "",
     /// The checksum, such as `sha512-…`.
@@ -51,30 +54,31 @@ pub fn npm_doubt(installed: NpmList, recipe: NpmList, path: [u8], kind: u16) -> 
 /// Why `npm ci` may refuse to work in `top`, such as after somebody changed a version in `package.json`, and npm
 /// hasn't written that into its recipe yet.
 pub fn npm_refusal(top: [u8], recipe: NpmList) -> Option<str> needs { std.os.Libc } {
-    let list = read_text(top, "package-lock.json")
-    let text = std.bytes.of_str(list)
-    let start = 0
+    let text = std.bytes.of_str(read_text(top, "package-lock.json"))
+    // A part can be in a folder that's called `packages`, like the list.
+    let start = std.num.min(std.bytes.find(text, 0, text.len(), b"\"packages\": {") + 1, text.len())
     for at in recipe.packages.keys_view() {
         // What's outside of the project has recipes of its own.
         if at.contains("node_modules/") || at.starts_with("..") { continue }
         let file = if at.is_empty() { "package.json" } else { "$at/package.json" }
         if !at.is_empty() && is_missing(under(top, std.bytes.of_str(file))) { continue }
         let own = read_text(top, file)
-        // It isn't a package from npm's list, but this says whether it's JSON.
-        if (try std.json.decode<Package>(own)) is .Err(_) { return .Some("Hound can't read ${quoted(std.bytes.of_str(file))}") }
         // npm notes in the recipe what the project and each of its parts want, word for word.
         start = std.bytes.find(text, start, text.len(), std.bytes.of_str("\"$at\": {"))
-        let end = std.bytes.find(text, start, text.len(), b"\"node_modules/")
-        let wishes = wishes(own)
+        let (noted, wishes) = (wishes(text, start), wishes(std.bytes.of_str(own), 0))
+        // It isn't a package from npm's list, but this says whether it's JSON. And npm can't follow a list without names, such as `["ms"]`.
+        if (try std.json.decode<Package>(own)) is .Err(_) || wishes.any({ w => w.1.is_empty() }) { return .Some("Hound can't read ${quoted(std.bytes.of_str(file))}") }
         for (kind, name, version) in wishes {
-            if kind == OPTIONAL || std.bytes.find(text, start, end, std.bytes.of_str("\"$name\": \"$version\"")) < end { continue }
-            let nearest = "$at/node_modules/$name"
-            let there = recipe.packages.get_view(if recipe.packages.contains_str(nearest) { nearest } else { "node_modules/$name" })
+            // npm takes the nearest one, from the part's own folder upwards.
+            let there = recipe.packages.get_view(recipe.nearest(at, name))
+            // It can be in another list now. But the package has to be there, because `--legacy-peer-deps` leaves out some that
+            // npm has noted. Only an optional one may never have come.
+            if kind == OPTIONAL || (noted.any({ w => w.1 == name && w.2 == version }) && (there is .Some(_) || kind == "optionalDependencies")) { continue }
             // npm has many rules for versions. These need none: any, such as `*` or `latest`, and exactly the one that's
             // there. A part of the project says its version itself.
             let exact = without(version, b"^~=")
             let fits = match there {
-                .Some(p) => without(version, b"*abcdefghijklmnopqrstuvwxyz").is_empty() || p.resolved.ends_with("-$exact.tgz")
+                .Some(p) => without(version, b"*abcdefghijklmnopqrstuvwxyz").is_empty() || p.version == "\"$exact\""
                     || (p.link && read_text(top, "${p.resolved}/package.json").contains("\"version\": \"$exact\"")),
                 // npm doesn't miss an optional one that others should bring.
                 .None => kind == "peerDependencies" && wishes.any({ w => w.0 == OPTIONAL && w.1 == name }),
@@ -85,25 +89,34 @@ pub fn npm_refusal(top: [u8], recipe: NpmList) -> Option<str> needs { std.os.Lib
     .None
 }
 
+/// Where npm finds `name` from `place` on: in its own `node_modules`, or further up.
+priv fn NpmList.nearest(list: NpmList, place: str, name: str) -> str {
+    let path = "$place/node_modules/$name"
+    if place.is_empty() { "node_modules/$name" } else if list.packages.contains_str(path) { path } else { list.nearest(place[..place.rfind("/") ?? 0], name) }
+}
+
 const OPTIONAL: str = "peerDependenciesMeta"
 
-/// The packages that a `package.json` names: in which of its lists, the name, and the version. It has to be JSON.
-/// Reading them into a struct would take 11 KB more, and fail if a list is `null`, which npm doesn't mind.
-priv fn wishes(text: str) -> Vec<(str, str, str)> {
+/// The packages that a `package.json` names, or a recipe's entry that begins at `start`: in which of its lists, the name,
+/// and the version. Reading them into a struct would take 11 KB more, and fail if a list is `null`, which npm doesn't mind.
+priv fn wishes(text: [u8], start: u64) -> Vec<(str, str, str)> {
     let found: Vec<(str, str, str)> = []
-    let (depth, kind) = (0i64, "")
-    // Without those that belong to a word, quotes only stand around words. So every second piece is one.
-    let words = swap(swap(swap(text, "\\\\", ""), "\\\"", ""), "\\/", "/").split("\"")
-    for i in 0..words.len() {
-        if i % 2 == 0 {
-            for b in std.bytes.of_str(words[i]) { if b == '{' || b == '[' { depth += 1 } else if b == '}' || b == ']' { depth -= 1 } }
-        } else if depth == 1 {
-            kind = words[i].clone()
-        } else if words[i + 1].contains(":") && ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies", OPTIONAL].any({ k => k == kind }) {
-            found.push((kind.clone(), words[i].clone(), if words[i + 1].trim() == ":" { words[i + 2].clone() } else { "?" }))
+    let (at, depth, kind, name, before) = (start, 0i64, "", "", std.json.Token.End)
+    loop {
+        let from = at
+        let token = std.json.lex(text, mut at)
+        let word = std.json.decode_bytes<str>(text[from..at]) ?? "?"
+        // In a list with `[`, they have no names.
+        if (before == .Colon || (before == .OpenList && token != .CloseList)) && depth == 2 && ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies", OPTIONAL].any({ k => k == kind }) { found.push((kind.clone(), name.clone(), word.clone())) }
+        match token {
+            .Open | .OpenList => depth += 1,
+            .Close | .CloseList => { depth -= 1; if depth == 0 { return found } },
+            .Str => if depth == 1 { kind = word; name = "" } else { name = word },
+            .End | .Other => return found,
+            _ => {},
         }
+        before = token
     }
-    found
 }
 
 /// A version without the letters at its start that are in `those`.
