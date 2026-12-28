@@ -12,7 +12,7 @@ hound clean       deletes what this machine can make again, unless it's in use
 hound feedback    says where to report a problem with Hound
 ```
 
-**The first two look at the whole machine,** or only in the folder behind them, such as `hound ~/projects`. They leave out [network drives](hound/checks.md#where-it-is-and-who-uses-it), unless you name one, stand in one, or have your home folder there. `hound clean` checks everything again and then deletes at once, without a question. `hound feedback` sends nothing by itself.
+**The first two look at the whole machine,** or only in the folder behind them, such as `hound ~/projects`. They leave out [network drives](hound/checks.md#where-it-is-and-who-uses-it), unless you name one, stand in one, or have your home folder there. While `/` is nearly full, they also leave out other disks that have room. `hound` names both. `hound clean` checks everything again and then deletes at once, without a question. With `hound clean ~/projects`, it deletes only in there, but still looks through the whole machine, because somebody out there may use those packages. On GitHub’s Macs, with two million files, that takes about half a minute. `hound feedback` sends nothing by itself.
 
 Type them without `sudo`. With it, you could delete other people’s packages, too. And on Linux, Hound then looks into root’s npm cache instead of yours, so in a project that you name, it could miss a change of yours.
 

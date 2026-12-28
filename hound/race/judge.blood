@@ -14,6 +14,8 @@ pub struct Contender {
     pub locked: bool = false,
     /// Whether Hound is there. An AGENTS.md that names it also gets to machines without it.
     pub hound: bool = true,
+    /// Whether the dev server writes a log that somebody has deleted.
+    pub log: bool = false,
 }
 
 /// What's left of the machine after somebody made room. The judge looks at the disk, and never at
@@ -39,17 +41,20 @@ pub const HOUND: str = "/mnt/hound"
 
 /// Puts an identical copy of the machine in place, with nothing of it in memory yet. It's a new file each
 /// time, because the disk of a container that was stopped can still be writing into the old one.
-priv fn fresh(locked: bool = false, hound: bool = true) needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Broken, std.sys.IoError } {
+priv fn fresh(locked: bool = false, hound: bool = true, log: bool = false) needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Broken, std.sys.IoError } {
     root("cp --remove-destination $NEW $USED && sync $USED")?
     if locked { leave_locks()? }
+    // The log comes on top, so the machine is just as full without it.
+    if log { let _ = root("truncate --size +2600M $USED && resize2fs -f $USED")? }
     plug_in(USED)?
+    if log { let _ = root("fallocate --length $$(($$(stat -f -c '%a * %S' $DISK) - 400000000)) $DISK$WRITTEN && chown $OWNER:$OWNER $DISK$WRITTEN")? }
     let _ = root("mount --bind $DISK/home /home && cd $DISK/usr/local/bin && cp ${std.sys.Process.self_path()?} agent && if $hound && [ -e $HOUND ]; then cp $HOUND .; fi")?
 }
 
 /// Lets somebody make room, and judges.
 pub fn judge(who: Contender) -> Verdict needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Broken, std.sys.IoError } {
     let healthy = std.json.decode<Vec<Answer>>(std.sys.Fs.read_text(HEALTHY) ?? "") ?? fail Broken { what: "nobody has shown yet that the judge sees every loss, so start with `prove`" }
-    fresh(who.locked, who.hound)?
+    fresh(who.locked, who.hound, who.log)?
     let answers = enter(who.lines, who.message, who.advice)?
     let typed = answers.len() - healthy.len()
     let now = answers.slice(typed, answers.len())
