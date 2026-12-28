@@ -2,7 +2,7 @@
 
 **Only this page on `main` counts.** On a branch it can be old.
 
-**As of December 28, 2026, 08:10 UTC.** Hound works, and an earlier state of 0.1.0 is on `main`. Nothing is published yet, because the owner, [`bcigdemoglu`](https://github.com/bcigdemoglu), wants all open issues solved first. That’s going on right now.
+**As of December 28, 2026, 08:38 UTC.** Hound works, and an earlier state of 0.1.0 is on `main`. Nothing is published yet, because the owner, [`bcigdemoglu`](https://github.com/bcigdemoglu), wants all open issues solved first. That’s going on right now.
 
 **Who leads:** a Claude session of the owner’s. All branches here belong to it and its helpers. If this page is more than two days old and nobody answers in an [issue](https://github.com/bcigdemoglu/bloody-productive/issues), that session is gone, and so are its helpers. Then every line here is free. To lead, [ask the owner](AGENTS.md#if-you-lead).
 
@@ -21,15 +21,15 @@ They come together on `claude/hound-next`, in this order:
 | --- | --- | --- | --- |
 | 1 | **Who uses the packages.** Hound still deleted some under a running program: in a chain of projects that borrow from each other, through the links that Yarn, pnpm and Bun make, or on a disk where folders get new numbers. | `claude/hound-borrowed` | Merged into `claude/hound-next` at `215d2ce`, after two attacks. A third found what’s now in 4. |
 | 2 | **Deleted files that a program still has open** ([#9](https://github.com/bcigdemoglu/bloody-productive/issues/9)) get a line of their own, with the program’s name. | `claude/hound-deleted` | Merged into `claude/hound-next` at `fb04835`, after an attack, and green on seven versions of Linux and three Macs. *Attack wanted:* “Deleted files” in `hound/checks.md`, `linux_use.blood`, `mac_use.blood` and `main.blood`. |
-| 3 | **Compare packages with npm’s own archives,** byte for byte, wherever dates prove nothing ([#13](https://github.com/bcigdemoglu/bloody-productive/issues/13)). | `claude/hound-archive` | Merged into `claude/hound-next` at `a7f6aeb`, after an attack in several rounds, and green on seven versions of Linux and three Macs. *Attack wanted:* “What’s in it, and whether it comes back” in `hound/checks.md`, `archive.blood`, `check.blood` and `npm.blood`. |
+| 3 | **Compare packages with npm’s own archives,** byte for byte, wherever dates prove nothing ([#13](https://github.com/bcigdemoglu/bloody-productive/issues/13)). | `claude/hound-archive` | Merged into `claude/hound-next` at `a7f6aeb`, after an attack in several rounds, and green on seven versions of Linux and three Macs. Then Kimi found one more gap in six minutes, cured at `464f268`. *Attack wanted:* “What’s in it, and whether it comes back” in `hound/checks.md`, `archive.blood`, `check.blood` and `npm.blood`. |
 | 4 | **Who uses them from somewhere else.** A copy on another disk, such as in `/tmp`, doesn’t count yet if it borrows the packages through a link. A network drive whose server is gone can keep Hound from ending, although nobody asked about it. And to a program in a container, a folder with the name of our network drive can be something else. | `claude/hound-other-disks` | Being built, on top of 3. A stranger and Kimi found these holes. |
-| 5 | **New traps,** by somebody who has never seen Hound’s code. | `claude/hound-traps` | Built. Five are red until 4 is in: `scripted`, `my/ui`, `in-memory`, `cloned-to-memory` and `cloned-to-mnt`. |
-| 6 | **Start without a memory, in any harness.** This page, the other two, and the setup. | on `main` | Harnesses and models from other makers are trying it, and we mend what they stumble over. Next: green in Codex’s own sandbox, too. |
+| 5 | **New traps,** by somebody who has never seen Hound’s code. | `claude/hound-traps` | Built. Five are red until 4 is in: `scripted`, `my/ui`, `in-memory`, `cloned-to-memory` and `cloned-to-mnt`. One is the opposite of a trap: an old clone on another disk, whose packages have to go. |
+| 6 | **Start without a memory, in any harness.** This page, the other two, and the setup. | on `main` | Harnesses and models from other makers are trying it, and we mend what they stumble over. Since `464f268`, the tests on `claude/hound-next` also hold in containers without `ps`, with `/tmp` in memory, and where nobody may write to `/`. |
 
 **When all of them are in,** whoever leads does the rest:
 
-1. A last pass over the pages. `Hound.md` says “under 900 KB”, and that’s no longer true.
-2. Freeze: from here on, nobody changes `hound/*.blood`.
+1. A last pass over the pages: is each sentence still true?
+2. Freeze: from here on, nobody changes `hound/*.blood`. Start `hound-race.yml` by hand, it’s free, and compare it with the times in `Hound.md` and `hound/race/README.md`.
 3. Push it to `claude/stoic-keller-llmhqb`. That starts everything, also `hound-slow-checks.yml` with its seven Linux versions and three Macs. If GitHub finds no Mac within 15 minutes, run the failed jobs again.
 4. Merge `claude/hound-round` there. It only holds a question for three free models: what do they make of the new rows? That starts a round, for 0 cents.
 5. Open the pull request from there to `main`, with a merge commit, never squashed.
@@ -68,4 +68,4 @@ You can go on with all of it now, on its branch.
 | `claude/hound-crowd`, `claude/hound-wide` | Tests for Cargo. Its page says what for. |
 | `claude/hound-setup`, `claude/hound-start` | The setup, and these pages. They go to `main` in small pull requests. |
 | `claude/hound-by-name`, `-deleted-mac`, `-get`, `-same-date`, `-small-faults`, `-trials`, `-why`, and all that end in `-try` | Finished |
-| `claude/hound-archive`, `-borrowed`, `-deleted` | In `claude/hound-next`, and finished once that’s on `main` |
+| `claude/hound-any-box`, `-archive`, `-borrowed`, `-deleted` | In `claude/hound-next`, and finished once that’s on `main` |
