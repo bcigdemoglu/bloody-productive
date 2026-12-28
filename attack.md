@@ -76,7 +76,7 @@ grep -ho 'loss: "[^"]*"' hound/trials/cases.blood    # the traps, and what each 
 grep -h '^test' hound/*_tests.blood                   # the small tests
 ```
 
-[What Hound can’t see](hound/checks.md#what-it-cant-see) and [what nobody has tried yet](hound/checks.md#what-nobody-has-tried-yet) are on the page. The first ones are known limits, the second ones are where you can help most.
+[What Hound can’t see](hound/checks.md#what-it-cant-see) and [what nobody has tried yet](hound/checks.md#what-nobody-has-tried-yet) are on the page. The first ones are known limits, the second ones are where you can help most. And [a few ideas](hound/ideas/not-tried.md) are waiting for somebody with the right box.
 
 ## Your box
 
