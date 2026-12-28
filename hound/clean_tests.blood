@@ -249,13 +249,15 @@ echo $$(for d in */node_modules; do [ ! -d $$d ] || echo $$d$$([ -z \"$$(find $$
         for i in 0..11 { c.failed.push(Row { bytes: 3, what: "whole $i", note: "can't be moved" }) }
         lines.push("      3 B  1 more\n")
         let locked = bash("cd '$a'; mkdir -p locked/.git new/ms; echo | tee locked/.git/HEAD > new/ms/x; set -- $$(ls -di new); mv new locked/.git/hound-$$1; cd locked/.git/hound-$$1; echo $$PWD
-chattr +i ms/x 2> /dev/null || chflags uchg ms/x 2> /dev/null || chmod 555 ms")?.trim().clone()
-        lines.push("      1 B  locked    couldn't be deleted completely: $locked/ms (")
+chattr +i ms/x 2> /dev/null || chflags uchg ms/x 2> /dev/null || { chmod 555 ms; [ $$EUID != 0 ] || echo no; }")?.trim().split("\n")
+        // Some containers don't let root lock it.
+        let (is_locked, locked) = (locked.len() == 1, locked[0].clone())
+        if is_locked { lines.push("      1 B  locked    couldn't be deleted completely: $locked/ms (") }
         provide { std.sys.Stdio.Capture } {
             let code = c.run(m, FileId { dev: 0, ino: 0 }, [(bytes_of(locked), Row { bytes: 1, what: "locked", note: "" })], [], [])
             let page = std.sys.Stdio.CaptureControl.stdout_text()?
-            let _ = bash("cd '$locked'; chattr -i ms/x 2> /dev/null || chflags nouchg ms/x 2> /dev/null || chmod 755 ms")?
-            assert code == 1 && lines.len() == 8 && c.failed.any({ f => f.what == "locked" })
+            let _ = bash("cd '$locked' && { chattr -i ms/x 2> /dev/null || chflags nouchg ms/x 2> /dev/null || chmod 755 ms; } || true")?
+            assert code == 1 && lines.len() == (if is_locked { 8 } else { 7 }) && c.failed.any({ f => f.what == "locked" }) == is_locked
             for l in lines { assert page.contains(l) }
         }
     }
