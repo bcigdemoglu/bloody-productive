@@ -57,7 +57,7 @@ On December 28, the owner asked for all open issues to be solved before the rele
 
 ## 5. When you merge
 
-- `claude/hound-deleted` with `claude/hound-borrowed`: both gave `in_use`, `mac_in_use` and `with_programs` more arguments. Keep all of them. In `linux_use.blood`, `at(…).0` is a whole entry now, so `note` gets `at(proc, path).0.id`, and at its end, first comes the loop through the links, then `let who = …`. Tried together at `5be823b` and `9455913`: all unit tests pass.
+- `claude/hound-deleted` with `claude/hound-borrowed`: both gave `in_use`, `mac_in_use`, `look_into` and `with_programs` more arguments. Keep all of them: `guarded` comes last, only in `with_programs` first and in `look_into` before the number. In `linux_use.blood`, `at(…).0` is a whole entry now, so a number is `at(…).0.id`. At the end of `note`, first comes the way through the links, then `let who = …`. Tried together at `cf548d8` and `61444b8`: all 95 unit tests pass, and Hound has 916,312 bytes.
 - `claude/hound-small-faults` with Cargo: in `Found.leftovers` in `clean.blood`, keep Cargo’s `continue` line, then the cure’s lines after it.
 - `claude/hound-after` after Cargo: in `check.blood`, take Cargo’s side. In `npm.blood`, drop the old line about `/var/lib`. In `clean.blood`, keep `let code = if first == 0 { rename(…) } else { first }`, and Cargo’s line after it. In `trials/pretend.blood`, the count becomes 122.
 - `diary.md` is sorted by its dates. After a merge, put entries that landed in the wrong place where they belong.
