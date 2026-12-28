@@ -27,9 +27,9 @@ $change")?
 }
 
 /// What Hound knows if nothing special is going on, some hours after now.
-priv fn quiet_machine(a: str, hours: i64) -> Machine needs { std.sys.Clock } {
+priv fn quiet_machine(a: str, hours: i64) -> Machine needs { std.sys.Clock, std.os.Libc, Sys } {
     let npm_cache = std.bytes.Bytes.from_vec(std.bytes.of_str("$a/cache"))
-    Machine { using: Map.new(), mounts: [], guarded: [], npm_cache, now: std.sys.Clock.wall().ns / 1000000000 + hours * 3600, full: Set.new(), named: std.bytes.Bytes.new(), links: [(std.bytes.Bytes.from_vec(std.bytes.of_str("$a/linked/node_modules")), [])], user: 0 }
+    Machine { using: Map.new(), mounts: [], guarded: [], npm_cache, now: std.sys.Clock.wall().ns / 1000000000 + hours * 3600, full: Set.new(), named: std.bytes.Bytes.new(), links: [link_at(std.bytes.Bytes.from_vec(std.bytes.of_str("$a/linked/node_modules")))], user: 0 }
 }
 
 /// What it says about the packages of the project in `$a/$project`.
@@ -270,8 +270,8 @@ test "a folder goes only after nobody has used it for a while" {
             m.using.insert(id_of("$a/third")?, "node (process 4711)")
             let _ = m.decide([std.bytes.Bytes.from_vec(std.bytes.of_str("$a/$project/node_modules")) for project in projects])
             assert "$order: ${m.says(a, "shop")}" == "$order: $STRANGER"
-            // The way that they lead is enough. Here, the numbers would lead nowhere.
-            m.links = m.links.map { l => (under(l.0, b"gone"), l.1.clone()) }
+            // The way that they lead is enough, without the number.
+            m.links = m.links.map { l => (l.0.clone(), l.1.filter({ n => n.dev == NAMED })) }
             if std.os.target() is .Linux { assert "$order: ${m.says(a, "shop")}" == "$order: $STRANGER" }
         }
         // npm's folder for all projects also has a link to each one where somebody typed `npm link`. But the tools in there don't need it.
@@ -284,7 +284,7 @@ test "a folder goes only after nobody has used it for a while" {
         let _ = bash("cd '$a'; mkdir -p node_modules_old/app; ln -s ../../shop/node_modules node_modules_old/app")?
         for (path, answer) in [("node_modules_old/app", STRANGER), ("node_modules_old", "goes"), ("other", "goes")] {
             let m = quiet_machine(a, 200)
-            m.links.push((std.bytes.Bytes.from_vec(std.bytes.of_str("$a/node_modules_old/app/node_modules")), []))
+            m.links.push(link_at(std.bytes.Bytes.from_vec(std.bytes.of_str("$a/node_modules_old/app/node_modules"))))
             m.using.insert(id_of("$a/$path")?, "node (process 4711)")
             assert "$path: ${m.says(a, "shop")}" == "$path: $answer"
         }
@@ -394,7 +394,7 @@ test "dates tell whether somebody changed a package after npm put it there" {
 }
 
 test "a folder in the packages may be new, but not from this very second" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.os.Libc, Sys } {
         let m = quiet_machine("", 0)
         for (is_folder, is_package, date, last) in [(true, true, m.now, m.now), (true, true, m.now + 9, m.now), (true, true, m.now - 1, 0i64), (true, false, m.now, 0), (false, true, m.now - 1, m.now - 1)] {
             let u = Use {}
