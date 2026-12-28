@@ -38,6 +38,10 @@ test "everything counts with what it takes on disk, just like in du" {
         let found = look_in(a)?
         assert found.places[0].bytes == du(a)?
         assert found.closed.is_empty()
+        // With many containers, a machine has more places for its disks than Hound looks at together.
+        let folders: Vec<(std.bytes.Bytes, Entry)> = []
+        for i in 0..40 { folders.push(folder_at(std.bytes.of_str("$a/many/$i"))?) }
+        assert look([Disk { path: folders[0].0.clone(), room: room_at(folders[0].0), is_minor: false, folders }]).places.len() == 41
         assert found.at("$a/big") == du("$a/big")?
         assert found.at("$a/deep") == du("$a/deep")?
         // What's small has no place of its own.
@@ -87,14 +91,15 @@ test "links are never followed" {
         assert du(a)? < 100000
         // But these are remembered, because somebody can use another project's packages through them.
         assert look_in(a)?.places.any({ p => p.name == b"node_modules" && !p.is_folder })
-        std.sys.Fs.make_dir_all("$a/app/node_modules")?
+        // However deep the project is.
+        std.sys.Fs.make_dir_all("$a/home/me/app/node_modules")?
         // What's only called a bit like that isn't one.
-        std.sys.Fs.make_dir_all("$a/old_node_modules")?
-        std.os.symlink("../../library", "$a/app/node_modules/library")?
+        std.sys.Fs.make_dir_all("$a/old_node_modules/ms")?
+        std.os.symlink("../../library", "$a/home/me/app/node_modules/library")?
         assert look_in(a)?.node_modules().len() == 1
         // So is one that goes on from there, but not each of the hundreds in `.bin`.
-        std.sys.Fs.make_dir_all("$a/app/node_modules/.bin")?
-        for (goal, name) in [("library/part", "part"), ("../ms/cli.js", ".bin/ms"), (".pnpm/b@1/node_modules/b", "b"), ("../../part/cli.js", ".bin/part")] { std.os.symlink(goal, "$a/app/node_modules/$name")? }
+        std.sys.Fs.make_dir_all("$a/home/me/app/node_modules/.bin")?
+        for (goal, name) in [("library/part", "part"), ("../ms/cli.js", ".bin/ms"), (".pnpm/b@1/node_modules/b", "b"), ("../../part/cli.js", ".bin/part")] { std.os.symlink(goal, "$a/home/me/app/node_modules/$name")? }
         let names = [std.text.from_utf8_lossy(p.name) for p in look_in(a)?.places if p.is_link]
         names.sort()
         assert names == ["library", "node_modules", "part", "part"]
@@ -150,6 +155,13 @@ test "thousands of folders inside each other are no problem" {
         assert found.places[0].bytes >= 2000000 && found.closed.is_empty()
         // The big file is at the end of it, but nobody could do anything with that name.
         assert found.path(found.biggest(found.places[0].bytes / 50, b"")[0]).len() < 400
+        // Nor if a program may only open a few files. A folder that Hound can't open could have a link to somebody's packages.
+        if std.os.target() is .Linux {
+            let many = std.os.nofile_soft_limit()
+            let _ = bash("prlimit --pid $$PPID --nofile=28:")?
+            assert std.os.nofile_soft_limit() == 28 && look_in(t.path())?.closed.is_empty()
+            let _ = bash("prlimit --pid $$PPID --nofile=$many:")?
+        }
     }
 }
 
