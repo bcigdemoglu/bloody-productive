@@ -147,7 +147,7 @@ priv const LEVELS: [str; 10] = ["8M", "4M", "2M", "1M", "512K", "256K", "64K", "
 priv const MORE: [u64; 10] = [15, 15, 4, 15, 15, 30, 15, 15, 1, 15]
 
 /// What the kernel says about disks since the last time that somebody wrote "hound-strange" there.
-priv const SAYS: str = "dmesg | tac | sed '/hound-strange/q' | tac | grep -i 'btrfs\\|loop\\|i/o\\|abort' | grep -v 'first mount of\\|using crc32c\\|using free\\|last unmount\\|disk space caching\\|skinny\\|device fsid\\|flagging fs\\|capacity change\\|mixed group\\|enabling\\|device label' | cut -c 1-190 | head -n 14"
+priv const SAYS: str = "dmesg | tac | sed '/hound-strange/q' | tac | grep -i 'btrfs\\|loop\\|i/o\\|abort' | grep -v 'first mount of\\|using crc32c\\|using free\\|last unmount\\|disk space caching\\|skinny\\|device fsid\\|flagging fs\\|capacity change\\|mixed group\\|enabling\\|device label\\|checking UUID\\|async discard\\|callbacks suppressed' | cut -c 1-190 | head -n 14"
 
 /// Makes `full.img` as `FULL` does, but maybe not completely full. Says how many names there are in one folder, whether Linux has shut the disk by then, and what the
 /// kernel says about it.
@@ -158,6 +158,41 @@ priv fn fill(level: str, more: u64) -> str {
         for size in ${if more > 0 { "128M " } else { "" }}64M 32M 16M 8M 4M 2M 1M 512K 256K 128K 64K 32K 16K 8K 4K; do while fallocate -l $$size now/home/me/rest$$((n++)); do :; done; [ $$size != ${level.split(" ")[0]} ] || break; done 2> /dev/null
         $names
         ls now/home/me | wc -l; grep -c \" $$PWD/now btrfs ro\" /proc/mounts; umount now${if more > 0 { "; truncate -s 285M full.img; mount -o loop full.img now; btrfs filesystem resize max now > /dev/null; umount now" } else { "" }}; $SAYS"
+}
+
+/// Fills eight disks at once as `FULL` does, every other one without names. Says for each which one it is, how much room a fresh look at it finds, and whether
+/// Linux has shut it.
+priv const EIGHT: str = "for k in 1 2 3 4 5 6 7 8; do (
+        mkdir -p p$$k/now; cd p$$k; truncate -s 150M full.img
+        put() { for i in 1 2 3 4 5 6 7 8 9; do mount -o loop$$1 $$2 now 2> /dev/null && return; sleep 0.0$$RANDOM; done; exit; }
+        put ,ro ../old.img; mkfs.btrfs -q -f --mixed --rootdir now full.img; umount now; put '' full.img; n=0
+        for size in 64M 32M 16M 8M 4M 2M 1M 512K 256K 128K 64K 32K 16K 8K 4K; do while fallocate -l $$size now/home/me/rest$$((n++)); do :; done; done 2> /dev/null
+        [ $$((k % 2)) = 0 ] || while sync; mv now/home/me/rest0 now/home/me/rest && mv now/home/me/rest now/home/me/rest0; do while mkdir now/home/me/rest$$((n++)); do :; done; done 2> /dev/null
+        shut=$$(grep -c \" $$PWD/now btrfs ro\" /proc/mounts); umount now; put ,ro full.img
+        echo $$k $$(df -k --output=avail now | tail -n 1) $$shut; umount now
+    ) & done; wait"
+
+/// What btrfs' own tools say about a disk on which nobody has deleted anything: which blocks of room it has, for which of them its list of free room has an
+/// entry, and what `btrfs check` thinks.
+priv const LOOKS: str = "echo blocks: $$(btrfs inspect-internal dump-tree -t extent full.img | grep -o '([0-9]* BLOCK_GROUP_ITEM' | tr -dc '0-9\n'); echo in the list: $$(btrfs inspect-internal dump-tree -t 10 full.img | grep -o '([0-9]* FREE_SPACE_INFO' | tr -dc '0-9\n')
+    btrfs check --readonly full.img 2>&1 | grep -v '^Opening\\|^Checking\\|^UUID\\|^\\[' | head -n 8"
+
+/// Makes full disks until one has room that Linux has forgotten, or until `end`. Answers with their number, and 0 at the end.
+priv fn search(home: str, end: u64) -> u64 needs { std.sys.Process, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError, std.sys.Nonzero } {
+    let (made, odd, low, high) = (0u64, 0u64, 999999u64, 0u64)
+    while std.sys.Clock.now() < end {
+        for line in bash("cd $home; echo 'hound-strange fills eight disks' > /dev/kmsg; $EIGHT")?.lines() {
+            let words = line.split(" ")
+            made += 1
+            let free = if words.len() == 3 { words[1].parse_u64() ?? 0 } else { 0 }
+            if free == 0 { odd += 1; continue }
+            if free < 15000 { low = std.num.min(low, free); high = std.num.max(high, free); continue }
+            std.sys.Stdio.write_out("FOUND after $made disks with $low to $high KB free, $odd of them without an answer: number ${words[0]} has ${words[1]} KB, shut ${words[2]}\n    ${bash("cd $home; cp --sparse=always p${words[0]}/full.img full.img; $SAYS; $LOOKS")?.trim().replace("\n", "\n    ")}\n")?
+            return made
+        }
+    }
+    std.sys.Stdio.write_out("no other one in $made disks with $low to $high KB free, $odd of them without an answer\n")?
+    0
 }
 
 /// The opposite test, on small btrfs disks with more or less room. Starts each way on each of them, kills it at one of five moments or lets it finish, and
@@ -171,13 +206,15 @@ pub fn opposite(hound: str, dir: str, how: str, minutes: u64) needs { std.sys.Pr
     let sums: Vec<(u64, u64, u64)> = [(0, 0, 0) for _ in 0..40]
     let disks: Vec<(u64, u64)> = [(0, 0) for _ in 0..10]
     let told: Vec<u64> = [0, 0, 0, 0, 0]
+    let steps = if how == "broken" { 25u64 } else { 5 }
     let round = 0u64
     while std.sys.Clock.now() < end {
         let more = if how == "grown" { MORE[round % 10] } else { 0 }
-        let level = if how == "natural" { 9 } else if how == "grown" { match more { 15 => 0, 4 => 1, 30 => 2, _ => 3 } } else { round % 10 }
+        let level = if how == "natural" || how == "broken" { 9 } else if how == "grown" { match more { 15 => 0, 4 => 1, 30 => 2, _ => 3 } } else { round % 10 }
         let about = if how == "grown" { "full, and then $more MB more" } else { LEVELS[level].clone() }
         round += 1
-        let made = bash("cd $home; ${fill(if how == "grown" { "4K and names" } else { LEVELS[level] }, more)}")?.trim().split("\n")
+        if how == "broken" && search(home, end)? == 0 { break }
+        let made: Vec<str> = if how == "broken" { "? 0".split(" ") } else { bash("cd $home; ${fill(if how == "grown" { "4K and names" } else { LEVELS[level] }, more)}")?.trim().split("\n") }
         let facts = on_a_copy(home, "full.img", "df -k --output=avail now | tail -n 1; btrfs filesystem df -k now | tr '\\n' ' '; echo; mv now/home/me/shop/node_modules now/home/me/shop/.git/hound-1 2> /dev/null && echo room || echo 'no room'")?[0].trim().split("\n")
         let has_room = facts[2] == "room"
         disks[level] = (disks[level].0 + 1, disks[level].1 + if has_room { 1 } else { 0 })
@@ -188,10 +225,15 @@ pub fn opposite(hound: str, dir: str, how: str, minutes: u64) needs { std.sys.Pr
         let took: Vec<u64> = []
         for (_, way) in WAYS { took.push(on_a_copy(home, "full.img", "($way) > /dev/null 2>&1 & $WAIT; wait; echo $$(($${EPOCHREALTIME/[.,]} - s))")?[0].trim().parse_u64() ?? 0) }
         let bad: Vec<(u64, u64, u64)> = [(0, 0, 0) for _ in WAYS]
-        for n in 0..6 { for i in 0..WAYS.len() {
+        if how == "broken" {
+            let shut = 0u64
+            for _ in 0..5 { if on_a_copy(home, "full.img", "head -c 8M /dev/zero > now/home/me/new 2> /dev/null; sync; grep -c \" $$PWD/now btrfs ro\" /proc/mounts")?[0].trim() != "0" { shut += 1 } }
+            std.sys.Stdio.write_out("    One new file of 8 MB shuts it $shut of 5 times.\n")?
+        }
+        for n in 0..steps + 1 { for i in 0..WAYS.len() {
             let (name, way) = WAYS[i]
-            let moment = took[i] * n / 5
-            let stop = if n == 5 { "" } else { "while [ $$(($${EPOCHREALTIME/[.,]} - s)) -lt $moment ]; do :; done; kill -KILL -- -$$!;" }
+            let moment = took[i] * n / steps
+            let stop = if n == steps { "" } else { "while [ $$(($${EPOCHREALTIME/[.,]} - s)) -lt $moment ]; do :; done; kill -KILL -- -$$!;" }
             let answer = on_a_copy(home, "full.img", "is_shut() { grep -c \" $$PWD/now btrfs ro\" /proc/mounts; }; $ballast echo 'hound-strange deletes' > /dev/kmsg
                 ($way) > /dev/null 2>&1 & $WAIT; $stop wait; is_shut; list > /dev/null; echo ----
                 ($way) > said 2>&1; echo $$?; is_shut; find now/home/me -xdev \\( -name 'hound-*' -o -name node_modules \\) -prune -not -path '*/native/*' | wc -l; echo ----
@@ -202,7 +244,7 @@ pub fn opposite(hound: str, dir: str, how: str, minutes: u64) needs { std.sys.Pr
             if second[2].trim() != "0" { bad[i].2 += 1 }
             if is_shut && told[i] < 3 {
                 told[i] += 1
-                std.sys.Stdio.write_out("    $name, ${if n == 5 { "not killed" } else { "killed after $moment of ${took[i]} microseconds" }}. The disk is shut after the ${if is_first { "first" } else { "second" }} one:\n        ${answer[2].trim().replace("\n", "\n        ")}\n")?
+                std.sys.Stdio.write_out("    $name, ${if n == steps { "not killed" } else { "killed after $moment of ${took[i]} microseconds" }}. The disk is shut after the ${if is_first { "first" } else { "second" }} one:\n        ${answer[2].trim().replace("\n", "\n        ")}\n")?
             }
         } }
         for i in 0..WAYS.len() {
