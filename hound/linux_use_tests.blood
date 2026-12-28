@@ -17,7 +17,7 @@ test "Hound sees which program uses a file or a folder, under any name" {
         defer { std.r#test.TempDir.close_quiet(move t) }
         let a = t.path().clone()
         put("$a/new/p/src/index", 1)?
-        let _ = bash("cd '$a/new'; mkdir near; cp /bin/sleep 'p/to) ol'; ln -s p link; ln -s ../p/src/index near/linked; mkfifo pipe; mkdir p/node_modules p/hound-look-1 'p/a=\"b\", c' 'p/e=f;g'; mkdir -p near$$(printf '/%s' {1..30}); ln -s ../p/node_modules near; mkdir -p {app,web,global,plain}/node_modules/{@my,tool}; touch {app,web}/{package.json,index} global/node_modules/tool/cli.js plain/node_modules/.package-lock.json; ln -s ../../../web app/node_modules/@my; ln -s ../../p web/node_modules; ln -s ../../p global/node_modules; mkdir -p p/node_modules/.prisma/client; ln -s ./../../p/node_modules/.prisma/client plain/node_modules; mkdir -p lone/node_modules; touch lone/package.json; ln -s ../../near/node_modules/react lone/node_modules; ln -s /bin/bash 'tmux: server'; ln -s /bin/sleep hound; ln -s hound screen; echo 'read -t 20 <> ../../pipe' > wait; touch near/cli.js; mkdir bin lib; ln -s ../near lib/tool; ln -s ../lib/tool/cli.js bin/tool; ln -s tool bin/cli")?
+        let _ = bash("cd '$a/new'; mkdir near; cp /bin/sleep 'p/to) ol'; ln -s p link; ln -s ../p/src/index near/linked; mkfifo pipe; mkdir p/node_modules p/hound-look-1 'p/a=\"b\", c' 'p/e=f;g'; mkdir -p near$$(printf '/%s' {1..30}); ln -s ../p/node_modules near; mkdir -p {app,web,global,plain}/node_modules/{@my,tool}; touch {app,web}/{package.json,index} global/node_modules/tool/cli.js plain/node_modules/.package-lock.json; ln -s ../../../web app/node_modules/@my; cp /bin/sleep app/node_modules/tool/run; ln -s ../../p web/node_modules; ln -s ../../p global/node_modules; mkdir -p p/node_modules/.prisma/client; ln -s ./../../p/node_modules/.prisma/client plain/node_modules; mkdir -p lone/node_modules; touch lone/package.json; ln -s ../../near/node_modules/react lone/node_modules; ln -s /bin/bash 'tmux: server'; ln -s /bin/sleep hound; ln -s hound screen; echo 'read -t 20 <> ../../pipe' > wait; touch near/cli.js; mkdir bin lib; ln -s ../near lib/tool; ln -s ../lib/tool/cli.js bin/tool; ln -s tool bin/cli")?
         let cases = [
             ("exec sleep 20", "src", ""),
             ("cd ../p/src; exec sleep 20", "src", "sleep"),
@@ -32,6 +32,8 @@ test "Hound sees which program uses a file or a folder, under any name" {
             // One of the packages can be a link to another project, and that one can have such a link, too. A tool in npm's folder for all projects
             // doesn't need the links beside it.
             ("cd ../app/node_modules/tool; exec sleep 20", "node_modules", "sleep"), ("cd /; exec tail -f '$a/app/index'", "node_modules", "tail"), ("cd /; exec tail -f '$a/global/node_modules/tool/cli.js'", "node_modules", ""),
+            // Only the file that this one runs says where it's from.
+            ("cd /; exec -a tool '$a/app/node_modules/tool/run' 20", "node_modules", "tool"),
             // After `npm link` in a folder without a `package.json`, npm's list is in there. This link is one that somebody made by hand.
             ("cd ../plain; exec sleep 20", "node_modules", "sleep"),
             // Once Hound has moved the packages away, such links lead nowhere. But the project still is where they led.
@@ -94,6 +96,20 @@ test "links that lead in a circle don't hold Hound up, and whoever started it do
             note(mut all, mut Set.new(), [], "node", "1", is_ours, std.bytes.of_str("node\0${t.path()}/shop"), b"/", []) { path => number_at(path) }
             assert (all.get_view(number_at(std.bytes.of_str("${t.path()}/shop/node_modules/react"))) ?? "-") == who
         }
+    }
+}
+
+test "the same folder can be at two places, and other packages are around it there" {
+    provide { std.sys.Host, std.os.Libc, Sys } {
+        let (all, seen): (Map<FileId, str>, Set<Vec<u8>>) = (Map.new(), Set.new())
+        // A container can have one project mounted inside another one. Only the second program stands there.
+        for number in ["1", "2"] {
+            note(mut all, mut seen, [], "node", number, false, b"node", std.bytes.of_str("/$number/core"), []) { path =>
+                let is_list = path.ends_with(b"node_modules")
+                FileId { dev: 1, ino: if !is_list { 7 } else if number == "2" && path.ends_with(b"/../node_modules") { 9 } else { 0 } }
+            }
+        }
+        assert (all.get_view(FileId { dev: 1, ino: 9 }) ?? "-") == "node (process 2)"
     }
 }
 

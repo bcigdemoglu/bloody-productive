@@ -125,23 +125,27 @@ priv fn look_into(mut all: Map<FileId, str>, mut outputs: Vec<FileId>, mut seen:
     // Their `/` is another one. Hound looks there and here, because a sandbox can show the same folders through an overlay.
     let roots: Vec<str> = if own == first { [""] } else { ["", "/proc/$number/root"] }
     // What's in memory may not be open any more, such as a package's `.node` file. Each has several lines, and most are shared.
-    let last: Vec<u8> = []
+    // If it's from some packages, so is what this program needs, whatever its command line says.
+    let (last, places): (Vec<u8>, Vec<std.bytes.Bytes>) = ([], [])
     std.bytes.each_line(read_plain(std.bytes.of_str("/proc/$number/maps")) ?? std.bytes.Bytes.new(), mut std.bytes.Bytes.new()) { line, _ =>
         let (rest, path) = (line[std.bytes.find_byte(line, 0, line.len, ' ')..line.len], line[std.bytes.find_byte(line, 0, line.len, '/')..line.len])
-        if path.len > 0 && last != path { last = path.to_vec(); if is_ours || seen.insert(rest.to_vec()) { for root in roots { used.push(at(proc, under(b"", path, root)).0) } } }
+        if path.len > 0 && last != path { last = path.to_vec(); if is_ours || seen.insert(rest.to_vec()) { for root in roots { let file = under(b"", path, root); used.push(at(proc, file).0); if is_package(path) { places.push(std.bytes.Bytes.from_vec(around(file).to_vec())) } } } }
     }
     // A container has other names for the folders that it was given.
     let theirs = if own != first && seen.insert(first.to_vec()) { mounts_of(number) ?? [] } else { [] }
     for t in theirs { if !here.contains(t) { for o in here { if o.0 == t.0 && inside(t.1, o.1) is .Some(rest) { let it = under(o.2, rest); used.push(at(proc, it).0); used.append_move(names_of(it)) } } } }
     let folder = (try std.os.readlinkat(proc, "$number/cwd", mut buf))
-    note(mut all, mut seen, [], p.1, p.0, is_ours, words, buf[0..folder.unwrap_or(0)], used, roots, std.text.from_utf8_lossy(first)) { path => at(proc, path).0 }
+    note(mut all, mut seen, [], p.1, p.0, is_ours, words, buf[0..folder.unwrap_or(0)], used, places, roots, std.text.from_utf8_lossy(first)) { path => at(proc, path).0 }
     !(folder is .Err(e) && e.code == std.os.EACCES)
 }
 
+/// Whether something at `path` is in some packages.
+pub fn is_package(path: [u8]) -> bool { std.bytes.find(path, 0, path.len, b"/node_modules/") < path.len }
+
 /// Notes what a program uses, on both systems: what's in `used` already, the `folder` it stands in, the
-/// packages that Node would find from there, and what its command line names. `look` says what's at a
+/// packages that Node would find from there and from `places`, and what its command line names. `look` says what's at a
 /// path, `seen` is for all programs, and `roots` are the folders that this one could mean with `/`. Those with the same mean the same, `whose`.
-pub fn note(mut all: Map<FileId, str>, mut seen: Set<Vec<u8>>, guarded: Vec<std.bytes.Bytes>, name: str, number: str, is_ours: bool, words: [u8], folder: [u8], move used: Vec<FileId>, roots: Vec<str> = [""], whose: str = "", look: |[u8]| -> FileId) needs { std.os.Libc, Sys } {
+pub fn note(mut all: Map<FileId, str>, mut seen: Set<Vec<u8>>, guarded: Vec<std.bytes.Bytes>, name: str, number: str, is_ours: bool, words: [u8], folder: [u8], move used: Vec<FileId>, move places: Vec<std.bytes.Bytes> = [], roots: Vec<str> = [""], whose: str = "", look: |[u8]| -> FileId) needs { std.os.Libc, Sys } {
     let line = std.text.from_utf8_lossy(words)
     // These only hold what runs in them, even if they were started with the name of a project. And
     // another Hound only looks. Two that get the same project would stop each other, with their shells.
@@ -153,10 +157,10 @@ pub fn note(mut all: Map<FileId, str>, mut seen: Set<Vec<u8>>, guarded: Vec<std.
     let is_open = name is "sh" | "bash" | "zsh" | "fish" && line.replace("--rcfile\0", "-").replace("--init-file\0", "-").split("\0")[1..].all({ w => w.is_empty() || w.starts_with("-") }) && !place.contains("/node_modules") && !place.contains("/hound-look-")
     let here = if std.os.target() is .Linux { std.bytes.of_str("/proc/$number/cwd") } else { folder.to_vec() }
     let stands = look(here)
-    // From all of these upwards, Node looks for packages.
-    let places: Vec<std.bytes.Bytes> = []
     if is_ours || !(is_open || is_holder) {
         used.append_move(names_of(folder))
+        // From there upwards, Node looks for packages. Each program does so for itself, because the same folder can be at several places.
+        for up in 0..std.bytes.count_byte(folder, '/') + 1 { used.push(look(under(here, std.bytes.of_str("${"../".repeat(up)}node_modules")))) }
         places.push(std.bytes.Bytes.from_vec(here.clone()))
     }
     // Paths are also in `--config=/a/b`, in `-v /a:/b` and in `node -e 'require("/a/b")'`. A name can have any
