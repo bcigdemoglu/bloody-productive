@@ -36,6 +36,7 @@ pub fn main() -> u8 {
             return 0
         }
         if words.len() == 2 && words[0] == "wide" { wide(words[1]); return 0 }
+        if words.len() == 3 && words[0] == "moved" { return moved(words[1], words[2]) }
         if words.len() > 1 && words[0] == "page" { for f in words[1..] { page(f) }; return 0 }
         if words.len() > 2 && words[0] == "last" {
             for f in words[1..] { let _ = (try run(f, ["env", "BLOOD_CPU=generic", "blood", "build", "--opt", "z", "-o", file_for(f)])).is_ok() }
@@ -107,6 +108,46 @@ priv fn pages(folders: Vec<str>) needs { std.sys.Env, std.sys.Process, std.sys.S
         for i in 0..last { std.sys.Stdio.eprintln("---- ${folders[i]} (<) against ${folders[last]} (>)\n${text_of("diff ${base()}/hound-try-page-$i.txt ${base()}/hound-try-page-$last.txt && echo the same").trim()}") }
     }
     stop(number)
+}
+
+/// What Hound says about projects that somebody has moved to another disk, here an image. A link leads to them: `moved` from the Mac to that disk, and
+/// `stayed` the other way round. Of `both`, there's a copy at each place, and only the new one is in use. First with programs in there, some of which stand
+/// there and others only have it on their command line, then without, and at last without that disk. All projects are twelve days old.
+priv fn moved(hound: str, cured: str) -> u8 needs { std.sys.Env, std.sys.Process, std.sys.Stdio } {
+    let other = "/Volumes/HoundTry"
+    let place = text_of("cd \"$$(mktemp -d \"$$HOME/hound-try-moved.XXXXXX\")\" && pwd -P").trim().clone()
+    std.sys.Stdio.eprintln(text_of("cd '$place' || exit
+no=0; until hdiutil create -ov -size 900m -fs APFS -volname HoundTry disk.dmg && hdiutil attach disk.dmg; do no=$$((no + 1)); [ $$no = 10 ] && exit; sleep 3; done
+sudo mdutil -a -i off; sudo systemsetup -setusingnetworktime off
+mkdir seed stayed both $other/moved $other/both; ln -s $other/moved moved; ln -s '$place/stayed' $other/stayed
+(cd seed && npm init --yes > /dev/null && npm install --no-fund --no-audit express)
+sudo date $$(date -v-12d +%m%d%H%M%Y.%S)
+for p in moved/shop moved/api $other/both/shop stayed/shop stayed/api both/shop; do mkdir $$p; cp seed/package.json seed/package-lock.json $$p; (cd $$p && echo node_modules > .gitignore && echo 'setTimeout(() => {}, 900000)' > server.js && git init -q && git add . && git -c user.name=x -c user.email=x@example.com commit -qm x && npm ci --offline --no-fund --no-audit); done
+sudo date $$(date -v+12d +%m%d%H%M%Y.%S)
+date; mount | grep HoundTry; ls -l . $other"))
+    if !text_of("mount").contains(" on $other ") { return 1 }
+    let quiet = "> /dev/null 2>&1 < /dev/null & echo $$!"
+    let numbers = text_of("cd '$place'
+(cd moved/shop && exec sleep 900) $quiet
+(cd / && exec node '$place/moved/api/server.js') $quiet
+(cd $other/stayed/shop && exec sleep 900) $quiet
+(cd / && exec node $other/stayed/api/server.js) $quiet
+(cd $other/both/shop && exec sleep 900) $quiet").replace("\n", " ").trim().clone()
+    std.sys.Stdio.eprintln(text_of("sleep 2; ps -o pid,command -p ${numbers.replace(" ", ",")}"))
+    for line in ["", "clean", "clean $place/moved/shop", "clean $place/moved/api", "clean $place/moved", "clean $other/stayed/shop", "clean $place/stayed/api", "$place/both/shop"] { say("with programs", hound, line) }
+    for line in ["$place/moved/shop", "$place/moved/api", "$place/stayed/shop", "$place/stayed/api", "$place/both/shop"] { say("with programs, and with the cure", cured, line) }
+    stop(numbers)
+    for line in ["", "clean $place/moved/shop", "clean $place/moved", "clean"] { say("without programs", hound, line) }
+    let number = text_of("(cd $other/both/shop && exec sleep 900) $quiet").trim().clone()
+    std.sys.Stdio.eprintln(text_of("sleep 1; hdiutil detach -force $other"))
+    for line in ["clean $place/moved/shop", "$place/stayed"] { say("without that disk, but with a program that stood there", hound, line) }
+    stop(number)
+    0
+}
+
+/// Lets Hound do this, and shows its page.
+priv fn say(when: str, hound: str, line: str) needs { std.sys.Process, std.sys.Stdio } {
+    std.sys.Stdio.eprintln(text_of("TIMEFORMAT='(%R s)'; echo '######## $when: ${hound.split("/")[hound.split("/").len() - 1]} $line'; time '$hound' $line 2>&1").trim())
 }
 
 /// How long `hound clean` takes in four new folders where nothing may go: an empty one, an empty project, a project whose packages are new, and the
