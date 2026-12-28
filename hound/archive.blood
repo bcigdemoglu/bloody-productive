@@ -22,17 +22,15 @@ pub fn as_packed(archive: [u8], top: [u8], folders: Vec<std.bytes.Bytes>) -> Pac
 }
 
 priv fn compare(move archive: std.os.BorrowedFd, top: [u8], folders: Vec<std.bytes.Bytes>) -> Packed needs { std.os.Libc, Sys } fails { std.os.Errno, std.compress.gzip.Error } {
-    // How many names there are, and which files. Then those that npm wrote, and those that are still the same.
-    let (names, all, known, seen): (u64, Set<FileId>, Set<FileId>, Set<FileId>) = (0, Set.new(), Set.new(), Set.new())
+    // How many names there are, and how many each file has. Then those that npm wrote, and those that are still the same.
+    let (names, all, known, seen): (u64, Map<FileId, i64>, Set<FileId>, Set<FileId>) = (0, Map.new(), Set.new(), Set.new())
     let (buf, long) = (std.bytes.Bytes.zeroed(BUFFER), std.bytes.Bytes.new())
     for folder in folders {
         // Python keeps what it has read in there, such as when it compiles another package.
         if name_of(folder) == b"__pycache__" { continue }
-        let saw_all = read_at(folder, mut buf) { _, e => if !e.is_folder { names += 1; let _ = all.insert(e.id) } }
+        let saw_all = read_at(folder, mut buf) { _, e => if !e.is_folder { names += 1; all.insert(e.id, (all.get_cloned(e.id) ?? 0) + 1) } }
         if !saw_all { return .Other }
     }
-    // npm never gives a file two names.
-    if all.len() < names { return .Other }
     let a = Archive { zip: std.compress.gzip.Reader.with_options(move archive, std.compress.gzip.Options { max_out: HUGE }) }
     loop {
         while a.left > 0 { let _ = a.next(std.num.min(a.left, BUFFER))? }
@@ -61,7 +59,8 @@ priv fn compare(move archive: std.os.BorrowedFd, top: [u8], folders: Vec<std.byt
         if name.view_range(start, name.len()).starts_with(b"/node_modules/") && !folders.any({ f => f == around(path) }) || name_of(around(path)) == b"__pycache__" { continue }
         let .Ok(s) = (try std.os.lstat_bytes(path)) else { return .Other }
         let id = FileId { dev: std.sys.stat_dev(s), ino: std.sys.stat_ino(s) }
-        let its = if all.contains(id) && (std.sys.stat_mode(s) & 0xF000) == PLAIN { a.compare_next(path, size, std.sys.stat_size(s).to_u64(), mut buf)? } else { Packed.Other }
+        // npm gives none of its files two names. A compiler does.
+        let its = if all.get_cloned(id) == .Some(1) && (std.sys.stat_mode(s) & 0xF000) == PLAIN { a.compare_next(path, size, std.sys.stat_size(s).to_u64(), mut buf)? } else { Packed.Other }
         if its == .Same { let _ = seen.insert(id) }
         if its != .More { let _ = known.insert(id) }
     }
