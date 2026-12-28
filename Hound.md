@@ -48,8 +48,8 @@ $ hound
 
 "hound clean" checks again and then deletes these without asking, 3.3 GB. Hound found no package changed by hand in them,
 no program running in these projects, and no change there for at least an hour:
-   619 MB  /home/ada/.codex/worktrees/3f1c/bootstrap/node_modules    "npm ci" next to it brings it back from npm's cache
-   619 MB  /home/ada/.cursor/worktrees/bootstrap/qjx/node_modules    "npm ci" next to it brings it back from npm's cache
+   619 MB  /home/ada/.codex/worktrees/3f1c/bootstrap/node_modules    "npm ci" next to it brings it back from npm's cache, still has to be compared with npm's files
+   619 MB  /home/ada/.cursor/worktrees/bootstrap/qjx/node_modules    "npm ci" next to it brings it back from npm's cache, still has to be compared with npm's files
    …
 
 In use, so not now, 619 MB:
