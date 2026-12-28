@@ -259,9 +259,20 @@ priv fn Cleaner.say(c: Cleaner, line: str) -> bool needs { std.sys.Stdio } {
     (try std.sys.Stdio.write_out("$line\n")).is_ok() || c.minds("that output can fail")
 }
 
-/// Looks at a folder with the whole project around it, and at all programs.
+/// Looks at a folder with the whole project around it, at the projects that borrow packages, and at all programs.
 priv fn Cleaner.look(mut c: Cleaner) needs { std.os.Libc, std.sys.Fs, std.sys.Process } {
     if c.repo_of(c.only) is .Some(repo) { c.see(repo.root); c.see(repo.own) } else { c.see(c.only.clone()) }
+    // Nothing in a library says who borrows it.
+    for project in std.sys.Fs.list(HOME) ?? [] {
+        let packages = "$HOME/${project.name}/node_modules"
+        let names = [entry.name.clone() for entry in std.sys.Fs.list(packages) ?? []]
+        for scope in names.clone() { if scope.starts_with("@") { for entry in std.sys.Fs.list("$packages/$scope") ?? [] { names.push("$scope/${entry.name}") } } }
+        for name in names {
+            if (try std.sys.Fs.read_link("$packages/$name")).is_err() || !c.minds("that npm can link to a library") { continue }
+            c.see("$HOME/${project.name}")
+            c.links.push(("$HOME/${project.name}", "${std.sys.Fs.resolve("$packages/$name") ?? ""}/node_modules"))
+        }
+    }
     c.programs()
     for at in c.here.clone() {
         if c.repo_of(at) is .Some(repo) { c.gits.push(repo.shared.clone()) }
@@ -493,9 +504,15 @@ priv fn Cleaner.may_go(c: Cleaner, folder: str, repo: Repo, named: bool) -> bool
     if folder.ends_with("/target") { c.cargo(folder) } else { c.npm(folder, named) }
 }
 
-/// The folders elsewhere that use these packages, because their own `node_modules` is a link to them.
+/// The folders elsewhere that use these packages, because their own `node_modules` is a link to them or has one
+/// to the library that they belong to, and the folders that use those in the same way.
 priv fn Cleaner.others(c: Cleaner, packages: str, repo: Repo) -> Vec<str> needs { std.sys.Fs } {
     let others = [place.clone() for (place, to) in c.links if to == packages && c.minds("who else uses the packages") && c.minds("that git doesn't know all copies")]
+    let i: u64 = 0
+    while i < others.len() && c.minds("that a library can borrow from another one") {
+        for (place, to) in c.links { if to == "${others[i]}/node_modules" && !others.contains(place) { others.push(place.clone()) } }
+        i += 1
+    }
     if c.minds("that git doesn't know all copies") && c.minds("that copies can have packages of their own") { return others }
     for entry in std.sys.Fs.list("${repo.own}/worktrees") ?? [] {
         others.push((std.sys.Fs.read_text("${repo.own}/worktrees/${entry.name}/gitdir") ?? "").trim().replace("/.git", ""))
@@ -721,22 +738,13 @@ priv fn mounts(program: str) -> Vec<(str, str, str)> needs { std.sys.Fs } {
     [(mount[2].clone(), mount[3].clone(), mount[4].clone()) for mount in words]
 }
 
-/// The packages that Node finds from a folder, the libraries that these link to, and what Node finds from there.
+/// The packages that Node finds from a folder.
 priv fn Cleaner.found_from(c: Cleaner, place: str) -> Vec<str> needs { std.sys.Fs } {
     let found: Vec<str> = []
-    let folders: Vec<str> = [place.clone()]
-    while (try folders.pop()) is .Ok(folder) {
-        if (try std.path.parent(folder)) is .Ok(above) { folders.push(above) }
-        let packages = "$folder/node_modules"
-        let names = [entry.name.clone() for entry in std.sys.Fs.list(packages) ?? []]
-        if names.len() > 0 { found.push(std.sys.Fs.resolve(packages) ?? packages) }
-        for scope in names.clone() { if scope.starts_with("@") { for entry in std.sys.Fs.list("$packages/$scope") ?? [] { names.push("$scope/${entry.name}") } } }
-        for name in names {
-            let library = std.sys.Fs.resolve("$packages/$name") ?? packages
-            if (try std.sys.Fs.read_link("$packages/$name")).is_err() || found.contains(library) || !c.minds("that npm can link to a library") { continue }
-            found.push(library.clone())
-            if c.minds("that a library can borrow from another one") { folders.push(library) }
-        }
+    let folder = place.clone()
+    while folder != "/" {
+        if (try std.sys.Fs.list("$folder/node_modules")).is_ok() { found.push(std.sys.Fs.resolve("$folder/node_modules") ?? folder) }
+        folder = std.path.parent(folder) ?? "/"
     }
     found
 }
