@@ -12,7 +12,7 @@ hound clean       deletes what this machine can make again, unless it's in use
 hound feedback    says where to report a problem with Hound
 ```
 
-**The first two look at the whole machine,** or only in the folder behind them, such as `hound ~/projects`. `hound clean` checks everything again and then deletes at once, without a question. `hound feedback` sends nothing by itself.
+**The first two look at the whole machine,** or only in the folder behind them, such as `hound ~/projects`. They leave out [network drives](hound/checks.md#where-it-is-and-who-uses-it), unless you name one, stand in one, or have your home folder there. `hound clean` checks everything again and then deletes at once, without a question. `hound feedback` sends nothing by itself.
 
 Type them without `sudo`. With it, you could delete other people’s packages, too. And on Linux, Hound then looks into root’s npm cache instead of yours, so in a project that you name, it could miss a change of yours.
 
@@ -28,7 +28,7 @@ One kind of folder so far: npm’s `node_modules`, if it passes three checks. If
 
 **Name the project,** such as `hound clean ~/projects/shop`, and Hound is less strict. (`~/projects` alone names none of them.) Then one quiet hour is always enough, even if you’re in there or have just typed `git status`. The packages also go if npm has to download them again, or if Hound can’t see everybody who uses them. A running program, or anything that looks like your work, still stops it. But where Hound says “only dates say that nobody changed it”, npm’s cache doesn’t have everything to compare with. Then a change of yours can go, too, such as one made before a `cp -r`, or within ten minutes after `npm install`.
 
-On a Mac, projects in iCloud or Dropbox also need their name, because the packages then go on your other machines, too. On Linux, Hound doesn’t notice those. `hound` says which projects need their name, and why.
+On a Mac, projects in iCloud or Dropbox also need their name, because the packages then go on your other machines, too. On Linux, Hound doesn’t notice those. And on a machine that shows several disks as one, such as with Unraid or mergerfs, every project needs its name. `hound` says which ones do, and why.
 
 [Every check, and what went wrong without it](hound/checks.md). Another kind of folder joins once a test has deleted a real one and brought it back.
 

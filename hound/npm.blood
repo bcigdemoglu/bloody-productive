@@ -76,9 +76,9 @@ pub fn npm_refusal(top: [u8], recipe: NpmList) -> Option<str> needs { std.os.Lib
             if kind == OPTIONAL || (noted.any({ w => w.1 == name && w.2 == version }) && (there is .Some(_) || kind == "optionalDependencies")) { continue }
             // npm has many rules for versions. These need none: any, such as `*` or `latest`, and exactly the one that's
             // there. A part of the project says its version itself.
-            let exact = version.trim_matches("^~=")
+            let exact = without(version, b"^~=")
             let fits = match there {
-                .Some(p) => version.trim_matches("*abcdefghijklmnopqrstuvwxyz").is_empty() || p.version == "\"$exact\""
+                .Some(p) => without(version, b"*abcdefghijklmnopqrstuvwxyz").is_empty() || p.version == "\"$exact\""
                     || (p.link && read_text(top, "${p.resolved}/package.json").contains("\"version\": \"$exact\"")),
                 // npm doesn't miss an optional one that others should bring.
                 .None => kind == "peerDependencies" && wishes.any({ w => w.0 == OPTIONAL && w.1 == name }),
@@ -119,6 +119,14 @@ priv fn wishes(text: [u8], start: u64) -> Vec<(str, str, str)> {
     }
 }
 
+/// A version without the letters at its start that are in `those`.
+priv fn without(version: str, those: [u8]) -> str {
+    let all = std.bytes.of_str(version)
+    let start: u64 = 0
+    while start < all.len() && std.bytes.find_byte(those, 0, those.len, all[start]) < those.len { start += 1 }
+    version[start..].clone()
+}
+
 priv fn read_text(top: [u8], file: str) -> str needs { std.os.Libc } { (read_plain(under(top, std.bytes.of_str(file))) ?? std.bytes.Bytes.new()).into_str_lossy() }
 
 /// Whether the package around `p` brings it along. A project can bundle some, too, even one that somebody made by
@@ -143,11 +151,9 @@ pub fn is_in_npm_cache(cache: [u8], recipe: NpmList, folder: [u8]) -> bool needs
 }
 
 priv fn Package.is_cached(p: Package, cache: [u8]) -> bool needs { std.os.Libc } {
-    // Without an address, npm asks its server first. Without a checksum, it can't find the file.
-    if p.resolved.is_empty() || p.integrity.is_empty() { return false }
-    let file = p.archive(cache)
-    // A computer that lost its power can leave an empty file.
-    kind(file) == PLAIN && (try { std.sys.stat_size(std.os.lstat_bytes(file)?) > 0 } catch { std.os.Errno { .. } => false })
+    // Without an address, npm asks its server first. Without a checksum, this is the folder with all of them. A computer
+    // that lost its power can leave an empty file.
+    !p.resolved.is_empty() && (try std.os.lstat_bytes(p.archive(cache))) is .Ok(s) && (std.sys.stat_mode(s) & 0xF000) == PLAIN && std.sys.stat_size(s) > 0
 }
 
 /// Where npm keeps the archive that it unpacks. The file's name is the checksum, but in hex and with a slash after the

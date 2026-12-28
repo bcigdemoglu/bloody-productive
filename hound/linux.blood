@@ -10,8 +10,13 @@ pub const SHARED: str = if std.os.target() is .MacOs { "hard links or clones" } 
 
 bundle Sys = { LinuxSys, MacSys }
 
-/// All disks that programs can write to, without those that other computers share. None if Linux doesn't tell.
-pub fn disks() -> Vec<Disk> needs { std.os.Libc, Sys } { if std.os.target() is .MacOs { mac_disks() } else { disks_in(mount_list("self") ?? "") } }
+/// All disks that programs can write to, without those that other computers share, and what Hound never touches: network drives, or what a Mac
+/// asks a person about. Unless one of the `asked` folders is in there. The first one is what somebody named, the second one is the home folder,
+/// and the third one is where they stand. There are no disks if Linux doesn't tell.
+pub fn disks(asked: Vec<std.bytes.Bytes>) -> (Vec<Disk>, Vec<std.bytes.Bytes>) needs { std.os.Libc, Sys } {
+    if std.os.target() is .MacOs { let all = mac_disks(); let guarded = guarded_on(all, asked[0], asked[1]); return (move all, move guarded) }
+    disks_in(mount_list("self") ?? "", asked)
+}
 
 /// What's mounted for a program, as Linux lists it. A name can have any bytes. Here, they're written as Linux writes a space, as `\040`.
 pub fn mount_list(number: str) -> Option<str> needs { std.os.Libc } {
@@ -20,75 +25,103 @@ pub fn mount_list(number: str) -> Option<str> needs { std.os.Libc } {
     .Some(text.into_str_lossy())
 }
 
-priv fn disks_in(list: str) -> Vec<Disk> needs { std.os.Libc, Sys } {
-    let (mounts, shared): (Vec<Mount>, Vec<std.bytes.Bytes>) = ([], [])
-    let (own, upper) = ("", std.bytes.Bytes.new())
-    for line in list.lines() {
-        let .Some(m) = mount_in(line, mounts) else { let words = line.split(" "); if words.len() > 4 { shared.push(unescape(words[4])) }; continue }
-        // Nobody gets to a disk in there without it. And another one can hide it.
-        shared.retain { s => inside(m.path, s).is_none() && inside(s, m.path).is_none() }
-        if m.path == b"/" { own = m.disk.clone(); let words = line.split(",upperdir="); upper = unescape(words[words.len() - 1].split(",")[0].trim_matches("/")) }
+/// The same, going by Linux's `list` of what's mounted.
+priv fn disks_in(list: str, asked: Vec<std.bytes.Bytes>) -> (Vec<Disk>, Vec<std.bytes.Bytes>) needs { std.os.Libc, Sys } {
+    let all = mounts_in(list)
+    let guarded = [d.path.clone() for d in all if d.is_far && !all.any({ m => m.disk == d.disk && asked.any({ a => inside(a, m.path).is_some() }) })]
+    let (mounts, own, upper): (Vec<(Mount, Entry)>, str, std.bytes.Bytes) = ([], "", std.bytes.Bytes.new())
+    for m in move all {
+        let is_disk = (m.source.starts_with("/dev/") && !m.is_far) || m.kind == "zfs" || m.kind.ends_with("tmpfs") || m.is_windows
+        // A container's own disk has any name, and a sandbox in there has parts of it at their own places. Nobody gets to a disk in a network drive
+        // without that.
+        if !(is_disk || m.path == b"/" || mounts.any({ x => x.0.disk == m.disk })) || guarded.any({ g => inside(m.path, g).is_some() }) { continue }
+        let .Ok(s) = (try std.os.lstat_bytes(m.path)) else { continue }
+        // A single file isn't a place to look into.
+        if (std.sys.stat_mode(s) & 0xF000) != FOLDER { continue }
+        let id = FileId { dev: std.sys.stat_dev(s), ino: std.sys.stat_ino(s) }
+        // All parts of a ZFS pool share the same room.
+        if m.kind == "zfs" { m.disk = m.source.split("/")[0].clone() }
+        // Docker also shows somebody's own folder as a volume. Where it really is, it says whose it is.
+        if name_of(m.path) == b"_data" { for (x, _) in mounts { if x.disk == m.disk && inside(m.part, x.part) is .Some(rest) && (try folder_at(under(x.path, rest), guarded)) is .Ok((there, e)) && e.id == id { m.path = there } } }
+        if m.path == b"/" { own = m.disk.clone(); upper = m.upper.clone() }
         // Only the last one at a place can be seen. If a folder is mounted at several places, Hound shows the first one, unless
         // only a later one can be written. Or if it's in `/sysroot`: systems built on ostree, such as Fedora CoreOS, show
         // `/var` there first.
-        mounts.retain { x => x.path != m.path.view_of() && (x.entry.id != m.entry.id || ((x.can_write || !m.can_write) && inside(x.path, b"/sysroot").is_none())) }
-        if !mounts.any({ x => x.entry.id == m.entry.id }) { mounts.push(m) }
+        mounts.retain { x => x.0.path != m.path.view_of() && (x.1.id != id || ((x.0.can_write || !m.can_write) && inside(x.0.path, b"/sysroot").is_none())) }
+        if !mounts.any({ x => x.1.id == id }) { mounts.push((m, Entry { is_folder: true, is_elsewhere: false, bytes: std.sys.stat_blocks(s).to_u64() * 512, links: std.sys.stat_nlink(s), id, room: id.ino })) }
     }
     // If `/` is an overlay, another disk keeps what changes in there. Some machines show it, too, such as Fly's and those of Google's
     // Jules, or only that folder, such as Fly's Sprites. That's all of `/` again, with the same dates and the same end of its name.
     let below = ""
     mounts.retain { m =>
-        let is_layer = (try folder_at(if name_of(m.part) == name_of(upper) { m.path } else { under(m.path, name_of(upper)) })) is .Ok((_, e)) && (try folder_at(b"/")) is .Ok((_, top)) && e.id.dev == m.entry.id.dev && e.id.dev != top.id.dev && (e.born, e.nanos, e.changed) == (top.born, top.nanos, top.changed)
-        if is_layer { below = m.disk.clone() }
+        let is_layer = !upper.is_empty() && (try folder_at(if name_of(m.0.part) == name_of(upper) { m.0.path } else { under(m.0.path, name_of(upper)) }, guarded)) is .Ok((_, e)) && (try folder_at(b"/")) is .Ok((_, top)) && e.id.dev == m.1.id.dev && e.id.dev != top.id.dev && (e.born, e.nanos, e.changed) == (top.born, top.nanos, top.changed)
+        if is_layer { below = m.0.disk.clone() }
         !is_layer
     }
     // Docker's folder is often from there, too, or a mount of the overlay itself. All of that shares its room.
-    for i in 0..mounts.len() { if mounts[i].disk == own && !below.is_empty() { mounts[i].disk = below.clone() } }
+    for i in 0..mounts.len() { if mounts[i].0.disk == own && !below.is_empty() { mounts[i].0.disk = below.clone() } }
     let found: Vec<Disk> = []
     let done: Vec<str> = []
-    for m in mounts {
+    for (m, _) in mounts {
         if !m.can_write || done.contains(m.disk) { continue }
         done.push(m.disk.clone())
-        let folders: Vec<(std.bytes.Bytes, Entry)> = []
-        for part in mounts { if part.disk == m.disk { folders.push((part.path.clone(), part.entry)) } }
-        let room = Room { is_exact: m.is_exact, ..room_at(m.path) }
-        let left_out = if found.is_empty() { [(s.clone(), FileId { dev: 0, ino: 0 }) for s in shared] } else { [] }
-        found.push(Disk { path: m.path.clone(), room, is_minor: m.path != b"/" && (m.is_memory || room.usable.saturating_add(room.used) < 2 << 30), folders, left_out, is_windows: m.is_windows })
+        let room = Room { is_exact: m.kind.starts_with("ext"), ..room_at(m.path) }
+        found.push(Disk { path: m.path.clone(), room, is_minor: m.path != b"/" && (m.kind.ends_with("tmpfs") || room.usable.saturating_add(room.used) < 2 << 30), folders: [(part.path.clone(), e) for (part, e) in mounts if part.disk == m.disk], is_windows: m.is_windows })
     }
-    found
+    (found, guarded)
 }
 
-/// A folder where programs find a disk, or a part of one.
-priv struct Mount { priv disk: str, priv part: std.bytes.Bytes, priv path: std.bytes.Bytes, priv entry: Entry, priv is_memory: bool, priv is_windows: bool, priv is_exact: bool, priv can_write: bool }
-
-/// Makes sense of a line in `/proc/self/mountinfo`, such as this one:
-/// `36 35 98:0 /root /path rw,noatime shared:1 - ext4 /dev/sda1 rw`
-priv fn mount_in(line: str, others: Vec<Mount>) -> Option<Mount> needs { std.os.Libc, Sys } {
-    let words = line.split(" ")
-    let dash = words.find_index({ w => w == "-" })?
-    if dash < 6 || words.len() < dash + 4 { return .None }
-    let kind = words[dash + 1]
-    let source = words[dash + 2]
-    let (part, path) = (unescape(words[3]), unescape(words[4]))
-    let is_memory = kind.ends_with("tmpfs")
-    // A whole cluster shares a disk of these three kinds. As on a network drive, nobody sees here who uses it on the others.
-    let is_disk = (source.starts_with("/dev/") && !(kind is "gpfs" | "ocfs2" | "gfs2") && (!kind.starts_with("fuse") || kind == "fuseblk")) || kind == "zfs"
-    // A container's own disk has any name, and a sandbox in there has parts of it at their own places.
-    let is_own = path == b"/" || others.any { m => m.disk == words[2] }
-    // With virtiofs, all drives share one number, and one more mount has them all. So this is only for 9p.
-    let is_windows = line.contains("aname=drvfs")
-    if !(is_memory || is_disk || is_own || is_windows) { return .None }
-    let s = try { std.os.lstat_bytes(path)? } catch { std.os.Errno { .. } => return .None }
-    // A single file isn't a place to look into.
-    if (std.sys.stat_mode(s) & 0xF000) != 0x4000 { return .None }
-    let id = FileId { dev: std.sys.stat_dev(s), ino: std.sys.stat_ino(s) }
-    let entry = Entry { is_folder: true, is_elsewhere: false, bytes: std.sys.stat_blocks(s).to_u64() * 512, links: std.sys.stat_nlink(s), id, room: id.ino }
-    // All parts of a ZFS pool share the same room.
-    let disk = if kind == "zfs" { source.split("/")[0].clone() } else { words[2].clone() }
-    // Docker also shows somebody's own folder as a volume. Where it really is, it says whose it is.
-    if name_of(path) == b"_data" { for m in others { if m.disk == disk && inside(part, m.part) is .Some(rest) && (try folder_at(under(m.path, rest))) is .Ok((there, e)) && e.id == id { path = there } } }
-    .Some(Mount { disk, part, path, entry, is_memory, is_windows, is_exact: kind.starts_with("ext"), can_write: words[5].starts_with("rw") && words[dash + 3].starts_with("rw") })
+/// A folder where a program finds a disk, or a part of one.
+pub struct Mount {
+    /// Its own number, and that of the one that it's on.
+    pub id: str = "", pub on: str = "",
+    /// The disk's number, such as `8:1`, and its kind. For an overlay, `upper` is the folder that gets all changes.
+    pub disk: str = "", pub kind: str = "", pub source: str = "", pub upper: std.bytes.Bytes = std.bytes.Bytes.new(),
+    /// Which folder on that disk it is, and its place. A Mac only tells the second one.
+    pub part: std.bytes.Bytes = std.bytes.Bytes.new(), pub path: std.bytes.Bytes,
+    pub can_write: bool = false,
+    pub is_windows: bool = false,
+    /// Whether it may never answer, because it can be on another computer.
+    pub is_far: bool = false,
 }
+
+/// Whether it shows folders of this machine once more, such as those of several disks as one. In there, files have other numbers.
+pub fn Mount.is_pool(m: Mount) -> bool { m.kind is "fuse.mergerfs" | "fuse.shfs" | "fuse.unionfs" | "fuse.unionfs-fuse" | "fuse.mhddfs" | "fuse.bindfs" }
+
+/// Makes sense of a list with lines such as `36 35 98:0 /folder /place rw,noatime shared:1 - ext4 /dev/sda1 rw`.
+pub fn mounts_in(list: str) -> Vec<Mount> {
+    let all: Vec<Mount> = []
+    for line in list.split("\n") {
+        let (words, rest, upper) = (line.split(" "), line.split(" - "), line.split(",upperdir="))
+        let more = rest[rest.len() - 1].split(" ")
+        if words.len() < 10 || rest.len() < 2 || more.len() < 3 { continue }
+        // If somebody has deleted a folder that's mounted somewhere, such as in a container, Linux says so after its name.
+        let (part, path) = (unescape(words[3].split("//deleted")[0]), unescape(words[4]))
+        // A number tells that it's on a disk of this machine, except for three kinds that a whole cluster shares. Everything else has a 0 there.
+        let kind = more[0]
+        let is_far = if words[2].starts_with("0:") { !(kind.ends_with("tmpfs") || LOCAL.split(" ").contains(kind)) } else { kind is "gpfs" | "ocfs2" | "gfs2" }
+        // An overlay can have a layer in a drive, and then it hangs whenever that does.
+        if kind == "overlay" && all.any({ m => m.is_far }) { for option in more[2].split("=") { for layer in option.split(",")[0].split(":") {
+            let (its, is_there) = (unescape(layer), false)
+            for m in all { if inside(its, m.path).is_some() { is_there = m.is_far } }
+            if is_there { is_far = true }
+        } } }
+        // With virtiofs, all of Windows' drives share one number, and one more mount has them all. So this is only for 9p. That's also how WSL gets
+        // some of its own folders, and it always answers.
+        all.push(Mount { id: words[0].clone(), on: words[1].clone(), disk: words[2].clone(), kind: kind.clone(), source: more[1].clone(), upper: if upper.len() > 1 { unescape(upper[1].split("/,")[0].split(",")[0]) } else { std.bytes.Bytes.new() }, part, path, can_write: words[5].starts_with("rw") && more[2].starts_with("rw"), is_windows: line.contains("aname=drvfs"), is_far: is_far && !line.contains("aname=dr") })
+    }
+    let hidden: Vec<str> = []
+    for i in 0..all.len() { if all[i].is_far {
+        // Another one covers it if that's mounted on it, or beside it on the same one, and at its place or above.
+        if all.any({ m => m.id != all[i].id && (m.on == all[i].on || m.on == all[i].id) && inside(all[i].path, m.path).is_some() }) { hidden.push(all[i].id.clone()) }
+        // Linux itself mounts what belongs into an `autofs` as soon as somebody goes there. With a disk of this machine in it, no other one has to answer.
+        else if all[i].kind == "autofs" && all.any({ m => !m.is_far && inside(m.path, all[i].path).is_some() }) { all[i].is_far = false }
+    } }
+    // Hound can't get there, and needn't name it. But a program can still stand in there, and then its number is none of this machine's.
+    all.retain { m => !hidden.contains(m.id) }
+    all
+}
+priv const LOCAL: str = "apfs aufs bcachefs binfmt_misc bpf btrfs cgroup cgroup2 configfs debugfs devpts ecryptfs efivarfs erofs fuse.fuse-overlayfs fuse.lxcfs fuse.snapfuse fuse.squashfuse fusectl hugetlbfs mqueue nfsd nsfs overlay proc pstore ramfs rootfs rpc_pipefs securityfs selinuxfs sysfs tracefs zfs"
 
 /// That file writes a space as `\040`, and some others the same way.
 priv fn unescape(word: str) -> std.bytes.Bytes {
@@ -109,7 +142,7 @@ priv fn unescape(word: str) -> std.bytes.Bytes {
 
 priv shareable extern service LinuxSys {
     fn statvfs(@ptr path: [u8], mut room: Statvfs) -> i32 fails { std.os.Errno } = "statvfs";
-    fn readlink(@ptr path: [u8], mut target: [u8]) -> i64 fails { std.os.Errno } = "readlink";
+    fn readlinkat(folder: i32, @ptr path: [u8], mut target: [u8]) -> i64 fails { std.os.Errno } = "readlinkat";
     @target(os: "linux") fn setfsuid(user: u32) -> u32 = "setfsuid";
     @target(os: "linux") fn setfsgid(group: u32) -> u32 = "setfsgid";
 }
@@ -170,8 +203,9 @@ priv fn entry_of(s: std.os.StatxBuf) -> Entry {
     }
 }
 
-/// The folder at `path`, which may be a link to it, and its full path without any links.
-pub fn folder_at(path: [u8]) -> (std.bytes.Bytes, Entry) needs { std.os.Libc, Sys } fails { std.os.Errno } {
+/// The folder at `path`, which may be a link to it, and its full path without any links. Whatever leads into something `guarded` doesn't count.
+pub fn folder_at(path: [u8], guarded: Vec<std.bytes.Bytes> = []) -> (std.bytes.Bytes, Entry) needs { std.os.Libc, Sys } fails { std.os.Errno } {
+    if way(guarded, path).is_none() { fail std.os.Errno { code: std.os.EXDEV } }
     if std.os.target() is .MacOs { return mac_folder_at(path)? }
     let folder = std.os.DirFd.open_path_bytes(path, true)?
     defer std.os.DirFd.close_quiet(move folder)
@@ -210,56 +244,131 @@ pub fn read_folder(folder: std.os.DirFd, mut buf: std.bytes.Bytes, asks: bool, e
     worst
 }
 
-/// Hands every link in the packages at `store` to `each` that leads out of there, such as after `npm link`, with what's written in it, and
-/// whether that says it leads into something `guarded`. Nothing in there gets opened. Most links of pnpm and Bun lead to a folder with a dot,
-/// in there or in the packages around it, and don't count.
-pub fn links_out(store: [u8], guarded: Vec<std.bytes.Bytes>, each: ([u8], [u8], bool) -> () from {}) needs { std.os.Libc, Sys } {
-    // npm's folder for all projects has neither of these. It leads to whatever somebody typed `npm link` in, but doesn't need that.
-    if kind(under(around(store), b"package.json")) == 0 && kind(under(store, LIST)) == 0 { return }
-    let is_mac = std.os.target() is .MacOs
-    let .Ok((real, _)) = (if is_mac { try facts_about(store, 0) } else { try folder_at(store) }) else { return }
-    // What they're on has just answered. But a Mac would ask a person.
-    let elsewhere = guarded.filter { g => inside(real, g).is_none() }
-    if is_mac && elsewhere.len() < guarded.len() { return }
-    let (target, waiting): ([u8; 4096], Vec<(std.bytes.Bytes, std.bytes.Bytes, u64)>) = ([0u8; 4096], [(std.bytes.Bytes.from_vec(store.to_vec()), real, 1)])
-    while waiting.try_pop() is .Some((here, real, out)) {
-        let .Ok(folder) = (try std.os.DirFd.open_path_bytes(here, true)) else { continue }
-        let _ = (try std.os.Libc.fcntl(folder.raw_fd(), std.os.F_SETFL, NO_TRACE)).is_ok()
-        let all = folder.list_dir() catch { std.os.Errno { .. } => [] }
-        std.os.DirFd.close_quiet(move folder)
-        for e in all {
+/// Hands every link in the packages at `store` to `each` that leads out of there, such as after `npm link`, with what's written in it. Nothing in
+/// there gets opened. Whatever is `closed` has none, because a Mac would ask a person. It's for somebody whose `/` is at `root`, and who has these
+/// `drives`.
+pub fn links_out(store: [u8], closed: Vec<std.bytes.Bytes>, root: str = "", drives: Vec<Drive> = [], each: ([u8], [u8]) -> () from {}) needs { std.os.Libc, Sys } {
+    let (target, waiting): ([u8; 4096], Vec<(std.bytes.Bytes, u64)>) = ([0u8; 4096], [(std.bytes.Bytes.from_vec(store.to_vec()), 1)])
+    while waiting.try_pop() is .Some((next, depth)) {
+        let .Some(here) = way(closed, next, root, drives) else { continue }
+        let deep = depth
+        if deep == 1 && unlisted(here) is .Some(real) {
+            if real.view_of().ends_with(NPMS_OWN) { continue }
+            // pnpm and Bun keep each package beside links to what it needs, such as in `node_modules/.pnpm/a@1/node_modules`.
+            let dot = std.bytes.find(real, 0, real.len(), b"/node_modules/.")
+            if dot < real.len() { deep += 1 + std.bytes.count_byte(real.view_range(dot + 14, real.len()), '/') }
+        }
+        for e in names_at(here) {
             let path = under(here, std.bytes.of_str(e.name))
-            if e.kind is .Dir && e.name.starts_with("@") { waiting.push((path, under(real, std.bytes.of_str(e.name)), 2)) }
-            else if e.kind is .Symlink && (try LinuxSys.readlink(ending_in_zero(path), mut target)) is .Ok(len) {
-                let goal: [u8] = target[0..len.to_u64()]
-                let (dot, ups) = (std.bytes.find(goal, 0, goal.len, b"node_modules/."), 0u64)
-                for i in 0..goal.len { if goal[i..goal.len].starts_with(b"../") { ups += 1 } }
-                if (goal.starts_with(b"/") || ups >= out) && std.bytes.find(goal, dot, goal.len, b"/node_modules/") == goal.len { each(path, goal, leads_into(elsewhere, real, goal)) }
-            }
+            // Behind a link for a whole scope, everything is outside.
+            if e.name.starts_with("@") { waiting.push((path, if e.kind is .Symlink { 0 } else { deep + 1 })) }
+            else if deep == 0 { each(path, std.bytes.of_str(e.name)) }
+            else if e.kind is .Symlink && link_text(path, mut target) is .Some(goal) && leads_out(goal, deep) { each(path, goal) }
         }
     }
 }
 
-/// Whether a link in `folder` that says `goal` leads into something `guarded`, maybe through other links. Hound goes there step by step, but
-/// never touches that, because the answer can take forever once its server is gone.
-pub fn leads_into(guarded: Vec<std.bytes.Bytes>, folder: [u8], goal: [u8], left: u64 = 40) -> bool needs { Sys } {
-    let (at, start, target) = (std.bytes.Bytes.from_vec(folder.to_vec()), 0u64, [0u8; 4096])
-    if goal.starts_with(b"/") { at.clear() }
-    for end in 0..goal.len + 1 {
-        if end < goal.len && goal[end] != '/' { continue }
-        let name = goal[start..end]
+/// What's right in the folder at `path`, or nothing if that doesn't open. Nobody sees later that Hound was there.
+pub fn names_at(path: [u8]) -> Vec<std.sys.DirEntry> needs { std.os.Libc } {
+    let .Ok(folder) = (try std.os.DirFd.open_path_bytes(path, true)) else { return [] }
+    let _ = (try std.os.Libc.fcntl(folder.raw_fd(), std.os.F_SETFL, NO_TRACE)).is_ok()
+    let all = folder.list_dir() catch { std.os.Errno { .. } => [] }
+    std.os.DirFd.close_quiet(move folder)
+    all
+}
+
+/// Whether the packages at `store` are npm's folder for all projects. It leads to whatever somebody typed `npm link` in, but doesn't need that.
+pub fn is_npms_own(store: [u8]) -> bool needs { std.os.Libc, Sys } { unlisted(store) is .Some(real) && real.view_of().ends_with(NPMS_OWN) }
+
+/// Where the packages at `store` really are, if there's neither a recipe beside them nor npm's list in them.
+priv fn unlisted(store: [u8]) -> Option<std.bytes.Bytes> needs { std.os.Libc, Sys } {
+    if kind(under(around(store), b"package.json")) != 0 || kind(under(store, LIST)) != 0 { return .None }
+    match (try folder_at(store)) { .Ok((real, _)) => .Some(real), .Err(_) => .None }
+}
+priv const NPMS_OWN: str = "/lib/node_modules"
+
+/// Whether a link that says `goal` leads out of the packages that it's in, `deep` folders down. Most links of pnpm and Bun lead to a folder with a
+/// dot, in there or in the packages around it, and don't count.
+pub fn leads_out(goal: [u8], deep: u64) -> bool {
+    let (dot, ups) = (std.bytes.find(goal, 0, goal.len, b"node_modules/."), 0u64)
+    for i in 0..goal.len { if goal[i..goal.len].starts_with(b"..") { ups += 1 } }
+    (goal.starts_with(b"/") || ups >= deep) && std.bytes.find(goal, dot, goal.len, b"/node_modules/") == goal.len
+}
+
+/// What the link at `path` says, or `None` if it isn't one. With the number of an open `folder`, `path` starts there.
+pub fn link_text(path: [u8], mut buf: [u8], folder: i32 = -1) -> Option<[u8]> from { buf } needs { Sys } {
+    match (try LinuxSys.readlinkat(folder, ending_in_zero(path), mut buf)) { .Ok(len) => .Some(buf[0..len.to_u64()]), .Err(_) => .None }
+}
+
+/// Whether `path` is one of these folders, or lies in one. Most disks of a Mac don't tell capitals from small letters.
+pub fn is_in(folders: Vec<std.bytes.Bytes>, path: [u8], is_mac: bool = std.os.macos()) -> bool {
+    folders.any { f => inside(path, f).is_some() || (is_mac && path.len >= f.len() && (path.len == f.len() || path[f.len()] == '/') && is_same_word(path[0..f.len()], f)) }
+}
+
+/// Whether `a` and `b` have the same letters, be they capitals or not.
+priv fn is_same_word(a: [u8], b: [u8]) -> bool {
+    for i in 0..a.len { if std.text.ascii_lower(a[i]) != std.text.ascii_lower(b[i]) { return false } }
+    true
+}
+
+/// Whether a drive at `path` belongs to the system or to an app. Every desktop has some of those, and nobody keeps a project there.
+pub fn is_the_systems(path: [u8]) -> bool { path.starts_with(b"/tmp/.mount_") || std.bytes.find(path, 0, path.len, b"/Library/") < path.len || "/dev /etc /proc /run /sys".split(" ").any({ f => inside(path, std.bytes.of_str(f)).is_some() }) }
+
+/// A place that a program has in a network drive, or the drive itself. `goal` is where Hound has the same, if it does.
+pub struct Drive { pub path: std.bytes.Bytes, pub goal: std.bytes.Bytes }
+
+/// Where `path` leads through all links, for somebody whose `/` is at `root`. `None` if that's into something `guarded`. But if that's one of the
+/// `drives`, Hound goes on where it has the same.
+pub fn way(guarded: Vec<std.bytes.Bytes>, path: [u8], root: str = "", drives: Vec<Drive> = []) -> Option<std.bytes.Bytes> needs { std.os.Libc, Sys } { let (it, is_guarded) = trail(guarded, path, root, drives); if is_guarded { .None } else { .Some(it) } }
+
+/// The same, and whether that's into something `guarded`. Then it's only the name in there. Hound goes there step by step and never touches
+/// that: once a server is gone, the answer can take forever, and then not even `kill -9` ends Hound. If it `is_theirs`, links in there mean the
+/// same `/`, wherever `path` is.
+pub fn trail(guarded: Vec<std.bytes.Bytes>, path: [u8], root: str = "", drives: Vec<Drive> = [], left: u64 = 40, is_theirs: bool = false) -> (std.bytes.Bytes, bool) needs { std.os.Libc, Sys } {
+    let at = std.bytes.Bytes.from_vec(path.to_vec())
+    // For a program with its own `/`, such as in a container, Linux would follow a link such as `/work -> /data/work` from Hound's.
+    if guarded.is_empty() && root.is_empty() { return (at, false) }
+    let (its, is_below) = (std.bytes.of_str(root), inside(path, std.bytes.of_str(root)).is_some())
+    let top = if is_below || is_theirs { root } else { "" }
+    let first = if is_below { root.len() } else { 0 }
+    // A program can have its whole `/` in there.
+    let (start, target, is_guarded) = (first, [0u8; 4096], first > 0 && is_in(guarded, its))
+    at.truncate(first)
+    for end in first..path.len + 1 {
+        if end < path.len && path[end] != '/' { continue }
+        let name = path[start..end]
         start = end + 1
-        if name == b".." { at.truncate(around(at).len) }
+        if name == b".." { at.truncate(std.num.max(around(at).len, first)) }
         if name.is_empty() || name == b"." || name == b".." { continue }
-        at = under(at, name)
-        if guarded.any({ g => inside(at, g).is_some() }) { return true }
-        if left > 0 && (try LinuxSys.readlink(ending_in_zero(at), mut target)) is .Ok(len) {
-            let rest = under(target[0..len.to_u64()], b".")
-            rest.push_bytes(goal[end..goal.len])
-            return leads_into(guarded, around(at), rest, left - 1)
+        let next = under(at, name)
+        if is_guarded || left == 0 || is_in(guarded, next) { is_guarded = true; at = next; continue }
+        match (try LinuxSys.readlinkat(-1, ending_in_zero(next), mut target)) {
+            .Ok(len) => {
+                let rest = under(at, target[0..len.to_u64()], top)
+                let is_cwd = if root.is_empty() { name == b"cwd" && at.view_of().starts_with(b"/proc/") } else { next.view_of() == under(around(its), b"cwd").view_of() }
+                // `/proc/N/cwd` says where that is among all that's mounted for it, and its `/` can be further down there.
+                if is_cwd && link_text(its, mut target) is .Some(top) && inside(rest, top) is .Some(part) { rest = under(its, part) }
+                let its_end = rest.len()
+                rest.push_bytes(path[end..path.len])
+                let (name, is_guarded) = trail(guarded, rest, root, drives, left - 1, is_theirs)
+                // Only through `cwd` Hound gets past a folder that's closed to it, or away from one that has no name any more. But that name can
+                // still lead through a drive, to a disk that's mounted in there.
+                let own = rest.view_range(0, its_end)
+                let is_lost = is_cwd && !is_guarded && kind(name) == 0 && !is_in(guarded, own) && kind(own) == 0
+                return (if is_lost { std.bytes.Bytes.from_vec(path.to_vec()) } else { name }, is_guarded)
+            },
+            // Nothing can be behind what isn't there. But from a folder that somebody has deleted, a program still gets to the one around it.
+            .Err(e) => if !is_closed(e.code) && std.bytes.find(path, end, path.len, b"/..") == path.len { next.push_bytes(path[end..path.len]); return (next, false) },
         }
+        at = next
     }
-    false
+    // Whatever is mounted there last counts. If it's from a disk of this machine, Hound has that at another place, too.
+    if is_guarded && left > 0 { for i in 1..drives.len() + 1 { let d = drives[drives.len() - i]; if inside(at, d.path) is .Some(rest) {
+        let next = further(d.goal, rest)
+        if d.goal.is_empty() || next.view_of() == at.view_of() { break }
+        return trail(guarded, next, root, drives, left - 1, is_theirs || first > 0)
+    } } }
+    (at, is_guarded)
 }
 
 /// Whether an error means that something is there but can't be opened. If it's gone, or something

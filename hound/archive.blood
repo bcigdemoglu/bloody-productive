@@ -20,7 +20,8 @@ pub fn as_packed(archive: [u8], top: [u8], folders: Vec<std.bytes.Bytes>) -> (Pa
     // The name comes out of a list that anybody can write, and to open some devices already does something.
     if kind(archive) != PLAIN { return unknown }
     let .Ok(file) = (try open(archive)) else { return unknown }
-    let answer = (try compare(file.borrow(), top, folders)).ok() ?? unknown
+    // Python keeps what it has read in folders with that name, such as when it compiles another package.
+    let answer = (try compare(file.borrow(), top, folders.filter { f => name_of(f) != b"__pycache__" })).ok() ?? unknown
     std.os.close_quiet(move file)
     answer
 }
@@ -30,8 +31,6 @@ priv fn compare(move archive: std.os.BorrowedFd, top: [u8], folders: Vec<std.byt
     let (names, all, known, seen): (u64, Map<FileId, i64>, Set<FileId>, Set<FileId>) = (0, Map.new(), Set.new(), Set.new())
     let (buf, long) = (std.bytes.Bytes.zeroed(BUFFER), std.bytes.Bytes.new())
     for folder in folders {
-        // Python keeps what it has read in there, such as when it compiles another package.
-        if name_of(folder) == b"__pycache__" { continue }
         let saw_all = read_at(folder, mut buf) { _, e => if !e.is_folder { names += 1; all.insert(e.id, (all.get_cloned(e.id) ?? 0) + 1) } }
         if !saw_all { return (.Other, folder.clone()) }
     }
@@ -73,7 +72,7 @@ priv fn compare(move archive: std.os.BorrowedFd, top: [u8], folders: Vec<std.byt
     while a.zip.next(mut a.all, BUFFER)? is .Some(_) { a.all.clear() }
     // Where a folder or a link took the place of something, only the package's own name is sure.
     let (is_other, which) = (seen.len() < known.len(), std.bytes.Bytes.from_vec(top.to_vec()))
-    for folder in folders { if name_of(folder) != b"__pycache__" { let _ = read_at(folder, mut buf) { name, e => if !e.is_folder && !seen.contains(e.id) && known.contains(e.id) == is_other { which = under(folder, name) } } } }
+    for folder in folders { let _ = read_at(folder, mut buf) { name, e => if !e.is_folder && !seen.contains(e.id) && known.contains(e.id) == is_other { which = under(folder, name) } } }
     (if is_other { .Other } else if seen.len() < names { .More } else { .Same }, which)
 }
 
@@ -116,9 +115,8 @@ priv fn Archive.compare_next(mut a: Archive, path: [u8], size: u64, length: u64,
 /// Whether one of npm's links beside the package leads to the file at `path`.
 priv fn is_linked(path: [u8]) -> bool needs { std.os.Libc, Sys } {
     let .Some(i) = std.bytes.rfind(path, b"/node_modules/") else { return false }
-    let (links, goal, is_there) = (under(path[..i], b"node_modules/.bin"), under(b"..", path[i + 14..]), false)
-    let target = std.bytes.Bytes.zeroed(goal.len() + 1)
-    let _ = read_at(links, mut std.bytes.Bytes.new()) { name, _ => if (try LinuxSys.readlink(ending_in_zero(under(links, name)), mut target)) is .Ok(len) && target.view_range(0, len.to_u64()) == goal { is_there = true } }
+    let (links, goal, target, is_there) = (under(path[..i], b"node_modules/.bin"), under(b"..", path[i + 14..]), [0u8; 4096], false)
+    let _ = read_at(links, mut std.bytes.Bytes.new()) { name, _ => if link_text(under(links, name), mut target) is .Some(text) && text == goal.view_of() { is_there = true } }
     is_there
 }
 
