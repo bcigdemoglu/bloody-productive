@@ -11,12 +11,20 @@ pub fn main() -> u8 {
         let words = std.os.args()
         if words.len() != 3 { std.sys.Stdio.eprintln("say which folder, how often all tests, and how often the red one"); return 2 }
         let (all, red) = (std.text.parse_u64(words[1]) ?? 1, std.text.parse_u64(words[2]) ?? 1)
-        try {
-            for line in ["sw_vers", "sysctl hw.ncpu hw.memsize kern.maxvnodes vfs.vnstats", "mount", "df -h /", "uptime", "ps -axo pid,ppid,user,etime,time,args"] { let _ = (try run(".", line.split(" "))).is_ok() }
-            for i in 0..all { round(words[0], "all tests, ${i + 1} of $all", [])? }
-            for i in 0..red { round(words[0], "the red one alone, ${i + 1} of $red", [RED])? }
-            for line in ["sysctl kern.num_vnodes kern.maxvnodes", "vm_stat", "uptime", "ps -axo pid,ppid,user,etime,time,args"] { let _ = (try run(".", line.split(" "))).is_ok() }
-        } catch { std.sys.IoError { path, kind } => std.sys.Stdio.eprintln("try: $path: $kind") }
+        for line in ["sw_vers", "sysctl hw.ncpu hw.memsize kern.maxvnodes vfs.vnstats", "mount", "df -h /", "uptime", "ps -axo pid,ppid,user,etime,time,args"] { let _ = (try run(".", line.split(" "))).is_ok() }
+        let is_over = std.sync.WaitFlag.new()
+        provide { std.tasks.PoolTasks } {
+            scope {
+                // How busy the machine is, every few seconds.
+                let load = fork { while !is_over.wait_timeout(4000000000) { note_load() } }
+                for i in 0..all { let _ = (try round(words[0], "all tests, ${i + 1} of $all", [])).is_ok() }
+                for i in 0..red { let _ = (try round(words[0], "the red one alone, ${i + 1} of $red", [RED])).is_ok() }
+                is_over.notify_all()
+                std.tasks.Task.join_ok(move load)
+            }
+        }
+        std.sync.WaitFlag.close(move is_over)
+        for line in ["sysctl kern.num_vnodes kern.maxvnodes", "vm_stat", "uptime", "ps -axo pid,ppid,user,etime,time,args"] { let _ = (try run(".", line.split(" "))).is_ok() }
         0
     }
 }
@@ -52,4 +60,16 @@ priv fn run(folder: str, words: Vec<str>) needs { std.sys.Process, std.sys.Stdio
     let i: u64 = 0
     while i < lines.len() { if i + 1 < lines.len() && lines[i + 1].starts_with("  pass ") { i += 3 } else { std.sys.Stdio.eprintln(lines[i]); i += 1 } }
     std.sys.Stdio.eprintln("(${std.text.join(words, " ")}: ${out.elapsed_ms} ms, ${out.status})")
+}
+
+/// Adds what the machine is busy with to what Hound notes.
+priv fn note_load() needs { std.sys.Fs, std.sys.Process } {
+    let command = std.sys.argv_command(["top", "-l", "1", "-n", "7", "-o", "cpu", "-stats", "pid,command,cpu,mem,state,time"])
+    command.stdout = .Capture
+    let text = try { std.sys.Process.run_status(command)?.stdout } catch { std.sys.IoError { .. } => return }
+    try {
+        let file = std.sys.Fs.open("/tmp/hound-try.log", .Append)?
+        try { std.sys.Fs.write_all(file, std.bytes.of_str(text))? } catch { std.sys.IoError { .. } => {} }
+        std.sys.Fs.close(move file)?
+    } catch { std.sys.IoError { .. } => {} }
 }
