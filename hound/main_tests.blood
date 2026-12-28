@@ -91,6 +91,9 @@ test "the closer somebody looks, the warning stays" {
             // On some disks even an empty folder takes room. Only then there's a list, and something to warn about.
             let empty = hound("$a/.npm")?
             assert empty.contains("\nHound leaves all of $a/.npm alone, ") == empty.contains("\n$a/.npm: npm's downloaded packages. ")
+            // No name in there says anything, so whoever looks for something to clear finds more in the next one.
+            let _ = bash("cd '$a/.npm' && mkdir -p _cacache/index-v5 && fallocate -l 9000K _cacache/x && for i in $$(seq 60); do fallocate -l 100K _cacache/index-v5/$$i; done")?
+            assert hound(a)?.contains("\nLook closer: hound $a/.codex/sessions\n") && hound("$a/.npm")?.contains("\nLook everywhere: hound\n")
         }
     }
 }
@@ -129,11 +132,11 @@ test "every list has its reason, and the numbers add up" {
             page = hound("clean $a/2")?
             assert page.ends_with("\n\nNothing was deleted.\n\nThese stay, 50 MB, unless you type the folder after \"hound clean\". Then only that one goes:\n    50 MB  $a/2/shop/node_modules    a package was compiled for this machine\n\nNot enough room? Ask a person what else can go. This shows what's there: hound\n0")
 
-            // The disk is `/`, unless this folder is on another one, such as a volume or in memory.
-            let disk = hound(a)?.split(" usable on ")[1].split(",")[0]
-            assert disk == "/" || bash("{ stat -c %d / '$a' 2> /dev/null || stat -f %Sd / '$a' | cut -d s -f 1,2; } | uniq | wc -l")?.trim() == "2"
             page = hound("clean $a")?
-            assert page.contains(" usable on $disk at the start.\n")
+            // On most machines that's `/`. But `/tmp` can be a disk of its own, and in a sandbox, nobody may write to `/`.
+            let start = folder_at(bytes_of(a))?
+            let on = disks_for(start, start, disks())
+            assert page.contains(" usable on ${quoted(on[0].path)} at the start.\n")
             assert page.contains("\n\nDeleted. Hound found nothing made by hand in them, no program running in these projects, and no change there for at least an hour:\n    89 MB  $a/1/shop/node_modules    \"npm ci\" next to it brings it back from npm's cache\n")
             assert page.contains("\n\nHound leaves these alone, 40 MB:\n    30 MB  $a/3/shop/node_modules    used just now, needs an hour without use\n   9.4 MB  $a/4/shop/node_modules    npm didn't put node_modules/mine there. A person decides.\n\nThese stay, 50 MB, unless you type the folder after \"hound clean\". Then only that one goes:\n    50 MB  $a/2/shop/node_modules    a package was compiled for this machine\n\nNot enough room? Ask a person what else can go. This shows what's there: hound\n0")
             page = hound("clean $a/2/shop")?
@@ -157,8 +160,48 @@ test "what's gone by the time Hound decides isn't on the page" {
         provide { std.sys.Stdio.Capture } {
             let out = Out {}
             let typed = understand([bytes_of("clean"), bytes_of(a)]) { _w => true }
-            let code = finish(mut found, leftovers, in_use("self"), typed, folder_at(bytes_of(a))?, [], [], std.bytes.Bytes.new(), 0, mut out)
+            let code = finish(mut found, leftovers, in_use("self", mut []), [], typed, folder_at(bytes_of(a))?, [], [], std.bytes.Bytes.new(), [], mut out)
             assert "${std.sys.Stdio.CaptureControl.stdout_text()?}$code" == "\nNothing was deleted.\n\nNot enough room? Ask a person what else can go. This shows what's there: hound\n0"
+        }
+    }
+}
+
+test "a deleted file takes room for as long as a program has it open, and counts once" {
+    provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        let a = t.path().clone()
+        // One still has a name, one is mostly a hole, and the last one is really called that. A Mac fills small holes. The third program only has
+        // the little one and `keep`.
+        let numbers = bash("cd '$a' || exit; mkdir logs; fallocate -l 60000K keep; fallocate -l 9000K logs/app; fallocate -l 2000K logs/old; fallocate -l 8000K logs/one; ln logs/one two; dd if=/dev/zero of=logs/hole bs=1 count=1 seek=1073741824 2> /dev/null; fallocate -l 1100K logs/little; fallocate -l 8200K 'logs/x (deleted)'
+exec 3< keep 4< logs/app 5< logs/app 6< logs/one 7< logs/hole 8< logs/little 9< 'logs/x (deleted)' 10< logs/old; rm logs/app logs/one logs/hole logs/little logs/old; for i in 1 2 3; do [ $$i != 3 ] || exec 4<&- 5<&- 10<&-; sleep 60 > /dev/null 2>&1 & echo $$!; until { cat /proc/$$!/comm 2> /dev/null || lsof -p $$!; } | grep -q ^sleep; do :; done; done | sort -n")?.trim().split("\n")
+        defer { let _: Option<str> = try bash("kill ${numbers[0]} ${numbers[1]} ${numbers[2]}") }
+        provide { std.sys.Env.Test, std.sys.Stdio.Capture } {
+            let note = "    deleted, but still open in sleep (process ${numbers[0]})"
+            let gone = "    11 MB  $a/logs/app, and 1 more$note and sleep (process ${numbers[1]}). A person decides.\n"
+            let (real, two) = ("   8.1 MB  '$a/logs/x (deleted)'    A person decides.\n", "   7.9 MB  $a/two    A person decides.\n")
+            note.push(", sleep (process ${numbers[2]}) and 1 more. A person decides.\n")
+            for (folder, list) in [(a.clone(), "87 MB, biggest first:\n    59 MB  $a/keep    A person decides.\n$gone$real$two"), ("$a/logs", "20 MB, biggest first:\n$gone$real   1.1 MB  $a/logs/little$note")] {
+                assert std.text.join(hound(folder)?.split(" alone, ")[1].lines()[..list.lines().len()].to_vec(), "\n") == list.trim_end()
+            }
+            // On a Mac, nearly everything is on another volume than `/`.
+            if std.os.target() is .MacOs {
+                let gone: Vec<Gone> = []
+                let _ = in_use("self", mut gone, disks())
+                assert gone.any({ g => g.place == std.bytes.of_str("$a/logs/app") })
+            }
+            // While Hound looks, somebody deletes one, and makes another one anew. So Hound finds both twice: in their folders, and then in the
+            // programs. A Mac may list those the other way round. And of a file like `two`, it wouldn't tell the folder, because that had two names.
+            let start = folder_at(bytes_of(a))?
+            let disk = Disk { path: start.0.clone(), room: room_at(start.0), is_minor: false, folders: [start.clone()] }
+            let found = look([disk.clone()], "", std.bytes.Bytes.new(), start.0)
+            let _ = bash("rm '$a/keep' '$a/logs/x (deleted)'; touch '$a/keep'")?
+            std.sys.Stdio.CaptureControl.clear_stdout()
+            let _ = with_programs([], [disk.clone()]) { using, gone =>
+                let gone = [Gone { who: [g.who[g.who.len() - 1 - i].clone() for i in 0..g.who.len()], ..g.clone() } for g in gone]
+                finish(mut found, [], using, gone, understand([bytes_of(a)]) { _ => true }, start, [disk], [], std.bytes.Bytes.new(), [], mut Out {})
+            }
+            assert std.sys.Stdio.CaptureControl.stdout_text()?.contains(" alone, 87 MB, biggest first:\n    68 MB  $a/keep, and 2 more$note$gone$two")
         }
     }
 }
@@ -213,6 +256,11 @@ test "the disk that somebody stands on always counts, and small ones only matter
         let root = folder("/", 1)
         // Once `/` is full, only what's full too gets looked at.
         assert shown(disks_for(root, folder("/work/x", 5), all.clone())) == "/: / /data: /run: /run minor /work: minor"
+        // One of Windows' drives only counts once it's full, and Hound never looks in there on its own.
+        for (usable, disks) in [(100u64 << 30, "/: /"), (1 << 30, "/: / /mnt/c: windows")] {
+            let c = Disk { path: folder("/mnt/c", 6).0, room: Room { usable, used: 100 << 30, files_left: 0, files_max: 0, is_read_only: false }, is_minor: false, folders: [folder("/mnt/c", 6)], is_windows: true }
+            assert shown(disks_for(root, folder("/x", 1), [all[0].clone(), move c])) == disks
+        }
         // On a network drive.
         assert shown(disks_for(root, folder("/net/x", 9), all.clone())) == "/: / /data: /run: /run minor /net/x:"
         // As long as it has room, everything counts. A disk can be full without being out of space.
@@ -245,8 +293,8 @@ test "naming a guarded folder opens only that one" {
     let left_out: Vec<(std.bytes.Bytes, FileId)> = []
     for one in ["/me/Desktop", "/me/Documents"] { left_out.push((folder(one, 1).0, e.id)) }
     let all: Vec<Disk> = [Disk { path, room: Room { usable: 0, used: 0, files_left: 0, files_max: 0, is_read_only: false }, is_minor: false, folders: [], left_out }]
-    for (named, others) in [("/", "/me/Desktop /me/Documents"), ("/me", "/me/Desktop /me/Documents"), ("/me/shop", "/me/Desktop /me/Documents"), ("/me/Documents/shop", "/me/Desktop"), ("/me/Documents", "/me/Desktop")] {
-        assert std.text.join(guarded_on(all, std.bytes.of_str(named)).map({ g => g.clone().into_str_lossy() }), " ") == others
+    for (named, home, others) in [("/", "/me", "/me/Desktop /me/Documents"), ("/me", "/me", "/me/Desktop /me/Documents"), ("/me/shop", "", "/me/Desktop /me/Documents"), ("/me/Documents/shop", "/me", "/me/Desktop"), ("/me/Documents", "/me", "/me/Desktop"), ("/", "/me/Desktop/home", "/me/Documents")] {
+        assert std.text.join(guarded_on(all, std.bytes.of_str(named), std.bytes.of_str(home)).map({ g => g.clone().into_str_lossy() }), " ") == others
     }
 }
 

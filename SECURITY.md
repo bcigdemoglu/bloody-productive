@@ -8,4 +8,4 @@ An odd project, a link that leads somewhere else, a program that’s still worki
 
 The same goes for anything else that’s dangerous, such as a file or a package that calls itself Hound and [isn’t ours](hound/install.md).
 
-Hound isn’t released yet.
+Hound isn’t released yet. Until it is, that address doesn’t work, and [an issue](https://github.com/bcigdemoglu/bloody-productive/issues) is just as good, because nobody’s files are at stake.

@@ -70,7 +70,7 @@ pub fn Cleaning.run(mut c: Cleaning, known: Machine, asked: FileId, leftovers: V
     let (m, n, code, held) = (known.clone(), 0u64, 0u8, Vec.new_linear<Held>())
     while code == 0 && (n < jobs.len() || !held.is_empty()) {
         // Without an answer, everything goes back, and that's the end.
-        code = with_programs { using =>
+        code = with_programs(known.guarded, []) { using, _ =>
             if m.right_now(using, asked) is .Some(now) { m = now } else { c.can_tell = false }
             let start = std.sys.Clock.now()
             held = c.go_on(m, move held)
@@ -93,7 +93,7 @@ pub fn Cleaning.run(mut c: Cleaning, known: Machine, asked: FileId, leftovers: V
 /// The same machine as it is now, or `None` if the system doesn't tell.
 pub fn Machine.right_now(m: Machine, using: Option<Map<FileId, str>>, asked: FileId) -> Option<Machine> needs { std.sys.Clock, std.os.Libc, Sys } {
     let .Some(all) = using else { return .None }
-    let now = Machine { using: all.clone(), mounts: mounts_of("self")?, now: std.sys.Clock.wall().ns / 1000000000, ..m.clone() }
+    let now = Machine { using: all.clone(), mounts: mounts_of("self")?, now: std.sys.Clock.wall().ns / 1000000000, links: m.links.map({ l => link_at(l.0.clone()) }), ..m.clone() }
     // It's on Hound's own command line, but that isn't using it.
     if now.using.get_view(asked) is .Some(who) && who.is_empty() { let _ = now.using.remove(asked) }
     .Some(now)
@@ -102,6 +102,9 @@ pub fn Machine.right_now(m: Machine, using: Option<Map<FileId, str>>, asked: Fil
 /// Checks these `folders` of a `project` once more, and holds those that may still go.
 pub fn Cleaning.check(mut c: Cleaning, m: Machine, project: [u8], folders: Vec<(std.bytes.Bytes, Row)>, mut held: Vec<Held>) needs { std.os.Libc, Sys } {
     let paths = folders.map { f => f.0.clone() }
+    // As long as they're open, they keep their numbers, also on an overlay that would give them new ones.
+    let open = Vec.new_linear<std.os.DirFd>()
+    for p in paths { if (try std.os.DirFd.open_path_bytes(p, false)) is .Ok(it) { open.push_linear(move it) } }
     // The numbers come first. So if somebody puts another folder there from now on, it stays.
     let ids = paths.map { p => number_at(p) }
     let (verdicts, seen) = m.check(project, paths)
@@ -121,6 +124,7 @@ pub fn Cleaning.check(mut c: Cleaning, m: Machine, project: [u8], folders: Vec<(
             .Stays(why) => c.keep(move row, "$why. $DECIDES"),
         }
     }
+    for it in move open { std.os.DirFd.close_quiet(move it) }
 }
 
 pub fn number_at(folder: [u8]) -> FileId needs { std.os.Libc, Sys } { match (try folder_at(folder)) { .Ok((_, e)) => e.id, .Err(_) => FileId { dev: 0, ino: 0 } } }
@@ -153,15 +157,15 @@ priv fn close(move it: Held) needs { std.os.Libc } {
 }
 
 /// The next step for what Hound holds, right after it asked which programs are running. What was only checked
-/// moves now, and what has moved gets its last look and goes.
-pub fn Cleaning.go_on(mut c: Cleaning, m: Machine, move held: Vec<Held>) -> Vec<Held> needs { std.sys.Stdio, std.os.Libc, Sys, std.tasks.Tasks } {
+/// moves now, and what has moved gets its last look and goes. Tests can say what the `first` try to move answers.
+pub fn Cleaning.go_on(mut c: Cleaning, m: Machine, move held: Vec<Held>, first: i32 = 0) -> Vec<Held> needs { std.sys.Stdio, std.os.Libc, Sys, std.tasks.Tasks } {
     let has_moved = !held.is_empty() && held[0].has_moved
     let quiet = Vec.new_linear<Held>()
     // This has to be quick. Somebody can start to use a project until its packages move, and then needs them back.
     for it in move held {
         let (doubt, is_error) = (if c.can_tell { m.who_uses(c.seen[it.project]) } else { "Hound couldn't find out who uses it" }, false)
         if doubt.is_empty() && !has_moved {
-            let code = rename(it.from, PACKAGES, it.git, name_of(it.path))
+            let code = if first == 0 { rename(it.from, PACKAGES, it.git, name_of(it.path)) } else { first }
             if is_out_of_room(code) { code = m.make_room(mut it, c.seen[it.project], mut doubt) }
             if code == ALL_GONE { c.went(it); close(move it); continue }
             if code == 0 { it.has_moved = true } else if doubt.is_empty() { let no = why_it_stays(code, around(it.path)); doubt = no.0.clone(); is_error = no.1 }
@@ -228,7 +232,7 @@ priv fn Cleaning.stay(mut c: Cleaning, mut it: Held, doubt: str, is_error: bool)
         let code = rename(it.git, name_of(it.path), it.from, PACKAGES)
         // Somebody else can take it out of there. Or something new has its old name by now, or the folder around
         // that is gone, because git changed to a branch without it.
-        if code == std.os.ENOENT && (try facts_of(it.git, name_of(it.path))) is .Err(_) { why = GONE.clone() }
+        if code == std.os.ENOENT && (try facts_of(it.git, name_of(it.path))) is .Err(e) && e.code == code { why = GONE.clone() }
         else if code != 0 { it.row.needs_line = true; why = "$why, and it can't go back. It's in ${quoted(it.path)} now. $DECIDES" }
     }
     if it.missing > 0 {
@@ -297,7 +301,9 @@ priv fn Cleaning.delete(mut c: Cleaning, m: Machine, move it: Held) needs { std.
     if rename(it.git, name_of(first), it.git, second) == 0 { it.path = under(around(first), second) }
     // When it's the last one's turn, its last look can be a minute ago. Whoever took it back meanwhile keeps it,
     // even if that was right before it got this name.
-    if !is_it(it.git, name_of(it.path), it.id) { c.keep(it.row.clone(), GONE); return }
+    let there = try facts_of(it.git, name_of(it.path))
+    if there is .Err(e) && e.code != std.os.ENOENT { c.stay(mut it, UNSEEN, false); return }
+    if !(there is .Ok(e) && e.id == it.id) { c.keep(it.row.clone(), GONE); return }
     let has_new = std.sync.Atomic<bool>.new(false)
     // Two at once are good for every kind of disk. More are quicker on ext4, but slower on btrfs.
     let codes = std.tasks.for_n_bounded(it.all.len(), 2) { i =>
@@ -382,9 +388,12 @@ pub fn Found.leftovers(mut f: Found) -> Vec<(std.bytes.Bytes, Row)> needs { std.
         // If Hound was asked about it, its name is a whole path.
         if !f.places[i].is_folder || std.bytes.find(f.places[i].name, 0, f.places[i].name.len(), HOUND) == f.places[i].name.len() { continue }
         let path = f.path(i.to_u32())
-        // Every folder of git's has a HEAD. Whoever takes something out of there wants to keep it.
-        if all.any({ l => inside(path, l.0).is_some() }) || kind(under(around(path), b"HEAD")) == 0 { continue }
-        if is_ours(name_of(path), number_at(path)) { all.push((path.clone(), Row { needs_line: true, ..f.take(i.to_u32(), "") })) }
+        // Every folder of git's has a HEAD. Whoever takes something out of there wants to keep it. But what git knows of another
+        // copy has one, too, and `hound-1` can be the first half of a branch's name there. With a `.git` in it, it's somebody's worktree.
+        if all.any({ l => inside(path, l.0).is_some() }) || kind(under(around(path), b"HEAD")) == 0 || kind(under(path, b".git")) != 0 || std.bytes.find(path, 0, path.len(), b"/refs/remotes/") < path.len() { continue }
+        // In some containers, a folder has another number after each start. Then it still gets its line, but it stays.
+        let last = path.view_of()[path.len() - 1]
+        if name_of(path).starts_with(HOUND) && last >= '0' && last <= '9' { all.push((path.clone(), Row { needs_line: true, ..f.take(i.to_u32(), "") })) }
     }
     all
 }
@@ -475,7 +484,8 @@ priv const BUSY: str = "another \"hound clean\" is working there"
 priv const USED: str = "somebody just used it"
 priv const UNSEEN: str = "Hound can't see everything in it"
 /// How many folders are out of their place at the same time, and how deep Hound looks into one. Each of the
-/// first takes three open folders, and each level another one. A Mac lets a program open only 256.
+/// first takes three open folders, with one more during the check, and each level another one. A Mac lets a program
+/// open only 256.
 priv const AT_ONCE: u64 = 20
 priv const DEEP: u64 = 150
 

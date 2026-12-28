@@ -1,8 +1,8 @@
 /// Kills Hound while it deletes, or gets in its way, and looks at what's left.
 namespace hound.strange
 
-/// Makes `old.img`, a little disk with projects that nobody has used for two months. The packages in the
-/// folders of `goes()` may go, those of `native` may not.
+/// Makes `old.img`, a little disk with projects that nobody has used for two months, all with the same date
+/// down to the last digit. The packages in the folders of `goes()` may go, those of `native` may not.
 priv const PROJECTS: str = "set -e
 truncate -s 300M old.img; mkfs.ext4 -q -m 0 -N 20000 -O ^has_journal old.img; mkdir now; mount -o loop old.img now
 export GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@b GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@b
@@ -24,7 +24,7 @@ echo hound > root/.npm/_cacache/content-v2/sha1/32/b7/8f5244dd70591c2b10e5273f7e
 cd home/me/shop; install 20 30; (cd web; install 5 20); save; git worktree add -q ../tree 2> /dev/null
 echo 'gitdir: /home/me/shop/.git/worktrees/tree' > ../tree/.git; echo /home/me/tree/.git > .git/worktrees/tree/gitdir
 cd ../tree; install 10 30; cd ../other; install 10 30; save; cd ../native; install 5 10; mkdir -p node_modules/p2/build/Release; save
-cd ../../..; ago='60 days ago'; find . -xdev -exec touch -h -d \"$$ago\" {} +; find . -xdev -printf \"set_inode_field <%i> ctime $$(date -u -d \"$$ago\" +%Y%m%d%H%M%S)\\n\" > ../dates
+cd ../../..; ago='60 days ago'; find . -xdev -exec touch -h -d \"$$ago\" {} +; find . -xdev -printf \"set_inode_field <%i> ctime $$(date -u -d \"$$ago\" +%Y%m%d%H%M%S)\\nset_inode_field <%i> ctime_extra 0\\n\" > ../dates
 cd ..; umount now; debugfs -w -f dates old.img &> /dev/null"
 
 /// The same on a btrfs that's so full that nothing can be moved any more.
@@ -82,10 +82,10 @@ priv fn facts_in(list: str, moves: Vec<(str, str)>) -> Map<str, Fact> {
 }
 
 /// What `script` prints about a fresh copy of the disk `image`, in parts. In there, `clean` runs `hound
-/// clean`, and `list` says what's on the disk. The folder `dir` has the images and Hound. Each copy is a new file, because
-/// Linux may still be writing into the last one.
+/// clean`, and `list` says what's on the disk. The folder `dir` has the images and Hound. Linux may still be busy with the last
+/// copy for a moment. It would write into this one then, or refuse it, because on a btrfs both are the same disk to it.
 priv fn on_a_copy(dir: str, image: str, script: str) -> Vec<str> needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
-    bash("cd $dir; cp --sparse=always --remove-destination $image now.img; mount -o loop now.img now; mount --bind hound now/hound; mount -t proc proc now/proc
+    bash("cd $dir; for n in {1..500}; do [ \"$$(losetup -j now.img 2> /dev/null)\" ] || break; sleep 0.01; done; cp --sparse=always $image now.img; mount -o loop now.img now; mount --bind hound now/hound; mount -t proc proc now/proc
         clean() { \"$$@\" env -i HOME=/root unshare --mount --root=now --wd=/ /hound clean 2>&1; }
         list() { find now -xdev \\( -path now/proc -o -path now/hound \\) -prune -o -printf '%P\\t%y %i %U %m\\t%s %T@ %C@\\n'; echo ----; }
         $script

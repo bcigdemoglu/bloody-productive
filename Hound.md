@@ -32,7 +32,7 @@ One kind of folder so far: npm’s `node_modules`, if it passes three checks. If
 
 ## What stays
 
-Everything else, whoever asks: [project copies](hound/research/people-and-ai-clutter.md#13-old-copies-can-hold-the-only-copy-of-some-work-4-to-130-gb) and worktrees themselves, what pnpm, Yarn, Bun or Cargo put into a project, [chats](hound/research/people-and-ai-clutter.md#12-nobody-wants-to-lose-their-chats-25-to-172-gb-kept), logs, crash reports, snapshots, download caches, AI models, [Docker’s data](hound/research/people-and-ai-clutter.md#20-other-peoples-databases), programs. Hound shows the biggest ones, and says what they are and that a person decides. For some of them, Hound names [their maker’s command](hound/research/known-folders.md), such as `uv cache clean`, for when that person agrees.
+Everything else, whoever asks: [project copies](hound/research/people-and-ai-clutter.md#13-old-copies-can-hold-the-only-copy-of-some-work-4-to-130-gb) and worktrees themselves, what pnpm, Yarn, Bun or Cargo put into a project, [chats](hound/research/people-and-ai-clutter.md#12-nobody-wants-to-lose-their-chats-25-to-172-gb-kept), logs, crash reports, snapshots, download caches, AI models, [Docker’s data](hound/research/people-and-ai-clutter.md#20-other-peoples-databases), programs. Hound shows the biggest ones, and says what they are and that a person decides. For some of them, Hound names [their maker’s command](hound/research/known-folders.md), such as `uv cache clean`, for when that person agrees. Deleted files that a program still has open are on the list, too, because their room only comes back once it lets go of them.
 
 On a Mac, Hound doesn’t enter the folders for which macOS would put a question on the screen, such as Documents, unless you name them. It says which ones it left out. And in a container, it leaves out what came with the image, because deleting that frees nothing.
 
@@ -78,7 +78,7 @@ $ hound clean
 ## How it works
 
 - It never goes online and never starts another program. (With npm, a small shell script first picks the file for your system.) It reads git’s list of files itself, because just asking git can run a stranger’s code.
-- It starts in under a millisecond. On a cloud machine with four processors, a file that GitHub had built for the release looked through ten npm projects with 268,000 files and folders in 1.1 seconds, straight from the disk, and took 6 MB of memory. `du` needed 4.8 seconds for that.
+- It starts in under a millisecond. On a cloud machine with four processors, a file that GitHub had built for the release looked through ten npm projects with 268,000 files and folders in 1.1 seconds, straight from the disk, and took 6 MB of memory. `du` needed 4.8 seconds for that. In a tiny folder, `du` is quicker: Hound also looks at every running program, so even an empty one takes it [about 17 milliseconds](https://github.com/bcigdemoglu/bloody-productive/issues/13).
 - It moves a folder into the project’s `.git` before deleting it. So nobody works with half a folder, git never picks it up, and the next `hound clean` finishes what a stopped one left there. Only on a disk so full that nothing can move, it deletes the first packages where they are.
 - It works with nothing free, when [other ways out stop working](hound/research/people-and-ai-clutter.md#15-once-the-disk-is-full-the-ways-out-stop-working). It writes no files, and output that can’t be written doesn’t stop it. Only the few files that it reads, such as `package-lock.json`, get a new reading date.
 

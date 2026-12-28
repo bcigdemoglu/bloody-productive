@@ -1,20 +1,29 @@
 class Hound < Formula
   desc "Intends to become the standard filesystem maintenance tool for autonomous agents"
   homepage "https://github.com/bcigdemoglu/bloody-productive/blob/main/Hound.md"
-  url "https://github.com/bcigdemoglu/bloody-productive/releases/download/hound-vVERSION/hound-Darwin-arm64"
   version "VERSION"
-  sha256 "SHA256"
   license "MIT"
 
-  depends_on arch: :arm64
-  depends_on :macos
-
   on_macos do
+    url "https://github.com/bcigdemoglu/bloody-productive/releases/download/hound-vVERSION/hound-Darwin-arm64"
+    sha256 "hound-Darwin-arm64"
+    depends_on arch: :arm64
     depends_on macos: :sequoia
   end
 
+  on_linux do
+    on_intel do
+      url "https://github.com/bcigdemoglu/bloody-productive/releases/download/hound-vVERSION/hound-Linux-x86_64"
+      sha256 "hound-Linux-x86_64"
+    end
+    on_arm do
+      url "https://github.com/bcigdemoglu/bloody-productive/releases/download/hound-vVERSION/hound-Linux-aarch64"
+      sha256 "hound-Linux-aarch64"
+    end
+  end
+
   def install
-    bin.install "hound-Darwin-arm64" => "hound"
+    bin.install Dir["hound-*"].first => "hound"
   end
 
   def caveats
