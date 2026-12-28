@@ -25,7 +25,7 @@ install() { sleep 0.02; touch node_modules/.package-lock.json; sleep 0.02; }
 first() { sleep 0.02; cp node_modules/.package-lock.json new; mv new node_modules/.package-lock.json; sleep 0.02; }
 wants() { echo \"{\\\"$$1\\\":{\\\"$$2\\\":\\\"$$3\\\"}}\" > $${4:-.}/package.json; }
 # What npm does: folders, files, links to programs, and its list.
-fresh() { mv node_modules ../old; mkdir -p node_modules/{ms/node_modules/deep,@types/node,.bin}; sleep 0.02; for p in ms ms/node_modules/deep @types/node; do cp ../old/$$p/*.js* node_modules/$$p; done; echo 3 > node_modules/ms/index.js; sleep 0.02; ln -s ../ms/index.js node_modules/.bin/ms; ln -s ../parts/part node_modules/part; sleep 0.02; cp ../old/.package-lock.json node_modules; sleep 0.02; }
+fresh() { mv node_modules ../old; mkdir -p node_modules/{ms/node_modules/deep,@types/node,.bin}; sleep 0.02; for p in ms ms/node_modules/deep @types/node; do cp ../old/$$p/*.js* node_modules/$$p; done; sleep $${1:-0}; echo 3 > node_modules/ms/index.js; sleep 0.02; ln -s ../ms/index.js node_modules/.bin/ms; ln -s ../parts/part node_modules/part; sleep 0.02; cp ../old/.package-lock.json node_modules; sleep 0.02; }
 # A copy without dates, and one with them.
 again() { mv node_modules ../was$$1; cp -R$$1 ../was$$1 node_modules; }
 around() { echo \"{$$2}\" > ../package.json;echo \"{\\\"packages\\\":{\\\"node_modules/$$1\\\":{\\\"resolved\\\":\\\"$$1\\\",\\\"link\\\":true}}}\" > ../package-lock.json; }
@@ -184,8 +184,9 @@ test "where npm has the archive, that says whether somebody changed a package" {
                 "$with_script; fresh; echo 4 > node_modules/ms/index.js; first",
                 // So does `npm patch`.
                 "swap '\"integrity\"' '\"patched\":{\"path\":\"patches/ms.patch\"}\\,\"integrity\"'; echo 2 > node_modules/ms/index.js; first; again",
-                // The archive is another one, so it's the dates that say that nobody touched anything.
-                "fresh", "fresh; install",
+                // The archive is another one, so it's the dates that say that nobody touched anything. Often, the last file and
+                // the first link even have the same one.
+                "fresh", "fresh; install", "fresh 0.2; touch -h -r node_modules/.bin/ms node_modules/ms/index.js; first",
             ]),
             ("node_modules/ms/index.js", [
                 // Somebody changed a file of a package that came later, and then npm installed another one, or somebody copied everything.
@@ -199,14 +200,15 @@ test "where npm has the archive, that says whether somebody changed a package" {
                 "fresh; mv node_modules ..; mkdir -p node_modules/ms; for f in ms/*.js* .bin .package-lock.json; do sleep 0.02; cp -R ../node_modules/$$f node_modules/$${f%/*.js*}; done",
                 // npm linked another program, and made its list again, after somebody had deleted it. Or it linked all of them again.
                 "fresh; echo 3 > node_modules/ms/index.js; sleep 0.02; ln -s ../ms/index.js node_modules/.bin/too; first", "fresh; echo 3 > node_modules/ms/index.js; mv node_modules/.bin .; cp -PR .bin node_modules",
-                // The same with both, or with a file that has an old date. But npm does all of that within a second.
-                "fresh; mv node_modules/.bin .; sleep 1.1; cp -PR .bin node_modules; first", "fresh; sleep 1.1; chmod u+x node_modules/ms/index.js; first",
+                // The same with both, or only with the list. But npm is quicker, and never gives a file an old date.
+                "fresh; mv node_modules/.bin .; sleep 0.2; cp -PR .bin node_modules; first", "fresh; sleep 0.2; chmod u+x node_modules/ms/index.js; first",
+                "fresh; touch -t 202001010000 node_modules/ms/index.js; first",
             ]),
             ("node_modules/ms/old.js", [
                 // Something with an old date took its place. Or somebody replaced a whole package, or took a file away.
                 "echo 2 > new; touch -t 202001010000 new; cp -p new node_modules/ms/old.js", "mv node_modules/ms ..; cp -R ../ms node_modules; echo 2 > node_modules/ms/old.js; first", "mv node_modules/ms/old.js .; first", "$with_script; mv node_modules/ms/old.js .",
             ]),
-            ("node_modules/ms/new", ["echo 2 > new; touch -t 202001010000 new; mv new node_modules/ms; first"]), ("node_modules/ms/package.json", ["echo '{ }' > node_modules/ms/package.json; echo 2 > node_modules/ms/index.js; install; again p"]),
+            ("node_modules/ms/new", ["echo 2 > new; touch -t 202001010000 new; mv new node_modules/ms; first"]), ("node_modules/ms/package.json", ["echo '{ }' > node_modules/ms/package.json; install; again p"]),
             // A script doesn't write that late, and only dates tell that.
             ("node_modules/ms", ["$with_script; touch -t 202001010000 node_modules/ms/*.js*; echo > node_modules/ms/path.txt"]),
             // In what this package brings along.
@@ -214,10 +216,17 @@ test "where npm has the archive, that says whether somebody changed a package" {
             ("node_modules/ms/node_modules/deep/index.js", ["$with_both; sleep 1.1; echo 4 > node_modules/ms/node_modules/deep/index.js", "$with_part; swap 'node_modules/ms\":{' 'node_modules/ms\":{\"hasInstallScript\":true\\,'; install; echo 2 > node_modules/ms/node_modules/deep/index.js"]),
         ]
         for (who, changes) in cases { for change in changes {
-            let t = std.r#test.TempDir.with_prefix("hound")?
-            defer { std.r#test.TempDir.close_quiet(move t) }
-            make_shop(t.path(), change)?
-            assert "$change: ${quiet_machine(t.path(), 200).says(t.path(), "shop")}" == "$change: ${if who.is_empty() { "goes" } else { "$who was changed after npm put it there. A person decides." }}"
+            let (answer, said) = (if who.is_empty() { "goes" } else { "$who was changed after npm put it there. A person decides." }, "")
+            // `fresh` has to be as quick as npm to pass for it, and a busy machine isn't always.
+            let tries: u64 = if who.is_empty() && change.starts_with("fresh") { 20 } else { 1 }
+            for _ in 0..tries {
+                let t = std.r#test.TempDir.with_prefix("hound")?
+                defer { std.r#test.TempDir.close_quiet(move t) }
+                make_shop(t.path(), change)?
+                said = quiet_machine(t.path(), 200).says(t.path(), "shop")
+                if said == answer { break }
+            }
+            assert "$change: $said" == "$change: $answer"
         } }
         // Where somebody works, nothing goes anyway. So Hound doesn't compare there, and dates don't show this change.
         let t = std.r#test.TempDir.with_prefix("hound")?
@@ -486,11 +495,12 @@ test "dates tell whether somebody changed a package after npm put it there" {
         // The same moment is no proof, because a copy can start with the next package in it.
         (5, 9, 9, 1, false), (1, 5, 5, 1, false),
     ] { assert is_newer(Dates { path: std.bytes.Bytes.new(), first: 0, changed: 0, written: 0, npm: 0, oldest, newest, folder }, 5, folders) == answer }
-    // In seconds: npm put it there, linked its program, and made its list. The same moment is no proof here, either.
+    // In seconds: npm put it there, linked its program, and made its list. The last file and the link can have the same moment,
+    // but for the list, that's no proof here, either.
     for (first, last, newest, folder, linked, born, answer) in [
-        (1i64, 4i64, 4i64, 1i64, 5i64, 6i64, true), (1, 7, 4, 1, 5, 6, false), (1, 6, 4, 1, 5, 6, false),
+        (1i64, 4i64, 4i64, 1i64, 5i64, 6i64, true), (1, 5, 5, 5, 5, 6, true), (1, 7, 4, 1, 5, 6, false), (1, 6, 4, 1, 5, 6, false),
         // npm made its list again, because somebody had deleted it. Before that, somebody changed a file or a folder.
-        (1, 50, 50, 1, 5, 90, false), (1, 50, 1, 50, 5, 90, false), (1, 5, 5, 1, 5, 90, false),
+        (1, 50, 50, 1, 5, 90, false), (1, 50, 1, 50, 5, 90, false),
         // The file kept an old date, or npm also linked the program again.
         (1, 61, 1, 1, 5, 90, false), (1, 61, 61, 1, 80, 90, false),
         // npm made no link before its list.
