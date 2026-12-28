@@ -13,7 +13,7 @@ You need no memory for this repo. This page, [`todo.md`](todo.md) and [`attack.m
    `git fetch origin '+refs/heads/*:refs/remotes/origin/*' && git for-each-ref refs/remotes/origin --sort=-committerdate --format='%(committerdate:relative): %(refname:lstrip=3), %(subject)'`
 5. **Take one piece of work,** as [`todo.md`](todo.md#take-something) says. Push a branch for it before you start, so that others see it’s taken.
 6. **Let somebody else try to break it,** never yourself. `attack.md` says how, with a task to copy.
-7. **Open a pull request,** and change your line in `todo.md`. Whoever comes after you knows only what’s in there. If you changed Hound itself, let Macs and older versions of Linux try it first: `gh workflow run hound-slow-checks.yml --ref YOUR-BRANCH`.
+7. **Open a pull request,** and change your line in `todo.md`. Whoever comes after you knows only what’s in there. Many boxes have no `gh` yet: `apt-get install gh`. If you changed Hound itself, let Macs and older versions of Linux try it first: `gh workflow run hound-slow-checks.yml --ref YOUR-BRANCH`.
 
 ## If you lead
 
