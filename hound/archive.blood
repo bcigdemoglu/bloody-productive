@@ -20,7 +20,8 @@ pub fn as_packed(archive: [u8], top: [u8], folders: Vec<std.bytes.Bytes>) -> (Pa
     // The name comes out of a list that anybody can write, and to open some devices already does something.
     if kind(archive) != PLAIN { return unknown }
     let .Ok(file) = (try open(archive)) else { return unknown }
-    let answer = (try compare(file.borrow(), top, folders)).ok() ?? unknown
+    // Python keeps what it has read in folders with that name, such as when it compiles another package.
+    let answer = (try compare(file.borrow(), top, folders.filter { f => name_of(f) != b"__pycache__" })).ok() ?? unknown
     std.os.close_quiet(move file)
     answer
 }
@@ -30,8 +31,6 @@ priv fn compare(move archive: std.os.BorrowedFd, top: [u8], folders: Vec<std.byt
     let (names, all, known, seen): (u64, Map<FileId, i64>, Set<FileId>, Set<FileId>) = (0, Map.new(), Set.new(), Set.new())
     let (buf, long) = (std.bytes.Bytes.zeroed(BUFFER), std.bytes.Bytes.new())
     for folder in folders {
-        // Python keeps what it has read in there, such as when it compiles another package.
-        if name_of(folder) == b"__pycache__" { continue }
         let saw_all = read_at(folder, mut buf) { _, e => if !e.is_folder { names += 1; all.insert(e.id, (all.get_cloned(e.id) ?? 0) + 1) } }
         if !saw_all { return (.Other, folder.clone()) }
     }
@@ -42,20 +41,21 @@ priv fn compare(move archive: std.os.BorrowedFd, top: [u8], folders: Vec<std.byt
         let head = a.next(BLOCK)?.to_vec()
         if head[0] == 0 { break }
         let (kind, size) = (head[156], 0u64)
-        for b in head[124..136] { if b >= '0' && b < '8' { size = size * 8 + (b - '0').to_u64() } }
+        for b in head[124..136] { if b >= '0' { size = size * 8 + (b - '0').to_u64() } }
         // Whatever size a folder claims to have, nothing follows.
         a.left = if kind == '5' { 0 } else { (size + BLOCK - 1) / BLOCK * BLOCK }
-        // A long name comes before its file, as a file of its own.
+        // A long name comes before its file, as a file of its own. If it has a line end in it, the package stays.
         if kind == 'x' || kind == 'L' {
             let more = text(a.next(std.num.min(size, BUFFER))?)
             let from = if kind == 'L' { 0 } else { std.bytes.find(more, 0, more.len, b" path=") + 6 }
-            if from < more.len { long = std.bytes.Bytes.from_vec(more[from..if kind == 'L' { more.len } else { std.bytes.find_byte(more, from, more.len, '\n') }].to_vec()) }
+            if from < more.len { long = std.bytes.Bytes.from_vec(more[from..std.bytes.find_byte(more, from, more.len, '\n')].to_vec()) }
             continue
         }
-        let name = if head[262] == 0 && head[345] != 0 { under(text(head[345..500]), text(head[..100])) } else { std.bytes.Bytes.from_vec(text(head[..100]).to_vec()) }
+        // The start of a path can be further back. Only `tar --incremental` has something else there, and then the package stays, too.
+        let name = if head[345] != 0 { under(text(head[345..500]), text(head[..100])) } else { std.bytes.Bytes.from_vec(text(head[..100]).to_vec()) }
         if !long.is_empty() { name = std.mem.take(mut long) }
         // npm leaves out links, and the folder around everything.
-        if !(kind == '0' || kind == '7' || kind == 0) || name.view_of().ends_with(b"/") { continue }
+        if !(kind == '0' || kind == 0) || name.view_of().ends_with(b"/") { continue }
         let (start, path) = (std.bytes.find_byte(name, 0, name.len(), '/'), std.bytes.Bytes.from_vec(top.to_vec()))
         path.push_bytes(name.view_range(start, name.len()))
         if path.view_of().ends_with(b"/.gitignore") { path.truncate(path.len() - 9); path.push_str("npmignore") }
@@ -73,7 +73,7 @@ priv fn compare(move archive: std.os.BorrowedFd, top: [u8], folders: Vec<std.byt
     while a.zip.next(mut a.all, BUFFER)? is .Some(_) { a.all.clear() }
     // Where a folder or a link took the place of something, only the package's own name is sure.
     let (is_other, which) = (seen.len() < known.len(), std.bytes.Bytes.from_vec(top.to_vec()))
-    for folder in folders { if name_of(folder) != b"__pycache__" { let _ = read_at(folder, mut buf) { name, e => if !e.is_folder && !seen.contains(e.id) && known.contains(e.id) == is_other { which = under(folder, name) } } } }
+    for folder in folders { let _ = read_at(folder, mut buf) { name, e => if !e.is_folder && !seen.contains(e.id) && known.contains(e.id) == is_other { which = under(folder, name) } } }
     (if is_other { .Other } else if seen.len() < names { .More } else { .Same }, which)
 }
 
@@ -105,8 +105,9 @@ priv fn Archive.compare_next(mut a: Archive, path: [u8], size: u64, length: u64,
         }
         let mine: [u8] = buf.slice_mut(0, BUFFER)
         let n = file.pread(mut mine, at)?
-        if at == 0 { was_built = is_program(mine[..n]) && !is_program(next) }
-        is_same = n >= next.len() && mine[..next.len()] == next
+        was_built = is_program(mine[..n]) && !is_program(next)
+        // If it's shorter, the last line notices.
+        is_same = mine[..next.len()] == next
         at += next.len()
         if !is_same || from == size { break }
     }
