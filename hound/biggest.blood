@@ -14,18 +14,26 @@ pub fn Found.node_modules(f: Found, leftovers: Vec<(std.bytes.Bytes, Row)> = [])
     all
 }
 
+/// Links that can lead to another project: those called `node_modules`, and those among packages. After `npm link` or `yarn link`, one of them
+/// is a link to the project it's made in, which has packages of its own.
+pub fn Found.links(f: Found, guarded: Vec<std.bytes.Bytes>) -> Vec<std.bytes.Bytes> needs { std.os.Libc, Sys } {
+    let (links, target): (Vec<std.bytes.Bytes>, [u8; 4096]) = ([], [0u8; 4096])
+    for i in 1..f.places.len() {
+        if f.places[i].is_folder || f.places[i].name != b"node_modules" { continue }
+        let path = f.path(i.to_u32())
+        if (try LinuxSys.readlink(ending_in_zero(path), mut target)) is .Ok(len) && !leads_into(guarded, around(path), target[0..len.to_u64()]) { links.push(path) }
+    }
+    for p in f.node_modules() { links_out(f.path(p), guarded) { path, _ => links.push(std.bytes.Bytes.from_vec(path.to_vec())) } }
+    links
+}
+
 /// Biggest first, at most ten, and no more than it takes to explain nine tenths of everything.
 /// None of them lies inside another, and all are bigger than `small`.
 pub fn Found.biggest(f: Found, small: u64, home: [u8]) -> Vec<u32> {
     let big: Vec<u32> = []
     for i in 1..f.places.len() { if f.places[i].bytes > small { big.push(i.to_u32()) } }
-    big.sort_by { a, b =>
-        match f.places[b.to_u64()].bytes.cmp(f.places[a.to_u64()].bytes) {
-            // Always in the same order, whichever worker came first. And a folder before its parts.
-            .Equal => std.bytes.cmp(f.path(a), f.path(b)),
-            other => other,
-        }
-    }
+    // Always in the same order, whichever worker came first. And a folder before its parts.
+    arrange(mut big, { a, b => f.places[a.to_u64()].bytes > f.places[b.to_u64()].bytes || (f.places[a.to_u64()].bytes == f.places[b.to_u64()].bytes && std.bytes.cmp(f.path(a), f.path(b)) == .Less) })
     let wanted = f.parts(0, big, home)
     let explained: u64 = 0
     let few: Vec<u32> = []

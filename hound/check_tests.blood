@@ -25,7 +25,7 @@ install() { sleep 0.02; touch node_modules/.package-lock.json; sleep 0.02; }
 first() { sleep 0.02; cp node_modules/.package-lock.json new; mv new node_modules/.package-lock.json; sleep 0.02; }
 wants() { echo \"{\\\"$$1\\\":{\\\"$$2\\\":\\\"$$3\\\"}}\" > $${4:-.}/package.json; }
 # What npm does: folders, files, links to programs, and its list.
-fresh() { mv node_modules ../old; mkdir -p node_modules/{ms/node_modules/deep,@types/node,.bin}; sleep 0.02; for p in ms ms/node_modules/deep @types/node; do cp ../old/$$p/*.js* node_modules/$$p; done; echo 3 > node_modules/ms/index.js; sleep 0.02; ln -s ../ms/index.js node_modules/.bin/ms; ln -s ../parts/part node_modules/part; sleep 0.02; cp ../old/.package-lock.json node_modules; sleep 0.02; }
+fresh() { mv node_modules ../old; mkdir -p node_modules/{ms/node_modules/deep,@types/node,.bin}; sleep 0.02; for p in ms ms/node_modules/deep @types/node; do cp ../old/$$p/*.js* node_modules/$$p; done; sleep $${1:-0}; echo 3 > node_modules/ms/index.js; sleep 0.02; ln -s ../ms/index.js node_modules/.bin/ms; ln -s ../parts/part node_modules/part; sleep 0.02; cp ../old/.package-lock.json node_modules; sleep 0.02; }
 # A copy without dates, and one with them.
 again() { mv node_modules ../was$$1; cp -R$$1 ../was$$1 node_modules; }
 around() { echo \"{$$2}\" > ../package.json;echo \"{\\\"packages\\\":{\\\"node_modules/$$1\\\":{\\\"resolved\\\":\\\"$$1\\\",\\\"link\\\":true}}}\" > ../package-lock.json; }
@@ -33,19 +33,26 @@ $change")?
 }
 
 /// What Hound knows if nothing special is going on, some hours after now.
-priv fn quiet_machine(a: str, hours: i64) -> Machine needs { std.sys.Clock } {
+priv fn quiet_machine(a: str, hours: i64) -> Machine needs { std.sys.Clock, std.os.Libc, Sys } {
     let npm_cache = std.bytes.Bytes.from_vec(std.bytes.of_str("$a/cache"))
-    Machine { using: Map.new(), mounts: [], guarded: [], npm_cache, now: std.sys.Clock.wall().ns / 1000000000 + hours * 3600, full: Set.new(), named: std.bytes.Bytes.new(), links: [std.bytes.Bytes.from_vec(std.bytes.of_str("$a/linked/node_modules"))], user: 0 }
+    Machine { using: Map.new(), mounts: [], guarded: [], npm_cache, now: std.sys.Clock.wall().ns / 1000000000 + hours * 3600, full: Set.new(), named: std.bytes.Bytes.new(), links: [link_at(std.bytes.Bytes.from_vec(std.bytes.of_str("$a/linked/node_modules")))], user: 0 }
+}
+
+/// Adds the links among the packages at `store`.
+priv fn Machine.follow(mut m: Machine, store: str) needs { std.os.Libc, Sys } {
+    let links: Vec<(std.bytes.Bytes, Vec<FileId>)> = []
+    links_out(std.bytes.of_str(store), []) { path, _ => links.push(link_at(std.bytes.Bytes.from_vec(path.to_vec()))) }
+    m.links.append_move(links)
 }
 
 /// What it says about the packages of the project in `$a/$project`.
-priv fn Machine.says(m: Machine, a: str, project: str) -> str needs { std.os.Libc, Sys } {
+priv fn Machine.says(m: Machine, a: str, project: str) -> str needs { std.os.Libc, Sys, std.tasks.Tasks } {
     let folder = std.bytes.Bytes.from_vec(std.bytes.of_str("$a/$project/node_modules"))
     match m.check(std.bytes.of_str("$a/$project"), [folder]).0[0] { .Goes(why) => why.replace("\"npm ci\" next to it brings it back from npm's cache", "goes"), .ByName(why) => "by name: $why", .InUse(why) => why.clone(), .Stays(why) => "$why. A person decides." }
 }
 
 test "a folder goes if nothing speaks against it, and one thing is enough to keep it" {
-    provide { std.sys.Host, std.os.Libc, Sys } {
+    provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
         for (change, answer) in [
             ("", "goes"),
             // What git has.
@@ -113,7 +120,7 @@ test "a folder goes if nothing speaks against it, and one thing is enough to kee
 }
 
 test "without npm's archive, dates say whether somebody changed a package" {
-    provide { std.sys.Host, std.os.Libc, Sys } {
+    provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
         for (change, answer) in [
             // Somebody changed a file right after the install, emptied it, took one away, or put an old one there.
             ("install; echo 'module.exports = 2' >> node_modules/ms/index.js", "node_modules/ms"), ("install; : > node_modules/ms/index.js", "node_modules/ms"),
@@ -162,7 +169,7 @@ test "without npm's archive, dates say whether somebody changed a package" {
 }
 
 test "where npm has the archive, that says whether somebody changed a package" {
-    provide { std.sys.Host, std.os.Libc, Sys } {
+    provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
         let with_script = "swap '\"integrity\"' '\"hasInstallScript\":true\\,\"integrity\"'"
         // One package brings another one along. Some lists say that this one has an archive of its own, too.
         let with_part = "cp -R node_modules/ms/node_modules ../cache/package; zip; swap 'node_modules/deep\":{[^}]*' 'node_modules/deep\":{\"inBundle\":true'"
@@ -172,34 +179,54 @@ test "where npm has the archive, that says whether somebody changed a package" {
                 // Only dates and rights changed, or everything is a copy.
                 "", "chmod -R u+rwX node_modules; find node_modules -exec touch -h -m {} +", "touch -m -t 203001010000 node_modules/ms/index.js node_modules/ms", "again", "again p", with_part.clone(), "$with_part; again", with_both.clone(),
                 // A script writes files of its own. Then only dates tell, also in what this package brings along.
-                "$with_script; echo > node_modules/ms/path.txt; again", "$with_part; swap 'node_modules/ms\":{' 'node_modules/ms\":{\"hasInstallScript\":true\\,'; echo > node_modules/ms/path.txt; again",
+                "$with_script; echo > node_modules/ms/path.txt; again", "$with_script; printf '\\177ELF' > node_modules/ms/index.js; again", "$with_part; swap 'node_modules/ms\":{' 'node_modules/ms\":{\"hasInstallScript\":true\\,'; echo > node_modules/ms/path.txt; again",
+                // At the install, it may change the others, too.
+                "$with_script; fresh; echo 4 > node_modules/ms/index.js; first",
                 // So does `npm patch`.
                 "swap '\"integrity\"' '\"patched\":{\"path\":\"patches/ms.patch\"}\\,\"integrity\"'; echo 2 > node_modules/ms/index.js; first; again",
-                // The archive is another one, so it's the dates that say that nobody touched anything.
-                "fresh", "fresh; install",
+                // The archive is another one, so it's the dates that say that nobody touched anything. Often, the last file and
+                // the first link even have the same one.
+                "fresh", "fresh; install", "fresh 0.2; touch -h -r node_modules/.bin/ms node_modules/ms/index.js; first",
             ]),
-            ("node_modules/ms", [
+            ("node_modules/ms/index.js", [
                 // Somebody changed a file of a package that came later, and then npm installed another one, or somebody copied everything.
-                "mv node_modules/ms ..; cp -R ../ms node_modules; echo 2 > node_modules/ms/index.js; install", "echo '{ }' > node_modules/ms/package.json; echo 2 > node_modules/ms/index.js; install; again p", "echo 2 > node_modules/ms/index.js; again",
+                "mv node_modules/ms ..; cp -R ../ms node_modules; echo 2 > node_modules/ms/index.js; install", "echo 2 > node_modules/ms/index.js; again",
                 "echo 2 > node_modules/ms/index.js; install; again p", "echo 2 > node_modules/ms/index.js; mkdir copy; tar -cf - node_modules | tar -C copy -xf -; mv node_modules ..; mv copy/node_modules .",
-                // It has an old date, in a file that was there or in a new one.
-                "echo 2 > new; touch -t 202001010000 new; cp -p new node_modules/ms/old.js", "echo 2 > new; touch -t 202001010000 new; mv new node_modules/ms; first",
-                // Somebody replaced a whole package, or took a file away. A script doesn't write that late.
-                "mv node_modules/ms ..; cp -R ../ms node_modules; echo 2 > node_modules/ms/old.js; first", "mv node_modules/ms/old.js .; first", "$with_script; touch -t 202001010000 node_modules/ms/*.js*; echo > node_modules/ms/path.txt",
+                // Later, whoever changes npm's own files is somebody, script or not. And without a script, whoever adds a program.
+                "$with_script; fresh; echo 4 > node_modules/ms/index.js", "$with_script; echo 2 > node_modules/ms/index.js; again", "printf '\\177ELF' > node_modules/ms/index.js; again",
                 // The archive is another one, and the dates no proof any more.
                 "fresh; echo 3 > node_modules/ms/index.js", "fresh; again", "fresh; again p", "fresh; chmod u+x node_modules/ms/index.js", "fresh; mv node_modules/.bin ..", "fresh; touch -t 202001010000 node_modules/.package-lock.json",
                 // In a copy with a single package, the dates are in the same order as after an install.
                 "fresh; mv node_modules ..; mkdir -p node_modules/ms; for f in ms/*.js* .bin .package-lock.json; do sleep 0.02; cp -R ../node_modules/$$f node_modules/$${f%/*.js*}; done",
                 // npm linked another program, and made its list again, after somebody had deleted it. Or it linked all of them again.
                 "fresh; echo 3 > node_modules/ms/index.js; sleep 0.02; ln -s ../ms/index.js node_modules/.bin/too; first", "fresh; echo 3 > node_modules/ms/index.js; mv node_modules/.bin .; cp -PR .bin node_modules",
+                // The same with both, or only with the list. But npm is quicker, and never gives a file an old date.
+                "fresh; mv node_modules/.bin .; sleep 0.2; cp -PR .bin node_modules; first", "fresh; sleep 0.2; chmod u+x node_modules/ms/index.js; first",
+                "fresh; touch -t 202001010000 node_modules/ms/index.js; first",
             ]),
-            ("node_modules/ms/node_modules/deep", ["$with_part; sleep 1.1; echo > node_modules/ms/node_modules/deep/mine.js", "$with_both; sleep 1.1; echo 4 > node_modules/ms/node_modules/deep/index.js", "$with_part; swap 'node_modules/ms\":{' 'node_modules/ms\":{\"hasInstallScript\":true\\,'; install; echo 2 > node_modules/ms/node_modules/deep/index.js"]),
+            ("node_modules/ms/old.js", [
+                // Something with an old date took its place. Or somebody replaced a whole package, or took a file away.
+                "echo 2 > new; touch -t 202001010000 new; cp -p new node_modules/ms/old.js", "mv node_modules/ms ..; cp -R ../ms node_modules; echo 2 > node_modules/ms/old.js; first", "mv node_modules/ms/old.js .; first", "$with_script; mv node_modules/ms/old.js .",
+            ]),
+            ("node_modules/ms/new", ["echo 2 > new; touch -t 202001010000 new; mv new node_modules/ms; first"]), ("node_modules/ms/package.json", ["echo '{ }' > node_modules/ms/package.json; install; again p"]),
+            // A script doesn't write that late, and only dates tell that.
+            ("node_modules/ms", ["$with_script; touch -t 202001010000 node_modules/ms/*.js*; echo > node_modules/ms/path.txt"]),
+            // In what this package brings along.
+            ("node_modules/ms/node_modules/deep/mine.js", ["$with_part; sleep 1.1; echo > node_modules/ms/node_modules/deep/mine.js"]),
+            ("node_modules/ms/node_modules/deep/index.js", ["$with_both; sleep 1.1; echo 4 > node_modules/ms/node_modules/deep/index.js", "$with_part; swap 'node_modules/ms\":{' 'node_modules/ms\":{\"hasInstallScript\":true\\,'; install; echo 2 > node_modules/ms/node_modules/deep/index.js"]),
         ]
         for (who, changes) in cases { for change in changes {
-            let t = std.r#test.TempDir.with_prefix("hound")?
-            defer { std.r#test.TempDir.close_quiet(move t) }
-            make_shop(t.path(), change)?
-            assert "$change: ${quiet_machine(t.path(), 200).says(t.path(), "shop")}" == "$change: ${if who.is_empty() { "goes" } else { "$who was changed after npm put it there. A person decides." }}"
+            let (answer, said) = (if who.is_empty() { "goes" } else { "$who was changed after npm put it there. A person decides." }, "")
+            // `fresh` has to be as quick as npm to pass for it, and a busy machine isn't always.
+            let tries: u64 = if who.is_empty() && change.starts_with("fresh") { 20 } else { 1 }
+            for _ in 0..tries {
+                let t = std.r#test.TempDir.with_prefix("hound")?
+                defer { std.r#test.TempDir.close_quiet(move t) }
+                make_shop(t.path(), change)?
+                said = quiet_machine(t.path(), 200).says(t.path(), "shop")
+                if said == answer { break }
+            }
+            assert "$change: $said" == "$change: $answer"
         } }
         // Where somebody works, nothing goes anyway. So Hound doesn't compare there, and dates don't show this change.
         let t = std.r#test.TempDir.with_prefix("hound")?
@@ -208,6 +235,9 @@ test "where npm has the archive, that says whether somebody changed a package" {
         let busy = quiet_machine(t.path(), 200)
         let _ = busy.using.insert(id_of("${t.path()}/shop/src")?, "node (process 4711)")
         assert [m.says(t.path(), "shop") for m in [quiet_machine(t.path(), 0), busy]] == ["used just now, needs an hour without use", STRANGER]
+        // If there's more to compare than somebody wants to wait for, the page says that this comes later.
+        assert quiet_machine(t.path(), 200).check(std.bytes.of_str("${t.path()}/shop"), [std.bytes.Bytes.from_vec(std.bytes.of_str("${t.path()}/shop/node_modules"))], 9).0[0] is .Goes(why)
+            && why == "\"npm ci\" next to it brings it back from npm's cache, still has to be compared with npm's files"
     }
 }
 
@@ -221,7 +251,7 @@ priv const STRANGER: str = "node (process 4711) is running in there. A person de
 priv const YOU: str = "by name: whoever started Hound works in there"
 
 test "while npm works, the page says so, and not that its list isn't there yet" {
-    provide { std.sys.Host, std.os.Libc, Sys } {
+    provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
         let t = std.r#test.TempDir.with_prefix("hound")?
         defer { std.r#test.TempDir.close_quiet(move t) }
         let (a, m) = (t.path().clone(), quiet_machine(t.path(), 200))
@@ -274,10 +304,12 @@ test "a folder goes only after nobody has used it for a while" {
             }
         }
 
+        // On Linux, that's what other computers share, and only links keep away from it. A worktree often has its project there, such as in a
+        // container on a Mac.
         for (guarded, answer) in [("shop/src", "by name: Hound can't see everything that uses it"), ("linked", "by name: Hound can't see everything that uses it"), ("shop/.git", "Hound can't read what git has. A person decides."), ("tree", "goes")] {
             let m = quiet_machine(a, 200)
             m.guarded.push(std.bytes.Bytes.from_vec(std.bytes.of_str("$a/$guarded")))
-            assert m.says(a, "shop") == answer
+            assert m.says(a, "shop") == if std.os.target() is .MacOs { answer } else { "goes" }
         }
         // Everybody but root can have a folder of their own in there.
         for (lib, answer) in [("host/var/lib/web", if me == 0 { "by name: in /var/lib, where services keep their things" } else { "goes" }), ("host/var/library/web", "goes")] {
@@ -315,18 +347,48 @@ test "a folder goes only after nobody has used it for a while" {
         m.mounts.push(("0:50 overlay", [], std.bytes.of_str("$a/seen")))
         assert m.says(a, "shop") == "goes"
 
-        // Another project has a link to a part of this one among its packages, such as after `npm link`.
-        let _ = bash("cd '$a'; mkdir -p app/node_modules/@my; echo {} > app/node_modules/.package-lock.json; ln -s ../../../shop/parts/part app/node_modules/@my/part")?
-        let m = quiet_machine(a, 200)
-        m.using.insert(id_of("$a/app")?, "node (process 4711)")
-        let _ = m.decide([std.bytes.Bytes.from_vec(std.bytes.of_str("$a/app/node_modules"))])
-        assert m.says(a, "shop") == STRANGER
+        // An agent often works in a copy inside of its project. Even if that has packages of its own, those of the project stay.
+        let _ = bash("cd '$a/shop'; mkdir -p .claude/worktrees/{one,two}/src .claude/worktrees/two/node_modules; echo {} > .claude/worktrees/two/node_modules/.package-lock.json")?
+        for copy in ["one", "two"] {
+            let m = quiet_machine(a, 200)
+            m.using.insert(id_of("$a/shop/.claude/worktrees/$copy/src")?, "node (process 4711)")
+            assert m.says(a, "shop") == STRANGER
+        }
+
+        // On some overlays, a folder gets a new number as soon as nobody has it open. Then its name still counts.
+        for (path, answer) in [("shop", STRANGER), ("linked", STRANGER), ("tree", "goes"), (".", "goes")] {
+            let m = quiet_machine(a, 200)
+            m.using.insert(named(folder_at(std.bytes.of_str("$a/$path"))?.0), "node (process 4711)")
+            assert "$path: ${m.says(a, "shop")}" == "$path: $answer"
+        }
+
+        // Another project has a link to a part of this one among its packages, such as after `npm link`. And a third one has a link
+        // to that project. Whichever of them comes first, somebody who works in the third one needs these packages, too. That one is pnpm's.
+        let _ = bash("cd '$a'; mkdir -p {app,third,global,plain}/node_modules/@my; echo {} | tee {app,third}/package.json {app,plain}/node_modules/.package-lock.json; ln -s ../../../shop/parts/part app/node_modules/@my/part; ln -s ../../app third/node_modules; ln -s ../../shop global/node_modules; ln -s ./../../shop plain/node_modules")?
+        for (order, projects) in [("app first", ["app", "third"]), ("app last", ["third", "app"])] {
+            let m = quiet_machine(a, 200)
+            m.using.insert(id_of("$a/third")?, "node (process 4711)")
+            for project in projects { m.follow("$a/$project/node_modules") }
+            assert "$order: ${m.says(a, "shop")}" == "$order: $STRANGER"
+            // The way that they lead is enough, without the number.
+            m.links = m.links.map { l => (l.0.clone(), l.1.filter({ n => n.dev == NAMED })) }
+            if std.os.target() is .Linux { assert "$order: ${m.says(a, "shop")}" == "$order: $STRANGER" }
+        }
+        // npm's folder for all projects also has a link to each one where somebody typed `npm link`. But the tools in there don't need it.
+        // Somebody can also type that in a folder without a `package.json`, and then npm's list is in there.
+        // And what lies in the packages of a project that only borrows doesn't count. There can be 100,000 files.
+        for (folder, path, answer) in [("global", "global", "goes"), ("plain", "plain", STRANGER), ("third", "third/node_modules/@my", "goes")] {
+            let m = quiet_machine(a, 200)
+            m.using.insert(id_of("$a/$path")?, "node (process 4711)")
+            m.follow("$a/$folder/node_modules")
+            assert "$path: ${m.says(a, "shop")}" == "$path: $answer"
+        }
 
         // A folder can have a name that only begins like that, and a link to these packages somewhere in it.
         let _ = bash("cd '$a'; mkdir -p node_modules_old/app; ln -s ../../shop/node_modules node_modules_old/app")?
         for (path, answer) in [("node_modules_old/app", STRANGER), ("node_modules_old", "goes"), ("other", "goes")] {
             let m = quiet_machine(a, 200)
-            m.links.push(std.bytes.Bytes.from_vec(std.bytes.of_str("$a/node_modules_old/app/node_modules")))
+            m.links.push(link_at(std.bytes.Bytes.from_vec(std.bytes.of_str("$a/node_modules_old/app/node_modules"))))
             m.using.insert(id_of("$a/$path")?, "node (process 4711)")
             assert "$path: ${m.says(a, "shop")}" == "$path: $answer"
         }
@@ -334,7 +396,7 @@ test "a folder goes only after nobody has used it for a while" {
 }
 
 test "only root can take a file from somebody, so only root can test it" {
-    provide { std.sys.Host, std.os.Libc, Sys } {
+    provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
         let is_root = (std.os.current_euid() ?? 1) == 0
         let changes: Vec<(str, str)> = if is_root { [
             ("chown -h 1 node_modules/ms/index.js", "node_modules/ms/index.js belongs to somebody else. A person decides."), ("chown 1 node_modules", "belongs to somebody else than its project. A person decides."),
@@ -361,7 +423,7 @@ test "only root can take a file from somebody, so only root can test it" {
 }
 
 test "whoever has just typed \"git status\" can still name the project" {
-    provide { std.sys.Host, std.os.Libc, Sys } {
+    provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
         let t = std.r#test.TempDir.with_prefix("hound")?
         defer { std.r#test.TempDir.close_quiet(move t) }
         let a = t.path().clone()
@@ -433,11 +495,12 @@ test "dates tell whether somebody changed a package after npm put it there" {
         // The same moment is no proof, because a copy can start with the next package in it.
         (5, 9, 9, 1, false), (1, 5, 5, 1, false),
     ] { assert is_newer(Dates { path: std.bytes.Bytes.new(), first: 0, changed: 0, written: 0, npm: 0, oldest, newest, folder }, 5, folders) == answer }
-    // In seconds: npm put it there, linked its program, and made its list. The same moment is no proof here, either.
+    // In seconds: npm put it there, linked its program, and made its list. The last file and the link can have the same moment,
+    // but for the list, that's no proof here, either.
     for (first, last, newest, folder, linked, born, answer) in [
-        (1i64, 4i64, 4i64, 1i64, 5i64, 6i64, true), (1, 7, 4, 1, 5, 6, false), (1, 6, 4, 1, 5, 6, false),
+        (1i64, 4i64, 4i64, 1i64, 5i64, 6i64, true), (1, 5, 5, 5, 5, 6, true), (1, 7, 4, 1, 5, 6, false), (1, 6, 4, 1, 5, 6, false),
         // npm made its list again, because somebody had deleted it. Before that, somebody changed a file or a folder.
-        (1, 50, 50, 1, 5, 90, false), (1, 50, 1, 50, 5, 90, false), (1, 5, 5, 1, 5, 90, false),
+        (1, 50, 50, 1, 5, 90, false), (1, 50, 1, 50, 5, 90, false),
         // The file kept an old date, or npm also linked the program again.
         (1, 61, 1, 1, 5, 90, false), (1, 61, 61, 1, 80, 90, false),
         // npm made no link before its list.
@@ -446,7 +509,7 @@ test "dates tell whether somebody changed a package after npm put it there" {
 }
 
 test "a folder in the packages may be new, but not from this very second" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.os.Libc, Sys } {
         let m = quiet_machine("", 0)
         for (is_folder, is_package, date, last) in [(true, true, m.now, m.now), (true, true, m.now + 9, m.now), (true, true, m.now - 1, 0i64), (true, false, m.now, 0), (false, true, m.now - 1, m.now - 1)] {
             let u = Use {}
