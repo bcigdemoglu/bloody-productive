@@ -89,10 +89,11 @@ GitHub builds every file in public and signs which commit it came from. Its own 
 gh attestation verify hound-Linux-x86_64 --repo bcigdemoglu/bloody-productive
 ```
 
-Or trust nobody and build it yourself. The same commit gives the same bytes, so get [our repo](https://github.com/bcigdemoglu/bloody-productive) and go to the release’s commit, such as with `git checkout hound-v0.1.0`. Then type what GitHub runs, too. It takes Ubuntu 24.04 with [Blood](https://github.com/anomalyco/blood#get-started):
+Or trust nobody and build it yourself. The same commit gives the same bytes, so get [our repo](https://github.com/bcigdemoglu/bloody-productive) and go to the release’s commit, such as with `git checkout hound-v0.1.0`. Then type what GitHub runs, too. It takes Ubuntu 24.04, and the second line gets the right version of [Blood](https://github.com/anomalyco/blood):
 
 ```sh
 sudo apt-get install --update --no-install-recommends clang lld musl-dev libgcc-14-dev
+sh .github/install-blood.sh
 blood run .github/steps.blood -- build hound out/hound-Linux-x86_64
 ```
 
