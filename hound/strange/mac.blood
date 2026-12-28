@@ -34,6 +34,7 @@ pub fn clean_a_mac(hound: str) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys
         tell("a project that goes on other machines, too, unless somebody names it", in_the_cloud(hound, "$all/cloud")?)?,
         tell("a program that stands in a folder that's closed to Hound", clean_there("$all/apart", "sandbox-exec -f $all/apart.rules $hound clean $all/apart", ["node_modules"], ["\nDeleted. "])?)?,
         tell("a program in the project itself, whatever a sandbox hides", in_sandboxes(hound, "$all/busy")?)?,
+        tell("a program in a project beside it that borrows its packages", borrowed(hound, "$all/busy")?)?,
         tell("as root, who sees everybody's programs", clean_there("$all/root", "sudo $hound clean $all/root", ["node_modules"], ["\nDeleted. "])?)?,
         tell("$LITTLE little projects beside a build that starts programs all the time", beside_a_build(hound, all))?,
         tell("a network drive whose server is gone", dead_drive(hound, home, all)?)?,
@@ -126,7 +127,7 @@ priv fn copies(hound: str, all: str) -> Vec<str> needs { std.sys.Fs, std.sys.Pro
 /// On somebody's own Mac, a question comes up on the screen as soon as a program opens one of these folders, and
 /// with nobody there, that program waits for hours. GitHub's Macs don't ask. So here, macOS kills Hound as soon as
 /// it opens one, and it may write nothing.
-priv fn asks_nobody(hound: str, home: str, all: str) -> Vec<str> needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+priv fn asks_nobody(hound: str, home: str, all: str) -> Vec<str> needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
     let rules = "(version 1) (allow default) (deny file-write*) (deny file-read-data (subpath \"/Library/Application Support/com.apple.TCC\"))"
     let folders = [
         "Desktop", "Documents", "Downloads", "Library/Mobile Documents", "Library/CloudStorage", "Library/Containers", "Library/Group Containers", "Library/Photos",
@@ -139,6 +140,11 @@ priv fn asks_nobody(hound: str, home: str, all: str) -> Vec<str> needs { std.sys
     }
     std.sys.write_text("$all/asks", rules)?
     let faults: Vec<str> = []
+    // One program stands in such a folder, in a project with packages, and another one has a link to that project among its own.
+    for folder in ["$home/Documents/app", "$all/borrows"] { std.sys.Fs.make_dir_all("$folder/node_modules")?; std.sys.write_text("$folder/package.json", "{}")? }
+    run("/", "ln -s $home/Documents/app $all/borrows/node_modules")?
+    let (inside, beside) = (stand_in("$home/Documents/app")?, stand_in("$all/borrows")?)
+    defer { std.sys.IoChild.abort(move inside); std.sys.IoChild.abort(move beside) }
     if !say("/", "sandbox-exec -f $all/asks $hound $home/Documents")?.is_empty() { faults.push("macOS kills nobody who opens one of these folders, so this proves nothing") }
     for (line, last) in [("$hound", "\nNext: "), ("$hound clean", "\nNot enough room? Ask a person what else can go. This shows what's there: hound\n")] {
         let page = say("/", "sandbox-exec -f $all/asks $line")?
@@ -223,6 +229,16 @@ priv fn in_sandboxes(hound: str, project: str) -> Vec<str> needs { std.sys.Fs, s
         if !wrong.is_empty() { faults.push("with $rules: ${std.text.join(wrong, "\n")}") }
     }
     faults
+}
+
+/// The packages stay, too, while a program stands in another project that has a link to this one, as pnpm and Yarn make them.
+priv fn borrowed(hound: str, project: str) -> Vec<str> needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    std.sys.Fs.make_dir_all("$project.app/node_modules/@my")?
+    std.sys.write_text("$project.app/package.json", "{}")?
+    run("/", "ln -s ../../../${std.path.file_name(project) ?? ""} $project.app/node_modules/@my/lib")?
+    let sleeper = stand_in("$project.app")?
+    defer { std.sys.IoChild.abort(move sleeper) }
+    clean_there(project, "$hound clean $project", [], ["sleep (process ${sleeper.pid()}) is running in there. A person decides."])?
 }
 
 /// Cleans one little project after the other while others compile and start tiny programs, as `./configure`
