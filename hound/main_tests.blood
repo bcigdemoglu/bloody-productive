@@ -104,9 +104,9 @@ test "every list has its reason, and the numbers add up" {
         defer { std.r#test.TempDir.close_quiet(move t) }
         let a = t.path().clone()
         for (name, change) in [
-            ("1", "fallocate -l 90500K node_modules/ms/big; first"), ("2", "fallocate -l 50500K node_modules/ms/big; mkdir node_modules/ms/build; mkdir node_modules/ms/build/Release; first"),
+            ("1", "fallocate -l 90500K node_modules/.cache/big"), ("2", "fallocate -l 50500K node_modules/.cache/big; mkdir -p node_modules/ms/build/Release"),
             // Somebody read it in a year that's still to come.
-            ("3", "fallocate -l 30500K node_modules/ms/big; touch -a -t 203001010000 node_modules/ms/index.js; first"), ("4", "fallocate -l 20500K src/big; fallocate -l 9500K node_modules/mine"),
+            ("3", "fallocate -l 30500K node_modules/.cache/big; touch -a -t 203001010000 node_modules/ms/index.js"), ("4", "fallocate -l 20500K src/big; fallocate -l 9500K node_modules/mine"),
         ] { put("$a/$name/x", 1)?; make_shop("$a/$name", change)? }
         let now = std.sys.Clock.wall().ns.to_u64()
         provide { std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Test } {
@@ -116,8 +116,9 @@ test "every list has its reason, and the numbers add up" {
             assert page.contains("\n\n\"hound clean $a\" checks again and then deletes these without asking, 89 MB. Hound found nothing made by hand in them,\nno program running in these projects, and no change there for at least an hour:\n    89 MB  $a/1/shop/node_modules    \"npm ci\" next to it brings it back from npm's cache\n\n")
             assert page.contains("\n\nThese stay, 50 MB, unless you type the folder after \"hound clean\". Then only that one goes:\n    50 MB  $a/2/shop/node_modules    a package was compiled for this machine\n\n")
             assert page.contains("\n\nIn use, so not now, 30 MB:\n    30 MB  $a/3/shop/node_modules    used just now, needs an hour without use\n\n")
-            // Those three don't count twice.
-            assert page.contains("\n\nHound leaves the rest of $a alone, 31 MB, biggest first:\n    21 MB  the rest of $a/4/shop    A person decides.\n   9.4 MB  $a/4/shop/node_modules    npm didn't put node_modules/mine there. A person decides.\n")
+            // Those three don't count twice. Folders only take room on some disks, so `du` knows what it comes to.
+            let rest = du(a)? - du("$a/1/shop/node_modules")? - du("$a/2/shop/node_modules")? - du("$a/3/shop/node_modules")?
+            assert page.contains("\n\nHound leaves the rest of $a alone, ${size(rest)}, biggest first:\n    21 MB  the rest of $a/4/shop    A person decides.\n   9.4 MB  $a/4/shop/node_modules    npm didn't put node_modules/mine there. A person decides.\n")
             assert page.ends_with("\n\nNext: hound clean $a\n0")
 
             // Whoever names a project, or anything in there, wants it.
@@ -131,8 +132,11 @@ test "every list has its reason, and the numbers add up" {
             page = hound("clean $a/2")?
             assert page.ends_with("\n\nNothing was deleted.\n\nThese stay, 50 MB, unless you type the folder after \"hound clean\". Then only that one goes:\n    50 MB  $a/2/shop/node_modules    a package was compiled for this machine\n\nNot enough room? Ask a person what else can go. This shows what's there: hound\n0")
 
+            // The disk is `/`, unless this folder is on another one, such as a volume or in memory.
+            let disk = hound(a)?.split(" usable on ")[1].split(",")[0]
+            assert disk == "/" || bash("{ stat -c %d / '$a' 2> /dev/null || stat -f %Sd / '$a' | cut -d s -f 1,2; } | uniq | wc -l")?.trim() == "2"
             page = hound("clean $a")?
-            assert page.contains(" usable on / at the start.\n")
+            assert page.contains(" usable on $disk at the start.\n")
             assert page.contains("\n\nDeleted. Hound found nothing made by hand in them, no program running in these projects, and no change there for at least an hour:\n    89 MB  $a/1/shop/node_modules    \"npm ci\" next to it brings it back from npm's cache\n")
             assert page.contains("\n\nHound leaves these alone, 40 MB:\n    30 MB  $a/3/shop/node_modules    used just now, needs an hour without use\n   9.4 MB  $a/4/shop/node_modules    npm didn't put node_modules/mine there. A person decides.\n\nThese stay, 50 MB, unless you type the folder after \"hound clean\". Then only that one goes:\n    50 MB  $a/2/shop/node_modules    a package was compiled for this machine\n\nNot enough room? Ask a person what else can go. This shows what's there: hound\n0")
             page = hound("clean $a/2/shop")?
