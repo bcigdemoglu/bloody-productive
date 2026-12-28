@@ -23,10 +23,10 @@ install() { sleep 0.02; touch node_modules/.package-lock.json; sleep 0.02; }
 first() { sleep 0.02; cp node_modules/.package-lock.json new; mv new node_modules/.package-lock.json; sleep 0.02; }
 wants() { echo \"{\\\"$$1\\\":{\\\"$$2\\\":\\\"$$3\\\"}}\" > $${4:-.}/package.json; }
 # npm's archive of a package, and all three are like that.
-pack() { cp node_modules/ms/old.js node_modules/@types/node; cp node_modules/ms/old.js node_modules/ms/node_modules/deep; mkdir ../package; cp node_modules/ms/*.js* ../package; zip; }
+pack() { cp node_modules/ms/old.js node_modules/@types/node; cp node_modules/ms/old.js node_modules/ms/node_modules/deep; mkdir ../package; cp node_modules/ms/*.js* ../package; zip; first; }
 zip() { COPYFILE_DISABLE=1 tar -C .. -czf ../cache/_cacache/content-v2/sha1/32/b7/8f5244dd70591c2b10e5273f7e604ab4d817 package; }
 # What npm does: folders, files, links to programs, and its list.
-fresh() { mv node_modules ../old; mkdir -p node_modules/{ms/node_modules/deep,@types/node,.bin}; sleep 0.02; for p in ms ms/node_modules/deep @types/node; do cp ../old/$$p/*.js* node_modules/$$p; echo 3 > node_modules/$$p/index.js; done; sleep 0.02; ln -s ../ms/index.js node_modules/.bin/ms; ln -s ../parts/part node_modules/part; sleep 0.02; cp ../old/.package-lock.json node_modules; sleep 0.02; }
+fresh() { mv node_modules ../old; mkdir -p node_modules/{ms/node_modules/deep,@types/node,.bin}; sleep 0.02; for p in ms ms/node_modules/deep @types/node; do cp ../old/$$p/*.js* node_modules/$$p; done; echo 3 > node_modules/ms/index.js; sleep 0.02; ln -s ../ms/index.js node_modules/.bin/ms; ln -s ../parts/part node_modules/part; sleep 0.02; cp ../old/.package-lock.json node_modules; sleep 0.02; }
 # A copy without dates, and one with them.
 again() { mv node_modules ../was$$1; cp -R$$1 ../was$$1 node_modules; }
 around() { echo \"{$$2}\" > ../package.json;echo \"{\\\"packages\\\":{\\\"node_modules/$$1\\\":{\\\"resolved\\\":\\\"$$1\\\",\\\"link\\\":true}}}\" > ../package-lock.json; }
@@ -153,32 +153,34 @@ test "a folder goes if nothing speaks against it, and one thing is enough to kee
 test "where npm has the archive, that says whether somebody changed a package" {
     provide { std.sys.Host, std.os.Libc, Sys } {
         let with_script = "swap '\"integrity\"' '\"hasInstallScript\":true\\,\"integrity\"'"
-        // One package brings another one along.
+        // One package brings another one along. Some lists say that this one has an archive of its own, too.
         let with_part = "cp -R node_modules/ms/node_modules ../package; zip; swap 'node_modules/deep\":{[^}]*' 'node_modules/deep\":{\"inBundle\":true'"
+        let with_both = "echo 3 > node_modules/ms/node_modules/deep/index.js; cp -R node_modules/ms/node_modules ../package; zip; swap 'node_modules/deep\":{' 'node_modules/deep\":{\"inBundle\":true\\,'; again"
         let cases: Vec<(str, Vec<str>)> = [
             ("", [
                 // Only dates and rights changed, or everything is a copy.
-                "", "chmod -R u+rwX node_modules; find node_modules -exec touch -h -m {} +", "touch -m -t 203001010000 node_modules/ms/index.js node_modules/ms", "again", "again p", with_part.clone(), "$with_part; again",
-                // A script writes files of its own. Then only dates tell.
-                "$with_script; echo > node_modules/ms/path.txt; again",
+                "", "chmod -R u+rwX node_modules; find node_modules -exec touch -h -m {} +", "touch -m -t 203001010000 node_modules/ms/index.js node_modules/ms", "again", "again p", with_part.clone(), "$with_part; again", with_both.clone(),
+                // A script writes files of its own. Then only dates tell, also in what this package brings along.
+                "$with_script; echo > node_modules/ms/path.txt; again", "$with_part; swap 'node_modules/ms\":{' 'node_modules/ms\":{\"hasInstallScript\":true\\,'; echo > node_modules/ms/path.txt; again",
                 // The archive is another one, so it's the dates that say that nobody touched anything.
                 "fresh", "fresh; install",
             ]),
             ("node_modules/ms", [
                 // Somebody changed a file of a package that came later, and then npm installed another one, or somebody copied everything.
-                "again; echo 2 > node_modules/ms/index.js; install", "again; echo '{ }' > node_modules/ms/package.json; echo 2 > node_modules/ms/index.js; install; again p", "echo 2 > node_modules/ms/index.js; again",
-                "first; echo 2 > node_modules/ms/index.js; install; again p", "echo 2 > node_modules/ms/index.js; mkdir copy; tar -cf - node_modules | tar -C copy -xf -; mv node_modules ..; mv copy/node_modules .",
-                // It has an old date, or the same one as npm's list.
-                "echo 2 > new; touch -t 202001010000 new; cp -p new node_modules/ms/index.js", "echo 2 > new; touch -t 202001010000 new; mv new node_modules/ms/index.js; first",
-                "echo 2 > new; touch -t 202001010000 new; mv new node_modules/ms; first", "echo 2 > node_modules/ms/index.js; touch -r node_modules/.package-lock.json node_modules/ms/index.js",
-                // Somebody replaced a whole package, or took a file away.
+                "mv node_modules/ms ..; cp -R ../ms node_modules; echo 2 > node_modules/ms/index.js; install", "echo '{ }' > node_modules/ms/package.json; echo 2 > node_modules/ms/index.js; install; again p", "echo 2 > node_modules/ms/index.js; again",
+                "echo 2 > node_modules/ms/index.js; install; again p", "echo 2 > node_modules/ms/index.js; mkdir copy; tar -cf - node_modules | tar -C copy -xf -; mv node_modules ..; mv copy/node_modules .",
+                // It has an old date, in a file that was there or in a new one.
+                "echo 2 > new; touch -t 202001010000 new; cp -p new node_modules/ms/old.js", "echo 2 > new; touch -t 202001010000 new; mv new node_modules/ms; first",
+                // Somebody replaced a whole package, or took a file away. A script doesn't write that late.
                 "mv node_modules/ms ..; cp -R ../ms node_modules; echo 2 > node_modules/ms/old.js; first", "mv node_modules/ms/old.js .; first", "$with_script; touch -t 202001010000 node_modules/ms/*.js*; echo > node_modules/ms/path.txt",
                 // The archive is another one, and the dates no proof any more.
-                "fresh; echo 3 > node_modules/ms/index.js", "fresh; again", "fresh; again p", "fresh; chmod u+x node_modules/ms/index.js", "fresh; mv node_modules/.bin ..",
-                // npm made its list again, after somebody had deleted it.
-                "fresh; echo 3 > node_modules/ms/index.js; mv node_modules/.package-lock.json .; cp .package-lock.json node_modules",
+                "fresh; echo 3 > node_modules/ms/index.js", "fresh; again", "fresh; again p", "fresh; chmod u+x node_modules/ms/index.js", "fresh; mv node_modules/.bin ..", "fresh; touch -t 202001010000 node_modules/.package-lock.json",
+                // In a copy with a single package, the dates are in the same order as after an install.
+                "fresh; mv node_modules ..; mkdir node_modules; mv ../node_modules/ms/node_modules ../deep; for p in ms .bin .package-lock.json; do cp -R ../node_modules/$$p node_modules; sleep 0.02; done",
+                // npm made its list again, after somebody had deleted it. Then it installed another program.
+                "fresh; echo 3 > node_modules/ms/index.js; mv node_modules/.package-lock.json .; cp .package-lock.json node_modules; sleep 0.02; ln -s ../ms/index.js node_modules/.bin/too",
             ]),
-            ("node_modules/ms/node_modules/deep", ["$with_part; sleep 1.1; echo > node_modules/ms/node_modules/deep/mine.js"]),
+            ("node_modules/ms/node_modules/deep", ["$with_part; sleep 1.1; echo > node_modules/ms/node_modules/deep/mine.js", "$with_both; sleep 1.1; echo 4 > node_modules/ms/node_modules/deep/index.js", "$with_part; swap 'node_modules/ms\":{' 'node_modules/ms\":{\"hasInstallScript\":true\\,'; install; echo 2 > node_modules/ms/node_modules/deep/index.js"]),
         ]
         for (who, changes) in cases { for change in changes {
             let t = std.r#test.TempDir.with_prefix("hound")?
@@ -411,6 +413,14 @@ test "dates tell whether somebody changed a package after npm put it there" {
         // The same moment is no proof, because a copy can start with the next package in it.
         (5, 9, 9, 1, false), (1, 5, 5, 1, false),
     ] { assert is_newer(Dates { path: std.bytes.Bytes.new(), first: 0, changed: 0, written: 0, npm: 0, oldest, newest, folder }, 5, folders) == answer }
+    // In seconds: npm put it there, linked its program, and made its list. The same moment is no proof here, either.
+    for (first, last, newest, folder, linked, born, answer) in [
+        (1i64, 4i64, 4i64, 1i64, 5i64, 6i64, true), (1, 7, 4, 1, 5, 6, false), (1, 6, 4, 1, 5, 6, false),
+        // npm made its list again, because somebody had deleted it. Before that, somebody changed a file or a folder.
+        (1, 50, 50, 1, 5, 90, false), (1, 50, 1, 50, 5, 90, false), (1, 5, 5, 1, 5, 90, false),
+        // The file kept an old date, or npm also linked the program again.
+        (1, 61, 1, 1, 5, 90, false), (1, 61, 61, 1, 80, 90, false),
+    ] { assert is_untouched(Dates { path: std.bytes.Bytes.new(), first, changed: 0, written: 0, npm: 0, last: last * nanos, newest: newest * nanos, folder: folder * nanos }, linked * nanos, born * nanos) == answer }
 }
 
 test "a folder in the packages may be new, but not from this very second" {

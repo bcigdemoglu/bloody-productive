@@ -245,7 +245,7 @@ priv struct Dates {
     priv has_script: bool = false,
     /// The last change of anything in there, in nanoseconds.
     priv last: i64 = 0,
-    /// Which package's archive it comes from, because some bring others along. That one has the folders of all of them.
+    /// Which package's archive it comes from, because some bring others along.
     priv source: u64 = 0,
     priv folders: Vec<std.bytes.Bytes> = [],
     /// Whether Hound has to look into that archive, and what it found.
@@ -352,7 +352,7 @@ priv fn Case.look(mut c: Case, m: Machine, project: [u8], folder: [u8], mut u: U
                         if npm_doubt(installed, recipe, short, if e.is_folder { FOLDER } else { kind(path) }) is .Some(why) { c.no(why) }
                         next = .In(packages.len(), true)
                         if e.is_folder && installed.packages.get_view(std.text.from_utf8_lossy(short)) is .Some(p) {
-                            let source = if installed.brings_along(p, std.text.from_utf8_lossy(short)) { packages[outer].source } else { packages.len() }
+                            let source = if p.is_inside && since > 0 { packages[outer].source } else { packages.len() }
                             packages.push(Dates { path: path.clone(), first: e.changed, written: e.written, changed: e.changed, npm: since, born: e.born, folder: e.nanos, has_script: p.has_script, last: e.touched, source })
                         } else { next = .Kept }
                     },
@@ -365,7 +365,7 @@ priv fn Case.look(mut c: Case, m: Machine, project: [u8], folder: [u8], mut u: U
                 .Kept => if around(short) == b"node_modules/.bin" { links.push(e.born) },
             }
             if e.is_folder {
-                if next is .In(i, _) { let source = packages[i].source; packages[source].folders.push(path.clone()) }
+                if next is .In(i, _) { packages[i].folders.push(path.clone()) }
                 waiting.push((path, next))
             }
         }
@@ -375,7 +375,7 @@ priv fn Case.look(mut c: Case, m: Machine, project: [u8], folder: [u8], mut u: U
     // If somebody moves something old in there, everything beside it looks new, too. Hound names the first one that it
     // finds, so what changed last comes first.
     let last: u64 = 0
-    for i in 0..packages.len() { if packages[i].changed > packages[last].changed { last = i } }
+    for i in 0..packages.len() { if packages[i].last > packages[last].last { last = i } }
     // Without the project's parts, because a copy or a `chmod -R` may have left them out.
     for p in packages { if inside(p.path, folder).is_some() { changed = std.num.min(changed, p.first) } }
     // npm makes the folders of all packages before the first file, then the files, the links to programs, and its list.
@@ -385,17 +385,23 @@ priv fn Case.look(mut c: Case, m: Machine, project: [u8], folder: [u8], mut u: U
     let linked: i64 = 0
     for b in links { if b < list.born { linked = std.num.max(linked, b) } }
     for i in 0..packages.len() { if !is_in_order || !is_untouched(packages[i], linked, list.born) { let source = packages[i].source; packages[source].is_asked = true } }
-    for i in 0..packages.len() {
-        if packages[i].is_asked && c.doubt.is_empty() && installed.packages.get_view(std.text.from_utf8_lossy(packages[i].path.view_range(beside(folder).len, packages[i].path.len()))) is .Some(it) { packages[i].is_same = is_as_packed(it.archive(m.npm_cache), packages[i].path, packages[i].folders) }
+    // Some lists also name an archive for what another package brings along, so that one comes first.
+    for k in 0..packages.len() {
+        let i = packages.len() - 1 - k
+        let source = packages[i].source
+        if !packages[source].is_asked || !c.doubt.is_empty() { continue }
+        let .Some(it) = installed.packages.get_view(std.text.from_utf8_lossy(packages[i].path.view_range(beside(folder).len, packages[i].path.len()))) else { continue }
+        let is_same = is_as_packed(it.archive(m.npm_cache), packages[i].path, packages[i].folders)
+        if source == i || is_same == .Some(true) { packages[i].is_same = is_same } else { while packages[i].folders.try_pop() is .Some(path) { packages[source].folders.push(path) } }
     }
     for k in 0..packages.len() {
         let p = packages[(last + k) % packages.len()]
         let its = packages[p.source]
-        if !its.is_asked || its.is_same == .Some(true) { continue }
+        if !its.is_asked || p.is_same == .Some(true) || its.is_same == .Some(true) { continue }
         // npm always writes its list into the same file, so that was made when the first install was done. What had come
         // until then can't have a newer file either, unless somebody changed it before the next install. A newer folder
         // can also have another package from npm in it. And `npm rebuild` lets a package's own script write again.
-        let is_touched = !p.has_script && (if its.is_same is .Some(_) { !its.has_script } else { is_newer(p, list.nanos, folders) || (p.born < list.born && is_newer(p, list.born, i64.MAX)) })
+        let is_touched = !p.has_script && ((its.is_same is .Some(_) && !its.has_script) || is_newer(p, list.nanos, folders) || (p.born < list.born && is_newer(p, list.born, i64.MAX)))
         if is_touched || is_changed(p, list.written, written, changed) { c.no("${quoted(p.path.view_range(beside(folder).len, p.path.len()))} was changed after npm put it there") }
     }
     // With `sudo`, that's the cache of somebody else.
