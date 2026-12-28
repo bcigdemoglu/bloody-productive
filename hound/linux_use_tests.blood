@@ -78,7 +78,29 @@ test "links that lead in a circle don't hold Hound up" {
         let all: Map<FileId, str> = Map.new()
         // The program sees something there, such as one in a container. Hound only sees the links.
         note(mut all, "node", "1", false, std.bytes.of_str("node\0${t.path()}/loop"), b"/", []) { _ => FileId { dev: 1, ino: 1 } }
-        assert all.len() == 1
+        assert [id for id in all.keys_view() if id.dev != NAMED].len() == 1
+    }
+}
+
+@target(os: "linux")
+test "whoever uses something in a folder also counts by its name, because on some disks, its number doesn't last" {
+    provide { std.sys.Host, std.os.Libc, Sys } {
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        let a = t.path().clone()
+        let cases = [
+            ("cd p/src; exec sleep 20", "sleep"), ("exec sleep 20 9< p/src", "sleep"), ("cd p; exec tail -f src/index", "tail"), ("exec tail -f '$a/p/src/index'", "tail"), ("exec bash -c 'read -t 20 <> pipe' x --mount 'type=bind,source=$a/p/src,target=/app'", "bash"),
+            ("exec sleep 20", ""), ("cd p/src; exec bash --norc <> ../../pipe", ""), ("cd p; exec ../hound 20 9< src", ""),
+        ]
+        let script = "cd '$a'; mkdir -p new/p/src; echo > new/p/src/index; mkfifo new/pipe; ln -s /bin/sleep new/hound\n"
+        for i in 0..cases.len { script.push("cp -R new $i; cd $i; { ${cases[i].0.replace(a, "$a/$i")}; } > /dev/null 2>&1 < /dev/null &\necho $$!; cd '$a'\n") }
+        let numbers = bash("${script}for n in $$(jobs -p); do while grep -q 'cp -R new' /proc/$$n/cmdline; do sleep 0.01; done; done")?.trim().split("\n")
+        let all = in_use("self", mut []) ?? Map.new()
+        let _ = bash("kill -9 ${std.text.join(numbers, " ")}")?
+        for i in 0..cases.len {
+            let (command, who) = cases[i]
+            assert "$command: ${all.get_view(named(std.bytes.of_str("$a/$i/p"))) ?? "-"}" == "$command: ${if who.is_empty() { "-" } else { "$who (process ${numbers[i]})" }}"
+        }
     }
 }
 

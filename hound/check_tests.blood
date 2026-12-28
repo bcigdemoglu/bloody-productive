@@ -29,7 +29,7 @@ $change")?
 /// What Hound knows if nothing special is going on, some hours after now.
 priv fn quiet_machine(a: str, hours: i64) -> Machine needs { std.sys.Clock } {
     let npm_cache = std.bytes.Bytes.from_vec(std.bytes.of_str("$a/cache"))
-    Machine { using: Map.new(), mounts: [], guarded: [], npm_cache, now: std.sys.Clock.wall().ns / 1000000000 + hours * 3600, full: Set.new(), named: std.bytes.Bytes.new(), links: [std.bytes.Bytes.from_vec(std.bytes.of_str("$a/linked/node_modules"))], user: 0 }
+    Machine { using: Map.new(), mounts: [], guarded: [], npm_cache, now: std.sys.Clock.wall().ns / 1000000000 + hours * 3600, full: Set.new(), named: std.bytes.Bytes.new(), links: [(std.bytes.Bytes.from_vec(std.bytes.of_str("$a/linked/node_modules")), [])], user: 0 }
 }
 
 /// What it says about the packages of the project in `$a/$project`.
@@ -247,18 +247,39 @@ test "a folder goes only after nobody has used it for a while" {
         m.mounts.push(("0:50 overlay", [], std.bytes.of_str("$a/seen")))
         assert m.says(a, "shop") == "goes"
 
-        // Another project has a link to a part of this one among its packages, such as after `npm link`.
-        let _ = bash("cd '$a'; mkdir -p app/node_modules/@my; echo {} > app/node_modules/.package-lock.json; ln -s ../../../shop/parts/part app/node_modules/@my/part")?
-        let m = quiet_machine(a, 200)
-        m.using.insert(id_of("$a/app")?, "node (process 4711)")
-        let _ = m.decide([std.bytes.Bytes.from_vec(std.bytes.of_str("$a/app/node_modules"))])
-        assert m.says(a, "shop") == STRANGER
+        // An agent often works in a copy inside of its project. Even if that has packages of its own, those of the project stay.
+        let _ = bash("cd '$a/shop'; mkdir -p .claude/worktrees/{one,two}/src .claude/worktrees/two/node_modules; echo {} > .claude/worktrees/two/node_modules/.package-lock.json")?
+        for copy in ["one", "two"] {
+            let m = quiet_machine(a, 200)
+            m.using.insert(id_of("$a/shop/.claude/worktrees/$copy/src")?, "node (process 4711)")
+            assert m.says(a, "shop") == STRANGER
+        }
+
+        // On some overlays, a folder gets a new number as soon as nobody has it open. Then its name still counts.
+        for (path, answer) in [("shop", STRANGER), ("linked", STRANGER), ("tree", "goes"), (".", "goes")] {
+            let m = quiet_machine(a, 200)
+            m.using.insert(named(folder_at(std.bytes.of_str("$a/$path"))?.0), "node (process 4711)")
+            assert "$path: ${m.says(a, "shop")}" == "$path: $answer"
+        }
+
+        // Another project has a link to a part of this one among its packages, such as after `npm link`. And a third one has a link
+        // to that project. Whichever of them comes first, somebody who works in the third one needs these packages, too.
+        let _ = bash("cd '$a'; mkdir -p {app,third}/node_modules/@my; echo {} | tee {app,third}/node_modules/.package-lock.json; ln -s ../../../shop/parts/part app/node_modules/@my/part; ln -s ../../app third/node_modules")?
+        for (order, projects) in [("app first", ["app", "third"]), ("app last", ["third", "app"])] {
+            let m = quiet_machine(a, 200)
+            m.using.insert(id_of("$a/third")?, "node (process 4711)")
+            let _ = m.decide([std.bytes.Bytes.from_vec(std.bytes.of_str("$a/$project/node_modules")) for project in projects])
+            assert "$order: ${m.says(a, "shop")}" == "$order: $STRANGER"
+            // The way that they lead is enough. Here, the numbers would lead nowhere.
+            m.links = m.links.map { l => (under(l.0, b"gone"), l.1.clone()) }
+            if std.os.target() is .Linux { assert "$order: ${m.says(a, "shop")}" == "$order: $STRANGER" }
+        }
 
         // A folder can have a name that only begins like that, and a link to these packages somewhere in it.
         let _ = bash("cd '$a'; mkdir -p node_modules_old/app; ln -s ../../shop/node_modules node_modules_old/app")?
         for (path, answer) in [("node_modules_old/app", STRANGER), ("node_modules_old", "goes"), ("other", "goes")] {
             let m = quiet_machine(a, 200)
-            m.links.push(std.bytes.Bytes.from_vec(std.bytes.of_str("$a/node_modules_old/app/node_modules")))
+            m.links.push((std.bytes.Bytes.from_vec(std.bytes.of_str("$a/node_modules_old/app/node_modules")), []))
             m.using.insert(id_of("$a/$path")?, "node (process 4711)")
             assert "$path: ${m.says(a, "shop")}" == "$path: $answer"
         }
