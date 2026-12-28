@@ -148,8 +148,10 @@ pub fn Machine.check(m: Machine, project: [u8], folders: Vec<std.bytes.Bytes>, l
                 // as `node_modules_old`. And npm's folder for all projects doesn't need what `npm link` puts there.
                 if is_user { for end in 1..link.len() { if path.view_range(end, path.len()).starts_with(b"/node_modules/") {
                     let user = link.view_range(0, end)
-                    if end + 13 < link.len() && is_npms_own(under(user, b"node_modules")) { continue }
-                    if !m.is_guarded(user) { user = project_of(user) ?? user }
+                    if !m.is_guarded(user) {
+                        if end + 13 < link.len() && is_npms_own(under(user, b"node_modules")) { continue }
+                        user = project_of(user) ?? user
+                    }
                     if !users.any({ x => x == user }) { users.push(std.bytes.Bytes.from_vec(user.to_vec())); u.look(m, user, true) }
                 } } }
                 !is_user
@@ -231,10 +233,15 @@ priv fn Use.look(mut u: Use, m: Machine, folder: [u8], borrows: bool = false) ne
     note_use(mut u, m, start, false)
     u.note_name(m, top)
     // What Hound leaves out can show the same folder, such as `/mnt/disk1/shop` in `/mnt/pool/shop`. Hound doesn't go there, but programs in there
-    // have that name.
-    for at in m.mounts { if (at.is_far || m.is_guarded(at.path)) && at.path != b"/" {
-        for i in 0..top.len() { if top.byte(i) == '/' { u.note_name(m, under(at.path, top.view_range(i + 1, top.len()))) } }
-    } }
+    // have that name. Or it shows only that one or a part of it, such as `server:/home/me/shop` at `/var/www/app`. All its names here count.
+    let _ = also_in(top, m.mounts, m.guarded) { name =>
+        // But on a Mac, Hound also leaves out every external disk, and there, it's a project of its own.
+        for at in m.mounts { if (at.is_far || std.os.linux() && m.is_guarded(at.path)) && at.path != b"/" {
+            for i in 0..name.len { if name[i] == '/' { u.note_name(m, under(at.path, name[i + 1..name.len])) } }
+            if swap("${unescape(at.source).into_str_lossy()}${at.part.clone().into_str_lossy()}/", ":", "/").contains("/${std.text.from_utf8_lossy(name_of(name))}/") { u.note_name(m, at.path) }
+        } }
+        false
+    }
     let buf = std.bytes.Bytes.new()
     // The second one says whether it's git's.
     let waiting: Vec<(std.bytes.Bytes, bool)> = [(top, false)]
