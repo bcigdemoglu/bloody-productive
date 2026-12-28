@@ -21,10 +21,12 @@ pub fn mount_list(number: str) -> Option<str> needs { std.os.Libc } {
 }
 
 priv fn disks_in(list: str) -> Vec<Disk> needs { std.os.Libc, Sys } {
-    let mounts: Vec<Mount> = []
+    let (mounts, shared): (Vec<Mount>, Vec<std.bytes.Bytes>) = ([], [])
     let (own, upper) = ("", std.bytes.Bytes.new())
     for line in list.lines() {
-        let .Some(m) = mount_in(line, mounts) else { continue }
+        let .Some(m) = mount_in(line, mounts) else { let words = line.split(" "); if words.len() > 4 { shared.push(unescape(words[4])) }; continue }
+        // Nobody gets to a disk in there without it. And another one can hide it.
+        shared.retain { s => inside(m.path, s).is_none() && inside(s, m.path).is_none() }
         if m.path == b"/" { own = m.disk.clone(); let words = line.split(",upperdir="); upper = unescape(words[words.len() - 1].split(",")[0].trim_matches("/")) }
         // Only the last one at a place can be seen. If a folder is mounted at several places, Hound shows the first one, unless
         // only a later one can be written. Or if it's in `/sysroot`: systems built on ostree, such as Fedora CoreOS, show
@@ -50,7 +52,8 @@ priv fn disks_in(list: str) -> Vec<Disk> needs { std.os.Libc, Sys } {
         let folders: Vec<(std.bytes.Bytes, Entry)> = []
         for part in mounts { if part.disk == m.disk { folders.push((part.path.clone(), part.entry)) } }
         let room = room_at(m.path)
-        found.push(Disk { path: m.path.clone(), room, is_minor: m.path != b"/" && (m.is_memory || room.usable.saturating_add(room.used) < 2 << 30), folders, is_windows: m.is_windows })
+        let left_out = if found.is_empty() { [(s.clone(), FileId { dev: 0, ino: 0 }) for s in shared] } else { [] }
+        found.push(Disk { path: m.path.clone(), room, is_minor: m.path != b"/" && (m.is_memory || room.usable.saturating_add(room.used) < 2 << 30), folders, left_out, is_windows: m.is_windows })
     }
     found
 }
@@ -205,6 +208,58 @@ pub fn read_folder(folder: std.os.DirFd, mut buf: std.bytes.Bytes, asks: bool, e
         }
     } catch { std.os.Errno { code } => if !is_closed(worst) { worst = code } }
     worst
+}
+
+/// Hands every link in the packages at `store` to `each` that leads out of there, such as after `npm link`, and what's written in it. Most
+/// links of pnpm and Bun lead to a folder with a dot, in there or in the packages around it, and don't count. Nothing `guarded` gets opened,
+/// and no link counts that says it leads there.
+pub fn links_out(store: [u8], guarded: Vec<std.bytes.Bytes>, each: ([u8], [u8]) -> () from {}) needs { std.os.Libc, Sys } {
+    // npm's folder for all projects has neither of these. It leads to whatever somebody typed `npm link` in, but doesn't need that.
+    if kind(under(around(store), b"package.json")) == 0 && kind(under(store, LIST)) == 0 { return }
+    let is_mac = std.os.target() is .MacOs
+    let .Ok((real, _)) = (if is_mac { try facts_about(store, 0) } else { try folder_at(store) }) else { return }
+    // What they're on has just answered. But a Mac would ask a person.
+    let elsewhere = guarded.filter { g => inside(real, g).is_none() }
+    if is_mac && elsewhere.len() < guarded.len() { return }
+    let (target, waiting): ([u8; 4096], Vec<(std.bytes.Bytes, std.bytes.Bytes, u64)>) = ([0u8; 4096], [(std.bytes.Bytes.from_vec(store.to_vec()), real, 1)])
+    while waiting.try_pop() is .Some((here, real, out)) {
+        let .Ok(folder) = (try std.os.DirFd.open_path_bytes(here, true)) else { continue }
+        let _ = (try std.os.Libc.fcntl(folder.raw_fd(), std.os.F_SETFL, NO_TRACE)).is_ok()
+        let all = folder.list_dir() catch { std.os.Errno { .. } => [] }
+        std.os.DirFd.close_quiet(move folder)
+        for e in all {
+            let path = under(here, std.bytes.of_str(e.name))
+            if e.kind is .Dir && e.name.starts_with("@") { waiting.push((path, under(real, std.bytes.of_str(e.name)), 2)) }
+            else if e.kind is .Symlink && (try LinuxSys.readlink(ending_in_zero(path), mut target)) is .Ok(len) {
+                let goal: [u8] = target[0..len.to_u64()]
+                let (dot, ups) = (std.bytes.find(goal, 0, goal.len, b"node_modules/."), 0u64)
+                for i in 0..goal.len { if goal[i..goal.len].starts_with(b"../") { ups += 1 } }
+                if (goal.starts_with(b"/") || ups >= out) && std.bytes.find(goal, dot, goal.len, b"/node_modules/") == goal.len && !leads_into(elsewhere, real, goal) { each(path, goal) }
+            }
+        }
+    }
+}
+
+/// Whether a link in `folder` that says `goal` leads into something `guarded`, maybe through other links. Hound goes there step by step, but
+/// never touches that, because the answer can take forever once its server is gone.
+pub fn leads_into(guarded: Vec<std.bytes.Bytes>, folder: [u8], goal: [u8], left: u64 = 40) -> bool needs { Sys } {
+    let (at, start, target) = (std.bytes.Bytes.from_vec(folder.to_vec()), 0u64, [0u8; 4096])
+    if goal.starts_with(b"/") { at.clear() }
+    for end in 0..goal.len + 1 {
+        if end < goal.len && goal[end] != '/' { continue }
+        let name = goal[start..end]
+        start = end + 1
+        if name == b".." { at.truncate(around(at).len) }
+        if name.is_empty() || name == b"." || name == b".." { continue }
+        at = under(at, name)
+        if guarded.any({ g => inside(at, g).is_some() }) { return true }
+        if left > 0 && (try LinuxSys.readlink(ending_in_zero(at), mut target)) is .Ok(len) {
+            let rest = under(target[0..len.to_u64()], b".")
+            rest.push_bytes(goal[end..goal.len])
+            return leads_into(guarded, around(at), rest, left - 1)
+        }
+    }
+    false
 }
 
 /// Whether an error means that something is there but can't be opened. If it's gone, or something
