@@ -136,20 +136,21 @@ pub fn Machine.check(m: Machine, project: [u8], folders: Vec<std.bytes.Bytes>, l
     if cases.any({ c => c.doubt.is_empty() }) {
         // Copies for agents often share the packages of another one. And a third one can have a link to such a copy, as after
         // `npm link`. So Hound asks again until nobody new turns up.
-        let (left, before, users): (Vec<u64>, u64, Vec<std.bytes.Bytes>) = ([i for i in 0..m.links.len()], ~0, [])
+        let (left, before, users, npms): (Vec<u64>, u64, Vec<std.bytes.Bytes>, Set<FileId>) = ([i for i in 0..m.links.len()], ~0, [], Set.new())
         while left.len() < before {
             before = left.len()
             left.retain { i =>
                 let (link, goal) = m.links[i]
-                let (is_user, path) = (inside(link, project).is_none() && goal.any({ n => u.all.contains(n) }), under(link, b""))
+                let (is_user, path) = (inside(link, project).is_none() && goal.any({ n => u.all.contains(n) || npms.contains(n) }), under(link, b""))
                 // If somebody works on a drive that Hound leaves out, whatever others can borrow may be needed there, too.
                 if is_user && m.using.contains(AWAY) { u.saw_all = false }
                 // Whoever these packages belong to. That can be a copy in the packages of another project, but not a folder that's only called similar, such
-                // as `node_modules_old`. And npm's folder for all projects doesn't need what `npm link` puts there.
+                // as `node_modules_old`. And npm's folder for all projects doesn't need what `npm link` puts there, only whoever has a link to all of that.
                 if is_user { for end in 1..link.len() { if path.view_range(end, path.len()).starts_with(b"/node_modules/") {
                     let user = link.view_range(0, end)
                     if !m.is_guarded(user) {
-                        if end + 13 < link.len() && is_npms_own(under(user, b"node_modules")) { continue }
+                        let store = under(user, b"node_modules")
+                        if end + 13 < link.len() && is_npms_own(store) { let _ = npms.insert(number_at(store)); continue }
                         user = project_of(user) ?? user
                     }
                     if !users.any({ x => x == user }) { users.push(std.bytes.Bytes.from_vec(user.to_vec())); u.look(m, user, true) }
