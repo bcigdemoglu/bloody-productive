@@ -170,6 +170,26 @@ until [ -s a ] && [ -s b ] && [ -s c ]; do sleep 0.01; done")?
 }
 
 @target(os: "macos")
+test "a Mac also tells which packages a program borrows from another project, but opens no guarded folder for that" {
+    provide { std.sys.Host, std.os.Libc, Sys } {
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        let a = t.path().clone()
+        // Yarn's links lead to the next project, and pnpm's stay in there.
+        let _ = bash("cd '$a'; mkdir -p app/node_modules/{.pnpm/x/node_modules/x,@my} web/node_modules shop/node_modules; touch {app,web}/package.json; ln -s .pnpm/x/node_modules/x app/node_modules; ln -s ../../../web app/node_modules/@my; ln -s ../../shop web/node_modules")?
+        let number = bash("cd '$a/app'; sleep 60 > /dev/null 2>&1 < /dev/null & echo $$!")?.trim().clone()
+        let (full, packages) = (facts_about(std.bytes.of_str(a), 0)?.0, facts_about(std.bytes.of_str("$a/shop/node_modules"), 0)?.1.id)
+        let seen: Vec<str> = []
+        for guarded in ["", "app", "web", "shop"] {
+            let all = in_use("self", std.sync.Atomic.new(0), if guarded.is_empty() { [] } else { [under(full, std.bytes.of_str(guarded))] }) ?? Map.new()
+            seen.push("$guarded: ${all.get_view(packages) ?? "-"}")
+        }
+        let _ = bash("kill $number")?
+        assert seen == [": sleep (process $number)", "app: -", "web: -", "shop: sleep (process $number)"]
+    }
+}
+
+@target(os: "macos")
 test "a Mac tells who's running, also where programs start and end all the time" {
     provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
         // This one ends, and until the last line, nobody notices. So macOS keeps it on its list.
