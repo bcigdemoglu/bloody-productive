@@ -145,6 +145,24 @@ priv fn facts_about(path: [u8], options: u64, around: i32 = -2) -> (std.bytes.By
     (std.bytes.Bytes.from_vec(full.to_vec()), entry)
 }
 
+/// Where `path` leads and what's there, if neither a link nor something `guarded` is on the way, as far as the names tell. That takes one call
+/// instead of one for each folder, because macOS stops at the first link. Zeros if there's nothing.
+pub fn mac_straight(guarded: Vec<std.bytes.Bytes>, path: [u8]) -> Option<(std.bytes.Bytes, FileId)> needs { MacSys } {
+    let (at, start) = (std.bytes.Bytes.new(), 0u64)
+    for end in 0..path.len + 1 {
+        if end < path.len && path[end] != '/' { continue }
+        let name = path[start..end]
+        start = end + 1
+        if name == b".." { if is_in(guarded, at) { return .None }; at.truncate(around(at).len) } else if !name.is_empty() && name != b"." { at.push_byte('/'); at.push_bytes(name) }
+    }
+    if is_in(guarded, at) { return .None }
+    match (try facts_about(path, 0x800)) {
+        // Only a link has no date for reading.
+        .Ok(f) => if f.1.read == 0 { .None } else { .Some((at, f.1.id)) },
+        .Err(e) => if e.code == std.os.ELOOP || e.code == std.os.EINVAL { .None } else { .Some((at, FileId { dev: 0, ino: 0 })) },
+    }
+}
+
 /// Hands every name in `folder` to `each`. Answers as `read_folder` does.
 priv fn mac_read_folder(folder: std.os.DirFd, mut buf: std.bytes.Bytes, each: ([u8], Entry) -> () from {}) -> i32 needs { MacSys } {
     if buf.len() < BUFFER { buf = std.bytes.Bytes.zeroed(BUFFER) }
