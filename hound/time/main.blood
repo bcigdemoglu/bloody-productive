@@ -38,7 +38,9 @@ pub fn main() -> u8 {
             match words.get(0) ?? "" {
                 "boxes" if words.len() >= 4 => boxes(words[1], words[2], words[3], std.text.parse_u64(words.get(4) ?? "") ?? PACKAGES)?,
                 "real" if words.len() == 5 => real(words[1], words[2], words[3], words[4])?,
-                "machine" if words.len() == 4 => machine(words[1], words[2], words[3])?,
+                "small" if words.len() == 4 => small(words[1], words[2], words[3])?,
+                "machine" if words.len() == 4 => machine(words[1], words[2], words[3], true)?,
+                "programs" if words.len() == 4 => machine(words[1], words[2], words[3], false)?,
                 "install" if words.len() == 4 => install(words[1], std.text.parse_u64(words[2]) ?? 0, std.text.parse_u64(words[3]) ?? 0)?,
                 "run" if words.len() > 4 => run(std.text.parse_u64(words[1]) ?? 1, words[2], words[3], words.slice(4, words.len()))?,
                 _ => fail Broken { what: "say `boxes`, `real` or `machine`" },
@@ -202,7 +204,7 @@ fn listed(packages: u64) -> str {
 }
 
 /// Everything that happens in the box with the ten projects.
-priv fn boxes(place: str, old: str, new: str, packages: u64) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Broken, std.Malformed, std.sys.IoError } {
+priv fn boxes(place: str, old: str, new: str, packages: u64) needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Broken, std.Malformed, std.sys.IoError } {
     let d = Disk { image: "$place/image", at: "$place/disk" }
     let things = d.make(old, new, packages)?
     std.sys.Stdio.write_out("$things files and folders in the box, in ten projects\n")?
@@ -223,27 +225,37 @@ priv fn boxes(place: str, old: str, new: str, packages: u64) needs { std.sys.Clo
     }
     d.unplug()?
     std.sys.Stdio.write_out(table(rows))?
-    let cleaned: Vec<Row> = []
-    cleans(d, mut cleaned)?
-    std.sys.Stdio.write_out(table(cleaned))?
 }
 
-/// Both versions clean a small project in turns, beside everything else on the disk, because everybody there could need
-/// its packages. It's made anew each time.
+/// Both versions clean a small project beside the ten.
+priv fn small(place: str, old: str, new: str) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Broken, std.Malformed, std.sys.IoError } {
+    let d = Disk { image: "$place/image", at: "$place/disk" }
+    std.sys.Stdio.write_out("${d.make(old, new, PACKAGES)?} files and folders in the box, in ten projects\n")?
+    let rows: Vec<Row> = []
+    cleans(d, mut rows)?
+    std.sys.Stdio.write_out(table(rows))?
+}
+
+/// Both versions clean a small project in turns, beside everything else on the disk. If somebody names the project,
+/// Hound only looks in there. If they name a folder around it, everybody else on the disk could need its packages. It's
+/// made anew each time.
 priv fn cleans(d: Disk, mut rows: Vec<Row>) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Broken, std.Malformed, std.sys.IoError } {
     if !is_throwaway() { return }
-    let small = "${d.at}$HOME/small"
-    for (job, looks) in [("clean a small project, from the disk", false), ("clean a small project right after a look", true)] {
+    let small = "${d.at}$HOME/work/small"
+    for (job, name, looks) in [
+        ("hound clean ~/work/small, from the disk", "$HOME/work/small", false), ("hound clean ~/work/small, right after a look", "$HOME/work/small", true),
+        ("hound clean ~/work, from the disk", "$HOME/work", false), ("hound clean ~/work, right after a look", "$HOME/work", true),
+    ] {
         for round in 0..ROUNDS {
             for who in turns(["old", "new"], round) {
                 d.plug_in()?
                 if std.sys.Fs.exists(small)? { std.sys.Fs.remove_tree(small)? }
                 let others = d.packages()?
-                d.project("$HOME/small", 50, 10)?
+                d.project("$HOME/work/small", 50, 10)?
                 let _ = d.age()?
                 d.plug_in()?
                 if looks { let _ = d.box(1, ["/$who"])? }
-                note(mut rows, job, who, d.box(1, ["/$who", "clean", "$HOME/small"])?)?
+                note(mut rows, job, who, d.box(1, ["/$who", "clean", name.clone()])?)?
                 if round == 0 { std.sys.Stdio.write_out("$job, $who:\n${d.said()?}\n")? }
                 if d.packages()? != others { fail Broken { what: "$who deleted too little or too much: ${d.said()?}" } }
                 d.unplug()?
@@ -293,8 +305,8 @@ priv fn real(image: str, place: str, old: str, new: str) needs { std.sys.Clock, 
     std.sys.Stdio.write_out(table(rows))?
 }
 
-/// GitHub's own machine, as it is. Only looks, because this isn't a box.
-priv fn machine(place: str, old: str, new: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Broken, std.Malformed, std.sys.IoError } {
+/// GitHub's own machine, as it is: an empty folder there, and then `all` of it. Only looks, because this isn't a box.
+priv fn machine(place: str, old: str, new: str, all: bool) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Broken, std.Malformed, std.os.Errno, std.sys.IoError } {
     if !is_throwaway() { fail Broken { what: "this only belongs on GitHub's machines" } }
     let empty = "$place/empty"
     std.sys.Fs.make_dir_all(empty)?
@@ -305,14 +317,21 @@ priv fn machine(place: str, old: str, new: str) needs { std.sys.Env, std.sys.Fs,
     std.sys.Stdio.write_out("$programs programs are running, and ${start(["docker", "ps", "--quiet"])?.lines().len()} containers\n${start(["df", "--output=itotal,iused,used,target", "/"])?}")?
     let (rows, home): (Vec<Row>, str) = ([], std.sys.Env.var("HOME") ?? "/")
     let watch: Vec<str> = [std.sys.Process.self_path()?, "run"]
-    for round in 0..ROUNDS {
-        for who in turns(["old", "new", "du"], round) {
-            let line = watch.clone()
-            line.append_move(["50", home.clone(), "$place/page"])
-            line.append_move(if who == "du" { ["du", "-sh", empty.clone()] } else { [if who == "old" { old.clone() } else { new.clone() }, empty.clone()] })
-            note(mut rows, "an empty folder on GitHub's machine", who, took(start(line)?)?)?
+    // Then the same with more programs, which only sleep.
+    let crowd: Vec<u32> = []
+    for more in [0u64, 100, 200] {
+        while crowd.len() < more { crowd.push(sleeper()?) }
+        for round in 0..ROUNDS {
+            for who in turns(["old", "new", "du"], round) {
+                let line = watch.clone()
+                line.append_move(["50", home.clone(), "$place/page"])
+                line.append_move(if who == "du" { ["du", "-sh", empty.clone()] } else { [if who == "old" { old.clone() } else { new.clone() }, empty.clone()] })
+                note(mut rows, "an empty folder on GitHub's machine${if more == 0 { "" } else { ", with $more more programs" }}", who, took(start(line)?)?)?
+            }
         }
     }
+    for program in crowd { if program > 1 { std.sys.Process.kill(program.to_u64(), 9)? } }
+    if !all { std.sys.Stdio.write_out(table(rows))?; return }
     for round in 0..ROUNDS {
         for who in turns(["old", "new"], round) {
             let line = watch.clone()
@@ -323,6 +342,12 @@ priv fn machine(place: str, old: str, new: str) needs { std.sys.Env, std.sys.Fs,
         }
     }
     std.sys.Stdio.write_out(table(rows))?
+}
+
+/// Starts a program that only sleeps, and hands over its number.
+priv fn sleeper() -> u32 needs { std.sys.Process } fails { std.sys.IoError } {
+    let child = std.sys.spawn_io(std.sys.argv_command(["sleep", "3600"]), std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: true, detached: true })?
+    match (move child).detach() { .Ok(number) => number, .Err(std.sys.IoDetachError { child, error: _ }) => { (move child).abort(); 0 } }
 }
 
 /// Whether this is one of GitHub's machines. Nothing gets cleaned anywhere else, not even in the box.
