@@ -5,8 +5,10 @@ namespace hound
 /// `36 35 98:0 /folder /place rw … - ext4 …`. A Mac only tells the places. `None` if the system doesn't tell.
 pub fn mounts_of(number: str) -> Option<Vec<(str, Vec<u8>, Vec<u8>)>> needs { std.os.Libc, Sys } {
     if std.os.target() is .MacOs { return .Some(mac_mounts()?.map({ at => ("", [], at.clone().into_vec()) })) }
-    .Some(mount_list(number)?.lines().map({ line => let words = line.split(" "); ("${words[2]} ${line.split(" - ")[1].split(" ")[0]}", unescape(words[3]).into_vec(), unescape(words[4]).into_vec()) }))
+    .Some(mount_list(number)?.lines().map({ line => mount_in_line(line) }))
 }
+
+priv fn mount_in_line(line: str) -> (str, Vec<u8>, Vec<u8>) { let words = line.split(" "); ("${words[2]} ${line.split(" - ")[1].split(" ")[0]}", unescape(words[3]).into_vec(), unescape(words[4]).into_vec()) }
 
 /// Whether a name that `folder` has here fits. A part of a disk can be mounted at several places, and Hound shows only
 /// one of them. For that one, the answer is empty. For another one, it's the folder around it there.
@@ -151,24 +153,22 @@ priv fn look_into(mut all: Map<FileId, str>, mut outputs: Vec<FileId>, mut seen:
 /// Where the deleted file was that a program has open as `file`, by the names that folders have here. `None` if that isn't on
 /// `disks`, such as if it's only in memory.
 priv fn place_of(number: str, file: str, proc: std.os.DirFd, here: Vec<(str, Vec<u8>, Vec<u8>)>, disks: Vec<Disk>) -> Option<std.bytes.Bytes> needs { std.os.Libc, Sys } {
-    let (link, root) = ([0u8; 4096], [0u8; 4096])
+    let (link, top) = ([0u8; 4096], [0u8; 4096])
     let path: [u8] = link[0..std.os.readlinkat(proc, "$number/fd/$file", mut link) ?? 0]
     if !path.ends_with(b" (deleted)") { return .None }
-    // Such as `mnt_id:	29`.
-    let mount = read_plain(std.bytes.of_str("/proc/$number/fdinfo/$file"))?.into_str_lossy().lines().find({ l => l.starts_with("mnt_id:") })?.replace("mnt_id:\t", "")
-    let own = (mount_list("self") ?? "").lines().find({ l => l.starts_with("$mount ") })
-    let line = if own is .Some(l) { l } else { (mount_list(number) ?? "").lines().find({ l => l.starts_with("$mount ") })? }
-    let words = line.split(" ")
-    let (part, folder) = (unescape(words[3]), unescape(words[4]))
-    let places: Vec<(str, Vec<u8>, Vec<u8>)> = if own.is_some() { [("${words[2]} ", part.clone().into_vec(), folder.clone().into_vec())] } else { here.clone() }
-    if own.is_none() { folder = under(root[0..std.os.readlinkat(proc, "$number/root", mut root) ?? 0], folder.view_range(1, folder.len())) }
-    // A container has other names for its folders, and what's new in its own layer is in a folder of the disk below.
-    let upper = line.split(",upperdir=")
-    if upper.len() > 1 { places.push(("${words[2]} ", [47], unescape(upper[1].split(",")[0]).into_vec())) }
-    let on_disk = under(part, inside(path[0..path.len - 10], folder)?)
-    for p in places { if p.0.starts_with("${words[2]} ") && inside(on_disk, p.1) is .Some(rest) {
-        let dev = at(proc, p.2).0.id.dev
-        if disks.any({ d => d.has(dev) }) { return .Some(under(p.2, rest)) }
+    // Such as `mnt_id:	29`. A program in a jail only has the mounts in there, but Hound may have the one around it.
+    let id = read_plain(std.bytes.of_str("/proc/$number/fdinfo/$file"))?.into_str_lossy().lines().find({ l => l.starts_with("mnt_id:") })?.replace("mnt_id:\t", "")
+    for whose in [number.clone(), "self"] { if (mount_list(whose) ?? "").lines().find({ l => l.starts_with("$id ") }) is .Some(line) {
+        let its = mount_in_line(line)
+        let on_disk = under(its.1, inside(path[0..path.len - 10], under(top[0..std.os.readlinkat(proc, "$whose/root", mut top) ?? 0], its.2[1..]))?)
+        // A container has other names for its folders, and what's new in its own layer is in a folder of the disk below.
+        let places: Vec<(str, Vec<u8>, Vec<u8>)> = if here.contains(its) { [its.clone()] } else { here.clone() }
+        let upper = line.split(",upperdir=")
+        if upper.len() > 1 { places.push((its.0.clone(), [47], unescape(upper[1].split(",")[0]).into_vec())) }
+        for m in places { if m.0 == its.0 && inside(on_disk, m.1) is .Some(rest) {
+            let dev = at(proc, m.2).0.id.dev
+            if disks.any({ d => d.has(dev) }) { return .Some(under(m.2, rest)) }
+        } }
     } }
     .None
 }
