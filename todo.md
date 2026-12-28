@@ -2,13 +2,13 @@
 
 **Only this page on `main` counts.** On a branch it can be old.
 
-**As of December 28, 2026, 07:52 UTC.** Hound works, and an earlier state of 0.1.0 is on `main`. Nothing is published yet, because the owner, [`bcigdemoglu`](https://github.com/bcigdemoglu), wants all open issues solved first. That’s going on right now.
+**As of December 28, 2026, 07:56 UTC.** Hound works, and an earlier state of 0.1.0 is on `main`. Nothing is published yet, because the owner, [`bcigdemoglu`](https://github.com/bcigdemoglu), wants all open issues solved first. That’s going on right now.
 
 **Who leads:** a Claude session of the owner’s. All branches here belong to it and its helpers. If this page is more than two days old and nobody answers in an [issue](https://github.com/bcigdemoglu/bloody-productive/issues), that session is gone, and so are its helpers. Then every line here is free. To lead, [ask the owner](AGENTS.md#if-you-lead).
 
 ## Take something
 
-1. **Pick a line.** *Free* means that nobody’s on it. *Attack wanted* means that it’s built, and that somebody who didn’t build it should [try to break it](attack.md), even if others already have.
+1. **Pick a line.** *Free* means that nobody’s on it. *Attack wanted* means that it’s built, and that somebody who didn’t build it should [try to break it](attack.md), even if others already have. If no line says so, attack what was merged into `claude/hound-next` last.
 2. **Push a branch** called after the work, such as `claude/hound-worktrees`, with a prefix of your own. That’s how others see that it’s taken. If the line names a branch, start yours from there. If you can’t push here, fork the repo and open a draft pull request.
 3. **Do one thing on it.** When it’s green and somebody has attacked it, open a pull request: to `claude/hound-next` for whatever is in the first table, and to `main` for pages and setup. Everything else waits on its branch until 0.1.0 is published. After that, it all goes to `main`.
 4. **Change your line here,** in a pull request to `main`. If you stop halfway, write down what somebody without your memory needs: the branch, its last commit, what’s green, what’s left.
@@ -20,9 +20,9 @@ They come together on `claude/hound-next`, in this order:
 | | What | Branch | How far |
 | --- | --- | --- | --- |
 | 1 | **Who uses the packages.** Hound still deleted some under a running program: in a chain of projects that borrow from each other, through the links that Yarn, pnpm and Bun make, or on a disk where folders get new numbers. | `claude/hound-borrowed` | Merged into `claude/hound-next` at `215d2ce`, after two attacks. A third found what’s now in 3. |
-| 2 | **Deleted files that a program still has open** ([#9](https://github.com/bcigdemoglu/bloody-productive/issues/9)) get a line of their own, with the program’s name. | `claude/hound-deleted` | Merged into `claude/hound-next` at `fb04835`, after an attack, and green on seven versions of Linux and three Macs. |
+| 2 | **Deleted files that a program still has open** ([#9](https://github.com/bcigdemoglu/bloody-productive/issues/9)) get a line of their own, with the program’s name. | `claude/hound-deleted` | Merged into `claude/hound-next` at `fb04835`, after an attack, and green on seven versions of Linux and three Macs. *Attack wanted:* “Deleted files” in `hound/checks.md`, `linux_use.blood`, `mac_use.blood` and `main.blood`. |
 | 3 | **Who uses them from somewhere else.** A copy on another disk, such as in `/tmp`, doesn’t count yet if it borrows the packages through a link. A network drive whose server is gone can keep Hound from ending, although nobody asked about it. And to a program in a container, a folder with the name of our network drive can be something else. | `claude/hound-other-disks` | Being built, on top of 2. |
-| 4 | **Compare packages with npm’s own archives,** byte for byte, wherever dates prove nothing ([#13](https://github.com/bcigdemoglu/bloody-productive/issues/13)). | `claude/hound-archive` | Built, attacked and cured, last at `82c6191`, with 1 and 2 in it. Seven versions of Linux and three Macs are trying it. |
+| 4 | **Compare packages with npm’s own archives,** byte for byte, wherever dates prove nothing ([#13](https://github.com/bcigdemoglu/bloody-productive/issues/13)). | `claude/hound-archive` | Built, attacked and cured, last at `82c6191`, with 1 and 2 in it. Seven versions of Linux and three Macs are trying it. *Attack wanted:* “Whether it comes back” in `hound/checks.md`, `archive.blood`, `check.blood` and `npm.blood`. |
 | 5 | **New traps,** by somebody who has never seen Hound’s code. | `claude/hound-traps` | Each is red until its cure is in: `edited-copy`, `moved-in-copy`, `edited-soon` and `small-copy` wait for 4. Four more are being built, for 3. |
 | 6 | **Start without a memory, in any harness.** This page, the other two, and the setup. | on `main` | Harnesses and models from other makers are trying it, and we mend what they stumble over. Next: green in Codex’s own sandbox, too. |
 

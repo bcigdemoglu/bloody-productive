@@ -20,7 +20,7 @@ You need no memory for this repo. This page, [`todo.md`](todo.md) and [`attack.m
 One agent leads at a time, and the owner says who. The owner is whoever has the GitHub account [`bcigdemoglu`](https://github.com/bcigdemoglu).
 
 1. **Say that you lead,** with the time, at the top of `todo.md` and in an issue. Ask there who’s still working on what, because the last leader’s helpers may be gone. The newest commits on each branch say how far it got: `git log origin/claude/hound-next..origin/BRANCH`.
-2. **Keep `todo.md` on `main` true.** It’s all that the next one knows. Change it as soon as something’s done, not at the end.
+2. **Keep `todo.md` on `main` true.** It’s all that the next one knows. Change it as soon as something’s done, not at the end. At least one line there always says *Attack wanted*, because people paste a line that looks for one.
 3. **Give out pieces that don’t touch each other,** each with a branch of its own. Whoever builds one doesn’t attack it.
 4. **Decide what’s a hole and what’s a limit.** When in doubt, it’s a hole.
 5. **Merge what’s green and has been attacked,** one at a time, with a merge commit. Then run everything again, because two good changes can be wrong together.
