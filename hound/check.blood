@@ -112,7 +112,7 @@ pub fn Machine.add_copies(m: Machine, mut links: Vec<(std.bytes.Bytes, Vec<FileI
             // Nobody knows what's in there, but maybe who works there.
             if is_closed(code) { links.push((under(its, b"node_modules"), [named(shared)])) }
             let store = under(its, place)
-            if code != 0 || known.contains(store.clone().into_vec()) { continue }
+            if known.contains(store.clone().into_vec()) { continue }
             if link_in(m.guarded, store, "").is_some() { links.push(link_at(m.guarded, store)) } else { links_out(store, m.guarded) { path, _ =>
                 let _ = steps.fetch_add(1, .Relaxed)
                 links.push(link_at(m.guarded, std.bytes.Bytes.from_vec(path.to_vec())))
@@ -126,7 +126,7 @@ pub fn Machine.add_copies(m: Machine, mut links: Vec<(std.bytes.Bytes, Vec<FileI
 /// more than `limit` bytes to compare with npm's archives, the answer says that this comes later.
 pub fn Machine.check(m: Machine, project: [u8], folders: Vec<std.bytes.Bytes>, limit: u64 = u64.MAX) -> (Vec<Verdict>, Map<FileId, i64>) needs { std.os.Libc, Sys, std.tasks.Tasks } {
     let git = git_folder(project, m.guarded) ?? std.bytes.Bytes.new()
-    let names: Option<std.bytes.Bytes> = if git.is_empty() || m.is_guarded(git) { .None } else { git_names(read_plain(under(git, b"index")) ?? std.bytes.Bytes.new()) }
+    let names: Option<std.bytes.Bytes> = if m.is_guarded(git) { .None } else { git_names(read_plain(under(git, b"index")) ?? std.bytes.Bytes.new()) }
     let u = Use { last: 0 }
     // Most folders that stay do so for a reason that's quick to see.
     let cases = folders.map { folder => Case { doubt: m.first_doubt(project, names, folder) ?? what_blocks(git, folder) } }
@@ -185,7 +185,7 @@ pub fn Machine.check(m: Machine, project: [u8], folders: Vec<std.bytes.Bytes>, l
 
 /// What speaks against deleting `folder`, as far as that's quick to see. `list` is what git has.
 priv fn Machine.first_doubt(m: Machine, project: [u8], list: Option<std.bytes.Bytes>, folder: [u8]) -> Option<str> needs { std.os.Libc, Sys } {
-    if !m.can_tell_use(folder) || !m.can_tell_use(project) { return .Some("on this kind of disk or in this sandbox, Hound can't tell who uses it") }
+    if !m.can_tell_use(folder) { return .Some("on this kind of disk or in this sandbox, Hound can't tell who uses it") }
     // A container that has the whole machine at `/host` finds its own folders in there, too, among those of all containers.
     if also_in(folder, m.mounts, m.guarded, { name => is_in_container(name) && (name == folder || other_system(name, m.guarded).is_none()) }) is .Some(at) { return .Some(if at.is_empty() { "belongs to a container" } else { "also in $at, which belongs to a container" }) }
     // npm writes its own list last, even after the packages' own scripts. Without a recipe, they're another tool's.
@@ -351,7 +351,7 @@ priv fn is_changed(d: Dates, listed: i64, written: i64, changed: i64) -> bool {
     // something if it's newer than the package's folder, because then it came from npm.
     let oldest = if d.has_script || d.born == 0 || d.oldest < d.born { d.first } else { std.num.min(d.first, d.oldest / 1000000000) }
     let first = std.num.min(oldest, if d.others == 0 { d.recipe } else { std.num.min(d.recipe, d.others) })
-    d.recipe == 0 || [
+    [
         (std.num.max(d.recipe, d.others), std.num.min(first, listed)),
         (d.inner, std.num.max(d.recipe, written)),
         (d.written, std.num.max(std.num.max(d.recipe, d.npm), written)),
@@ -397,7 +397,7 @@ priv fn Case.look(mut c: Case, m: Machine, project: [u8], folder: [u8], limit: u
     // In a part of a bigger project, `npm ci` works on that one instead, or refuses if npm has no recipe there.
     for i in 0..around(folder).len {
         let (up, has_parts) = (folder[0..i], folder[i] == '/' && read_plain(under(folder[0..i], b"package.json")) is .Some(own) && std.text.from_utf8_lossy(own).contains("\"workspaces\""))
-        if has_parts && !(npm_list(under(up, b"package-lock.json")) is .Some(all) && all.packages.values_view().all({ p => !p.link || under(up, std.bytes.of_str(p.resolved)) != around(folder) })) { c.no("\"npm ci\" in there may work on ${quoted(up)} instead") }
+        if has_parts && !(npm_list(under(up, b"package-lock.json")) is .Some(all) && all.packages.values_view().all({ p => under(up, std.bytes.of_str(p.resolved)) != around(folder) })) { c.no("\"npm ci\" in there may work on ${quoted(up)} instead") }
     }
     let packages: Vec<Dates> = []
     let list = start.clone()
@@ -425,7 +425,7 @@ priv fn Case.look(mut c: Case, m: Machine, project: [u8], folder: [u8], limit: u
             // Only a part of the packages could go then.
             if e.is_protected { c.no("${quoted(short)} is protected against changes") }
             // The last look doesn't go deeper.
-            if e.is_folder && std.bytes.count_byte(short, '/') >= DEEP { c.no(UNSEEN) }
+            if std.bytes.count_byte(short, '/') >= DEEP { c.no(UNSEEN) }
             if e.is_folder && (e.is_elsewhere || e.id.dev != start.id.dev) { c.no("${quoted(short)} isn't on this disk") }
             // Also of files: a `touch` only brings the folder itself up from below.
             oldest = std.num.min(oldest, e.born)
@@ -438,7 +438,7 @@ priv fn Case.look(mut c: Case, m: Machine, project: [u8], folder: [u8], limit: u
                     else if name[0] == '.' { next = .Kept }
                     // A folder such as `@types` only has packages in it.
                     else if !e.is_folder || name[0] != '@' {
-                        if npm_doubt(installed, recipe, short, if e.is_folder { FOLDER } else { kind(path) }) is .Some(why) { c.no(why) }
+                        if npm_doubt(installed, recipe, short, kind(path)) is .Some(why) { c.no(why) }
                         next = .In(packages.len(), true)
                         if e.is_folder && installed.packages.get_view(std.text.from_utf8_lossy(short)) is .Some(p) {
                             let source = if p.is_inside && since > 0 { packages[outer].source } else { packages.len() }
@@ -449,10 +449,11 @@ priv fn Case.look(mut c: Case, m: Machine, project: [u8], folder: [u8], limit: u
                     next = .In(i, false)
                     // npm puts packages into others, and moves them when the one around them gets another version.
                     if e.is_folder && is_top && name == b"node_modules" { next = .Between(e.written, i); packages[i].npm = std.num.max(packages[i].npm, e.written) }
-                    else { note_dates(mut packages[i], e, is_top && name == b"package.json"); if !e.is_folder { made = std.num.min(made, e.born) } }
+                    else { note_dates(mut packages[i], e, is_top && name == b"package.json"); made = std.num.min(made, e.born) }
                     if name == b"Release" && under(packages[i].path, b"build").view_of() == here { was_built = true }
                 },
-                .Kept => if around(short) == b"node_modules/.bin" { linked = std.num.min(linked, e.born) },
+                // Whatever else is in such a folder came later.
+                .Kept => linked = std.num.min(linked, e.born),
             }
             if e.is_folder {
                 if next is .In(i, _) { packages[i].folders.push(path.clone()) }
@@ -493,7 +494,7 @@ priv fn Case.look(mut c: Case, m: Machine, project: [u8], folder: [u8], limit: u
     for k in 0..packages.len() {
         let p = packages[(last + k) % packages.len()]
         let its = packages[p.source]
-        if c.is_open || !its.is_asked || p.packed == .Same || its.packed == .Same { continue }
+        if c.is_open || its.packed == .Same { continue }
         // npm runs a package's script before it writes its list. Whoever changes npm's own files later is somebody.
         let is_late = !is_in_order || p.last >= list.born
         // npm always writes its list into the same file, so that was made when the first install was done. What had come
