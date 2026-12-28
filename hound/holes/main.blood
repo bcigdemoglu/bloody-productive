@@ -7,6 +7,7 @@
 ///     holes many N FOLDER PART/PARTS FILE...   the same with N copies of the folder side by side
 ///     holes strange FOLDER PART/PARTS FILE:N...   the same with the strange machines instead of the tests. 0 is Hound as it is.
 ///     holes trials FOLDER PART/PARTS FILE:N...    the same with the trials
+///     holes commits N                      how often Git still tidies up right after a commit, as it is, and with what our tests tell it
 namespace holes
 
 priv struct Change { priv from: u64, priv to: u64, priv new: str, priv kind: str }
@@ -16,6 +17,7 @@ pub fn main() -> u8 {
         let words = std.os.args()
         try {
             if words[0] == "many" { return many(words[1].parse_u64()?, words[2], words[3], words[4..].to_vec())? }
+            if words[0] == "commits" { return commits(words[1])? }
             if words[0] is "strange" | "trials" {
                 let (part, seen) = (words[2].split("/"), 0u64)
                 for word in words[3..] { strange(words[0], words[1], word, part[0].parse_u64()?, part[1].parse_u64()?, mut seen)? }
@@ -62,14 +64,14 @@ priv fn one(folder: str, word: str, mine: u64, parts: u64, mode: str, mut good: 
     let file = "$folder/$name"
     let text = std.sys.Fs.read_text(file)?
     let all = changes(text)
-    let tests = name.replace(".blood", "_tests.blood")
+    let tests = if name == "mac_use.blood" { "mac_tests.blood" } else { name.replace(".blood", "_tests.blood") }
     let own: Vec<str> = if std.sys.Fs.exists("$folder/$tests")? { [tests] } else { [] }
     let (counts, n, tried) = ([0u64, 0, 0, 0], 0u64, 0u64)
     for c in all {
         n += 1
         if n % parts != mine || (!wanted.is_empty() && !wanted.contains("$n")) { continue }
         // A test that's sometimes red by itself would look like one that noticed something.
-        if mode != "list" && wanted.is_empty() && tried % 20 == 0 { std.sys.write_text(file, text)?; let (code, said) = try_out(folder, [])?;std.sys.Stdio.write_out("BASE $name before #$n: ${if code == 0 { "green" } else { "red\n$said" }}\n")? }
+        if mode != "list" && (wanted.is_empty() || wanted.len() > 20) && tried % 20 == 0 { std.sys.write_text(file, text)?; let (code, said) = try_out(folder, [])?;std.sys.Stdio.write_out("BASE $name before #$n: ${if code == 0 { "green" } else { "red\n$said" }}\n")? }
         tried += 1
         let line = cut(text, 0, c.from).split("\n").len()
         let what = "$name:$line #$n ${c.kind}: ${cut(text, c.from, c.to).replace("\n", " ")}  ->  ${c.new.replace("\n", " ")}"
@@ -99,6 +101,15 @@ priv fn one(folder: str, word: str, mine: u64, parts: u64, mode: str, mut good: 
     }
     std.sys.write_text(file, text)?
     if mode != "list" { std.sys.Stdio.write_out("SUM $name $mine/$parts: ${counts[0]} unnoticed, ${counts[1]} noticed, ${counts[2]} refused, ${counts[3]} odd, of ${all.len()} in all parts\n")? }
+}
+
+/// Whether there's still a lock in Git's folder when `git commit` has ended, and how often.
+priv fn commits(n: str) -> u8 needs { std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    for more in ["", "export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=maintenance.auto GIT_CONFIG_VALUE_0=false; "] {
+        let (code, said) = hear(["bash", "-c", "${more}cd \"$$(mktemp -d)\"; git --version; git init -q; locks=0; for i in $$(seq $n); do echo $$i > x; git add x; git -c user.name=a -c user.email=a@b commit -qm $$i; [ ! -e .git/objects/maintenance.lock ] || locks=$$((locks + 1)); done; echo locks after $$locks of $n"])?
+        std.sys.Stdio.write_out("commits, ${if more.is_empty() { "as it is" } else { "told not to" }}: $code ${said.replace("\n", " ")}\n")?
+    }
+    0
 }
 
 /// Builds a Hound without each of them, and shows it to the strange machines.
