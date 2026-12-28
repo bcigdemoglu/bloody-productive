@@ -52,9 +52,9 @@ priv fn answer(words: Vec<std.bytes.Bytes>) -> u8 needs { std.sys.Stdio, std.sys
     let is_all = start.0 == b"/"
     let here = if is_all { try { folder_at(b".")? } catch { std.os.Errno { .. } => start.clone() } } else { start.clone() }
     let all = disks()
-    let guarded = guarded_on(all, start.0)
     // The home folder, or nothing if there's none. On a network drive or in a layer of its own, it gets a line, like the folder that one stands in.
     let home = try { folder_at(std.os.env_bytes("HOME") ?? std.bytes.Bytes.new())? } catch { std.os.Errno { .. } => (std.bytes.Bytes.new(), start.1.clone()) }
+    let guarded = guarded_on(all, start.0, home.0)
     let is_apart = is_all && home.1.id.dev != start.1.id.dev && home.1.id.dev != here.1.id.dev && !all.any({ d => d.folders.any { f => f.1.id.dev == home.1.id.dev } })
     let disks = disks_for(start, here, move all)
     if is_apart { disks.push(Disk { path: home.0.clone(), room: room_at(home.0), is_minor: false, folders: [] }) }
@@ -74,15 +74,15 @@ priv fn answer(words: Vec<std.bytes.Bytes>) -> u8 needs { std.sys.Stdio, std.sys
     // Whatever another Hound moves after the question who's running, this one can't judge. So it may only know
     // what was there before.
     let elsewhere = found.leftovers_elsewhere(start.0, guarded)
-    with_programs { using => finish(mut found, elsewhere, using, typed, start, disks, guarded, home.0, if is_all { used } else { 0 }, mut out) }
+    with_programs(guarded) { using => finish(mut found, elsewhere, using, typed, start, disks, guarded, home.0, if is_all { used } else { 0 }, mut out) }
 }
 
-/// Finds out what programs use, and hands it to `then`. It's `None` if the system doesn't tell.
+/// Finds out what programs use, without opening anything `guarded`, and hands it to `then`. It's `None` if the system doesn't tell.
 @inline
-pub fn with_programs(then: Option<Map<FileId, str>> -> u8) -> u8 needs { std.os.Libc, Sys, std.tasks.Tasks } {
+pub fn with_programs(guarded: Vec<std.bytes.Bytes>, then: Option<Map<FileId, str>> -> u8) -> u8 needs { std.os.Libc, Sys, std.tasks.Tasks } {
     let (is_back, steps, code) = (std.sync.WaitFlag.new(), std.sync.Atomic.new(0u64), 0u8)
     scope {
-        let programs = fork { let using = in_use("self", steps); is_back.notify_all(); using }
+        let programs = fork { let using = in_use("self", steps, guarded); is_back.notify_all(); using }
         // A network drive whose server is gone can hold up that question forever. A busy machine only makes it slow:
         // 40 seconds with 50 programs waiting for each processor.
         let is_stuck = !comes_back(is_back, steps, 10000000000)
@@ -107,11 +107,11 @@ priv fn comes_back(is_back: std.sync.WaitFlag, steps: std.sync.Atomic<u64>, peri
     true
 }
 
-/// The folders for which a Mac would ask a person first, unless `named` is one or lies in one. Even a
-/// project somewhere else can have worktrees there.
-priv fn guarded_on(disks: Vec<Disk>, named: [u8]) -> Vec<std.bytes.Bytes> {
+/// The folders that Hound leaves out, unless `named` or `home` is one or lies in one. Even a project somewhere else can have
+/// worktrees there. The home folder has already answered, and links that `yarn link` makes go through it.
+priv fn guarded_on(disks: Vec<Disk>, named: [u8], home: [u8]) -> Vec<std.bytes.Bytes> {
     let all: Vec<std.bytes.Bytes> = []
-    for d in disks { for (path, _) in d.left_out { if inside(named, path).is_none() { all.push(path.clone()) } } }
+    for d in disks { for (path, _) in d.left_out { if inside(named, path).is_none() && inside(home, path).is_none() { all.push(path.clone()) } } }
     all.sort_by { a, b => std.bytes.cmp(a, b) }
     all
 }
@@ -131,8 +131,7 @@ priv fn finish(mut found: Found, elsewhere: Vec<(std.bytes.Bytes, Row)>, using: 
     let npm_cache = std.os.env_bytes("npm_config_cache") ?? std.os.env_bytes("NPM_CONFIG_CACHE") ?? under(home, b".npm")
     let named = std.bytes.Bytes.new()
     if !typed.folders.is_empty() && project_of(start.0) is .Some(p) { named.push_bytes(p) }
-    let links = [found.path(i.to_u32()) for i in 1..found.places.len() if !found.places[i].is_folder && found.places[i].name == b"node_modules"]
-    let m = Machine { using: Map.new(), mounts: [], guarded: guarded.clone(), npm_cache, now: 0, full: Set.new(), named, links, user: std.os.current_euid() ?? ~0 }
+    let m = Machine { using: Map.new(), mounts: [], guarded: guarded.clone(), npm_cache, now: 0, full: Set.new(), named, links: [(l.clone(), []) for l in found.links(guarded)], user: std.os.current_euid() ?? ~0 }
     let can_tell = false
     if m.right_now(using, start.1.id) is .Some(now) {
         can_tell = true
@@ -186,7 +185,7 @@ priv fn finish(mut found: Found, elsewhere: Vec<(std.bytes.Bytes, Row)>, using: 
         // Everybody has dozens of those.
         let parts = g.clone().into_str_lossy().split("/com.apple.")
         let name = if parts.len() > 1 { "${quoted(std.bytes.of_str(parts[0]))}/com.apple.*" } else { quoted(g) }
-        if inside(g, start.0).is_some() && !left_out.contains(name) { left_out.push(name) }
+        if std.os.target() is .MacOs && inside(g, start.0).is_some() && !left_out.contains(name) { left_out.push(name) }
     }
     if !left_out.is_empty() { page.push("Left out unless you name one, because macOS may ask a person first: ${std.text.join(left_out, ", ")}\n") }
     if missing > 1 << 30 && missing > used / 10 {
