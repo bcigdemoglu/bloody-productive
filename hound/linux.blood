@@ -319,12 +319,12 @@ pub struct Drive { pub path: std.bytes.Bytes, pub goal: std.bytes.Bytes }
 
 /// Where `path` leads through all links, for somebody whose `/` is at `root`. `None` if that's into something `guarded`. But if that's one of the
 /// `drives`, Hound goes on where it has the same.
-pub fn way(guarded: Vec<std.bytes.Bytes>, path: [u8], root: str = "", drives: Vec<Drive> = []) -> Option<std.bytes.Bytes> needs { Sys } { let (it, is_guarded) = trail(guarded, path, root, drives); if is_guarded { .None } else { .Some(it) } }
+pub fn way(guarded: Vec<std.bytes.Bytes>, path: [u8], root: str = "", drives: Vec<Drive> = []) -> Option<std.bytes.Bytes> needs { std.os.Libc, Sys } { let (it, is_guarded) = trail(guarded, path, root, drives); if is_guarded { .None } else { .Some(it) } }
 
 /// The same, and whether that's into something `guarded`. Then it's only the name in there. Hound goes there step by step and never touches
 /// that: once a server is gone, the answer can take forever, and then not even `kill -9` ends Hound. If it `is_theirs`, links in there mean the
 /// same `/`, wherever `path` is.
-pub fn trail(guarded: Vec<std.bytes.Bytes>, path: [u8], root: str = "", drives: Vec<Drive> = [], left: u64 = 40, is_theirs: bool = false) -> (std.bytes.Bytes, bool) needs { Sys } {
+pub fn trail(guarded: Vec<std.bytes.Bytes>, path: [u8], root: str = "", drives: Vec<Drive> = [], left: u64 = 40, is_theirs: bool = false) -> (std.bytes.Bytes, bool) needs { std.os.Libc, Sys } {
     let at = std.bytes.Bytes.from_vec(path.to_vec())
     if guarded.is_empty() { return (at, false) }
     let (its, is_below) = (std.bytes.of_str(root), inside(path, std.bytes.of_str(root)).is_some())
@@ -347,14 +347,15 @@ pub fn trail(guarded: Vec<std.bytes.Bytes>, path: [u8], root: str = "", drives: 
                 let is_cwd = if root.is_empty() { name == b"cwd" && at.view_of().starts_with(b"/proc/") } else { next.view_of() == under(around(its), b"cwd").view_of() }
                 // `/proc/N/cwd` says where that is among all that's mounted for it, and its `/` can be further down there.
                 if is_cwd && link_text(its, mut target) is .Some(top) && inside(rest, top) is .Some(part) { rest = under(its, part) }
+                let its_end = rest.len()
                 rest.push_bytes(path[end..path.len])
                 let (name, is_guarded) = trail(guarded, rest, root, drives, left - 1, is_theirs)
-                // Only through `cwd` Hound gets past a folder that's closed to it.
-                let is_closed = is_cwd && !is_guarded && (try LinuxSys.readlinkat(-1, ending_in_zero(name), mut target)) is .Err(e) && e.code == std.os.EACCES
-                return (if is_closed { std.bytes.Bytes.from_vec(path.to_vec()) } else { name }, is_guarded)
+                // Only through `cwd` Hound gets past a folder that's closed to it, or away from one that has no name any more.
+                let is_lost = is_cwd && !is_guarded && kind(name) == 0 && kind(rest.view_range(0, its_end)) == 0
+                return (if is_lost { std.bytes.Bytes.from_vec(path.to_vec()) } else { name }, is_guarded)
             },
-            // Nothing can be behind what isn't there.
-            .Err(e) => if !is_closed(e.code) { next.push_bytes(path[end..path.len]); return (next, false) },
+            // Nothing can be behind what isn't there. But from a folder that somebody has deleted, a program still gets to the one around it.
+            .Err(e) => if !is_closed(e.code) && std.bytes.find(path, end, path.len, b"/..") == path.len { next.push_bytes(path[end..path.len]); return (next, false) },
         }
         at = next
     }
