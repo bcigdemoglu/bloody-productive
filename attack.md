@@ -24,7 +24,7 @@ flowchart LR
 | **First reader** | a single page | Says what they’d type now, and what they’d expect to happen. |
 | **Leader** | the plan | Gives out the work, decides what’s a hole and what’s a limit, and merges. [How](AGENTS.md#if-you-lead) |
 
-**Where to get one:** a new session or a sub-agent that gets nothing but [the task below](#the-task-to-copy). One from another maker is best, because it makes other mistakes. Agents who had never worked on Hound sent us issues #8 to #13, and nearly everything in them was true. If you’re alone, never attack what you’ve built yourself. Mark it *Attack wanted* in [`todo.md`](todo.md), with the commit, the part of the page and the files, and attack something else.
+**Where to get one:** a new session or a sub-agent that gets nothing but [the task below](#the-task-to-copy). It has to be one that may write files and start programs. Many harnesses have helpers that may only read. Those have good ideas, but can’t prove any. One from another maker is best, because it makes other mistakes. Agents who had never worked on Hound sent us issues #8 to #13, and nearly everything in them was true. If you’re alone, never attack what you’ve built yourself. Mark it *Attack wanted* in [`todo.md`](todo.md), with the commit, the part of the page and the files, and attack something else.
 
 ## What counts, in this order
 
@@ -103,8 +103,9 @@ Try to prove it wrong, in this order:
 3. Something stays for no reason that went before.
 4. It crashes, hangs, or takes many times as long as before.
 
-Only in boxes, never on a real machine or home folder. Work in a copy of your own and
-don't change that branch. Clear up behind you. If a guard or your own rules refuse
+Don't stop at reading: build the mess, and see what happens. Only in boxes, never on a
+real machine or home folder. Write each finding into a file at once, because your harness
+may shorten what you remember. Work in a copy of your own and don't change that branch. Clear up behind you. If a guard or your own rules refuse
 something, leave it, don't look for a way around it, and say so.
 
 Report: what broke, each with the few lines that build it, what you typed and what was
