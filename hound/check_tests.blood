@@ -416,7 +416,10 @@ mkdir -p {deep/node_modules/holder,chain,scope}/node_modules chain/node_modules/
         let m = quiet_machine(a, 200)
         m.links = [(bytes_of("$a/scripts/node_modules/shop"), [])]
         m.using.insert(id_of("$a/scripts")?, "node (process 4711)")
-        assert [m.says(a, "shop"), (m.right_now(.Some(m.using.clone()), FileId { dev: 0, ino: 0 }) ?? m).says(a, "shop")] == ["goes", STRANGER]
+        let steps = std.sync.Atomic.new(0u64)
+        assert [m.says(a, "shop"), (m.right_now(.Some(m.using.clone()), FileId { dev: 0, ino: 0 }, steps) ?? m).says(a, "shop")] == ["goes", STRANGER]
+        // There can be thousands of links, and each one says that Hound isn't stuck.
+        assert steps.load(.Relaxed) > 0
 
         // If somebody works on a drive that nobody asked about, whatever others borrow may be needed there. A link in npm's folder for all projects
         // is a sign for that, too.
@@ -435,6 +438,15 @@ mkdir -p {deep/node_modules/holder,chain,scope}/node_modules chain/node_modules/
             m.links.push(link_at(m.guarded, bytes_of("$a/idle/node_modules")))
             m.using.insert(if path == "idle" { id_of("$a/idle")? } else { named(std.bytes.of_str("$a/$path")) }, "node (process 4711)")
             assert "$path: ${m.says(a, "shop")}" == "$path: $answer"
+        }
+        // `bindfs` can show the project itself and says which one. And if somebody names it by its name in the pool, whoever works on the disk below
+        // counts, too.
+        for (is_in_a_pool, path, source, answer) in [(false, "www", "$a/shop", STRANGER), (false, "www", "$a/other", "goes"), (true, "disk/shop", "", STRANGER), (false, "disk/shop", "", "goes")] {
+            let m = quiet_machine(a, 200)
+            m.mounts.push(Mount { path: bytes_of(a), is_far: is_in_a_pool })
+            m.mounts.push(Mount { path: bytes_of("$a/${path.split("/")[0]}"), source: source.clone(), is_far: !source.is_empty() })
+            m.using.insert(named(std.bytes.of_str("$a/$path")), "node (process 4711)")
+            assert "$path, $source: ${m.says(a, "shop")}" == "$path, $source: $answer"
         }
         // What agents have in memory counts for as long as anything else.
         if std.os.target() is .Linux {
