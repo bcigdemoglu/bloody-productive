@@ -28,7 +28,7 @@ mkdir new; fallocate -l 950K new/file; name busy/.git
 mkdir new; old; name quiet/.git look-; mkdir new; name taken/.git look-; mkdir -p new/ms; old new/ms; name added/.git look-; mkdir new; old; name used/.git look-
 cd used/.git/hound-look-*; tail -f /dev/null > /dev/null 2>&1 & echo $$! > '$a/pid'")?
         let goes = bash("cd '$a'; ls -d {big,quiet,taken}/.git/hound-* small/.git/worktrees/x/hound-*")?.trim().split("\n")
-        let stays = bash("cd '$a'; ls -d {added,used}/.git/hound-look-*")?.trim().split("\n")
+        let stays = bash("cd '$a'; ls -d {added,used}/.git/hound-look-* copied/.git/hound-1")?.trim().split("\n")
         let busy = bash("ls -d '$a'/busy/.git/hound-*")?.trim().clone()
         // Another Hound is alive and has it.
         let other = open_folder(busy)?
@@ -45,7 +45,7 @@ cd used/.git/hound-look-*; tail -f /dev/null > /dev/null 2>&1 & echo $$! > '$a/p
             std.sys.Clock.TestControl.advance(std.time.nanos(now + (200u64 * 3600 << 30)))
             for line in ["$a", "clean $a"] {
                 let page = hound(line)?
-                assert goes.len() == 4 && stays.len() == 2 && page.contains("  $busy    another \"hound clean\" is working there\n") && page.ends_with("\n0") && !page.contains("x/node_modules") && !page.contains("hound-1 ")
+                assert goes.len() == 4 && stays.len() == 3 && page.contains("  $busy    another \"hound clean\" is working there\n") && page.ends_with("\n0") && !page.contains("x/node_modules")
                 assert page.contains(if line == a { "deletes these without asking" } else { "\n\nDeleted. " })
                 // In `small`, git doesn't say where the worktree is.
                 for g in goes { assert page.contains("  $a/$g    packages${if g.starts_with("small") { "" } else { " of a folder in $a/${g.split("/")[0]}" }}, left by a stopped \"hound clean\". \"npm ci\" brings them back where there's a package-lock.json, but no node_modules\n") }
@@ -318,30 +318,6 @@ test "what isn't the folder that was checked goes back, and what's gone is nobod
     }
 }
 
-/// As soon as Hound says that the first folder is gone, somebody takes the second one out of git's folder.
-priv layer Rescuer(a: str): std.sys.Stdio needs { std.sys.Stdio, std.sys.Process } {
-    fn write_out(bytes: [u8]) fails { std.sys.IoError } {
-        let _: Option<str> = try act("$a/2/shop", "mv .git/hound-* mine")
-        std.sys.Stdio.write_out(bytes)?
-    }
-    ..
-}
-
-test "whoever takes packages back before it's their turn gets all of them" {
-    provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
-        let t = std.r#test.TempDir.with_prefix("hound")?
-        defer { std.r#test.TempDir.close_quiet(move t) }
-        let a = t.path().clone()
-        for project in ["1", "2"] { put("$a/$project/x", 1)?; make_shop("$a/$project", "")? }
-        let (all, ids) = (names_in(a, "2/shop/node_modules")?, [id_of("$a/1/shop/node_modules")?, id_of("$a/2/shop/node_modules")?])
-        let (m, c, held) = (quiet_machine(a, 200), Cleaning { seen: [Map.new()], ..new_cleaning() }, Vec.new_linear<Held>())
-        for i in 0..2 { if (try hold("$a/${i + 1}/shop", ids[i], m.now, "hound-look-${ids[i].ino}")) is .Ok(it) { held.push_linear(move it) } }
-        provide { std.sys.Stdio.Capture, Rescuer(a) } { for _n in 0..2 { held = c.go_on(m, move held) } }
-        for it in move held { close(move it) }
-        assert c.failed.is_empty() && c.kept.map({ k => k.note.clone() }) == [GONE] && names_in(a, "2/shop/mine")? == all
-    }
-}
-
 /// As soon as Hound says that the first folder is gone, somebody does something in each of the others. They've had
 /// their last look by then.
 priv layer Latecomer(a: str, acts: Vec<str>): std.sys.Stdio needs { std.sys.Stdio, std.sys.Process } {
@@ -350,6 +326,26 @@ priv layer Latecomer(a: str, acts: Vec<str>): std.sys.Stdio needs { std.sys.Stdi
         std.sys.Stdio.write_out(bytes)?
     }
     ..
+}
+
+test "whoever takes packages back before it's their turn gets all of them, and what nobody can see isn't gone" {
+    provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        let a = t.path().clone()
+        for i in 0..3 { put("$a/$i/x", 1)?; make_shop("$a/$i", "")? }
+        let (all, ids) = (names_in(a, "1/shop/node_modules")?, [id_of("$a/$i/shop/node_modules")? for i in 0..3])
+        let (m, c, held) = (quiet_machine(a, 200), Cleaning { seen: [Map.new()], ..new_cleaning() }, Vec.new_linear<Held>())
+        for i in 0..3 { if (try hold("$a/$i/shop", ids[i], m.now, "hound-look-${ids[i].ino}")) is .Ok(it) { held.push_linear(move it) } }
+        provide { std.sys.Stdio.Capture, Latecomer(a, ["", "mv $$there shop/mine", "chmod 0 shop/.git"]) } { for _n in 0..2 { held = c.go_on(m, move held) } }
+        for it in move held { close(move it) }
+        let _ = bash("chmod 755 '$a/2/shop/.git'")?
+        // Nothing keeps root from looking, so there the last ones go.
+        let (there, is_root) = ("2/shop/.git/hound-look-${ids[2].ino}", std.os.current_euid() == .Some(0))
+        let (kept, failed) = (std.text.join(c.kept.map({ k => k.note.clone() }), ", "), std.text.join(c.failed.map({ f => f.note.clone() }), ", "))
+        assert "$kept; $failed" == "$GONE; ${if is_root { "" } else { "$UNSEEN, and it can't go back. It's in $a/$there now. A person decides." }}"
+        assert names_in(a, "1/shop/mine")? == all && (is_root || names_in(a, there)? == all)
+    }
 }
 
 test "whatever somebody does after the last look comes back, too" {
@@ -504,17 +500,21 @@ test "whoever takes a folder back right when it's its turn gets all of it" {
         let t = std.r#test.TempDir.with_prefix("hound")?
         defer { std.r#test.TempDir.close_quiet(move t) }
         let a = t.path().clone()
-        let _ = leave_behind(a)?
-        let names = bash("cd '$a'; mkdir mine; cd shop/.git; for f in hound-*; do mv $$f hound-look-$${f#hound-}; echo hound-look-$${f#hound-}; done")?.trim().split("\n")
-        let (git, mine, is_over) = (open_folder("$a/shop/.git")?, open_folder("$a/mine")?, std.sync.WaitFlag.new())
-        scope {
-            let taking = fork { take_back(git, mine, names, is_over) }
-            let _ = delete_all(a, names)
-            is_over.notify_all()
-            std.tasks.Task.join_ok(move taking)
+        let _ = bash("mkdir '$a/mine'")?
+        // On a busy machine, Hound can be quicker each time. Then nobody got anything, and that says nothing.
+        while names_in(a, "mine")?.is_empty() {
+            let _ = leave_behind(a)?
+            let names = bash("cd '$a/shop/.git'; for f in hound-*; do mv $$f hound-look-$${f#hound-}; echo hound-look-$${f#hound-}; done")?.trim().split("\n")
+            let (git, mine, is_over) = (open_folder("$a/shop/.git")?, open_folder("$a/mine")?, std.sync.WaitFlag.new())
+            scope {
+                let taking = fork { take_back(git, mine, names, is_over) }
+                let _ = delete_all(a, names)
+                is_over.notify_all()
+                std.tasks.Task.join_ok(move taking)
+            }
+            std.sync.WaitFlag.close(move is_over); std.os.DirFd.close_quiet(move git); std.os.DirFd.close_quiet(move mine)
         }
-        std.sync.WaitFlag.close(move is_over); std.os.DirFd.close_quiet(move git); std.os.DirFd.close_quiet(move mine)
-        assert bash("cd '$a/mine'; for f in $$(ls); do [ $$(find $$f -type f | wc -l) = 24 ] || echo $$f; done")?.trim() == ""
+        assert bash("cd '$a/mine'; for f in *; do [ $$(find $$f -type f | wc -l) = 24 ] || echo $$f; done")?.trim() == ""
     }
 }
 
@@ -573,6 +573,42 @@ test "if there's no room for a new name, packages go one by one until there is" 
                 let there = bash("cd '$shop/$folder' 2> /dev/null && echo $$(ls -A | wc -l) $$(ls -A | grep lock) || true")?
                 assert "$project $folder: ${there.trim()}" == "$project $folder: ${wanted.replace("N", "${(if project == "4" { 6 } else { 5u64 }) - missing}")}"
             }
+        }
+    }
+}
+
+test "on a full disk, the page says what went, what stays and why" {
+    provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        let end = "\nNot enough room? Ask a person what else can go. This shows what's there: hound\n"
+        for (who, code, page) in [
+            ("nobody", 0u8, "      1 B  shop\n"),
+            // The packages aren't there any more when Hound wants to make room.
+            ("takes them", 0, "\nNothing was deleted.\n\nHound leaves these alone, 1 B:\n      1 B  shop    $GONE\n"),
+            // One package is gone when somebody uses the others.
+            ("uses them", 1, "\nSomething went wrong with these, 1 B:\n      1 B  shop    $MISSING\n"),
+            ("nobody can tell", 1, "\nNothing was deleted.\n\nHound couldn't find out which programs are running, so it leaves the rest alone.\n\nHound leaves these alone, 1 B:\n      1 B  shop    Hound couldn't find out who uses it\n"),
+        ] {
+            let a = "${t.path()}/$who"
+            put("$a/x", 1)?
+            make_shop(a, "")?
+            let id = id_of("$a/shop/node_modules")?
+            let (m, c) = (quiet_machine(a, 200), Cleaning { seen: [Map.new()], can_tell: who != "nobody can tell", ..new_cleaning() })
+            let (it, held) = (hold("$a/shop", id, m.now, "hound-look-${id.ino}")?, Vec.new_linear<Held>())
+            it.row.what = "shop"
+            held.push_linear(move it)
+            if who == "takes them" { let _: Option<str> = try act(a, "mv shop/node_modules mine") }
+            let (answer, said) = (9u8, "")
+            provide { std.sys.Env.Empty, std.sys.Stdio.Capture } {
+                held = c.go_on(m, move held, std.os.ENOSPC)
+                if who == "uses them" { let _ = m.using.insert(id, "node (4711)") }
+                held = c.go_on(m, move held)
+                answer = c.run(m, FileId { dev: 0, ino: 0 }, [], [], [])
+                said = std.sys.Stdio.CaptureControl.stdout_text() ?? ""
+            }
+            for it in move held { close(move it) }
+            assert "$who: $answer $said" == "$who: $code $page$end"
         }
     }
 }
