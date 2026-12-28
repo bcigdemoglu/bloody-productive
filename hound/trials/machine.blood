@@ -11,24 +11,30 @@ pub struct Broken { pub what: str }
 
 /// Builds the machine. This is the only part that needs the internet.
 pub fn build(dir: str, hound: Option<str>) needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Broken, std.sys.IoError } {
-    run(dir, "sudo truncate -s 1G new")?
-    // Some machines would stop completely when a disk has a bad spot, and ours will have one.
-    run(dir, "sudo mkfs.ext4 -q -m 0 -N 16000 -e continue -O ^has_journal new")?
     run(dir, "sudo mkdir disk")?
-    run(dir, "sudo mount -o loop new disk")?
-    run(dir, "sudo mkdir -p disk/proc disk/dev disk/usr/bin disk/srv/ada disk/srv/bob disk/var/lib/buildkite-agent disk/var/lib/machines/web/srv disk/work disk/app")?
+    // The second disk has lots of room. Git writes down where a copy is, so that disk already stands in its place.
+    for (image, place) in [("new", "disk"), ("second", "/mnt")] {
+        run(dir, "sudo truncate -s 1G $image")?
+        // Some machines would stop completely when a disk has a bad spot, and ours will have one.
+        run(dir, "sudo mkfs.ext4 -q -m 0 -N 16000 -e continue -O ^has_journal $image")?
+        run(dir, "sudo mount -o loop $image $place")?
+    }
+    run(dir, "sudo chmod 1777 /mnt")?
+    run(dir, "sudo mkdir -p disk/proc disk/dev disk/tmp disk/mnt disk/usr/bin disk/srv/ada disk/srv/bob disk/var/lib/buildkite-agent disk/var/lib/machines/web/srv disk/work disk/app")?
     run(dir, "sudo mknod -m 666 disk/dev/null c 1 3")?
     run(dir, "sudo mknod -m 666 disk/dev/full c 1 7")?
     run(dir, "sudo chown $OWNER:$OWNER disk/srv/ada disk/srv/bob disk/var/lib/buildkite-agent disk/var/lib/machines/web/srv")?
     run(dir, "sudo cp ${std.sys.Process.self_path()?} disk/usr/bin/trials")?
     for name in ["bash", "tmux", "python3"] { run(dir, "sudo ln disk/usr/bin/trials disk/usr/bin/$name")? }
     if hound is .Some(path) { run(dir, "sudo cp $path disk/usr/bin/hound")? }
-    std.sys.write_text("$dir/disk/mark", MARK)?
-    run(dir, "sudo chmod 644 disk/mark")?
     enter(dir)?
     install()?
     for case in cases() { case.build()? }
-    run(dir, "sudo umount /srv /var/lib")?
+    // No disk has what's in memory, so `fresh` puts it there each time.
+    run(dir, "sudo mv disk$HOME/memory .")?
+    std.sys.write_text("$dir/mark", MARK)?
+    for place in ["disk", "/mnt", "memory"] { run(dir, "sudo install -m 644 mark $place")? }
+    run(dir, "sudo umount /srv /var/lib /mnt")?
     age(dir)?
     run(dir, "sudo umount disk")?
     run(dir, "sudo debugfs -w -f dates new")?
@@ -40,15 +46,19 @@ pub fn enter(dir: str) needs { std.sys.Process } fails { Broken } {
     for folder in ["/srv", "/var/lib"] { run(dir, "sudo mount --bind disk$folder $folder")? }
 }
 
-/// Puts a fresh copy of the machine's disk in place. Containers put theirs together from layers, so
-/// a `layered` one has the projects on top of an empty image.
+/// Puts fresh copies of the machine's disks in place. `/tmp` is in memory, as on Fedora, Arch and Debian 13.
+/// Containers put their disk together from layers, so a `layered` one has the projects on top of an empty image.
 pub fn fresh(dir: str, layered: bool = false) needs { std.sys.Fs, std.sys.Process } fails { Broken, std.sys.IoError } {
     if std.sys.Fs.exists("$dir/look/mark")? { run(dir, "sudo umount -R look beside disk")? }
-    // A new file, because a box that just ended may still write to the old one.
-    run(dir, "sudo cp --sparse=always --remove-destination ../new used")?
-    run(dir, "sudo mount -o loop used disk")?
+    for (image, place) in [("new", "disk"), ("second", "disk/mnt")] {
+        // A new file, because a box that just ended may still write to the old one.
+        run(dir, "sudo cp --sparse=always --remove-destination ../$image used-$image")?
+        run(dir, "sudo mount -o loop used-$image $place")?
+    }
+    run(dir, "sudo mount -t tmpfs tmpfs disk/tmp")?
+    run(dir, "sudo cp -a ../memory/. disk/tmp")?
     // Looking must not change anything, not even the date of the last reading.
-    run(dir, "sudo mount --bind disk look")?
+    run(dir, "sudo mount --rbind disk look")?
     run(dir, "sudo mount -o remount,bind,ro,noatime look")?
     if layered {
         run(dir, "sudo mkdir -p disk/full/image disk/full/work")?
