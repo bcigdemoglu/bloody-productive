@@ -4,13 +4,9 @@ namespace hound
 priv fn users_of(paths: [str], hound: str, drives: Vec<std.bytes.Bytes> = []) -> Vec<str> needs { std.os.Libc, Sys } fails { std.os.Errno } {
     let root = std.os.DirFd.open_dir("/")?
     defer std.os.DirFd.close_quiet(move root)
-    let (me, users): (str, Vec<str>) = (match program("self") { .Some(p) => p.1, .None => "?" }, [])
-    // Other tests look around, too, and have one of these open for a moment. They aren't called `hound`, so they count.
-    for _n in 0..30 {
-        let all = in_use(hound.clone(), mut [], [], std.sync.Atomic.new(0), drives) ?? Map.new()
-        users = [match all.get_view(at(root, std.bytes.of_str(path)).0.id) { .Some(who) => "$who", .None => "-" } for path in paths]
-        if !users.any({ who => who.starts_with(me) }) { break }
-    }
+    let all = in_use(hound.clone(), mut [], [], std.sync.Atomic.new(0), drives) ?? Map.new()
+    let users: Vec<str> = []
+    for path in paths { users.push(match all.get_view(at(root, std.bytes.of_str(path)).0.id) { .Some(who) => "$who", .None => "-" }) }
     users
 }
 
@@ -160,8 +156,8 @@ test "whoever serves a drive only names its place, and whoever works in there le
 }
 
 test "Hound knows what's a network drive for a program in a container, and where it has the same itself" {
-    // Hound has one drive, with a disk of this machine in there that's also somewhere else, and another one that somebody asked about.
-    let here = mounts_in("20 1 8:1 / / rw - ext4 /dev/vda1 rw\n21 20 0:50 / /nas rw - nfs4 server:/a rw\n22 21 8:2 / /nas/data rw - ext4 /dev/vdb rw\n23 20 8:2 / /data rw - ext4 /dev/vdb rw\n24 20 0:51 / /asked rw - nfs4 server:/b rw")
+    // Hound has one drive, with a disk of this machine in there twice that's also somewhere else, and another one that somebody asked about.
+    let here = mounts_in("20 1 8:1 / / rw - ext4 /dev/vda1 rw\n21 20 0:50 / /nas rw - nfs4 server:/a rw\n22 21 8:2 / /nas/data rw - ext4 /dev/vdb rw\n23 20 8:2 / /data rw - ext4 /dev/vdb rw\n24 20 0:51 / /asked rw - nfs4 server:/b rw\n25 21 8:2 / /nas/again rw - ext4 /dev/vdb rw")
     // Hound doesn't know what's behind this container's own `/`. And the drive before the last one is one that nobody else has.
     let theirs = mounts_in("30 1 0:60 / / rw - virtiofs root rw\n31 30 0:61 / /dev/shm rw - tmpfs shm rw\n32 30 8:1 /home/me/shop /shop rw - ext4 /dev/vda1 rw\n33 30 0:50 /lib /lib rw - nfs4 server:/a rw\n34 33 8:2 /x /lib/x rw - ext4 /dev/vdb rw\n35 30 8:2 /y /y rw - ext4 /dev/vdb rw\n36 30 0:51 / /asked rw - nfs4 server:/b rw\n37 30 0:70 / /other rw - nfs4 server:/c rw\n38 30 0:50 / /all rw - nfs4 server:/a rw")
     let drives = ["${d.path.clone().into_str_lossy()}=${d.goal.clone().into_str_lossy()}" for d in drives_in(theirs, here, [bytes_of("/nas")], "/proc/9/root")]
@@ -354,6 +350,9 @@ until [ -s a ] && [ -s b ]; do sleep 0.01; done")?
         let server = bash("cat '$a/b'")?.trim().clone()
         let wanted = ["", "", "", "", "tail (process $server)", "tail (process $server)", "-", "-"]
         let paths = ["$a/above", "$a/next", "$a/last", "$a/around", "$a/here", "$a/x.node", "$a/past", "$a/open"]
+        // This test is another Hound, see `bash`. So what it has open doesn't count either.
+        let past = std.os.DirFd.open_dir("$a/past")?
+        defer std.os.DirFd.close_quiet(move past)
         let seen: Vec<str> = []
         for _n in 0..30 {
             seen = users_of(paths, hound)?
@@ -361,9 +360,11 @@ until [ -s a ] && [ -s b ]; do sleep 0.01; done")?
         }
         // For anybody else, they're all strangers.
         let others = users_of(["$a/last"], "self")?[0]
+        // For the server, the other one is, also where that was first and both use the same.
+        let first = users_of(["$a/here", "$a/x.node"], server)?
         let _ = bash("kill $hound $server")?
         assert seen == wanted
-        assert others.starts_with("cat (")
+        assert others.starts_with("cat (") && first == ["tail (process $hound)", "tail (process $hound)"]
         // Whoever types `hound` in a shell that's only open works where that is.
         let _ = bash("cd '$a'; mkdir open; mkfifo typed; (cd open; exec bash <> ../typed > /dev/null 2>&1) &
 echo '(cd /; echo $$BASHPID $$$$ > \"$$OLDPWD/../c\"; exec tail -f /dev/null) &' > typed; until [ -s c ]; do sleep 0.01; done")?
@@ -395,9 +396,11 @@ test "a program that starts another one and ends while Hound looks doesn't hide 
 test "Hound is no stranger, even while it does something else at the same time" {
     provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
         let is_back = std.sync.WaitFlag.new()
+        // It isn't called `hound` here, because its number has to be enough. So it stays out of the folders of other tests, see `bash`.
+        let theirs: Vec<std.bytes.Bytes> = [bytes_of(std.sys.Env.var("TMPDIR") ?? "/tmp")]
         scope {
             let asking = fork {
-                let all = in_use("self", mut []) ?? Map.new()
+                let all = in_use("self", mut [], [], std.sync.Atomic.new(0), theirs) ?? Map.new()
                 let me = program("thread-self") ?? ("nobody", "", "")
                 is_back.notify_all()
                 (me.0, all.values_view().any({ who => who.ends_with(" (process ${me.0})") }))
