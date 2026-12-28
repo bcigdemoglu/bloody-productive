@@ -499,6 +499,38 @@ pub fn damage(hound: str, dir: str, minutes: u64, by_hand: bool) needs { std.sys
     if found > 0 { for i in 0..ways.len() { std.sys.Stdio.write_out("DAMAGE, ${ways[i].0}: ${sums[i].0} times, shut ${sums[i].1}, a file damaged that nobody touched ${sums[i].2}\n")? } }
 }
 
+/// Fills disks of two kinds in turns, eight at once: small ones with files and btrfs' own notes in the same blocks, and normal ones that keep them apart. Says for
+/// each whether Linux wrote down a wrong counter.
+priv const TURNS: str = "for k in 1 2 3 4 5 6 7 8; do (
+        mkdir -p c$$k/now; cd c$$k; for i in 1 2 3 4 5; do for kind in mixed normal; do
+            [ $$kind = mixed ] && size=150M || size=3G; truncate -s $$size $$kind.img
+            [ $$kind = mixed ] && mkfs.btrfs -q -f --mixed --rootdir ../old mixed.img || mkfs.btrfs -q -f --rootdir ../old normal.img
+            for i in 1 2 3 4 5 6 7 8 9; do mount -o loop $$kind.img now 2> /dev/null && break; sleep 0.0$$RANDOM; done
+            grep -q \" $$PWD/now btrfs\" /proc/mounts || { echo $$kind odd; continue; }
+            n=0; for size in 1G 512M 256M 128M 64M 32M 16M 8M 4M 2M 1M 512K 256K 128K 64K 32K 16K 8K 4K; do while fallocate -l $$size now/home/me/rest$$((n++)); do :; done; done 2> /dev/null
+            umount now; echo $$kind $$(btrfs check --readonly $$kind.img 2>&1 | grep 'used .* but' || echo fine)
+        done; done
+    ) & done; wait"
+
+/// Only counts how many full disks Linux breaks by itself.
+pub fn count(dir: str, minutes: u64) needs { std.sys.Process, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError, std.sys.Nonzero } {
+    let end = std.sys.Clock.now() + minutes * 60000000000
+    let _ = bash("mkdir $dir/count; mount -t tmpfs tmpfs $dir/count; cd $dir/count; big=1; $PROJECTS")?
+    let _ = bash("cd $dir/count; mkdir old; mount -o loop,ro old.img old")?
+    let sums: Vec<(u64, u64, u64)> = [(0, 0, 0), (0, 0, 0)]
+    while std.sys.Clock.now() < end {
+        for line in bash("cd $dir/count; $TURNS")?.lines() {
+            let i: u64 = if line.starts_with("mixed ") { 0 } else { 1 }
+            if line.ends_with(" odd") { sums[i].2 += 1; continue }
+            sums[i].0 += 1
+            if line.ends_with(" fine") { continue }
+            sums[i].1 += 1
+            if sums[i].1 < 4 { std.sys.Stdio.write_out("    after ${sums[i].0}: $line\n")? }
+        }
+    }
+    for i in 0..2 { std.sys.Stdio.write_out("COUNT, ${if i == 0 { "150 MB, mixed" } else { "3 GB, normal" }}: ${sums[i].0} full disks, ${sums[i].1} of them broken by Linux itself, ${sums[i].2} couldn't be made\n")? }
+}
+
 /// What a page says has gone, and then what it says about the rest, if there's any.
 pub fn parts_of(page: str) -> Vec<str> {
     let wrong = "\nSomething went wrong with these"
