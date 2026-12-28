@@ -55,29 +55,38 @@ pub fn npm_doubt(installed: NpmList, recipe: NpmList, path: [u8], kind: u16) -> 
 pub fn npm_refusal(top: [u8], recipe: NpmList) -> Option<str> needs { std.os.Libc } {
     let list = read_text(top, "package-lock.json")
     let text = std.bytes.of_str(list)
-    let start = 0
+    let (start, work): (u64, u64) = (0, 0)
     for at in recipe.packages.keys_view() {
         // What's outside of the project has recipes of its own.
         if at.contains("node_modules/") || at.starts_with("..") { continue }
         let file = if at.is_empty() { "package.json" } else { "$at/package.json" }
         if !at.is_empty() && is_missing(under(top, std.bytes.of_str(file))) { continue }
-        let own = read_text(top, file)
+        let (own, no) = (read_text(top, file), "Hound can't read ${quoted(std.bytes.of_str(file))}")
         // It isn't a package from npm's list, but this says whether it's JSON.
-        if (try std.json.decode<Package>(own)) is .Err(_) { return .Some("Hound can't read ${quoted(std.bytes.of_str(file))}") }
+        if (try std.json.decode<Package>(own)) is .Err(_) { return .Some(no) }
         // npm notes in the recipe what the project and each of its parts want, word for word.
         start = std.bytes.find(text, start, text.len(), std.bytes.of_str("\"$at\": {"))
         let end = std.bytes.find(text, start, text.len(), b"\"node_modules/")
         let wishes = wishes(own)
+        // Somebody can write lists for which this would take hours. Of 1,818 real ones, none needs more than a hundredth of that.
+        work += 64 * own.len() + end - start
+        if work > 1 << 32 { return .Some(no) }
         for (kind, name, version) in wishes {
-            if kind == OPTIONAL || std.bytes.find(text, start, end, std.bytes.of_str("\"$name\": \"$version\"")) < end { continue }
+            if kind == OPTIONAL { continue }
+            let noted = std.bytes.find(text, start, end, std.bytes.of_str("\"$name\": \"$version\""))
+            work += noted - start + wishes.len()
+            if work > 1 << 32 { return .Some(no) }
+            if noted < end { continue }
             let nearest = "$at/node_modules/$name"
             let there = recipe.packages.get_view(if recipe.packages.contains_str(nearest) { nearest } else { "node_modules/$name" })
             // npm has many rules for versions. These need none: any, such as `*` or `latest`, and exactly the one that's
             // there. A part of the project says its version itself.
             let exact = without(version, b"^~=")
+            let part = if there is .Some(p) && p.link { read_text(top, "${p.resolved}/package.json") } else { "" }
+            work += 64 * part.len()
             let fits = match there {
                 .Some(p) => without(version, b"*abcdefghijklmnopqrstuvwxyz").is_empty() || p.resolved.ends_with("-$exact.tgz")
-                    || (p.link && read_text(top, "${p.resolved}/package.json").contains("\"version\": \"$exact\"")),
+                    || part.contains("\"version\": \"$exact\""),
                 // npm doesn't miss an optional one that others should bring.
                 .None => kind == "peerDependencies" && wishes.any({ w => w.0 == OPTIONAL && w.1 == name }),
             }
