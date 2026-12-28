@@ -48,7 +48,11 @@ priv const DRIVE: str = "cd ..; cp --sparse=always ../old.img .; mount -o loop o
 /// Its server runs on this machine, as with sshfs. It answers until there's a file called `quiet`.
 priv const SERVER: str = "unshare --root=. --wd=/ /sleep drive /mnt /quiet 0 &> /dev/null & until mountpoint -q mnt; do sleep 0.1; done;";
 
-pub fn cases() -> Vec<Case> {
+/// All of them. If Linux `is_old`, from before version 5.8, it doesn't tell Hound through which mount a program has something. Then only names can say
+/// that this is on a network drive, see `hound/checks.md`.
+pub fn cases(is_old: bool) -> Vec<Case> {
+    // Without one, Hound asks a drive that doesn't answer, gives up, and can't end before somebody stops it.
+    let hangs: Vec<str> = ["\nNothing was deleted.\n", "Hound couldn't find out which programs are running, so it leaves the rest alone."]
     [
         Case {
             about: "a full disk, beside a big one with lots of room",
@@ -154,7 +158,7 @@ pub fn cases() -> Vec<Case> {
         Case {
             about: "an agent's worktree with a link to the project's packages, deleted and made again a while ago, but the old server still runs",
             // Only `debugfs` can make a new link look old.
-            build: "$BIG; cp -a disk/root root; for i in agent again; do cp -a disk/home/me/tree disk/home/me/$$i; rm -r disk/home/me/$$i/node_modules; ln -s ../shop/node_modules disk/home/me/$$i; done; find disk/home/me/a* -printf 'set_inode_field <%i> ctime 20200101\\n' > dates; umount disk; debugfs -w -f dates old.img &> /dev/null; mount -o loop old.img disk; mount --bind disk/home root/home",
+            build: "$BIG; cp -a disk/root root; for i in agent again; do cp -a disk/home/me/tree disk/home/me/$$i; rm -r disk/home/me/$$i/node_modules; ln -s ../shop/node_modules disk/home/me/$$i; done; find disk/home/me/a* -printf 'set_inode_field <%i> ctime 20200101\\n' > dates; while ! umount disk; do sleep 0.05; done; debugfs -w -f dates old.img &> /dev/null; mount -o loop old.img disk; mount --bind disk/home root/home",
             limit: "inside /home/me/agent server.js; rm -r home/me/agent; mv home/me/again home/me/agent;",
             looks: "", shows: ["\nDeleted. ", "  /home/me/other/node_modules    \"npm ci\" next to it brings it back from npm's cache\n", "  /home/me/shop/node_modules    sleep (process 2) is running in there. A person decides.\n"], words: "clean",
         },
@@ -174,7 +178,8 @@ pub fn cases() -> Vec<Case> {
             // An overlay in Hound's own list has a layer there, too.
             build: "$DRIVE; mkdir -p all srv/box/lib; cp /proc/$$PPID/exe srv/box/rest",
             limit: "$SERVER mount --bind mnt /mnt; mount -t overlay overlay -o lowerdir=/mnt/lib:/mnt/more all; inside /mnt/work; for i in 1 2 3; do read -t 20 || break; done < <(exec unshare --mount bash -c 'mount --bind mnt/lib srv/box/lib; mount --bind sleep mnt/box/rest.x; unshare --root=srv/box --wd=/lib /rest rest & unshare --root=srv/box /rest rest /lib/x.js & exec unshare --root=mnt/box /rest.x rest'); touch quiet;",
-            looks: "", shows: ["  /home/me/other/node_modules    \"npm ci\" next to it brings it back from npm's cache\n", "  /home/me/shop/node_modules    Hound can't see everything that uses it"], hides: ["couldn't find out"], words: "clean",
+            looks: "", shows: if is_old { hangs.clone() } else { ["  /home/me/other/node_modules    \"npm ci\" next to it brings it back from npm's cache\n", "  /home/me/shop/node_modules    Hound can't see everything that uses it"] },
+            hides: if is_old { [] } else { ["couldn't find out"] }, words: "clean", code: if is_old { 137 } else { 0 },
         },
         Case {
             // Hound only asks for the folder that somebody stands in if they name none.
@@ -186,12 +191,13 @@ pub fn cases() -> Vec<Case> {
         Case {
             about: "a network drive that somebody took off the list with umount -l, because its server doesn't answer any more, and a program that still stands in there",
             build: DRIVE, limit: "$SERVER inside /mnt/work; umount -l mnt; touch quiet;",
-            looks: "", shows: ["  /home/me/other/node_modules    \"npm ci\" next to it brings it back from npm's cache\n", "  /home/me/shop/node_modules    Hound can't see everything that uses it"], hides: ["couldn't find out"], words: "clean",
+            looks: "", shows: if is_old { hangs.clone() } else { ["  /home/me/other/node_modules    \"npm ci\" next to it brings it back from npm's cache\n", "  /home/me/shop/node_modules    Hound can't see everything that uses it"] },
+            hides: if is_old { [] } else { ["couldn't find out"] }, words: "clean", code: if is_old { 137 } else { 0 },
         },
         Case {
             about: "a network drive that has npm's cache and shows this machine's own projects, a program in a container that has a file of one open there, and a server that stops answering",
             build: "$DRIVE; mkdir srv; mv root/.npm root/npm; ln -s /mnt/npm root/.npm", limit: "$SERVER read -t 20 < <(exec unshare --mount bash -c 'mount --move mnt srv; exec ./sleep rest 9< srv/home/me/other/notes.txt'); touch quiet;",
-            looks: "", shows: ["  /home/me/other/node_modules    sleep (process ", "  /home/me/shop/node_modules    needs the internet to come back, "], hides: ["couldn't find out"], words: "clean",
+            looks: "", shows: ["  /home/me/other/node_modules    ${if is_old { "needs the internet to come back, " } else { "sleep (process " }}", "  /home/me/shop/node_modules    needs the internet to come back, "], hides: ["couldn't find out"], words: "clean",
         },
         Case {
             // With more room, `other` would stay for a week. The shell in front of Hound has the disk in `native`, too, as in a container that was given it.
@@ -203,8 +209,8 @@ pub fn cases() -> Vec<Case> {
         },
         Case {
             about: "a program in a project whose packages never open, and somebody who cleans another one",
-            // Hound gives up after 20 seconds, and doesn't wait at its end, either.
-            build: "cd ..; cp --sparse=always ../old.img .; mount -o loop old.img root; cd root; /proc/$$PPID/exe hold home/me/tree/node_modules 45 &> /dev/null & sleep 0.3", limit: "inside /home/me/tree; timeout -s KILL 35",
+            // Hound gives up after 20 seconds, and doesn't wait at its end, either. Before version 5.1, Linux lets nobody end who waits there.
+            build: "cd ..; cp --sparse=always ../old.img .; mount -o loop old.img root; cd root; /proc/$$PPID/exe hold home/me/tree/node_modules 45 &> /dev/null & sleep 0.3", limit: "inside /home/me/tree; case $$(uname -r) in 4.*|5.0.*) s=55 ;; *) s=35 ;; esac; timeout -s KILL $$s",
             looks: "", shows: ["\nNothing was deleted.\n", "Hound couldn't find out which programs are running"], words: "clean /home/me/other", code: 1,
         },
         Case {
@@ -296,7 +302,7 @@ pub fn cases() -> Vec<Case> {
             about: "Fedora CoreOS, which has /var in /sysroot, too, and where a worktree and a service have old packages",
             // Laid out like the list in https://github.com/kimdre/doco-cd/issues/444. What moves counts as used just now, so
             // the service's project gets its old date back.
-            build: "d=ostree/deploy/fedora-coreos; cd ..; mkdir core; cp --sparse=always ../old.img .; mount -o loop old.img core; mkdir -p core/$$d/var/lib/web core/$$d/deploy/0/{etc,proc,sysroot,tmp,var}; mv core/{home,root} core/$$d/var; mv core/$$d/var/home/me/other core/$$d/var/lib/web; ln -s var/{home,root} core/$$d/deploy/0; touch core/$$d/deploy/0/hound; umount core; debugfs -w -R \"sif $$d/var/lib/web/other ctime 20260101\" old.img &> /dev/null; mount -o loop old.img core
+            build: "d=ostree/deploy/fedora-coreos; cd ..; mkdir core; cp --sparse=always ../old.img .; mount -o loop old.img core; mkdir -p core/$$d/var/lib/web core/$$d/deploy/0/{etc,proc,sysroot,tmp,var}; mv core/{home,root} core/$$d/var; mv core/$$d/var/home/me/other core/$$d/var/lib/web; ln -s var/{home,root} core/$$d/deploy/0; touch core/$$d/deploy/0/hound; while ! umount core; do sleep 0.05; done; debugfs -w -R \"sif $$d/var/lib/web/other ctime 20260101\" old.img &> /dev/null; mount -o loop old.img core
                 mount -t overlay overlay -o ro,lowerdir=core/$$d/deploy/0:root/data root; cd root; mount --bind ../core/$$d/deploy/0/etc etc; mount --bind ../core sysroot; mount -o remount,bind,ro sysroot; mount --bind ../core/$$d/var sysroot/$$d/var; mount -t tmpfs tmpfs tmp; mount --bind ../core/$$d/var var",
             looks: "", shows: ["  /var/home/me/tree/node_modules    \"npm ci\" next to it brings it back from npm's cache\n", "  /var/lib/web/other/node_modules    in /var/lib, where services keep their things\n"], hides: ["/sysroot"], at: "/var/home/me",
         },
@@ -311,7 +317,7 @@ pub fn cases() -> Vec<Case> {
             about: "OrbStack on a Mac, where each Linux machine has all of them in /mnt/machines, and the other one is a NixOS",
             // Laid out like the list in https://github.com/yteraoka/blog-1q77-com/blob/bdbe8bad791eea9435a86ad499fb3e53be6d27ee/content/posts/orbstack/index.md.
             // On NixOS, that file is a link that leads nowhere from outside.
-            build: "cd ..; mkdir pool; cp --sparse=always ../old.img .; mount -o loop old.img pool; mkdir -p pool/{a/{etc,mnt/machines/{alma,nixos}},b/{etc,srv}}; mv pool/{home,hound,proc,root,tmp} pool/a; mv pool/a/home/me/other pool/b/srv; touch pool/a/etc/os-release; ln -s /etc/static/os-release pool/b/etc; umount pool; debugfs -w -R \"sif b/srv/other ctime 20260101\" old.img &> /dev/null
+            build: "cd ..; mkdir pool; cp --sparse=always ../old.img .; mount -o loop old.img pool; mkdir -p pool/{a/{etc,mnt/machines/{alma,nixos}},b/{etc,srv}}; mv pool/{home,hound,proc,root,tmp} pool/a; mv pool/a/home/me/other pool/b/srv; touch pool/a/etc/os-release; ln -s /etc/static/os-release pool/b/etc; while ! umount pool; do sleep 0.05; done; debugfs -w -R \"sif b/srv/other ctime 20260101\" old.img &> /dev/null
                 mount -o loop old.img pool; mount --bind pool/a root; mount --bind pool/a root/mnt/machines/alma; mount --bind pool/b root/mnt/machines/nixos",
             looks: "", shows: ["\nDeleted. ", "  /home/me/shop/node_modules    \"npm ci\" next to it brings it back from npm's cache\n", "  /mnt/machines/nixos/srv/other/node_modules    in /mnt/machines/nixos, another system whose programs Hound might miss\n"], hides: ["/alma"], words: "clean",
         },
@@ -331,13 +337,13 @@ pub fn cases() -> Vec<Case> {
         Case {
             about: "an Incus host with a pool on a disk of its own, mounted in /srv first, where a container has old packages",
             // Laid out like the list in https://discuss.linuxcontainers.org/t/25442.
-            build: "d=containers/web/rootfs/srv; cd ..; mkdir pool; cp --sparse=always ../old.img .; mount -o loop old.img pool; mkdir -p pool/$$d; mv pool/home/me/other pool/$$d; cp -a pool/root root; umount pool; debugfs -w -R \"sif $$d/other ctime 20260101\" old.img &> /dev/null
+            build: "d=containers/web/rootfs/srv; cd ..; mkdir pool; cp --sparse=always ../old.img .; mount -o loop old.img pool; mkdir -p pool/$$d; mv pool/home/me/other pool/$$d; cp -a pool/root root; while ! umount pool; do sleep 0.05; done; debugfs -w -R \"sif $$d/other ctime 20260101\" old.img &> /dev/null
                 mkdir -p root/srv/containers/web root/var/lib/incus/storage-pools/web; mount -o loop old.img root/srv/containers/web; mount --bind root/srv/containers/web root/var/lib/incus/storage-pools/web",
             looks: "", shows: ["  /srv/containers/web/containers/web/rootfs/srv/other/node_modules    also in /var/lib/incus/storage-pools/web/containers/web/rootfs/srv/other, where services keep their things\n"], hides: ["\nDeleted. "], at: "/srv/containers/web", words: "clean",
         },
         Case {
             about: "a service's folder in /var/lib that's mounted in /srv, too, with old packages",
-            build: "cd ..; cp --sparse=always ../old.img .; mount -o loop old.img root; mkdir -p root/{srv/web,var/lib/web}; mv root/home/me/other root/var/lib/web; umount root; debugfs -w -R \"sif var/lib/web/other ctime 20260101\" old.img &> /dev/null; mount -o loop old.img root; mount --bind root/var/lib/web root/srv/web",
+            build: "cd ..; cp --sparse=always ../old.img .; mount -o loop old.img root; mkdir -p root/{srv/web,var/lib/web}; mv root/home/me/other root/var/lib/web; while ! umount root; do sleep 0.05; done; debugfs -w -R \"sif var/lib/web/other ctime 20260101\" old.img &> /dev/null; mount -o loop old.img root; mount --bind root/var/lib/web root/srv/web",
             looks: "", shows: ["\nDeleted. ", "  /srv/web/other/node_modules    also in /var/lib/web/other, where services keep their things\n"], words: "clean",
         },
         Case {
