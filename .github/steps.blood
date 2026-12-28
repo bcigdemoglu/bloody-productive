@@ -36,15 +36,17 @@ priv fn start(folder: str, words: Vec<str>) needs { std.sys.Process, std.sys.Std
 }
 
 /// The same, and hands over what it printed. Everybody else sees that only at its end.
-priv fn hear(folder: str, words: Vec<str>, move stdout: std.sys.Stream = .Capture) -> str needs { std.sys.Process, std.sys.Stdio } fails { Broken, std.sys.IoError } {
+priv fn hear(folder: str, words: Vec<str>, move stdout: std.sys.Stream = .Capture, move stderr: std.sys.Stream = .Inherit) -> str needs { std.sys.Process, std.sys.Stdio } fails { Broken, std.sys.IoError } {
     let line = std.text.join(words, " ")
     std.sys.Stdio.eprintln("$$ $line")
     let command = std.sys.argv_command(words)
     command.cwd = folder.clone()
     command.stdout = stdout
-    command.stderr = .Inherit
+    command.stderr = stderr
     let out = std.sys.Process.run_status(command)?
-    std.sys.Stdio.eprintln("${out.stdout}(${out.elapsed_ms} ms)")
+    // Nobody needs to see each test that just passed. Blood ends those like this.
+    let parts = [part.clone() for part in out.stdout.split("\n\n") if !part.ends_with("\n()")]
+    std.sys.Stdio.eprintln("${std.text.join(parts, "\n\n")}(${out.elapsed_ms} ms)")
     if out.status != .Code(0) { fail Broken { what: "this failed: $line" } }
     out.stdout
 }
@@ -59,15 +61,21 @@ priv fn check(package: str) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio }
     lint.append_move(files)
     // Blood lets advice pass, and we don't.
     if hear(package, lint)? != "ok: 0 lint findings\n" { fail Broken { what: "there are lint findings in $package" } }
-    // Blood gives each test 30 seconds, and on a busy machine that was once too short.
-    if has_tests { start(package, ["blood", "test", "--timeout", "90"])? }
+    // Blood gives each test 30 seconds, and on a busy machine that was once too short. And if a test has to leave
+    // something out on this machine, it says so, but Blood would keep that to itself.
+    if has_tests { let _ = hear(package, ["blood", "test", "--timeout", "90", "--show-output"], .Capture, .MergeStdout)? }
 }
 
 /// Builds a package for this kind of machine, as one file that needs nothing else.
 priv fn build(package: str, file: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Broken, std.sys.IoError } {
     let whole = "${std.sys.Fs.resolve(".")?}/$file"
-    // Otherwise it would only run on newer processors, and with each LLVM, another file would come out.
-    let words: Vec<str> = ["env", "BLOOD_CPU=generic", "BLOOD_RELEASE_CC=clang", "blood", "build", "--opt", "z", "-o", whole.clone()]
+    // Otherwise it would only run on newer processors.
+    let words: Vec<str> = ["env", "BLOOD_CPU=generic"]
+    // With each LLVM, another file comes out, so it's always the plain one. Only where that's missing or older than
+    // Blood needs, as on Debian 12, Blood takes the newest with a number, such as clang-19.
+    let version: Option<str> = try hear(".", ["clang", "-dumpversion"])
+    if ((version ?? "").split(".")[0].parse_u64() ?? 0) >= 16 { words.push("BLOOD_RELEASE_CC=clang") }
+    words.append_move(["blood", "build", "--opt", "z", "-o", whole.clone()])
     if std.os.linux() {
         let machine = hear(".", ["uname", "-m"])?.trim().clone()
         // Blood only notices at the end, and says so four lines above ours.
