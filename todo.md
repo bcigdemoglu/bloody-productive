@@ -11,7 +11,7 @@ On December 28, the owner asked for all open issues to be solved before the rele
 - [x] **Pull request 15 is on `main`** (`bd7564e`): issues #8 and #10, most of #13, every piece of Hound’s advice tried to the letter, and a fair race. Its slow round is green on seven Linux versions and on macOS 15, 26 and 27.
 - [x] **Merged into `claude/hound-next` since then** (`e2c4c7e`): two projects with the same date down to the last digit. The nine small cures, with the rest of issue #11. Windows’ drives in WSL 2, where Hound could delete under a running program. A test machine that couldn’t be built when Linux was still busy with the last one.
 - [ ] **Folder numbers that don’t last, and chains of links,** both cured on `claude/hound-by-name` (`b743dab`, green, attacked once). If `/` is an overlay whose layers are on two disks (Fly, Jules, the machine in issue #8), a folder gets a new number once it drops out of Linux’s cache. By force, `hound clean` then deleted packages under a running program. Hound now goes by the path as well as by the number. And if `app` uses `lib`, and `lib` uses `core`, as after `npm link`, the packages of `core` went under a program in `app`, on any disk (15 of 30 tries, now 0). `main` still has both gaps.
-- [ ] **Issue #9,** deleted files that a program still has open, on `claude/hound-deleted` (first version `42f18fb`, Linux only so far): ordinary rows among the biggest things, with the program’s name. A person decides.
+- [ ] **Issue #9,** built on `claude/hound-deleted` for Linux and Macs, not attacked yet: a deleted file that a program still has open is an ordinary row among the biggest things, with the program’s name. A person decides.
 - [ ] **Issue #13, the last gap,** on `claude/hound-archive`: wherever dates prove nothing, compare a package with npm’s own archive. That should also cure what a `cp -r` hides.
 - [x] **Issue #12** (`2eff72d`), [green in a rehearsal](https://github.com/bcigdemoglu/bloody-productive/actions/runs/52203322115): Homebrew on Linux, and one line each for a machine and a Dockerfile without npm and Homebrew. No `.deb`, no container image and no file with hashes; the reasons are in `hound/ideas/distribution.md`.
 - [ ] **Borrowed packages:** a program stands in `app`, which borrows `lib` with a link in its `node_modules`. `hound clean` doesn’t see that if Yarn, pnpm or Bun made the link, and `hound clean ~/lib` never does. Both deleted the packages of `lib` (2 of 2 each), on any disk. An old gap, also on `main`, found on December 28. Being built on `claude/hound-borrowed`, on top of `claude/hound-by-name`: Hound follows the links from the running program’s side.
@@ -49,7 +49,7 @@ On December 28, the owner asked for all open issues to be solved before the rele
 | Issue | What we found | Where it is |
 | --- | --- | --- |
 | #8 | True. We had found the first half ourselves on the same day | Cured, pull request 15 |
-| #9 | True: only one sentence hints at it, and only from 1 GB on | Part 1, being built |
+| #9 | True: only one sentence hints at it, and only from 1 GB on | Part 1, built |
 | #10 | True, both halves | Cured, pull request 15 |
 | #11 | True, but costs only one more command | Cured on `claude/hound-next` |
 | #12 | Good ideas, nothing broken. GitHub’s release page [shows each file’s SHA-256 by itself](https://github.blog/changelog/2025-06-03-releases-now-expose-digests-for-release-assets/) | Done on `claude/hound-next` |
@@ -57,6 +57,7 @@ On December 28, the owner asked for all open issues to be solved before the rele
 
 ## 5. When you merge
 
+- `claude/hound-deleted` with `claude/hound-borrowed`: both gave `in_use`, `mac_in_use` and `with_programs` more arguments. Keep all of them. In `linux_use.blood`, `at(…).0` is a whole entry now, so `note` gets `at(proc, path).0.id`, and at its end, first comes the loop through the links, then `let who = …`. Tried together at `5be823b` and `9455913`: all unit tests pass.
 - `claude/hound-small-faults` with Cargo: in `Found.leftovers` in `clean.blood`, keep Cargo’s `continue` line, then the cure’s lines after it.
 - `claude/hound-after` after Cargo: in `check.blood`, take Cargo’s side. In `npm.blood`, drop the old line about `/var/lib`. In `clean.blood`, keep `let code = if first == 0 { rename(…) } else { first }`, and Cargo’s line after it. In `trials/pretend.blood`, the count becomes 122.
 - `diary.md` is sorted by its dates. After a merge, put entries that landed in the wrong place where they belong.
