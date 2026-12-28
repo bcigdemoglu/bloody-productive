@@ -444,10 +444,49 @@ priv fn damaged(before: str, after: str) -> Vec<str> {
     bad
 }
 
+/// Lets Hound clean on copies of a broken disk, killed at a different moment each time, and once more. Then somebody mounts it again. Says what's there, and what the
+/// next Hound can do, once as the disk is, and once after `btrfs check --repair`.
+priv fn stopped_there(home: str, times: u64, mut all: Vec<u64>) needs { std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero } {
+    let (before, moves) = whole(home, "full.img")?
+    let sums = on_a_copy(home, "full.img", "$SUMS; sums")?[0].clone()
+    for n in 0..times {
+        let answer = on_a_copy(home, "full.img", "$SUMS; is_shut() { grep -c \" $$PWD/now btrfs ro\" /proc/mounts; }; over() { umount -R now; for i in {1..500}; do [ \"$$(losetup -j now.img; losetup -j other.img)\" ] || break; sleep 0.01; done; }
+            again() { over; mount -o loop$$2 $$1 now; can=$$?; mount --bind hound now/hound 2> /dev/null; mount -t proc proc now/proc 2> /dev/null; }
+            (clean exec setsid) > /dev/null 2>&1 & s=$${EPOCHREALTIME/[.,]}; while [ $$(($${EPOCHREALTIME/[.,]} - s)) -lt ${n * 100000 / times} ]; do :; done; kill -KILL -- -$$! 2> /dev/null; wait; clean > said; code=$$?; early=$$(is_shut); sync
+            echo $$code; is_shut; grep -c 'Read-only file system\\|is read-only' said; echo $$early; echo ----
+            again now.img ,ro; list; sums; over; cp --sparse=always now.img other.img
+            again now.img; clean > said; echo $$? $$can; sync; is_shut; echo ----; list; sums
+            over; btrfs check --repair --force other.img > /dev/null 2>&1; again other.img; clean > said; echo $$? $$can; sync; is_shut; btrfs check --readonly --force other.img 2>&1 | grep -c 'no error found'; echo ----; list; sums")?
+        let first = answer[0].trim().split("\n")
+        all[0] += 1
+        if first[1] != "0" { all[1] += 1; if first[0] == "1" && first[2] != "0" { all[2] += 1 }; if first[0] == "0" && first[3] == "0" { all[17] += 1 }; if first[0] == "0" && first[3] != "0" { all[18] += 1 } }
+        let there = facts_in(answer[1], moves)
+        let faults = compare(before, there, true, mut [])
+        // Only what Hound may delete may be gone, and nothing may be new.
+        if !faults.is_empty() { all[3] += 1; if all[3] < 4 { std.sys.Stdio.write_out("        after the next mount: ${faults[0]}\n")? } }
+        if first[1] != "0" { for (folder, _) in goes() { if there.get_view(folder) is .Some(f) { all[4] += 1; if below(before, folder) == below(there, folder) { all[5] += 1 } } } }
+        let hurt = damaged(sums, answer[2])
+        if !hurt.is_empty() { all[6] += 1; for one in hurt { if !one.contains("rest") { all[7] += 1; std.sys.Stdio.write_out("        damaged: $one\n")? } } }
+        for (part, at) in [(3u64, 8u64), (6, 12)] {
+            let end = answer[part].trim().split("\n")
+            if end[0] == "0 0" { all[at] += 1 }
+            if end[1] != "0" { all[at + 1] += 1 }
+            if end[0] == "0 0" && what_stays(before, facts_in(answer[part + 1], moves), []).is_empty() { all[at + 2] += 1 }
+            if damaged(answer[2], answer[part + 2]).len() > 0 { all[at + 3] += 1 }
+            if part == 6 && end[2] == "1" { all[16] += 1 }
+        }
+    }
+}
+
+priv const FINISH: [str; 19] = ["tries", "read-only after Hound", "of these, Hound said so and ended with 1", "something else was gone or new after the next mount", "package folders still there where it was read-only", "of these, with everything in them",
+    "a file damaged that nobody touched", "of these, not one of the big ones", "the next Hound ended with 0", "read-only again", "everything gone that may go", "one more file damaged",
+    "after the repair: the next Hound ended with 0", "read-only again", "everything gone that may go", "one more file damaged", "btrfs check finds no error",
+    "of the read-only ones, Hound had ended with 0 before Linux wrote it all down", "of the read-only ones, Hound ended with 0 though it was read-only already"]
+
 /// Looks for small full disks that Linux broke by itself. On copies of each, somebody writes something, deletes the packages or starts Hound, and everything gets
 /// written down. Says how often Linux doesn't let anybody write there any more, and how often a file that nobody touched was damaged. Then the same after a mount
 /// with `clear_cache`, and after `btrfs check --repair`.
-pub fn damage(hound: str, dir: str, minutes: u64, by_hand: bool) needs { std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Fs } fails { std.sys.IoError, std.sys.Nonzero } {
+pub fn damage(hound: str, dir: str, minutes: u64, by_hand: bool, is_after: bool) needs { std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Fs } fails { std.sys.IoError, std.sys.Nonzero } {
     let end = std.sys.Clock.now() + minutes * 60000000000
     let home = "$dir/damage"
     let _ = bash("mkdir $home; mount -t tmpfs tmpfs $home; cd $home; touch hound; mount --bind $hound hound; big=1; $PROJECTS")?
@@ -457,6 +496,7 @@ pub fn damage(hound: str, dir: str, minutes: u64, by_hand: bool) needs { std.sys
     for (name, way) in WAYS { ways.push((name.clone(), "($way) > /dev/null 2>&1")) }
     let sums: Vec<(u64, u64, u64)> = [(0, 0, 0) for _ in 0..ways.len()]
     let (made, odd, found, told) = (0u64, 0u64, 0u64, 0u64)
+    let all: Vec<u64> = [0 for _ in FINISH]
     while std.sys.Clock.now() < end {
         for lane in bash("cd $home; echo 'hound-strange fills eight disks' > /dev/kmsg; ${if by_hand { "by_hand=1;" } else { "" }} $LANES")?.lines() {
             let words = lane.split(" ")
@@ -467,6 +507,7 @@ pub fn damage(hound: str, dir: str, minutes: u64, by_hand: bool) needs { std.sys
             if by_hand { set_to_0("$home/p${words[0]}")? }
             let say = bash("cd $home; cp --sparse=always p${words[0]}/full.img full.img; btrfs check --readonly full.img 2>&1 | grep 'used .* but'; true")?
             std.sys.Stdio.write_out("FOUND number $found after $made disks, ${words[1]}: ${if say.is_empty() { "but btrfs check has no complaint after the unmount\n" } else { say }}")?
+            if is_after { stopped_there(home, 20, mut all)?; if std.sys.Clock.now() >= end { break }; continue }
             let before = on_a_copy(home, "full.img", "$SUMS; sums")?[0].clone()
             // First as it is, then after `clear_cache`, then after a repair.
             for (state, times, prepare) in [("as it is", 10u64, ""), ("clear_cache", 3, "umount -R now; mount -o loop,clear_cache now.img now 2> /dev/null; mount --bind hound now/hound 2> /dev/null; mount -t proc proc now/proc 2> /dev/null;"), ("repaired", 3, "umount -R now; for n in {1..500}; do [ \"$$(losetup -j now.img)\" ] || break; sleep 0.01; done; btrfs check --repair --force now.img > said 2>&1; mount -o loop now.img now; mount --bind hound now/hound; mount -t proc proc now/proc;")] {
@@ -496,7 +537,8 @@ pub fn damage(hound: str, dir: str, minutes: u64, by_hand: bool) needs { std.sys
         }
     }
     std.sys.Stdio.write_out("DAMAGE: $made full disks, $found of them broken by Linux itself, and $odd couldn't be made\n")?
-    if found > 0 { for i in 0..ways.len() { std.sys.Stdio.write_out("DAMAGE, ${ways[i].0}: ${sums[i].0} times, shut ${sums[i].1}, a file damaged that nobody touched ${sums[i].2}\n")? } }
+    if is_after { for i in 0..FINISH.len() { std.sys.Stdio.write_out("AFTER, ${FINISH[i]}: ${all[i]}\n")? } }
+    else if found > 0 { for i in 0..ways.len() { std.sys.Stdio.write_out("DAMAGE, ${ways[i].0}: ${sums[i].0} times, shut ${sums[i].1}, a file damaged that nobody touched ${sums[i].2}\n")? } }
 }
 
 /// Fills disks of two kinds in turns, eight at once: small ones with files and btrfs' own notes in the same blocks, and normal ones that keep them apart. Says for
