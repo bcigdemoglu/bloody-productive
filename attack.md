@@ -66,7 +66,7 @@ First [set yourself up](AGENTS.md#start-here). Then type these in the main folde
 | Hound against `rm -rf` and AI models | [the race](hound/race/README.md#run-it-yourself) | Linux, 30 GB, Docker | an hour |
 | What models make of Hound’s page | `run.json` in [`hound/race`](hound/race/run.json) or [`hound/eval`](hound/eval/README.md) | the owner’s OK, unless every model in it is free and it says `"cap_cents": 0` | 40 minutes |
 
-A test of your own goes to the end of the file whose helpers it uses, such as `hound/check_tests.blood`. Outside of `hound/`, Blood doesn’t find it.
+A test of your own goes to the end of the file whose helpers it uses, such as with `cat my-test >> hound/check_tests.blood`. Outside of `hound/`, Blood doesn’t find it. On a busy machine, some tests can be red without a reason. So run a red one alone before you believe it.
 
 **See what has been tried before you start,** so that you try something else:
 
@@ -112,18 +112,20 @@ wrong, in this order:
 
 Don't stop at reading: build the mess, and see what happens. Only in boxes, never on a
 real machine or home folder. Write each finding into a file at once, because your harness
-may shorten what you remember. Work in a copy of your own, and don't change that branch.
-Clear up behind you. If a guard or your own rules refuse something, leave it, don't look
-for a way around it, and say so.
+may shorten what you remember. Work in a copy of your own, which this makes for you:
+`git worktree add --detach ../attack COMMIT`. Don't change that branch. Clear up behind
+you. If a guard or your own rules refuse something, leave it, don't look for a way
+around it, and say so.
 
 Report: what broke, each with the few lines that build it, what you typed and what was
-gone. What you tried that held. What you couldn't try, and which ideas you didn't get to. And would you let it out?
+gone. What you tried that held. What you couldn't try, and which ideas you didn't get
+to. And would you let it out?
 ```
 
 ## When you’ve found something
 
 1. **Make it small:** the fewest lines that build the mess, what you typed, what was gone, and at which commit. If you’ve written a test for it, take the loss out once and see it turn green, because one that’s always red proves nothing. Then put all of it into the issue: nobody else can open your copy.
-2. **Tell the builder,** on the pull request, also what held, and which ideas you didn’t get to, so that the next attacker can go on from there. One hole was only an idea in somebody’s notes, until the next one tried it. If there’s none yet, open [an issue](https://github.com/bcigdemoglu/bloody-productive/issues) with the branch and the commit in its title. Once Hound is released, [tell us privately](SECURITY.md) if the released one does this.
+2. **Tell the builder,** on the pull request, also what held, and which ideas you didn’t get to, so that the next attacker can go on from there. One hole was only an idea in somebody’s notes, until the next one tried it. If there’s none yet, open [an issue](https://github.com/bcigdemoglu/bloody-productive/issues) with the branch and the commit in its title, as soon as your first hole is proven. Add the others there, because sessions get cut off. Once Hound is released, [tell us privately](SECURITY.md) if the released one does this.
 3. **First the test, then the cure.** The test has to be red before and green after. Then the same attacker tries again, because the cure is the next thing that can be wrong.
 4. **What stays a limit** gets a line in [`checks.md`](hound/checks.md#what-it-cant-see). Hound may have limits, but no secret ones. If there’s a trap for it, the trap then says when that may go, with the reason beside it.
 5. **What surprised you** goes into [`diary.md`](diary.md), with the time.
