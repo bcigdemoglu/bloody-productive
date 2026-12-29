@@ -1,8 +1,8 @@
 # Release Hound
 
-**A new version number on `main` is a release.** As soon as somebody merges one, GitHub builds Hound, puts it through its tests and [its trials](trials/README.md), and makes the release public if everything is green. Any admin can do that. Agents get everything ready, and leave that click to an admin.
+**A new version number on `main` is a release.** As soon as somebody merges one, GitHub builds Hound, puts it through its tests and [its trials](trials/README.md), and makes the release public if everything is green. Any admin can do that. Agents get everything ready, and only merge it if an admin says so.
 
-**It isn’t released yet.** npm and Homebrew still take a step by hand.
+npm and Homebrew still take a step by hand.
 
 Each step says how to take it back, and what’s gone for good.
 
@@ -42,7 +42,6 @@ In this order, because npm and Homebrew need what step 1 makes public.
 3. **Homebrew.** Put `hound.rb` from the release into [`homebrew-tap`](https://github.com/bloody-productive/homebrew-tap), under exactly that name, and not as `hound (1).rb`. Any agent that may write there can do it.
    *Take it back:* delete that file.
 4. **Try what everybody gets,** on a Mac: `npx @bloody-productive/hound`, then `brew install bloody-productive/tap/hound` and `hound`. Hound only looks then, and deletes nothing.
-5. **Tell us.** We take “released yet” off every page. The branch `claude/hound-released` does that. Any agent can bring it up to date and merge it.
 
 ## What’s set up
 
