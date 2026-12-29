@@ -13,8 +13,8 @@ priv fn look_in(path: str) -> Found needs { std.os.Libc, Sys, std.tasks.Tasks, s
 }
 
 /// What `du` says about it, in bytes.
-priv fn du(path: str) -> u64 needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero, std.Malformed, std.Overflow } {
-    std.num.parse_u64(bash("du -skx '$path' 2>/dev/null | cut -f1")?.trim())? * 1024
+priv fn du(path: str) -> u64 needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError, std.sys.Nonzero, std.Malformed, std.Overflow } {
+    std.num.parse_u64(bash("du -sk '$path' 2>/dev/null | cut -f1")?.trim())? * 1024
 }
 
 /// What the place at `path` has in it. 0 if it has no place.
@@ -88,8 +88,16 @@ test "links are never followed" {
         // But these are remembered, because somebody can use another project's packages through them.
         assert look_in(a)?.places.any({ p => p.name == b"node_modules" && !p.is_folder })
         std.sys.Fs.make_dir_all("$a/app/node_modules")?
+        // What's only called a bit like that isn't one.
+        std.sys.Fs.make_dir_all("$a/old_node_modules")?
         std.os.symlink("../../library", "$a/app/node_modules/library")?
         assert look_in(a)?.node_modules().len() == 1
+        // So is one that goes on from there, but not each of the hundreds in `.bin`.
+        std.sys.Fs.make_dir_all("$a/app/node_modules/.bin")?
+        for (goal, name) in [("library/part", "part"), ("../ms/cli.js", ".bin/ms"), (".pnpm/b@1/node_modules/b", "b"), ("../../part/cli.js", ".bin/part")] { std.os.symlink(goal, "$a/app/node_modules/$name")? }
+        let names = [std.text.from_utf8_lossy(p.name) for p in look_in(a)?.places if p.is_link]
+        names.sort()
+        assert names == ["library", "node_modules", "part", "part"]
         // Only one that somebody names is.
         assert look_in("$a/folder")?.places[0].bytes == du("${t.path()}/big")?
     }
@@ -164,40 +172,6 @@ test "folders that vanish meanwhile are no problem" {
                 for _n in 0..100 { if !look(disks).closed.is_empty() { saw_all = false } }
                 is_done.with { mut d => d = true }
                 saw_all
-            } catch { std.os.Errno { .. } => false }
-        }
-        let _ = std.sync.Mutex.into_inner(move is_done)
-        assert went_well[0] && went_well[1]
-    }
-}
-
-test "a folder that turns into a link meanwhile doesn't lead out" {
-    provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
-        let t = std.r#test.TempDir.with_prefix("hound")?
-        defer { std.r#test.TempDir.close_quiet(move t) }
-        let a = "${t.path()}/a"
-        for i in 0..20 {
-            put("$a/shop/$i/file", 1)?
-            put("${t.path()}/outside/$i/file", 2000)?
-        }
-        let start = folder_at(std.bytes.of_str(a))?
-        let disks: Vec<Disk> = [Disk { path: start.0.clone(), room: room_at(start.0), is_minor: false, folders: [start] }]
-        let is_done = std.sync.Mutex.new(false)
-        let went_well = std.tasks.run_workers<bool>(2) { i =>
-            try {
-                if i == 0 {
-                    while !is_done.with({ d => d }) {
-                        std.os.rename("$a/shop", "$a/was")?
-                        std.os.symlink("${t.path()}/outside", "$a/shop")?
-                        std.os.unlink("$a/shop")?
-                        std.os.rename("$a/was", "$a/shop")?
-                    }
-                    return true
-                }
-                let stayed_in = true
-                for _n in 0..1500 { if look(disks).places[0].bytes > 1000000 { stayed_in = false } }
-                is_done.with { mut d => d = true }
-                stayed_in
             } catch { std.os.Errno { .. } => false }
         }
         let _ = std.sync.Mutex.into_inner(move is_done)

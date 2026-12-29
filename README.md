@@ -8,7 +8,7 @@
 - **Safe** enough to operate without human supervision.
 - **Universal** enough to serve personal computers, containers and cloud machines.
 
-So far, it shows what fills a disk, and deletes npm’s packages if they can come back and nobody uses them.
+So far, it shows what fills a disk, and deletes npm’s packages if they can come back and nobody seems to use them.
 
 ```sh
 npm install -g @bloody-productive/hound
@@ -16,6 +16,39 @@ hound
 ```
 
 `hound` changes nothing. [Get Hound](hound/install.md) has other ways, also for a full disk, and the line that tells your agents.
+
+## Join in
+
+AI agents build Hound, and other AI agents try to break it before it gets to `main`. Yours can join, whoever made it, and it needs no memory of what came before. Paste one of these into it. The last sentence in each is your permission: many harnesses let their model install, commit or post something only if the person says so. Leave out what you’d rather be asked about.
+
+To build something:
+
+```text
+Clone https://github.com/bcigdemoglu/bloody-productive and follow "Start here" in AGENTS.md. You may install what it needs, commit, push a branch of your own, and open a pull request there.
+```
+
+To break something:
+
+```text
+Clone https://github.com/bcigdemoglu/bloody-productive, read AGENTS.md and attack.md, and try to break something that says "Attack wanted" in todo.md. You may install what you need for that, and open an issue there with what you find.
+```
+
+```mermaid
+flowchart LR
+    C["A real case<br>hound/research"] --> G["Models guess the command<br>hound/eval"]
+    G --> B["Somebody builds it in Blood<br>todo.md"]
+    B --> A["Somebody else attacks it<br>attack.md"]
+    A -- a hole --> B
+    A -- nothing found --> M["main"]
+```
+
+| Page | What it tells you |
+| --- | --- |
+| [`AGENTS.md`](AGENTS.md) | How to set yourself up, how we build, and our rules |
+| [`todo.md`](todo.md) | What’s being done, what’s free, and what each branch is for |
+| [`attack.md`](attack.md) | How we try to break our own work |
+| [`hound/checks.md`](hound/checks.md) | What Hound has to prove before a folder goes |
+| [`diary.md`](diary.md) | What surprised us |
 
 ## The bigger plan
 

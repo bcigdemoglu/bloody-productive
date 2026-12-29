@@ -3,7 +3,7 @@ namespace hound
 @target(os: "macos")
 test "the volumes of a Mac are one disk with the room that df says" {
     provide { std.sys.Host, std.os.Libc, Sys } {
-        let all = disks()
+        let (all, _) = disks([std.bytes.Bytes.new(), std.bytes.Bytes.new()])
         assert all.len() == 1 && all[0].path == b"/" && all[0].folders[0].0 == b"/" && !all[0].room.is_read_only
         // By the paths that people know, and nothing twice. Not everyone may open all of them.
         for (path, _) in all[0].folders { assert facts_about(path, 0)?.0 == path.view_of() }
@@ -28,6 +28,52 @@ test "a folder on a Mac has the name that people know" {
         for (asked, path) in [("/", "/"), ("/Users", "/Users"), ("/uSERS/shared/", "/Users/Shared"), ("/System/Volumes/Data/Users", "/Users"), ("/System/Volumes/Data", "/"), ("/tmp", "/private/tmp")] {
             assert folder_at(std.bytes.of_str(asked))?.0 == std.bytes.of_str(path)
         }
+    }
+}
+
+@target(os: "macos")
+test "one question tells a Mac where a path leads, unless there's a link or a guarded folder on the way" {
+    provide { std.sys.Host, std.os.Libc, Sys } {
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        let a = folder_at(std.bytes.of_str(t.path()))?.0.clone().into_str_lossy()
+        let _ = bash("cd '$a'; mkdir -p real/in closed; echo > real/in/file; ln -s real link; ln -s nowhere dead; ln -s file real/in/also; ln -s closed shut")?
+        // What that question says, and where the path leads in the end. A `-` stands for no answer, or for the guarded folder.
+        for (path, asked, leads) in [
+            ("real/in/file", "real/in/file", "real/in/file"), ("real//./in/../in/", "real/in", "real/in"), ("real/none/file", "real/none/file", "real/none/file"), ("closed2", "closed2", "closed2"),
+            ("link", "-", "real"), ("link/in/file", "-", "real/in/file"), ("real/../link/in", "-", "real/in"), ("dead", "-", "nowhere"), ("real/in/also", "-", "real/in/file"),
+            ("closed", "-", "-"), ("CLOSED/any", "-", "-"), ("closed/../real", "-", "-"), ("shut/any", "-", "-"), ("real/none/../../shut/any", "shut/any", "-"), ("real/none/../../link/in", "link/in", "real/in"),
+        ] {
+            let (guarded, name): (Vec<std.bytes.Bytes>, [u8]) = ([bytes_of("$a/closed")], std.bytes.of_str("$a/$path"))
+            let there = match (try facts_about(name, 0)) { .Ok(f) => f.1.id, .Err(_) => FileId { dev: 0, ino: 0 } }
+            let first = match mac_straight(guarded, name) { .Some(it) => "${it.0.into_str_lossy()}${if it.1 == there { "" } else { ", but another file" }}", .None => "$a/-" }
+            let last = match way(guarded, name) { .Some(it) => it.into_str_lossy(), .None => "$a/-" }
+            assert "$path: $first $last" == "$path: $a/$asked $a/$leads"
+        }
+    }
+}
+
+@target(os: "macos")
+test "none of a folder's other names on a Mac leads a stranger's file past what Hound leaves out, but programs count with all of them" {
+    provide { std.sys.Host, std.os.Libc, Sys } {
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        let a = folder_at(std.bytes.of_str(t.path()))?.0.into_str_lossy()
+        let _ = bash("cd '$a'; mkfifo pipe; mkdir -p closed shop/node_modules; touch shop/package.json")?
+        let (shop, packages) = (facts_about(std.bytes.of_str("$a/shop"), 0)?.1.id, facts_about(std.bytes.of_str("$a/shop/node_modules"), 0)?.1.id)
+        assert id_at(std.bytes.of_str("/.$a/shop"), [bytes_of("$a/shop")]) == FileId { dev: 0, ino: 0 }
+        for name in ["$a/shop", "/.$a/shop", "$DATA$a/shop", "/.nofollow$a/shop", "/.resolve/0$a/shop", "/.vol/${shop.dev}/${shop.ino}"] {
+            assert "$name: ${way([bytes_of("$a/shop")], std.bytes.of_str("$name/any")).is_some()}" == "$name: false"
+            let number = bash("cd /; bash -c 'read -t 60 <> \"$$0\"' '$a/pipe' '$name/package.json' > /dev/null 2>&1 < /dev/null & echo $$!; sleep 0.3")?.trim().clone()
+            let all = in_use("self", mut [], [], std.sync.Atomic.new(0), [bytes_of("$a/closed")]) ?? Map.new()
+            let _ = bash("kill $number")?
+            assert "$name: ${all.get_view(packages) ?? "-"} ${all.contains(AWAY)}" == "$name: bash (process $number) false"
+        }
+        // Hound cuts a shell's line at its brackets, too. What's left of this one is `/.git/HEAD`, and that's no drive.
+        let number = bash("cd /; bash -c 'read -t 60 <> \"$$0\"' '$a/pipe' '$a/{shop,web}/.git/HEAD' > /dev/null 2>&1 < /dev/null & echo $$!; sleep 0.3")?.trim().clone()
+        let all = in_use("self", mut [], [], std.sync.Atomic.new(0), [bytes_of("$a/closed")]) ?? Map.new()
+        let _ = bash("kill $number")?
+        assert all.values_view().any({ w => w == "bash (process $number)" }) && !all.contains(AWAY)
     }
 }
 
@@ -57,7 +103,7 @@ test "guarded folders are left out until somebody names them" {
         assert names == ["/me/Documents", "/me/Library/Caches/com.apple.nobody", "/me/Library/Group Containers", "/you/Library/Photos", "/you/Music", "/you/Pictures/Fotos-Mediathek.photoslibrary"]
         assert look([disk.clone()]).places[0].bytes == du("$a/you/shop")? + du("$a/me/Library/Caches/npm")?
         let documents = folder_at(std.bytes.of_str("$a/me/Documents"))?
-        assert look(disks_for(documents, documents, [disk])).places[0].bytes == du("$a/me/Documents")?
+        assert look(disks_for(documents, documents, [disk]).0).places[0].bytes == du("$a/me/Documents")?
     }
 }
 
@@ -83,14 +129,15 @@ test "copies without any room of their own go, too, and the page says so" {
         defer { std.r#test.TempDir.close_quiet(move t) }
         let a = t.path().clone()
         put("$a/1/file", 1)?
-        make_shop("$a/1", "fallocate -l 9000K node_modules/ms/big; first; cp -cR ../../1 ../../2")?
+        make_shop("$a/1", "fallocate -l 9000K node_modules/.cache/big; cp -cR ../../1 ../../2")?
         let now = std.sys.Clock.wall().ns.to_u64()
         provide { std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Test } {
             std.sys.Env.TestControl.set("npm_config_cache", "$a/1/cache")
             std.sys.Clock.TestControl.advance(std.time.nanos(now + (200u64 * 3600 << 30)))
             let back = "\"npm ci\" next to it brings it back from npm's cache"
             let lines = "      0 B  $a/1/shop/node_modules    $back\n      0 B  $a/2/shop/node_modules    $back\n"
-            assert hound(a)?.contains(" deletes these without asking, 0 B.") && hound(a)?.contains(lines)
+            assert hound(a)?.contains(" deletes them without asking, 0 B.") && hound(a)?.contains(lines)
+            put("$a/.git/x", 1)?
             let page = hound("clean $a")?
             for line in lines.lines() { assert page.contains("$line\n") }
             assert page.contains(" usable on / now, ") && page.contains(" more.\n")
@@ -150,7 +197,7 @@ until [ -s a ] && [ -s b ] && [ -s c ]; do sleep 0.01; done")?
         // It takes a moment to start.
         for _n in 0..100 {
             seen.clear()
-            let all = mac_in_use((std.num.parse_u64(hound) ?? 0).to_i32()) ?? Map.new()
+            let all = mac_in_use((std.num.parse_u64(hound) ?? 0).to_i32(), mut []) ?? Map.new()
             for path in ["above", "next", "last", "here", "file", "app", "packages", "pipe", "b", "open"] {
                 let e = facts_about(std.bytes.of_str("$a/$path"), 0)?.1
                 seen.push(match all.get_view(e.id) { .Some(who) => "$who", .None => "-" })
@@ -159,13 +206,40 @@ until [ -s a ] && [ -s b ] && [ -s c ]; do sleep 0.01; done")?
         }
         let _ = bash("kill $hound $server $$(cat '$a/c')")?
         assert seen == wanted
-        assert (mac_mounts() ?? []).any { m => m == std.bytes.of_str(DATA) }
-        // An external disk can still have Apple's old format. Making one sometimes fails on GitHub's Macs.
-        let _ = bash("cd '$a'; mkdir old; until hdiutil create -quiet -ov -size 5m -fs HFS+ old.dmg && hdiutil attach -quiet -nobrowse -mountpoint old old.dmg; do sleep 1; done")?
-        let can_tell = [can_tell_use(std.bytes.of_str(path)) for path in ["$a", "/", "$a/old", "/dev", "$a/no"]]
+        assert (mac_mounts() ?? []).any { m => m.path == std.bytes.of_str(DATA) }
+        // An external disk can still have Apple's old format. Making one sometimes fails on GitHub's Macs, and in Codex's
+        // sandbox it always does, with the same words. Then `old` is a folder like any other.
+        let has_old = bash("cd '$a'; mkdir old; no=0; until said=$$(hdiutil create -ov -size 5m -fs HFS+ old.dmg 2>&1 && hdiutil attach -nobrowse -mountpoint old old.dmg 2>&1); do case $$said in *'Device not configured') no=$$((no + 1));; *) no=0;; esac; [ $$no -lt 5 ] || exit 0; sleep 1; done; echo yes")?.trim() == "yes"
+        if !has_old { std.sys.Stdio.eprintln("Left out: a disk with Apple's old format, because nobody can make one here") }
+        let can_tell = [mac_can_tell_use(std.bytes.of_str(path)) for path in ["$a", "/", "$a/old", "/dev", "$a/no"]]
         // Somebody else, such as Spotlight, can be busy with a new disk for a moment.
-        let _ = bash("for i in {1..60}; do hdiutil detach -force -quiet '$a/old' && break; sleep 0.5; done")?
-        assert can_tell == [true, true, false, false, false]
+        if has_old { let _ = bash("for i in {1..60}; do hdiutil detach -force -quiet '$a/old' && break; sleep 0.5; done")? }
+        assert can_tell == [true, true, !has_old, false, false]
+    }
+}
+
+@target(os: "macos")
+test "a Mac also tells which packages a program borrows from another project, but opens no guarded folder for that" {
+    provide { std.sys.Host, std.os.Libc, Sys } {
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        let a = t.path().clone()
+        // Yarn's links lead to the next project, and pnpm's stay in there.
+        let _ = bash("cd '$a'; mkdir -p app/node_modules/{.pnpm/x/node_modules/x,@my} web/node_modules shop/node_modules; touch {app,web}/package.json; ln -s .pnpm/x/node_modules/x app/node_modules; ln -s ../../../web app/node_modules/@my; ln -s ../../shop web/node_modules")?
+        let number = bash("cd '$a/app'; sleep 60 > /dev/null 2>&1 < /dev/null & echo $$!")?.trim().clone()
+        let (full, packages) = (facts_about(std.bytes.of_str(a), 0)?.0, facts_about(std.bytes.of_str("$a/shop/node_modules"), 0)?.1.id)
+        let seen: Vec<str> = []
+        for guarded in ["", "app", "web", "shop"] {
+            let all = in_use("self", mut [], [], std.sync.Atomic.new(0), if guarded.is_empty() { [] } else { [under(full, std.bytes.of_str(guarded))] }) ?? Map.new()
+            seen.push("$guarded: ${all.get_view(packages) ?? "-"}")
+        }
+        let _ = bash("kill $number")?
+        assert seen == [": sleep (process $number)", "app: -", "web: -", "shop: -"]
+        // Only the file that this one runs says where it's from.
+        let tool = bash("cd '$a'; mkdir app/node_modules/tool; printf '#include <unistd.h>\\nint main(void) { return pause(); }\\n' > run.c; cc -o app/node_modules/tool/run run.c; cd /; (exec -a tool '$a/app/node_modules/tool/run') > /dev/null 2>&1 < /dev/null & echo $$!; sleep 0.5")?.trim().clone()
+        let all = in_use("self", mut []) ?? Map.new()
+        let _ = bash("kill $tool")?
+        assert (all.get_view(packages) ?? "-") == "tool (process $tool)"
     }
 }
 
@@ -178,7 +252,7 @@ test "a Mac tells who's running, also where programs start and end all the time"
         let told = std.tasks.for_n_bounded(4, 4) { i =>
             let times = 0u64
             if i == 0 {
-                for _n in 0..30 { if in_use("self") is .Some(_) { times += 1 } }
+                for _n in 0..30 { if in_use("self", mut []) is .Some(_) { times += 1 } }
                 is_over.notify_all()
             }
             while !is_over.is_set() { let _ = (try std.sys.Process.run_status(std.sys.command("true"))).ok() }

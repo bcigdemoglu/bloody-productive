@@ -33,20 +33,31 @@ pub fn total(rows: Vec<Row>) -> u64 {
 
 priv fn line(r: Row) -> str {
     let amount = size(r.bytes)
-    "${" ".repeat(9 - amount.len())}$amount  ${r.what}${if r.note.is_empty() { "" } else { "    ${r.note}" }}\n"
+    "${"         "[amount.len()..]}$amount  ${r.what}${if r.note.is_empty() { "" } else { "    ${r.note}" }}\n"
 }
 
-/// A list, biggest first and with ten lines at most, plus those that need one. The last one says how much
-/// more there is, so the numbers always add up. The heading has them all between `before` and `after`.
-/// `extra` is what takes room without being in `rows`.
+/// Puts first what comes `before` others. Blood's own sorting makes Hound 10 KB bigger each time. This one compares what's far apart first, because
+/// a stranger's archive can have 200,000 folders, and going one step at a time would take a minute then.
+pub fn arrange<T>(mut all: Vec<T>, before: |T, T| -> bool) {
+    let far = all.len()
+    while far > 1 {
+        far = if far < 5 { 1 } else { far * 5 / 11 }
+        for i in far..all.len() { let k = i; while k >= far && before(all[k], all[k - far]) { all.swap(k, k - far); k -= far } }
+    }
+}
+
+/// A list, biggest first and with ten lines at most, plus those that need one. A stranger's archive can have thousands of these, so a hundred of them
+/// have to do. The last line says how much more there is, so the numbers always add up. The heading has them all between `before` and `after`. `extra`
+/// is what takes room without being in `rows`.
 pub fn section(move rows: Vec<Row>, extra: u64, before: str, after: str) -> str {
     let left = total(rows) + extra
     if left == 0 && rows.is_empty() { return "" }
     let text = "\n$before, ${size(left)}$after\n"
-    rows.sort_by { a, b => match b.bytes.cmp(a.bytes) { .Equal => a.what.cmp(b.what), other => other } }
-    let more = 0u64
+    arrange(mut rows, { a, b => a.bytes > b.bytes || (a.bytes == b.bytes && a.what.cmp(b.what) == .Less) })
+    let (more, needed) = (0u64, 0u64)
     for i in 0..rows.len() {
-        if i >= 10 && !rows[i].needs_line { more += 1; continue }
+        if rows[i].needs_line { needed += 1 }
+        if i >= 10 && (!rows[i].needs_line || needed > 100) { more += 1; continue }
         text.push(line(rows[i]))
         left -= rows[i].bytes
     }
@@ -60,15 +71,16 @@ pub const DECIDES: str = "A person decides."
 /// What comes after the size of everything that only goes by name.
 pub const UNLESS: str = ", unless you type the folder after \"hound clean\". Then only that one goes:"
 
-/// The lines for the places in `big`.
+/// The lines for the places in `big`. If Hound was asked about a known folder, the line above them says what it is.
 pub fn Found.rows(f: Found, big: Vec<u32>, home: [u8]) -> Vec<Row> {
-    let rows: Vec<Row> = []
+    let (rows, is_said): (Vec<Row>, bool) = ([], warning(f.places[0].name, home).is_some())
     for p in big {
         let it = f.places[p.to_u64()]
         let path = f.path(p)
         let what = if !it.name.is_empty() { "${if it.is_rest { "the rest of " } else { "" }}${quoted(path)}" }
             else { "files with several names${if it.around == 0 { "" } else { " in ${quoted(f.path(it.around))}" }} ($SHARED). Deleting only one of them frees nothing." }
-        rows.push(Row { bytes: it.bytes, what, note: about(path, home) ?? DECIDES.clone() })
+        // A part of a known folder only gets here if it's on a disk of its own, such as Docker's volumes.
+        rows.push(Row { bytes: it.bytes, what, note: if !is_said && warning(path, home) is .Some((_, note)) { note } else { DECIDES.clone() } })
     }
     rows
 }
@@ -76,14 +88,19 @@ pub fn Found.rows(f: Found, big: Vec<u32>, home: [u8]) -> Vec<Row> {
 /// Takes a folder out of everything around it, for a line in another list.
 pub fn Found.take(mut f: Found, place: u32, note: str) -> Row {
     let row = Row { bytes: f.places[place.to_u64()].bytes, what: quoted(f.path(place)), note: note.clone() }
+    f.lose(place, row.bytes)
+    row
+}
+
+/// Takes so much out of a place, and out of everything around it.
+pub fn Found.lose(mut f: Found, place: u32, bytes: u64) {
     let at = place
     while at != 0 {
-        f.places[at.to_u64()].bytes -= row.bytes
+        f.places[at.to_u64()].bytes -= bytes
         f.places[at.to_u64()].is_rest = true
         at = f.places[at.to_u64()].around
     }
-    f.places[0].bytes -= row.bytes
-    row
+    f.places[0].bytes -= bytes
 }
 
 /// Which folders Hound couldn't see, if there are any.
@@ -92,9 +109,10 @@ pub fn Found.unseen(f: Found) -> str {
 }
 
 /// One of `paths`, and how many more there are. It's always the same one, whichever worker was quicker.
-pub fn one_of(move paths: Vec<std.bytes.Bytes>) -> str {
-    paths.sort_by { a, b => match a.len().cmp(b.len()) { .Equal => std.bytes.cmp(a, b), other => other } }
-    "${quoted(paths[0])}${if paths.len() > 1 { ", and ${paths.len() - 1} more" } else { "" }}"
+pub fn one_of(paths: Vec<std.bytes.Bytes>) -> str {
+    let it: u64 = 0
+    for i in 0..paths.len() { if paths[i].len() < paths[it].len() || (paths[i].len() == paths[it].len() && std.bytes.cmp(paths[i], paths[it]) == .Less) { it = i } }
+    "${quoted(paths[it])}${if paths.len() > 1 { ", and ${paths.len() - 1} more" } else { "" }}"
 }
 
 /// Says what Hound has found by now. It goes to standard error, so that the answer itself is always
@@ -105,6 +123,8 @@ pub fn tell(found: Found, of_all: str, home: [u8]) needs { std.sys.Stdio } {
 }
 
 pub fn Found.so_far(f: Found, of_all: str, home: [u8]) -> str {
+    // Nobody asked what's on the other disks, where Hound only looks for links. So then, it's what the first look has found.
+    if f.places[0].name.is_empty() { return of_all.clone() }
     let rows = f.rows(f.biggest(f.places[0].bytes / 50, home), home)
     let extra = f.places[0].bytes - total(rows)
     "${section(move rows, extra, "Found so far", "$of_all, biggest first:")}\n"
@@ -126,7 +146,7 @@ pub fn state(r: Room, disk: str, is_start: bool = false) -> str {
     let .Some(percent) = r.percent() else { return "Nobody knows how much room there is on $disk.\n" }
     let full = if r.is_nearly_full() { " Nearly full." } else { "" }
     let last = "${r.files_left % 1000}"
-    let number = if r.files_left < 1000 { last } else { "${r.files_left / 1000},${"0".repeat(3 - last.len())}$last" }
+    let number = if r.files_left < 1000 { last } else { "${r.files_left / 1000},${"000"[last.len()..]}$last" }
     let files = if r.is_nearly_out_of_files() { " Nearly out of inodes: only $number more files fit." } else { "" }
     "${size(r.usable)} usable on $disk${if is_start { " at the start." } else { ", ${size(r.used)} used ($percent%).$full" }}$files\n"
 }

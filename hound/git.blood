@@ -2,9 +2,10 @@
 /// run code that a stranger put into the project.
 namespace hound
 
-/// The project that `folder` belongs to: the nearest folder that has a `.git`, from there upwards.
+/// The project that `folder` belongs to: the nearest folder that has a `.git`, from there upwards. A stranger's archive can have thousands of folders in
+/// each other, and going up from there takes the square of that.
 pub fn project_of(folder: [u8]) -> Option<[u8]> from { folder } needs { std.os.Libc } {
-    let end = folder.len
+    let end = if std.bytes.count_byte(folder, '/') > DEEP { 0 } else { folder.len }
     while end > 0 {
         let here = folder[0..end]
         if kind(under(here, b".git")) != 0 { return .Some(here) }
@@ -14,13 +15,13 @@ pub fn project_of(folder: [u8]) -> Option<[u8]> from { folder } needs { std.os.L
 }
 
 /// The folder that git keeps for the project in `folder`. That's its `.git`, or what a file of that
-/// name points to, as in a worktree.
-pub fn git_folder(folder: [u8]) -> Option<std.bytes.Bytes> needs { std.os.Libc } {
+/// name points to, as in a worktree. `None` if there's none, or if it's in something `guarded`.
+pub fn git_folder(folder: [u8], guarded: Vec<std.bytes.Bytes> = []) -> Option<std.bytes.Bytes> needs { std.os.Libc, Sys } {
     let git = under(folder, b".git")
     if kind(git) == FOLDER { return .Some(git) }
     let text = read_plain(git)?
     if !text.view_of().starts_with(b"gitdir: ") { return .None }
-    .Some(under(folder, std.bytes.trim_ascii_end(text.view_range(8, text.len()))))
+    way(guarded, under(folder, std.bytes.trim_ascii_end(text.view_range(8, text.len()))))
 }
 
 /// The other way round: the project that git keeps the folder `git` for. In a worktree's folder, there's a
@@ -28,6 +29,24 @@ pub fn git_folder(folder: [u8]) -> Option<std.bytes.Bytes> needs { std.os.Libc }
 pub fn project_with(git: [u8]) -> Option<std.bytes.Bytes> needs { std.os.Libc } {
     let path = if read_plain(under(git, b"gitdir")) is .Some(note) { under(git, std.bytes.trim_ascii_end(note)) } else { std.bytes.Bytes.from_vec(git.to_vec()) }
     if path.view_of().ends_with(b"/.git") { .Some(std.bytes.Bytes.from_vec(around(path).to_vec())) } else { .None }
+}
+
+/// The folder that git keeps for all copies of the project in `folder`. In that of a worktree, there's a note about where it is.
+pub fn shared_by(folder: [u8], guarded: Vec<std.bytes.Bytes>) -> Option<std.bytes.Bytes> needs { std.os.Libc, Sys } {
+    let git = git_folder(folder, guarded)?
+    let note = read_plain(under(git, b"commondir")) ?? std.bytes.Bytes.new()
+    if note.is_empty() && git.view_of().ends_with(b"/.git") { return .Some(git) }
+    match (try folder_at(under(git, std.bytes.trim_ascii_end(note)), guarded)) { .Ok((it, _)) => .Some(it), .Err(_) => .None }
+}
+
+/// All copies of a project that git knows. It keeps the folder `shared` for them. Git never puts a link in there, but Hound wouldn't follow one into
+/// something `guarded`.
+pub fn copies_with(shared: [u8], guarded: Vec<std.bytes.Bytes> = []) -> Vec<std.bytes.Bytes> needs { std.os.Libc, Sys } {
+    let list = under(shared, b"worktrees")
+    let (all, asks): (Vec<std.bytes.Bytes>, Vec<std.bytes.Bytes>) = ([], [std.bytes.Bytes.from_vec(shared.to_vec())])
+    if way(guarded, list).is_some() { for e in names_at(list) { asks.push(under(list, std.bytes.of_str(e.name))) } }
+    for a in asks { if way(guarded, a).is_some() && project_with(a) is .Some(copy) { all.push(copy) } }
+    all
 }
 
 /// What speaks against git bringing back the `recipe` beside `folder`, a path in the project. Nothing
@@ -94,12 +113,12 @@ priv fn names_with(list: [u8], checksum: u64) -> Option<std.bytes.Bytes> {
 }
 
 /// What's in the file at `path`, or `None` if it isn't an ordinary one. Others can make Hound wait
-/// forever, and a huge one would fill the memory.
-pub fn read_plain(path: [u8]) -> Option<std.bytes.Bytes> needs { std.os.Libc } {
+/// forever, and a huge one would fill the memory: JSON takes 20 times its size. The biggest recipe that we've seen has 4 MB.
+pub fn read_plain(path: [u8], most: i64 = 16_000_000) -> Option<std.bytes.Bytes> needs { std.os.Libc } {
     let text = std.bytes.Bytes.new()
     try {
         let s = std.os.lstat_bytes(path)?
-        if (std.sys.stat_mode(s) & 0xF000) != PLAIN || std.sys.stat_size(s) > 1 << 28 { return .None }
+        if (std.sys.stat_mode(s) & 0xF000) != PLAIN || std.sys.stat_size(s) > most { return .None }
         std.os.read_file_bytes(path, mut text)?
         .Some(text)
     } catch { std.os.Errno { .. } => .None }
@@ -121,12 +140,15 @@ pub fn around(path: [u8]) -> [u8] from { path } { path[0..beside(path).len.satur
 /// How the names beside `path` start: everything up to its last slash.
 pub fn beside(path: [u8]) -> [u8] from { path } { path[0..match std.bytes.rfind_byte(path, '/') { .Some(i) => i + 1, .None => 0 }] }
 
-/// Where `path` is, seen from `folder`.
-pub fn under(folder: [u8], path: [u8]) -> std.bytes.Bytes {
+/// What's in `folder` at `rest`, which is the folder itself if there's no rest.
+pub fn further(folder: [u8], rest: [u8]) -> std.bytes.Bytes { if rest.is_empty() { std.bytes.Bytes.from_vec(folder.to_vec()) } else { under(folder, rest) } }
+
+/// Where `path` is, seen from `folder`, by somebody whose `/` is `root`.
+pub fn under(folder: [u8], path: [u8], root: str = "") -> std.bytes.Bytes {
     let full = std.bytes.Bytes.new()
-    if path.is_empty() || path[0] != '/' {
+    if !path.is_empty() && path[0] == '/' { full.push_str(root) } else {
         full.push_bytes(folder)
-        full.push_byte('/')
+        if !folder.ends_with(b"/") { full.push_byte('/') }
     }
     full.push_bytes(path)
     full

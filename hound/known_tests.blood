@@ -2,14 +2,20 @@ namespace hound
 
 test "a big folder says what it is and who may clear it" {
     for (path, home, note) in [
-        ("/root/.npm", "/root", "npm's downloaded packages. \"npm ci\" brings packages back from here. A person decides.\n           If they agree, \"npm cache clean --force --logs-max=0\" deletes them, then npm needs the internet."),
+        ("/root/.npm", "/root", "npm's downloaded packages. \"npm ci\" brings packages back from here. A person decides.\n           If they agree, \"cd / && npm cache clean --force --logs-max=0 --cache ~/.npm\" deletes them, then npm needs the internet."),
         ("/var/lib/docker", "/root", "Docker's images, containers and data, maybe databases. A person decides.\n           If they agree, \"docker builder prune -f\" deletes only leftovers of builds."),
         ("/home/me/.cache/huggingface/hub", "/home/me", "AI models and datasets from Hugging Face. A person decides.\n           If they agree, the folder can go. Then whatever is needed has to be downloaded again."),
         // Beside it lie a login and somebody's own recordings.
         ("/home/me/.cache/huggingface", "/home/me", ""), ("/home/me/.cache/huggingface/lerobot", "/home/me", "Recordings made with LeRobot, maybe the only copy. A person decides."),
         ("/home/me/.claude/projects", "/home/me", "Claude Code's chats and undo copies. A person decides."), ("/Users/me/Library/Application Support/Code", "/Users/me", "VS Code's settings, chats and older versions of your files. A person decides."),
-        ("/opt/conda/pkgs", "", "conda's downloaded packages. A person decides.\n           If they agree, \"conda clean --all --yes\" deletes them, then conda needs the internet."),
-        ("/usr/local/share/.cache/yarn", "/", "Yarn's downloaded packages. A person decides.\n           If they agree, \"cd / && yarn cache clean\" deletes them, then Yarn needs the internet."),
+        ("/opt/conda/pkgs", "", "conda's downloaded packages. A person decides.\n           If they agree, \"CONDA_PKGS_DIRS=/opt/conda/pkgs /opt/conda/bin/conda clean --packages --tarballs --index-cache --logfiles --yes\" deletes those that no environment uses, then conda needs the internet."),
+        ("/ms-playwright", "/root", "Playwright's browsers. A person decides.\n           If they agree, \"PLAYWRIGHT_BROWSERS_PATH=/ms-playwright npx --yes --logs-max=0 playwright uninstall --all\" deletes them, and \"npx playwright install\" in each project downloads them again."),
+        ("/opt/ms-playwright", "/root", "Playwright's browsers. A person decides.\n           If they agree, \"PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright npx --yes --logs-max=0 playwright uninstall --all\" deletes them, and \"npx playwright install\" in each project downloads them again."),
+        ("/opt/pw-browsers", "/root", "Playwright's browsers. A person decides.\n           If they agree, \"PLAYWRIGHT_BROWSERS_PATH=/opt/pw-browsers npx --yes --logs-max=0 playwright uninstall --all\" deletes them, and \"npx playwright install\" in each project downloads them again."),
+        ("/usr/local/share/.cache/yarn", "/", "Yarn's downloaded packages. A person decides.\n           If they agree, the folder can go, then Yarn needs the internet."),
+        // The command names the folder on the page, wherever it is.
+        ("/Users/me/Library/Caches/pip", "/Users/me", "pip's downloaded Python packages. A person decides.\n           If they agree, \"pip cache purge --cache-dir ~/Library/Caches/pip\" deletes them, then pip needs the internet."),
+        ("/go/pkg/mod", "/root", "Go's downloaded packages. A person decides.\n           If they agree, \"cd / && GOMODCACHE=/go/pkg/mod go clean -modcache\" deletes them, then Go needs the internet."),
         // With `sudo`, it can be somebody else's. Then the command would clear another one.
         ("$HOMES/you/.npm", "/root", "npm's downloaded packages. \"npm ci\" brings packages back from here. A person decides."), ("$HOMES/you/.codex/sessions", "$HOMES/me", "Codex's chats. A person decides."),
         ("$HOMES/you/.cache/huggingface/hub", "/root", "AI models and datasets from Hugging Face. A person decides.\n           If they agree, the folder can go. Then whatever is needed has to be downloaded again."),
@@ -21,9 +27,16 @@ test "a big folder says what it is and who may clear it" {
 test "whoever looks into such a folder, or into a part of it, reads the same" {
     let npm = "/root/.npm: npm's downloaded packages. \"npm ci\" brings packages back from here. A person decides.\n"
     for (path, words) in [
-        ("/root/.npm", "$npm           If they agree, \"npm cache clean --force --logs-max=0\" deletes them, then npm needs the internet.\n\n"),
+        ("/root/.npm", "$npm           If they agree, \"cd / && npm cache clean --force --logs-max=0 --cache ~/.npm\" deletes them, then npm needs the internet.\n\n"),
         ("/root/.npm/_cacache", "$npm\n"), ("/root/.npm/_cacache/content-v2/sha512", "$npm\n"), ("$HOMES/you/.npm/_cacache", "$HOMES/you/.npm${npm.replace("/root/.npm", "")}\n"), ("/root/.npm-global", ""), ("/root/.npmrc.d", ""), ("/root", ""), ("/", ""),
-    ] { assert warning(std.bytes.of_str(path), b"/root") == words }
+    ] { assert (if warning(std.bytes.of_str(path), b"/root") is .Some((folder, note)) { "$folder: $note\n\n" } else { "" }) == words }
+}
+
+test "in some of them, no name says what's in there" {
+    for (path, is_nameless) in [
+        ("/root/.npm", true), ("/root/.npm/_cacache/index-v5", true), ("/root/.cache/go-build/0f", true), ("/root/.local/share/opencode/snapshot", true),
+        ("/var/lib/docker", false), ("/root/go/pkg/mod", false), ("/root/.cache/huggingface/hub", false), ("/root/.codex/worktrees/a", false), ("/srv/shop", false),
+    ] { assert warning(std.bytes.of_str(path), b"/root", NAMELESS).is_some() == is_nameless }
 }
 
 test "every place and every command in there comes from the page about these folders" {
@@ -31,7 +44,7 @@ test "every place and every command in there comes from the page about these fol
         let page = std.sys.Fs.read_text("research/known-folders.md")?
         for (places, what, command, does) in KNOWN {
             assert what.ends_with(".") && (command.is_empty() || !does.is_empty())
-            if !command.is_empty() { assert page.contains("`$command`") }
+            if !command.is_empty() { assert page.contains("`${command.replace("HERE", places.split("|")[0]).replace("pkgs/bin", "bin")}`") }
             for place in places.split("|") {
                 // The page has some of them in other words.
                 let words = place.clone()
@@ -47,6 +60,24 @@ test "a project in a container's image or volume is none that Hound clears" {
         "/var/lib/docker/overlay2/0f1e/diff/app/node_modules", "/var/lib/docker/rootfs/overlayfs/0f1e/app/node_modules",
         "/data/docker/overlay2/0f1e/diff/app/node_modules", "/data/docker/vfs/dir/0f1e/app/node_modules", "/data/docker/volumes/shop/_data/node_modules",
         "/home/me/.local/share/docker/containerd/daemon/io.containerd.snapshotter.v1.overlayfs/snapshots/7/fs/app/node_modules", "/home/me/.local/share/containers/storage/overlay/0f1e/diff/app/node_modules",
+        // As in https://github.com/moby/moby/issues/42090, https://github.com/007revad/Synology_app_mover/issues/218 and https://github.com/moby/buildkit/issues/3718.
+        "/home/me/.local/share/docker/fuse-overlayfs/0f1e/diff/app/node_modules", "/volume1/@docker/aufs/diff/0f1e/app/node_modules", "/home/me/.local/share/buildkit/runc-fuse-overlayfs/snapshots/snapshots/7/fs/app/node_modules",
     ] { assert is_in_container(std.bytes.of_str(path)) }
-    for path in ["/home/me/docker/containers/node_modules", "/srv/overlay2", "/srv/overlay2-old/node_modules", "/var/lib/buildkite-agent/builds/a/shop/node_modules", "/app/node_modules", ""] { assert !is_in_container(std.bytes.of_str(path)) }
+    for path in ["/home/me/docker/containers/node_modules", "/srv/overlay2", "/srv/overlay2-old/node_modules", "/var/lib/buildkite-agent/builds/a/shop/node_modules", "/home/me/code/fuse-overlayfs/web/node_modules", "/home/me/code/buildkit/docs/node_modules", "/app/node_modules", ""] { assert !is_in_container(std.bytes.of_str(path)) }
+}
+
+test "in /var/lib, a build machine's user can clean up in its own folder, and nobody in one of root's" {
+    provide { std.sys.Host, std.os.Libc, Sys } {
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        // It's the same in another system's.
+        let (web, is_root) = ("${t.path()}/host/var/lib/web", (std.os.current_euid() ?? 1) == 0)
+        let _ = bash("mkdir -p '$web/shop/node_modules'")?
+        // The folder right in there is the project's owner's, then root's, as with containers. And root's own projects stay everywhere.
+        for (owners, answer) in [("4711 '$web'", false), ("0 '$web'; chown -R 4711 '$web/shop'", true), ("0 '$web'", true)] {
+            if is_root { let _ = bash("chown -R $owners")? }
+            assert is_a_services(std.bytes.of_str("$web/shop/node_modules")) == (is_root && answer)
+        }
+        assert !is_a_services(b"/var/library/shop") && is_a_services(b"/var/lib/shop-that-is-gone")
+    }
 }

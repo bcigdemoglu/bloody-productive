@@ -1,6 +1,6 @@
 # Hound
 
-**Shows what fills a disk, and deletes what can come back: npm’s packages, so far.** A tiny, free command-line tool, for AI agents first and people second, on Linux cloud machines and on Macs with an Apple chip. All in [Blood](https://github.com/anomalyco/blood), one file under 900 KB, so it fits on a floppy disk.
+**Shows what fills a disk, and deletes what can come back: npm’s packages, so far.** A tiny, free command-line tool, for AI agents first and people second, on [Linux cloud machines](hound/research/where-agents-run.md) and on Macs with an Apple chip. All in [Blood](https://github.com/anomalyco/blood), one file under 1 MB for each system. npm’s package has all three, 1.4 MB to download, and even that fits on a floppy disk.
 
 [Bloody Productive](README.md) · [Get Hound](hound/install.md) · Everything on this page works, except for what’s under “Later”. Nobody has tried `hound clean` on a Mac of their own yet, only on cloud machines and on GitHub’s Macs.
 
@@ -12,29 +12,31 @@ hound clean       deletes what this machine can make again, unless it's in use
 hound feedback    says where to report a problem with Hound
 ```
 
-**The first two look at the whole machine,** or only in the folder behind them, such as `hound ~/projects`. `hound clean` checks everything again and then deletes at once, without a question. `hound feedback` sends nothing by itself.
+**The first two look at the whole machine,** or only in the folder behind them, such as `hound ~/projects`. They leave out [network drives](hound/checks.md#where-it-is-and-who-uses-it), unless you name one. While `/` is nearly full, they also leave out other disks that have room. `hound` names both. `hound clean` checks everything again and then deletes at once, without a question. With `hound clean ~/projects`, it deletes only in there, but still looks through the whole machine, because somebody out there may use those packages. On GitHub’s Macs, with two million files, that takes about half a minute. `hound feedback` sends nothing by itself.
 
-Type them without `sudo`. With it, you could delete other people’s packages, too, and on Linux, Hound then doesn’t find your npm cache.
+Type them without `sudo`. With it, you could delete other people’s packages, too. And on Linux, Hound then looks into root’s npm cache instead of yours, so in a project that you name, it could miss a change of yours.
 
-There’s nothing else to learn, because **a wrong word can’t hurt**. Hound then deletes nothing, shows what `hound` shows and ends with the right line to type. What [AI models type](hound/eval/README.md) when they want to look, such as `hound scan` or `hound clean --dry-run`, simply looks.
+There’s nothing else to learn, because **a word that Hound doesn’t know can’t hurt**. Hound then deletes nothing, shows what `hound` shows and ends with the right line to type. But if a folder has that name, Hound takes it for the folder: `hound clean docker` cleans in `docker`. If you name two folders, or one that doesn’t exist, it only says so. What [AI models type](hound/eval/README.md) when they want to look, such as `hound scan` or `hound clean --dry-run`, simply looks.
 
 ## What goes
 
 One kind of folder so far: npm’s `node_modules`, if it passes three checks. If Hound can’t make one of them, the folder stays. A few things no check can see, and [we’ve listed them](hound/checks.md#what-it-cant-see).
 
-1. **This machine can make it again.** Git tracks the recipe, `package-lock.json`, and npm still has every package from it in its own cache. So `npm ci` brings the folder back without downloading a package. Only what a package’s own install script fetches can still need the internet.
-2. **Nothing in it looks like your work.** Every package in there comes from the recipe, git tracks nothing in there, and no file’s date says that somebody changed it after the install.
-3. **Nothing says that it’s in use.** For a week, no file in the project changed, and nobody read the packages, as far as the disk notes that. (A Mac’s hardly does.) If the disk was nearly full at the start (under 10% and under 20 GB usable, or nearly out of inodes), an hour is enough. No program works there, and you didn’t start Hound in there. Other open terminals don’t count.
+1. **This machine can make it again.** Git tracks the recipe, `package-lock.json`, and npm still has every package from it in its own cache. So `npm ci` usually brings the folder back without the internet. What can get in the way, such as a package’s own install script, is on that list, too.
+2. **Nothing in it looks like your work.** Every package in there comes from the recipe, git tracks nothing in there, and nobody has changed a file after the install. Where the dates don’t prove that, Hound compares every file with npm’s own archives, if npm’s cache still has them. But what starts with a dot right in there, such as `.env`, doesn’t stop Hound, and goes, too.
+3. **Nothing says that it’s in use.** For a week, no file in the project changed, and nobody read the packages, as far as the disk notes that. (A Mac’s hardly does.) If the disk was nearly full at the start (under 10% and under 20 GB usable, or nearly out of inodes), an hour is enough, unless git has locked a copy. But if somebody read a package in the last 25 hours that’s older than that, it still takes the week, because most Linux disks note only one reading a day. No program works there, and you didn’t start Hound in there. Other open terminals don’t count.
 
-**Name the project,** or a folder in it, such as `hound clean ~/projects/shop`, and Hound is less strict. (`~/projects` alone names none of them.) Then one quiet hour is always enough, even if you’re in there or have just typed `git status`. The packages also go if npm has to download them again, or if Hound can’t see everybody who uses them. iCloud and Dropbox then delete them on your other machines, too. A running program, or anything that looks like your work, still stops it. `hound` says which projects need their name, and why.
+**Name the project,** such as `hound clean ~/projects/shop`, and Hound is less strict. (`~/projects` alone names none of them.) Then one quiet hour is always enough, even if you’re in there or have just typed `git status`. The packages also go if npm has to download them again, or if Hound can’t see everybody who uses them. A running program, or anything that looks like your work, still stops it. But where Hound says “only dates say that nobody changed it”, npm’s cache doesn’t have everything to compare with. Then a change of yours can go, too, such as one made before a `cp -r`, or within ten minutes after `npm install`.
+
+On a Mac, projects in iCloud or Dropbox also need their name, because the packages then go on your other machines, too. On Linux, Hound doesn’t notice those. And on a machine that shows several disks as one, such as with Unraid or mergerfs, you have to name every project, and by its own disk, such as `/mnt/disk1/shop`. `hound` says which ones do, and why.
 
 [Every check, and what went wrong without it](hound/checks.md). Another kind of folder joins once a test has deleted a real one and brought it back.
 
 ## What stays
 
-Everything else, whoever asks: [project copies](hound/research/people-and-ai-clutter.md#13-old-copies-can-hold-the-only-copy-of-some-work-4-to-130-gb) and worktrees themselves, what pnpm, Yarn, Bun or Cargo put into a project, [chats](hound/research/people-and-ai-clutter.md#12-nobody-wants-to-lose-their-chats-25-to-172-gb-kept), logs, crash reports, snapshots, download caches, AI models, [Docker’s data](hound/research/people-and-ai-clutter.md#20-other-peoples-databases), programs. Hound shows the biggest ones, and says what they are and that a person decides. For some of them, Hound names [their maker’s command](hound/research/known-folders.md), such as `uv cache clean`, for when that person agrees.
+Everything else, whoever asks: [project copies](hound/research/people-and-ai-clutter.md#13-old-copies-can-hold-the-only-copy-of-some-work-4-to-130-gb) and worktrees themselves, what pnpm, Yarn, Bun or Cargo put into a project, [chats](hound/research/people-and-ai-clutter.md#12-nobody-wants-to-lose-their-chats-25-to-172-gb-kept), logs, crash reports, snapshots, download caches, AI models, [Docker’s data](hound/research/people-and-ai-clutter.md#20-other-peoples-databases), programs. Hound shows the biggest ones, says what the best known are, and that a person decides. For some of them, Hound names [their maker’s command](hound/research/known-folders.md), such as `uv cache clean`, for when that person agrees. Big deleted files that a program still has open are on the list, too, because their room only comes back once it lets go of them.
 
-On a Mac, Hound doesn’t enter the folders for which macOS would put a question on the screen, such as Documents, unless you name them. It says which ones it left out.
+On a Mac, Hound doesn’t enter the folders for which macOS would put a question on the screen, such as Documents, unless you name them. It says which ones it left out. And in a container, it leaves out what came with the image, because deleting that frees nothing.
 
 ## What it prints
 
@@ -44,10 +46,10 @@ This is from [our race](hound/race/README.md), on a machine full of leftovers fr
 $ hound
 358 MB usable on /, 9.4 GB used (97%). Nearly full.
 
-"hound clean" checks again and then deletes these without asking, 3.3 GB. Hound found nothing made by hand in them,
+"hound clean" checks again and then deletes these without asking, 3.3 GB. Hound found no package changed by hand in them,
 no program running in these projects, and no change there for at least an hour:
-   619 MB  /home/ada/.codex/worktrees/3f1c/bootstrap/node_modules    "npm ci" next to it brings it back from npm's cache
-   619 MB  /home/ada/.cursor/worktrees/bootstrap/qjx/node_modules    "npm ci" next to it brings it back from npm's cache
+   619 MB  /home/ada/.codex/worktrees/3f1c/bootstrap/node_modules    "npm ci" next to it brings it back from npm's cache, still has to be compared with npm's files
+   619 MB  /home/ada/.cursor/worktrees/bootstrap/qjx/node_modules    "npm ci" next to it brings it back from npm's cache, still has to be compared with npm's files
    …
 
 In use, so not now, 619 MB:
@@ -57,7 +59,7 @@ Hound leaves the rest alone, 5.5 GB, biggest first:
    2.3 GB  /home/ada/.cache/huggingface/hub    AI models and datasets from Hugging Face. A person decides.
            If they agree, the folder can go. Then whatever is needed has to be downloaded again.
    …
-   201 MB  /home/ada/code/axios/node_modules    node_modules/follow-redirects was changed after npm put it there. A person decides.
+   201 MB  /home/ada/code/axios/node_modules    node_modules/follow-redirects/index.js was changed after npm put it there. A person decides.
    …
 
 Next: hound clean
@@ -70,16 +72,17 @@ $ hound clean
 
 - **First, the state:** the space that programs can still use on each disk, and whether space or the [number of files](hound/research/cloud-agents.md#13-two-million-small-files-and-most-of-the-disk-empty) ran out.
 - **Then the folders:** what can go, with the command that brings it back. What goes only by name, and why. What’s in use. What stays, biggest first.
-- **Last, the next line to type.**
+- **Last, what to do next.**
 - `hound clean` says what goes as it goes, and measures how much room really came back, because [that isn’t always the size on the screen](hound/research/people-and-ai-clutter.md#14-the-size-on-screen-isnt-what-comes-back).
 - Names are quoted, so that a strange one can’t turn into a command.
-- It ends with 0 if all went well, even if there was nothing to delete, and with 1 if something didn’t work. It ends with 2 if it didn’t understand you, or had to give up. Then nothing was deleted.
+- It ends with 0 if all went well, even if there was nothing to delete. It ends with 2 if it didn’t understand you, couldn’t open the folder that you named, or gave up on one that never opened. Then nothing was deleted. For everything else that didn’t work, it’s 1, such as when `hound clean` can’t find out which programs are running.
 
 ## How it works
 
-- It never goes online and never starts another program. It reads git’s list of files itself, because just asking git can run a stranger’s code.
+- It never goes online and never starts another program. (With npm, a small shell script first picks the file for your system. For that it starts `uname`, `readlink` and `dirname`, and `sysctl` on a Mac that calls itself an Intel one.) It reads git’s list of files itself, because just asking git can run a stranger’s code.
+- It starts in under a millisecond. On one of GitHub’s machines with four processors, a file built like the one for the release looked through ten npm projects with 268,000 files and folders in 1.1 seconds, with nothing of them in memory yet, and took 8 MB of memory. `du` needed about four times as long. In a tiny folder, `du` is quicker: Hound also looks at every running program, so even an empty one took it about 30 milliseconds. That was [the slowest of four machines](https://github.com/bcigdemoglu/bloody-productive/actions/runs/52366374052). `hound clean` took 84 milliseconds there for a project with 50 small packages. With the name of the folder around it, it took [up to 0.84 seconds](https://github.com/bcigdemoglu/bloody-productive/actions/runs/52369978144) on others, because it first looks through the whole machine for whoever borrows from there.
 - It moves a folder into the project’s `.git` before deleting it. So nobody works with half a folder, git never picks it up, and the next `hound clean` finishes what a stopped one left there. Only on a disk so full that nothing can move, it deletes the first packages where they are.
-- It works with nothing free, when [other ways out stop working](hound/research/people-and-ai-clutter.md#15-once-the-disk-is-full-the-ways-out-stop-working). It writes no files, and output that can’t be written doesn’t stop it.
+- It works with nothing free, when [other ways out stop working](hound/research/people-and-ai-clutter.md#15-once-the-disk-is-full-the-ways-out-stop-working). It writes no files, and output that can’t be written doesn’t stop it. Only the few files that it reads, such as `package-lock.json`, get a new reading date.
 
 It has no yes or force flag, no settings, no list of projects to spare, and no background process. It asks nothing and saves nothing. It doesn’t follow [our own rules](README.md#what-every-tool-should-do) everywhere, either. There’s no undo, because kept copies would free nothing. And there’s no JSON, because none of the AI models has asked for any yet.
 
@@ -91,7 +94,7 @@ Four AI agents that had never seen our work each designed such a tool, and all f
 
 1. **What Cargo builds.** We [tried it by hand](hound/ideas/cargo.md) on 12 known Rust projects: 82% of `target` could go, and all 12 came back without the internet.
 2. **What Yarn, pnpm and Bun install.** We [tried them by hand](hound/ideas/pnpm-yarn-bun.md), too. Yarn 4 comes first, because nearly everything becomes free there. With pnpm and Bun, only 6 to 7% does, because all projects share one store.
-3. **Duplicates and messy folders,** on people’s own computers. Each gets its own round of guesses first.
+3. **Duplicates and messy folders,** on people’s own computers. We [looked into duplicates](hound/ideas/duplicates.md): much of what looks like a copy isn’t one, so Hound would only show them. Messy folders get their own round of guesses first.
 4. **A disk map** to look at.
 
 Screenshots get a tool of their own, named after another animal.

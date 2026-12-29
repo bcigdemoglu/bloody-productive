@@ -13,7 +13,7 @@ priv const GUARDED: [str; 17] = [
 ]
 
 /// The volume with everything that isn't part of macOS.
-priv const DATA: str = "/System/Volumes/Data"
+pub const DATA: str = "/System/Volumes/Data"
 
 /// The disk of this Mac. Its volumes share the room, so they count as one. Other disks fill up on
 /// their own, and macOS asks a person about them as well.
@@ -68,7 +68,7 @@ priv fn folders_in(path: str) -> Vec<(str, FileId)> needs { std.os.Libc, MacSys 
     found
 }
 
-priv struct Volume { priv path: str, priv container: str, priv is_read_only: bool, priv is_hidden: bool, priv is_far: bool }
+priv struct Volume { priv path: str, priv source: str, priv container: str, priv is_read_only: bool, priv is_hidden: bool, priv is_far: bool }
 
 /// How many bytes macOS takes to describe one.
 priv const VOLUME: u64 = 2168;
@@ -83,9 +83,11 @@ priv fn volumes() -> Vec<Volume> needs { MacSys } {
             let at = i * VOLUME
             let flags = std.bytes.load_u32_le(buf, at + 64)
             // `/dev/disk3s5` is a volume in the container `/dev/disk3`.
-            let parts = std.text.from_utf8_lossy(text_at(buf, at + 1112)).split("s")
+            let source = std.text.from_utf8_lossy(text_at(buf, at + 1112))
+            let parts = source.split("s")
             found.push(Volume {
                 path: std.text.from_utf8_lossy(text_at(buf, at + 88)),
+                source: source.clone(),
                 container: "${parts[0]}s${if parts.len() > 1 { parts[1] } else { "" }}",
                 is_read_only: (flags & 1) != 0,
                 is_hidden: (flags & 0x100000) != 0,
@@ -143,9 +145,22 @@ priv fn facts_about(path: [u8], options: u64, around: i32 = -2) -> (std.bytes.By
     (std.bytes.Bytes.from_vec(full.to_vec()), entry)
 }
 
-/// Where `folder` really is.
-priv fn mac_path_of(folder: std.os.DirFd) -> Option<std.bytes.Bytes> needs { MacSys } {
-    match (try facts_about(b".", 1, folder.raw_fd())) { .Ok(f) => .Some(f.0), .Err(_) => .None }
+/// Where `path` leads and what's there, if neither a link nor something `guarded` is on the way, as far as the names tell. That takes one call
+/// instead of one for each folder, because macOS stops at the first link. Zeros if there's nothing.
+pub fn mac_straight(guarded: Vec<std.bytes.Bytes>, path: [u8]) -> Option<(std.bytes.Bytes, FileId)> needs { MacSys } {
+    let (at, start) = (std.bytes.Bytes.new(), 0u64)
+    for end in 0..path.len + 1 {
+        if end < path.len && path[end] != '/' { continue }
+        let name = path[start..end]
+        start = end + 1
+        if name == b".." { if is_in(guarded, at) { return .None }; at.truncate(around(at).len) } else if !name.is_empty() && name != b"." { at.push_byte('/'); at.push_bytes(name) }
+    }
+    if is_in(guarded, at) { return .None }
+    match (try facts_about(path, 0x800)) {
+        // Only a link has no date for reading.
+        .Ok(f) => if f.1.read == 0 { .None } else { .Some((at, f.1.id)) },
+        .Err(e) => if e.code == std.os.ELOOP || e.code == std.os.EINVAL { .None } else { .Some((at, FileId { dev: 0, ino: 0 })) },
+    }
 }
 
 /// Hands every name in `folder` to `each`. Answers as `read_folder` does.
@@ -199,7 +214,7 @@ priv fn entry_in(raw: [u8], at: u64) -> ([u8], Entry, i32) from { raw } {
     let is_folder = kind == 2
     let (_, born) = date(raw, mut here, common & 0x200)
     let (written, nanos) = date(raw, mut here, common & 0x400)
-    let (changed, _) = date(raw, mut here, common & 0x800)
+    let (changed, touched) = date(raw, mut here, common & 0x800)
     let (read, _) = date(raw, mut here, common & 0x1000)
     let owner = next(raw, mut here, common & 0x8000, 4).to_u32()
     let mode = next(raw, mut here, common & 0x20000, 4)
@@ -222,7 +237,7 @@ priv fn entry_in(raw: [u8], at: u64) -> ([u8], Entry, i32) from { raw } {
     let is_elsewhere = mounted != 0 || (is_folder && ((flags & 0x40000000) != 0 || original == 2))
     if code == 0 && !is_folder && (file & 4) == 0 { code = std.os.ENOTSUP }
     // No file takes more than 512 TB, but a broken disk can say anything.
-    (text_at(raw, name), Entry { is_folder, is_elsewhere, is_protected: (is_folder && (mode & 0o200) == 0) || (flags & 0x60006) != 0, bytes: std.num.min(bytes, 1 << 49), links, id: FileId { dev, ino }, room, owner, written, nanos, born, changed, read: if kind == 5 { 0 } else { read } }, code)
+    (text_at(raw, name), Entry { is_folder, is_elsewhere, is_protected: (is_folder && (mode & 0o200) == 0) || (flags & 0x60006) != 0, bytes: std.num.min(bytes, 1 << 49), links, id: FileId { dev, ino }, room, owner, written, nanos, touched, born, changed, read: if kind == 5 { 0 } else { read } }, code)
 }
 
 /// The next number in an answer, or 0 if it isn't there.
