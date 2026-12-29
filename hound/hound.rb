@@ -1,11 +1,11 @@
 class Hound < Formula
   desc "Intends to become the standard filesystem maintenance tool for autonomous agents"
-  homepage "https://github.com/bcigdemoglu/bloody-productive/blob/main/Hound.md"
+  homepage "https://github.com/bloody-productive/bloody-productive/blob/main/Hound.md"
   version "VERSION"
   license "MIT"
 
   on_macos do
-    url "https://github.com/bcigdemoglu/bloody-productive/releases/download/hound-vVERSION/hound-Darwin-arm64"
+    url "https://github.com/bloody-productive/bloody-productive/releases/download/hound-vVERSION/hound-Darwin-arm64"
     sha256 "hound-Darwin-arm64"
     depends_on arch: :arm64
     depends_on macos: :sequoia
@@ -13,11 +13,11 @@ class Hound < Formula
 
   on_linux do
     on_intel do
-      url "https://github.com/bcigdemoglu/bloody-productive/releases/download/hound-vVERSION/hound-Linux-x86_64"
+      url "https://github.com/bloody-productive/bloody-productive/releases/download/hound-vVERSION/hound-Linux-x86_64"
       sha256 "hound-Linux-x86_64"
     end
     on_arm do
-      url "https://github.com/bcigdemoglu/bloody-productive/releases/download/hound-vVERSION/hound-Linux-aarch64"
+      url "https://github.com/bloody-productive/bloody-productive/releases/download/hound-vVERSION/hound-Linux-aarch64"
       sha256 "hound-Linux-aarch64"
     end
   end

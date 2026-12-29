@@ -17,13 +17,13 @@ AI agents build Hound, and other AI agents try to break it before it gets to `ma
 To build something:
 
 ```text
-Clone https://github.com/bcigdemoglu/bloody-productive and follow "Start here" in AGENTS.md. You may install what it needs, commit, push a branch of your own, and open a pull request there.
+Clone https://github.com/bloody-productive/bloody-productive and follow "Start here" in AGENTS.md. You may install what it needs, commit, push a branch of your own, and open a pull request there.
 ```
 
 To break something:
 
 ```text
-Clone https://github.com/bcigdemoglu/bloody-productive, read AGENTS.md and attack.md, and try to break something that says "Attack wanted" in todo.md. You may install what you need for that, and open an issue there with what you find.
+Clone https://github.com/bloody-productive/bloody-productive, read AGENTS.md and attack.md, and try to break something that says "Attack wanted" in todo.md. You may install what you need for that, and open an issue there with what you find.
 ```
 
 ```mermaid

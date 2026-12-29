@@ -22,7 +22,7 @@ The same commit gave the same bytes from two folders on one machine. The file’
 
 ## What was tested
 
-On GitHub’s Intel Mac with macOS 15.8.3, with the code of [2835193](https://github.com/bcigdemoglu/bloody-productive/commit/2835193):
+On GitHub’s Intel Mac with macOS 15.8.3, with the code of [2835193](https://github.com/bloody-productive/bloody-productive/commit/2835193):
 
 - all 65 tests, packed into ordinary programs
 - real npm projects, which came back with `npm ci` and no internet, with no difference
@@ -36,4 +36,4 @@ Not tested: macOS 26, somebody’s own Intel Mac, a spinning disk, and Docker De
 
 - Blood finishes files for Intel Macs by itself, and calls the new functions.
 - Every release tries the finished file on a real Intel Mac, with `hound/strange`.
-- Somebody with an Intel Mac needs it. If that’s you, [tell us what filled your disk](https://github.com/bcigdemoglu/bloody-productive/issues).
+- Somebody with an Intel Mac needs it. If that’s you, [tell us what filled your disk](https://github.com/bloody-productive/bloody-productive/issues).
