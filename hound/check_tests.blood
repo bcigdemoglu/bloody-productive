@@ -461,7 +461,7 @@ mkdir -p {on,scoped,through,itself}/node_modules/@my itself/node_modules/real/su
             for project in projects { m.follow("$a/$project/node_modules")? }
             assert "$order: ${m.says(a, "shop")}" == "$order: $STRANGER"
             // The way that they lead is enough, without the number.
-            for i in 0..m.links.len() { m.links[i].1.retain({ n => n.dev == NAMED }) }
+            for i in 0..m.links.all.len() { m.links.all[i].1.retain({ n => n.dev == NAMED }) }
             if std.os.target() is .Linux { assert "$order: ${m.says(a, "shop")}" == "$order: $STRANGER" }
         }
         // npm's folder for all projects also has a link to each one where somebody typed `npm link`. But the tools in there don't need it.
@@ -485,11 +485,25 @@ mkdir -p {on,scoped,through,itself}/node_modules/@my itself/node_modules/real/su
         // In a big repo, each part has links to many others. Those in one folder take its path only once, and each of them still counts.
         let _ = bash("cd '$a'; mkdir -p big/app/node_modules/@big big/parts; for i in {1..200}; do mkdir big/parts/$$i; ln -s ../../../parts/$$i big/app/node_modules/@big; done; ln -s ../../../../shop/parts/part big/app/node_modules/@big/0; ln -s ../../../shop/node_modules big/app/node_modules")?
         let m = quiet_machine(a, 200)
-        m.links = []
+        m.links = Links {}
         m.follow("$a/big")?
-        assert [(std.text.from_utf8_lossy(l.0).split("/big/app/")[1].clone(), l.1.len() < 450) for l in m.links] == [("node_modules/node_modules", true), ("node_modules/@big/", true)]
+        assert [(std.text.from_utf8_lossy(l.0).split("/big/app/")[1].clone(), l.1.len() < 450) for l in m.links.all] == [("node_modules/node_modules", true), ("node_modules/@big/", true)]
+        for i in 1..201 { assert m.links.all[1].1.contains(id_of("$a/big/parts/$i")?) }
         m.using.insert(id_of("$a/big/app")?, "node (process 4711)")
-        for one in m.links { assert Machine { links: [(one.0.clone(), one.1.clone())], ..m.clone() }.says(a, "shop") == STRANGER }
+        for one in m.links.all { assert Machine { links: Links { all: [(one.0.clone(), one.1.clone())] }, ..m.clone() }.says(a, "shop") == STRANGER }
+
+        // A stranger can have hundreds of links for all packages of somebody, or tell git of hundreds of copies, and all of them lead to the same
+        // few folders. Hound looks only once at what's in there, and each link still counts.
+        let _ = bash("cd '$a'; mkdir -p same/all same/{one,two}/node_modules; git init -q same; ln -s ../../shop same/all/shop
+for i in {1..300}; do mkdir -p same/all/$$i same/$$i/node_modules; ln -s ../../all same/$$i/node_modules/@me; ln -s ../../all same/one/node_modules/$$i; ln -s ../../all same/two/node_modules/$$i; done
+for copy in one two; do for i in {1..150}; do mkdir -p same/.git/worktrees/$$copy$$i; echo '$a/same/'$$i/../$$copy/.git > same/.git/worktrees/$$copy$$i/gitdir; done; done")?
+        let m = quiet_machine(a, 200)
+        m.outs = [(bytes_of("$a/same/$i/node_modules"), [bytes_of("@me")]) for i in 1..301]
+        m.stores = [bytes_of("$a/same/node_modules")]
+        m.using.insert(id_of("$a/same/300")?, "node (process 4711)")
+        let steps = std.sync.Atomic.new(0u64)
+        assert (m.right_now(.Some(m.using.clone()), FileId { dev: 0, ino: 0 }, steps) ?? quiet_machine(a, 200)).says(a, "shop") == STRANGER
+        assert steps.load(.Relaxed) < 2000
 
         // While Hound looked, a link still led elsewhere. Before anything goes, Hound reads it again.
         let m = quiet_machine(a, 200)
@@ -558,10 +572,10 @@ mkdir -p {on,scoped,through,itself}/node_modules/@my itself/node_modules/real/su
             defer { let _: Option<str> = try bash("rm -r '$copy'") }
             for (hours, answer) in [(24i64, "by name: used 1 day ago, and git has locked a copy"), (24 * 8, "goes")] {
                 let m = quiet_machine(a, hours)
-                m.links = []
+                m.links = Links {}
                 m.mounts.push(Mount { kind: "overlay", path: bytes_of(copy) })
                 m.follow(copy)?
-                assert m.links.len() == 1 && "$hours: ${m.says(a, "shop")}" == "$hours: $answer"
+                assert m.links.all.len() == 1 && "$hours: ${m.says(a, "shop")}" == "$hours: $answer"
             }
         }
 
