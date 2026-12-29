@@ -813,6 +813,24 @@ for list in package-lock.json node_modules/.package-lock.json; do sed 's/}}$$//'
         let m = quiet_machine(a, 200)
         m.until = std.sys.Clock.now() + 3000000000
         assert m.says(a, "shop") == "goes"
+        // It can also have hundreds of parts, in hundreds of copies that git knows. Hound doesn't ask for each part in each copy. Then whoever works in a
+        // copy counts, whether that has links or not.
+        let _ = bash("cd '$a'; mkdir wide; for i in {1..300}; do mkdir -p shop/.git/worktrees/$$i; echo '$a/wide/.git' > shop/.git/worktrees/$$i/gitdir; done")?
+        for (parts, answer) in [(100u64, "goes"), (300, STRANGER)] {
+            let m = quiet_machine(a, 200)
+            m.stores = [bytes_of("$a/shop/$i/node_modules") for i in 0..parts]
+            m.using.insert(id_of("$a/wide")?, "node (process 4711)")
+            let next = m.right_now(.Some(m.using.clone()), FileId { dev: 0, ino: 0 }) ?? quiet_machine(a, 0)
+            next.now = m.now
+            assert next.says(a, "shop") == answer
+        }
+        // A stranger's project can name somebody's copy, too. That doesn't hide what's in there.
+        let _ = bash("cd '$a'; mkdir -p wide/web/node_modules other/.git/worktrees/1; ln -s ../../../shop wide/web/node_modules; cp shop/.git/worktrees/1/gitdir other/.git/worktrees/1
+echo 'gitdir: $a/shop/.git/worktrees/1' > wide/.git")?
+        let m = quiet_machine(a, 200)
+        m.stores = [bytes_of("$a/$it/node_modules") for it in ["other", "shop", "shop/web"]]
+        m.using.insert(id_of("$a/wide")?, "node (process 4711)")
+        assert (m.right_now(.Some(m.using.clone()), FileId { dev: 0, ino: 0 }) ?? quiet_machine(a, 200)).says(a, "shop") == STRANGER
         // And hundreds of folders can be below the same recipe.
         let _ = bash("cd '$a'; git init -q big; cd big; echo '{\"workspaces\":[\"*\"]}' > package.json; echo node_modules > .gitignore
 { echo '{\"packages\":{\"\":{}'; for i in {1..60000}; do echo \",\\\"p$$i\\\":{\\\"resolved\\\":\\\"p$$i\\\"}\"; done; echo '}}'; } > package-lock.json
