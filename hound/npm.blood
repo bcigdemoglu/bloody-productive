@@ -55,7 +55,7 @@ pub fn npm_doubt(installed: NpmList, recipe: NpmList, path: [u8], kind: u16) -> 
 
 /// Why `npm ci` may refuse to work in `top`, such as after somebody changed a version in `package.json`, and npm
 /// hasn't written that into its recipe yet.
-pub fn npm_refusal(top: [u8], recipe: NpmList) -> Option<str> needs { std.os.Libc } {
+pub fn npm_refusal(top: [u8], recipe: NpmList, guarded: Vec<std.bytes.Bytes> = []) -> Option<str> needs { std.os.Libc, Sys } {
     let work: u64 = 0
     let text = std.bytes.of_str(read_text(top, "package-lock.json", mut work))
     // A part can be in a folder that's called `packages`, like the list.
@@ -64,18 +64,20 @@ pub fn npm_refusal(top: [u8], recipe: NpmList) -> Option<str> needs { std.os.Lib
         // What's outside of the project has recipes of its own.
         if at.contains("node_modules/") || at.starts_with("..") { continue }
         let file = if at.is_empty() { "package.json" } else { "$at/package.json" }
+        let no = "Hound can't read ${quoted(std.bytes.of_str(file))}"
+        if !may_ask(guarded, under(top, std.bytes.of_str(file)), mut work) { return .Some(no) }
         if !at.is_empty() && is_missing(under(top, std.bytes.of_str(file))) { continue }
-        let (own, no) = (read_text(top, file, mut work), "Hound can't read ${quoted(std.bytes.of_str(file))}")
+        let own = read_text(top, file, mut work)
         // npm notes in the recipe what the project and each of its parts want, word for word.
         start = std.bytes.find(text, start, text.len(), std.bytes.of_str("\"$at\": {"))
         let (end, all): (u64, u64) = (start, 0)
         let (noted, wishes) = (wishes(text, mut end), wishes(std.bytes.of_str(own), mut all))
-        // Somebody can write lists for which this would take hours. Of 1,818 real ones, none needs more than a tenth of that.
+        // Of 1,818 real ones, none needs more than a tenth of that.
         work += end - start + wishes.len() * (noted.len() + wishes.len() + at.len() * at.len() / 64)
         // It isn't a package from npm's list, but this says whether it's JSON. And npm can't follow a list without names, such as `["ms"]`.
-        if work > 1 << 26 || (try std.json.decode<Package>(own)) is .Err(_) || wishes.any({ w => w.1.is_empty() }) { return .Some(no) }
+        if work > ENOUGH || (try std.json.decode<Package>(own)) is .Err(_) || wishes.any({ w => w.1.is_empty() }) { return .Some(no) }
         for (kind, name, version) in wishes {
-            if work > 1 << 26 { return .Some(no) }
+            if work > ENOUGH { return .Some(no) }
             // npm takes the nearest one, from the part's own folder upwards.
             let there = recipe.packages.get_view(recipe.nearest(at, name))
             // It can be in another list now. But the package has to be there, because `--legacy-peer-deps` leaves out some that
@@ -134,6 +136,15 @@ priv fn without(version: str, those: [u8]) -> str {
     version[start..].clone()
 }
 
+/// Whether Hound may ask for `path`, which is in one of npm's lists. Anybody can write one, and name a place in something `guarded`, or so many
+/// long ones that this alone takes hours. `work` counts that.
+pub fn may_ask(guarded: Vec<std.bytes.Bytes>, path: [u8], mut work: u64) -> bool needs { std.os.Libc, Sys } {
+    work += path.len * path.len / 16
+    work <= ENOUGH && way(guarded, path).is_some()
+}
+
+priv const ENOUGH: u64 = 1 << 26
+
 priv fn read_text(top: [u8], file: str, mut work: u64) -> str needs { std.os.Libc } {
     let text = (read_plain(under(top, std.bytes.of_str(file))) ?? std.bytes.Bytes.new()).into_str_lossy()
     work += text.len()
@@ -149,14 +160,15 @@ priv fn NpmList.brings_along(list: NpmList, p: Package, path: str) -> bool {
 
 /// Whether npm can follow the recipe in `folder` without the internet, from its cache. That's usually
 /// `~/.npm`. It wants everything in there, even what nobody installed here.
-pub fn is_in_npm_cache(cache: [u8], recipe: NpmList, folder: [u8]) -> bool needs { std.os.Libc } {
+pub fn is_in_npm_cache(cache: [u8], recipe: NpmList, folder: [u8], guarded: Vec<std.bytes.Bytes> = []) -> bool needs { std.os.Libc, Sys } {
+    let work: u64 = 0
     for i in 0..recipe.packages.len() {
         let name = recipe.packages.keys_view()[i]
         let p = recipe.packages.values_view()[i]
         // A part of the project is there, and what's inside another package comes with that one.
         if p.link || !name.contains("node_modules/") || recipe.brings_along(p, name) { continue }
         // An optional one that nobody installed is for another system.
-        if !(p.is_cached(cache) || (p.optional && kind(under(folder, std.bytes.of_str(name))) == 0)) { return false }
+        if !(p.is_cached(cache) || (p.optional && may_ask(guarded, under(folder, std.bytes.of_str(name)), mut work) && kind(under(folder, std.bytes.of_str(name))) == 0)) { return false }
     }
     true
 }
@@ -170,9 +182,10 @@ priv fn Package.is_cached(p: Package, cache: [u8]) -> bool needs { std.os.Libc }
 /// Where npm keeps the archive that it unpacks. The file's name is the checksum, but in hex and with a slash after the
 /// first and second byte. Blood can decode that, too, but takes 18 KB for it.
 pub fn Package.archive(p: Package, cache: [u8]) -> std.bytes.Bytes {
-    // Some lists name two, and npm takes the stronger one, which is longer.
+    // Some lists name two, and npm takes the stronger one, which is longer. It skips words that aren't one. None has a dot, and with those, a
+    // stranger could write a way out of the cache there, to a file of theirs.
     let best = ""
-    for one in p.integrity.split(" ") { if one.len() > best.len() { best = one.clone() } }
+    for one in p.integrity.split(" ") { if one.len() > best.len() && !one.contains(".") { best = one.clone() } }
     let sum = std.bytes.of_str(best)
     let dash = std.bytes.find_byte(sum, 0, sum.len(), '-')
     let file = under(cache, b"_cacache/content-v2/")

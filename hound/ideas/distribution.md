@@ -13,7 +13,7 @@ Looked up on December 25, 2026. We also asked 60 Claude Opus agents what they’
 
 PyPI can wait.
 
-**No `.deb`, no container image, and no file with hashes.** With a loose `.deb`, `apt install hound` still wouldn’t work. That takes a server for apt and a key of our own to guard. An image takes a second job that may write, and Codex’s newer list of sites lacks `ghcr.io`. [One line](../install.md) gets the same file onto any Linux and into any Dockerfile, with nothing more to keep. And GitHub [shows every file’s SHA-256](https://github.blog/changelog/2025-06-03-releases-now-expose-digests-for-release-assets/) by itself.
+**No `.deb`, no container image, and no file with hashes.** With a loose `.deb`, `apt install hound` still wouldn’t work. That takes a server for apt and a key of our own to guard. An image takes a second job that may write, and Codex’s newer list of sites lacks `ghcr.io`. [One line](../install.md) gets the same file onto a Linux machine or into a Dockerfile, with nothing more to keep. And GitHub [shows every file’s SHA-256](https://github.blog/changelog/2025-06-03-releases-now-expose-digests-for-release-assets/) by itself.
 
 ### The name
 
