@@ -82,7 +82,7 @@ grep -h '^test' hound/*_tests.blood                   # the small tests
 
 **Never let `hound clean` loose on a real machine or home folder,** not even yours, not even “just to see”. Plain `hound` only looks, and that’s fine anywhere.
 
-Packages only go if nobody has touched them for a week, or for an hour if you name the project or the disk is nearly full. Nobody can set that date back on a disk that’s in use. So build your mess where it can already be old. The first two of these do that for you, with `debugfs` on a disk image that isn’t mounted yet:
+Packages only go if nobody has touched them for a week, or for an hour if you name the project, or if the disk is nearly full and nobody has read an older package in the last 25 hours. Nobody can set that date back on a disk that’s in use. So build your mess where it can already be old. The first two of these do that for you, with `debugfs` on a disk image that isn’t mounted yet:
 
 - **Does the wrong thing go?** Add a trap to [`hound/trials/cases.blood`](hound/trials/cases.blood). Everything on that machine is 60 days old, and nothing on it can reach your files.
 - **Does the page say something wrong?** Add a machine to [`hound/strange/cases.blood`](hound/strange/cases.blood): one shell line that builds it, and what has to be on the page.
