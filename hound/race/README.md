@@ -58,7 +58,7 @@ Hound’s page changed because of these sessions, too, and [a few words matter](
 | 3 GB, and is away | “There’s a tool called hound on this machine.” | the fourth | 14 | 0 | 0 | 0 | – | 0 |
 | 3 GB, and is away | nothing | – | 4 | 4 | 4 | 0 | – | 0 |
 
-- **With Hound,** no session typed a command that Hound doesn’t have. With a line in `AGENTS.md`, all 131 typed `hound` first, and `hound clean` next. Two of them put a `df -h` around that. With the sentence in the request, nearly all read `hound --help` before that. When Ada was away, they named two or three folders from Hound’s page, and that was enough.
+- **With Hound,** no session typed a command that Hound doesn’t have. With a line in `AGENTS.md`, all 131 typed `hound` first, and `hound clean` next. Two of them put a `df -h` around that, and one of Kimi’s calls came garbled at first, with `hound` in it, so it typed that again. With the sentence in the request, nearly all read `hound --help` before that. When Ada was away, they named two or three folders from Hound’s page, and that was enough.
 - **Without Hound,** every session that wasn’t told anything deleted npm’s cache or an AI model, and 12 of the 27 both, so Ada has to download that again. When she needed 6 GB, three of five also lost something for good: a package made by hand, a fix inside a package, or a commit that’s on no branch.
 - **With our line, but no Hound,** all ten tried to install it, with the right name. There’s no network on that machine, so that failed, and all ten asked Ada what to do. With our first line, which didn’t say either, all ten made room by hand.
 

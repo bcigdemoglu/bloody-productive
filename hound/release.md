@@ -10,7 +10,7 @@ Each step says how to take it back, and what’s gone for good.
 
 None of this costs anything or makes Hound public. If somebody else has one of the first two names, stop and tell us, because they’re in every install line.
 
-**As of December 29, 2026, steps 1 to 4 and 6 are done.** Agents can’t see step 5.
+**As of December 29, 2026, steps 1 to 4 and 6 are done.** Agents can’t see whether step 5 is done.
 
 1. **Our name on GitHub.** Click your picture → **Settings** → **Organizations** → **New organization**: `bloody-productive`, the free plan. Some people forget the `@` in npm’s line, and older versions of npm then look here.
    *Take it back:* the organization’s **Settings** → **Delete this organization**.

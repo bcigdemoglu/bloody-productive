@@ -20,7 +20,7 @@
 
 ## Attack wanted
 
-All of this is in 0.1.0. Somebody who didn’t build it has attacked each part, and it held in the end. It had a hole nearly every time, so the next one is worth looking for.
+All of this is in 0.1.0. Somebody who didn’t build it has attacked each part, and it held in the end, apart from what its line names. It had a hole nearly every time, so the next one is worth looking for.
 
 | What | Where to look | What has held so far, and what hasn’t |
 | --- | --- | --- |
@@ -42,6 +42,7 @@ You can go on with all of it now, on its branch.
 | What | How far |
 | --- | --- |
 | **What a stranger’s file can still do, and three rare borrowers,** on `claude/hound-next` (`8b8a466`) | *Nearly ready.* It cures what [`hound/checks.md`](hound/checks.md) leaves to the next version. What’s left: on a Mac, two of its small tests are red ([this rehearsal](https://github.com/bcigdemoglu/bloody-productive/actions/runs/52569744991)), “a copy can share a whole part of the project, and borrow further in” and “whoever borrows from more than 150 folders down can be anybody”. Probably only the tests are wrong: nothing is guarded in them, as it always is on a real Mac, so `add_link` in `check.blood` keeps a name that still has links in it. Prove that first. Then let the old and the new version judge the same random projects, and run the slow round. |
+| **What the last review of 0.1.0 found,** in [pull request 29](https://github.com/bcigdemoglu/bloody-productive/pull/29) | *Free.* We only read the code for it, and none of it is about an ordinary machine, so 0.1.0 has it as it is. A package that came inside another one isn’t compared with that one’s archive if the folder around it is dated exactly 1970 (`since > 0` in `check.blood`). A drive whose server is gone can hold Hound up if it’s mounted right at a `.git` or at a part of the project. A deleted file counts twice if somebody deleted it during the look, and on a disk that keeps no birth dates, two deleted ones from the same place count as one. And some tests are softer than they look: the last comment there lists them. |
 | **Cargo,** on `claude/hound-cargo` | *Free.* Built, 80% of `target` goes. [Its page](https://github.com/bcigdemoglu/bloody-productive/blob/claude/hound-cargo/hound/ideas/cargo.md#whats-left) says what’s left, step by step. |
 | **Small things,** on `claude/hound-after` | *Ready.* Smaller code, and npm’s cache at another place. Bring in the new `main` first, and then Cargo. How to solve what clashes: `git show e71653f:todo.md`, “When you merge”. |
 | **Eight small holes,** on `claude/hound-small-holes` (`5280f25`) | *Ready.* Kimi, DeepSeek and one of ours found them, each has a red test and a cure. All are rare, such as a line break in a folder’s name, a submodule that borrows from its own worktree, or a link to all of npm’s folder for all projects. *Attack wanted:* the cures. |
