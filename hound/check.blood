@@ -91,16 +91,23 @@ pub fn Machine.decide(mut m: Machine, folders: Vec<std.bytes.Bytes>) -> Vec<Verd
 /// only compares those right before they go.
 priv fn Machine.is_far(m: Machine, path: [u8]) -> bool { m.mounts.any({ at => at.is_far && inside(path, at.path).is_some() }) }
 
+/// More `steps` than any machine needs. A stranger's links can lead to the same big folder again and again, and Hound can't keep all of that.
+pub const MANY: u64 = 1 << 22
+
 /// The link at `path`, and the names and the number of where it leads, unless that's in something `guarded`. On a Mac, numbers last, and
-/// opening that folder could put up a question.
-pub fn link_at(guarded: Vec<std.bytes.Bytes>, move path: std.bytes.Bytes) -> (std.bytes.Bytes, Vec<FileId>) needs { std.os.Libc, Sys } {
+/// opening that folder could put up a question. It's one of the `steps`, and so is each name in there that counts.
+pub fn link_at(guarded: Vec<std.bytes.Bytes>, move path: std.bytes.Bytes, steps: std.sync.Atomic<u64> = std.sync.Atomic.new(0)) -> (std.bytes.Bytes, Vec<FileId>) needs { std.os.Libc, Sys } {
+    let _ = steps.fetch_add(1, .Relaxed)
     let (there, is_guarded) = trail(guarded, path)
     // Such as `/mnt/pool/shop` in a pool of disks. Hound knows its own folders by that name, too.
     if is_guarded { return (path, names_of(there)) }
     let goal = if std.os.target() is .Linux && (try folder_at(there)) is .Ok((it, _)) { names_of(it) } else { [] }
     if (try std.os.stat_bytes(there)) is .Ok(s) { goal.push(FileId { dev: std.sys.stat_dev(s), ino: std.sys.stat_ino(s) }) }
     // Such as `node_modules/@me`, for all of somebody's packages at once.
-    if name_of(path).starts_with(b"@") { for e in names_at(there) { goal.push(number_at(under(there, std.bytes.of_str(e.name)), guarded)) } }
+    if name_of(path).starts_with(b"@") && steps.load(.Relaxed) < MANY { for e in names_at(there) {
+        let _ = steps.fetch_add(1, .Relaxed)
+        goal.push(number_at(under(there, std.bytes.of_str(e.name)), guarded))
+    } }
     (path, goal)
 }
 
@@ -117,9 +124,8 @@ pub fn Machine.add_copies(m: Machine, mut links: Vec<(std.bytes.Bytes, Vec<FileI
             // Nobody knows what's in there, but maybe who works there.
             if is_closed(code) { links.push((under(its, b"node_modules"), [named(shared)])) }
             let store = under(its, place)
-            if link_in(m.guarded, store, "", mut target).is_some() { links.push(link_at(m.guarded, store)) } else { links_out(store, m.guarded) { path, _ =>
-                let _ = steps.fetch_add(1, .Relaxed)
-                links.push(link_at(m.guarded, std.bytes.Bytes.from_vec(path.to_vec())))
+            if link_in(m.guarded, store, "", mut target).is_some() { links.push(link_at(m.guarded, store, steps)) } else { links_out(store, m.guarded) { path, _ =>
+                links.push(link_at(m.guarded, std.bytes.Bytes.from_vec(path.to_vec()), steps))
             } }
         }
     } } }

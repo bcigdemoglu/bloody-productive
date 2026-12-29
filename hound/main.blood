@@ -96,8 +96,8 @@ pub fn with_programs(m: Machine, disks: Vec<Disk>, asked: FileId, then: (Option<
     scope {
         let programs = fork { let gone: Vec<Gone> = []; let now = m.right_now(in_use("self", mut gone, disks, steps, m.guarded), asked, steps); is_back.notify_all(); (now, gone) }
         // A network drive whose server is gone can hold up that question forever. A busy machine only makes it slow:
-        // 40 seconds with 50 programs waiting for each processor.
-        let is_stuck = !comes_back(is_back, steps, 10000000000)
+        // 40 seconds with 50 programs waiting for each processor. If a stranger's links take longer than 100, Hound doesn't wait for them.
+        let is_stuck = !comes_back(is_back, steps, 10000000000, 10)
         let (now, gone): (Option<Machine>, Vec<Gone>) = if is_stuck { std.tasks.Task.cancel(move programs); (.None, []) } else { std.tasks.Task.join_ok(move programs) }
         code = then(now, gone)
         // At the end of this block, Hound would wait for that drive, too.
@@ -108,15 +108,16 @@ pub fn with_programs(m: Machine, disks: Vec<Disk>, asked: FileId, then: (Option<
 }
 
 /// Waits until `is_back` is set, and answers whether that happened. It gives up once `steps` doesn't go up for a
-/// whole `period`, in nanoseconds.
-priv fn comes_back(is_back: std.sync.WaitFlag, steps: std.sync.Atomic<u64>, period: u64) -> bool {
+/// whole `period`, in nanoseconds, or after that many of them.
+priv fn comes_back(is_back: std.sync.WaitFlag, steps: std.sync.Atomic<u64>, period: u64, most: u64 = u64.MAX) -> bool {
     let before = steps.load(.Relaxed)
-    while !is_back.wait_timeout(period) {
+    for _ in 0..most {
+        if is_back.wait_timeout(period) { return true }
         let now = steps.load(.Relaxed)
         if now == before { return false }
         before = now
     }
-    true
+    false
 }
 
 /// The folders that Hound leaves out, unless `named` or `home` is one or lies in one. Even a project somewhere else can have

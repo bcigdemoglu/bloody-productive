@@ -120,10 +120,10 @@ test "Hound doesn't follow a link that says it leads there" {
         defer { std.r#test.TempDir.close_quiet(move t) }
         let a = folder_at(std.bytes.of_str(t.path()))?.0.into_str_lossy()
         let _ = bash("cd '$a'; mkdir -p app/{src,node_modules/@me} nas/etc nasty libs/one pool; echo {} | tee app/package.json > nas/etc/os-release; ln -s nas/etc etc; ln -s /none/x pool/abs; ln -s ../../libs app/node_modules/@libs; ln -s nas net; ln -s '$a/net/x' more; ln -s ring ring; ln -s ./nas dotted; ln -s app/../nas//. turns; cd app/node_modules; ln -s ./../../nas/lib dot; ln -s ../src/../../nas/lib turn; ln -s ..//../nas/lib slashes; ln -s ../../dotted//lib dotted; ln -s ../../turns/lib turns; ln -s ../../net/lib net; ln -s ../../more/lib more; ln -s ../../ring ring; ln -s ../../lib near; ln -s ../../nasty nasty; ln -s ../src own; ln -s ../../nas/lib far; ln -s '$a/nas' all; ln -s ../../../nas/lib @me/far; ln -s ../../../lib @me/near; ln -s ..//..//../lib @me/odd; ln -s far/sub on; ln -s .//near//sub onwards; ln -s ../near/sub @me/on; ln -s @me/near/sub onscope; ln -s on/more onon; ln -s .pnpm/a@1/node_modules/a a; ln -s ../.bun/b@1/node_modules/@me/b @me/b; ln -s .store/c-1/package c; ln -s near same; mkdir .bin; ln -s ../far/a/cli.js .bin/a; ln -s ../@me/far/b/cli.js .bin/b; ln -s ../@libs/one/c/cli.js .bin/c; ln -s ../far/cli.js .bin/far; ln -s ../ms/bin/cli.js .bin/ms")?
-        // The ring leads nowhere. Behind the link for `@libs`, everything is outside. And a link can go on from another one, also in `.bin`. But most
-        // only lead to where pnpm, Bun or Yarn has the package, or to one beside them.
-        let all = ".bin/a .bin/b .bin/c @me/far @me/near @me/odd @me/on all dot dotted far libs/one more nasty near net on onon onscope onwards own same slashes turn turns"
-        for (guarded, links) in [("$a/nas", ".bin/c @me/near @me/odd @me/on libs/one nasty near onscope onwards own same"), ("$a/x", all.clone()), ("$a/app", ""), ("$a/app/node_modules/@me", all.replace("@me/far @me/near @me/odd @me/on ", "").replace("onscope ", "").replace(".bin/b ", ""))] {
+        // The ring leads nowhere. One link stands for all of `@libs`. And a link can go on from another one, also in `.bin`. But most only lead to
+        // where pnpm, Bun or Yarn has the package, or to one beside them.
+        let all = ".bin/a .bin/b .bin/c @libs @me/far @me/near @me/odd @me/on all dot dotted far more nasty near net on onon onscope onwards own same slashes turn turns"
+        for (guarded, links) in [("$a/nas", ".bin/c @libs @me/near @me/odd @me/on nasty near onscope onwards own same"), ("$a/x", all.clone()), ("$a/app", ""), ("$a/app/node_modules/@me", all.replace("@me/far @me/near @me/odd @me/on ", "").replace("onscope ", "").replace(".bin/b ", ""))] {
             let (found, closed): (Vec<str>, Vec<std.bytes.Bytes>) = ([], [std.bytes.Bytes.from_vec(std.bytes.of_str(guarded))])
             links_out(std.bytes.of_str("$a/app/src/../node_modules"), closed) { path, goal => if way(closed, under(around(path), goal)).is_some() { found.push(std.text.from_utf8_lossy(path).replace("$a/", "").replace("app/node_modules/", "")) } }
             found.sort()
@@ -171,6 +171,33 @@ test "links with very long names that lead to a drive don't get past Hound" {
         let path = "$a/two/${"lib/../".repeat(100)}lib"
         assert bash("cd '$path' && pwd -P")? == "$a/nas/lib\n"
         assert way([bytes_of("$a/nas")], std.bytes.of_str(path)) is .None
+        // Linux doesn't open a path as long as this one at once, but Blood does it step by step.
+        let far = std.bytes.of_str("$a/${"d/../".repeat(2_000)}nas/lib")
+        std.os.DirFd.close_quiet(move std.os.DirFd.open_path_bytes(far, true)?)
+        for nas in ["nas", "d/other"] { assert (try folder_at(far, [bytes_of("$a/$nas")])).is_err() }
+        assert (try folder_at(far)).is_err()
+    }
+}
+
+@target(os: "linux")
+test "however far a stranger's links lead, Hound stops after a moment" {
+    provide { std.sys.Host, std.os.Libc, Sys } {
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        let (a, long) = (folder_at(std.bytes.of_str(t.path()))?.0.into_str_lossy(), "x".repeat(200))
+        // Down through 1,200 folders and back up again, 19 times.
+        let down = "d${"/a".repeat(1_200)}"
+        for name in ["end", down.clone(), long.clone()] { std.sys.Fs.make_dir_all("$a/$name")? }
+        for i in 0..19 {
+            std.sys.Fs.symlink("${"../".repeat(1_201)}${if i == 0 { "end" } else { "l${i - 1}" }}", "$a/$down/u$i")?
+            std.sys.Fs.symlink("$down/u$i", "$a/l$i")?
+        }
+        // The longest ones that somebody could really have.
+        for i in 0..39 { std.sys.Fs.symlink("$long/../${if i == 0 { "end" } else { "s${i - 1}" }}", "$a/s$i")? }
+        for link in ["l18", "s38"] {
+            assert folder_at(std.bytes.of_str("$a/$link"))?.0.into_str_lossy() == "$a/end"
+            for _ in 0..200 { assert way([bytes_of("$a/nas")], std.bytes.of_str("$a/$link")).is_some() == (link == "s38") }
+        }
     }
 }
 
