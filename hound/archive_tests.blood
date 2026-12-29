@@ -1,0 +1,144 @@
+namespace hound
+
+test "a package is the same as its archive, or it isn't" {
+    provide { std.sys.Host, std.os.Libc, Sys } {
+        let long = "x".repeat(90)
+        for (before, after, answer) in [
+            ("", "", "same"), ("", "chmod -R 700 ms; touch -t 200001010000 ms/lib/index.js", "same"),
+            // Somebody changed a file, with the same length or another one, took it away, or put something there.
+            ("", "echo 2 > ms/lib/index.js", "other lib/index.js"), ("", "echo 1 >> ms/lib/index.js", "other lib/index.js"), ("", "printf 1 > ms/lib/index.js", "other lib/index.js"), ("", "mv ms/lib/index.js .", "other lib/index.js"), ("", "mv ms/lib .", "other lib/index.js"),
+            ("", "echo > ms/lib/mine", "more lib/mine"), ("", "ln -s index.js ms/lib/mine", "more lib/mine"), ("", "echo > ms/lib/mine; ln ms/lib/mine ms/lib/too", "more"), ("", "echo > ms/lib/mine; echo 2 > ms/lib/index.js", "other lib/index.js"), ("", "mv ms/lib/index.js .; ln -s ../../index.js ms/lib", "other lib/index.js"), ("", "mv ms/lib/index.js .; touch ms/lib/index.js", "other lib/index.js"), ("echo 2 > package/lib/z.js", "ln -f ms/lib/z.js ms/lib/index.js", "other"), ("touch package/empty", "mv ms/empty .; mkfifo ms/empty", "other empty"),
+            // Or something else is there now: a folder, a link to a folder of their own, one to nothing, or a pipe.
+            ("", "mv ms/lib/index.js .; mkdir ms/lib/index.js", "other ."), ("", "mv ms/lib other; ln -s ../other ms/lib", "other lib"), ("", "mv ms/lib other; ln -s ../other ms/lib; printf '\\177ELF' > other/index.js", "other lib"), ("", "mv ms/lib/index.js .; ln -s nothing ms/lib/index.js", "other lib/index.js"), ("", "mv ms/lib/index.js .; mkfifo ms/lib/index.js", "other lib/index.js"),
+            // A program took the place of a script, for Linux and for a Mac. The third one had been a program already.
+            ("", "printf '\\177ELF' > ms/lib/index.js", "more lib/index.js"), ("", "printf '\\317\\372\\355\\376' > ms/lib/index.js", "more lib/index.js"), ("printf '\\177ELF1' > package/x", "printf '\\177ELF2' > ms/x", "other x"), ("head -c 65537 /dev/zero > package/x", "(head -c 65536 /dev/zero; printf '\\177ELF') > ms/x", "other x"), ("echo 1 > package/x", "printf '\\177ELF' > ms/lib/index.js; echo 2 > ms/x", "other x"),
+            // Bun's script moves a program out of another package, to where two empty files are.
+            ("printf '\\177ELF' > package/x", "mv ms/x .", "same"), ("touch package/x package/y", "printf '\\177ELF' > ms/x; ln -f ms/x ms/y", "more"),
+            // Python made that, or made it anew.
+            ("", "mkdir ms/lib/__pycache__; echo > ms/lib/__pycache__/x.pyc", "same"), ("mkdir package/lib/__pycache__; echo 1 > package/lib/__pycache__/x.pyc", "echo 2 > ms/lib/__pycache__/x.pyc", "same"),
+            // Some don't fit into memory at once.
+            ("head -c 200000 /dev/zero > package/big", "", "same"), ("head -c 200000 /dev/zero > package/big", "printf 1 | dd of=ms/big bs=1 seek=150000 conv=notrunc 2> /dev/null", "other big"),
+            // npm gives a `.gitignore` another name, unless that one is there.
+            ("echo a > package/lib/.gitignore", "mv ms/lib/.gitignore ms/lib/.npmignore", "same"), ("echo a > package/.gitignore", "", "other .npmignore"),
+            ("echo a > package/.gitignore; echo b > package/.npmignore; add='.gitignore .npmignore'", "mv ms/.gitignore .", "same"), ("echo a > package/.gitignore; echo b > package/.npmignore; add='.npmignore .gitignore'", "mv ms/.gitignore .", "same"),
+            // It mends the first line of a program that somebody wrote on Windows.
+            ("printf '#!a\\r\\n1\\r\\n' > package/cli", "printf '#!a\\n1\\r\\n' > ms/cli", "same"), ("printf '#!a\\r\\n1\\r\\n' > package/cli", "printf '#!a\\r\\n1\\n' > ms/cli", "other cli"), ("printf 'abc\\r\\n' > package/cli", "printf 'abc\\n' > ms/cli", "other cli"), ("printf '#!a\\r\\n' > package/cli", "", "same"),
+            // Whatever else has a link in there stays what it is.
+            ("printf '#!a\\r\\n' > package/cli; echo 1 > package/x; add=cli", "printf '#!a\\n' > ms/cli; ln -s \"$$PWD/ms/x\" .bin", "same"),
+            // Only that one, only if it has a link to that program, only if something's in between, and only if it isn't too long.
+            ("printf '#!a\\n1\\r\\n' > package/cli", "printf '#!a\\n1\\n' > ms/cli", "other cli"), ("printf '#!abc\\n' > package/cli", "printf '#!ab\\n' > ms/cli", "other cli"), ("printf '#!a\\r\\n1' > package/x", "printf '#!a\\n1' > ms/x", "other x"), ("printf '#!\\r\\n1' > package/cli", "printf '#!\\n1' > ms/cli", "other cli"),
+            ("printf '#!%2044s\\r\\n1' a > package/cli", "printf '#!%2044s\\n1' a > ms/cli", "same"), ("printf '#!%2045s\\r\\n1' a > package/cli", "printf '#!%2045s\\n1' a > ms/cli", "other cli"),
+            ("(head -c 65536 /dev/zero; printf '#!a\\r\\n') > package/cli", "(head -c 65536 /dev/zero; printf '#!a\\n') > ms/cli", "other cli"),
+            ("(printf '#!a\\r\\n'; head -c 200000 /dev/zero) > package/cli", "(printf '#!a\\n'; head -c 200000 /dev/zero) > ms/cli", "same"),
+            // Links, long names, strange ones, and one that's in there twice.
+            ("ln -s lib package/link; ln package/lib/index.js package/lib/again; add=lib/index.js", "mv ms/link ms/lib/again .", "same"), ("mkdir package/$long; echo 1 > package/$long/$long", "", "same"), ("mkdir package/$long; echo 1 > package/$long/$long; how=pax", "", "same"),
+            ("mkdir package/$long; echo 1 > package/$long/$long; how=gnu", "", "same"), ("mkdir -p package/$long/$long/$long; echo 1 > package/$long/$long/$long/ü; how=pax", "", "same"), ("mkdir -p package/$long/$long/$long; echo 1 > package/$long/$long/$long/a; how=pax", "echo 2 > ms/$long/$long/$long/a", "other $long/$long/$long/a"),
+            ("echo 1 > package/a; add=./a", "", "same"), ("mv package other; top=other", "", "same"), ("", "patch 0 'package/../index.js\\0'; mv ms/lib/index.js .", "same"), ("mkdir package/$long; echo 1 > package/$long/$long$$'\\n'a; how=gnu", "", "same"),
+            // Of archives that some old tool made, npm can read more than these: a file of another kind, a number that something follows, and dates where others have
+            // the start of a long name.
+            ("", "patch 156 7; echo 2 > ms/lib/index.js", "other lib/index.js"), ("", "patch 135 9", "same"), ("", "patch 257 'ustar  ' 345 1", "same"),
+            // Of the packages that it brings along, npm only keeps what it needs.
+            ("mkdir -p package/node_modules/{a,b}; echo 1 | tee package/node_modules/a/x > package/node_modules/b/x", "mv ms/node_modules/a .", "same"), ("mkdir -p package/node_modules/a; echo 1 > package/node_modules/a/x", "echo 2 > ms/node_modules/a/x", "other node_modules/a/x"),
+            ("mkdir -p package/node_modules/a; echo 1 | tee package/node_modules/a/x > package/node_modules/a/y", "mv ms/node_modules/a/x .", "other node_modules/a/x"),
+            // Archives that are missing, cut off, broken at the end, empty, no archives, or a pipe that nobody writes into.
+            ("", "mv a.tgz b", "unknown"), ("", "mv a.tgz b; head -c 90 b > a.tgz", "unknown"), ("", "(gzip -d < a.tgz; head -c 200000 /dev/zero) | gzip > b; mv b a.tgz; printf 1234 | dd of=a.tgz bs=1 seek=$$(($$(wc -c < a.tgz) - 8)) conv=notrunc 2> /dev/null", "unknown"),
+            ("", "mv a.tgz b; touch a.tgz", "unknown"), ("", "echo hound > a.tgz", "unknown"), ("", "mv a.tgz b; gzip -d < b > a.tgz", "unknown"), ("", "mv a.tgz b; mkfifo a.tgz", "unknown"), ("", "mv a.tgz b; ln -s b a.tgz", "unknown"),
+        ] {
+            let t = std.r#test.TempDir.with_prefix("hound")?
+            defer { std.r#test.TempDir.close_quiet(move t) }
+            let a = "${t.path()}/node_modules"
+            // A Mac's `tar` has another name for the way of GNU.
+            let _ = bash("set -e; mkdir -p '$a/.bin'; cd '$a'; ln -s ../ms/cli .bin; export COPYFILE_DISABLE=1; top=package how=ustar add=; mkdir -p package/lib; echo '{}' > package/package.json; echo 1 > package/lib/index.js; $before
+if [ $$how = gnu ] && ! tar --version | grep -q GNU; then how=gnutar; fi; for x in $$add; do names=\"$$names $$top/$$x\"; done; tar --format=$$how -czf a.tgz $$names $$top; mv $$top ms
+patch() { mv ms package; tar --format=ustar -cf b package/lib/index.js package/package.json; mv package ms; while [ $$# -gt 0 ]; do printf \"$$2\" | dd of=b bs=1 seek=$$1 conv=notrunc 2> /dev/null; shift 2; done; gzip < b > a.tgz; }
+$after")?
+            let (packed, file) = as_packed(std.bytes.of_str("$a/a.tgz"), std.bytes.of_str("$a/ms"), all_folders("$a/ms"))
+            let name = std.text.from_utf8_lossy(inside(file, std.bytes.of_str("$a/ms")) ?? b"nowhere")
+            let is = "${match packed { .Same => "same", .More => "more", .Other => "other", .Unknown => "unknown" }} ${if name.is_empty() { "." } else { name }}"
+            // If a file has two names, either one will do.
+            assert "$before | $after: $is" == "$before | $after: ${if is.starts_with(answer) { is } else { answer }}"
+        }
+    }
+}
+
+test "comparing leaves no trace" {
+    provide { std.sys.Host, std.os.Libc, Sys } {
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        let a = t.path().clone()
+        // Otherwise Hound would think that somebody had just used what it compares.
+        let _ = bash("cd '$a'; mkdir ms; echo 1 > ms/index.js; COPYFILE_DISABLE=1 tar -czf a.tgz ms; touch -a -t 202601010000 a.tgz ms ms/index.js")?
+        let _ = folder_at(std.bytes.of_str(a))?
+        assert as_packed(std.bytes.of_str("$a/a.tgz"), std.bytes.of_str("$a/ms"), all_folders("$a/ms")).0 == .Same
+        let dates = if std.os.target() is .MacOs { "stat -f %Sa -t %Y-%m-%d" } else { "stat -c %x" }
+        assert bash("cd '$a' && $dates a.tgz ms ms/index.js | cut -c1-10 | uniq")? == "2026-01-01\n"
+    }
+}
+
+/// The folder at `top`, and all in there.
+priv fn all_folders(top: str) -> Vec<std.bytes.Bytes> needs { std.os.Libc, Sys } {
+    let all: Vec<std.bytes.Bytes> = [std.bytes.Bytes.from_vec(std.bytes.of_str(top))]
+    let i: u64 = 0
+    while i < all.len() {
+        let here = all[i].clone()
+        let _ = read_at(here, mut std.bytes.Bytes.new()) { name, e => if e.is_folder { all.push(under(here, name)) } }
+        i += 1
+    }
+    all
+}
+
+test "whatever an archive says, Hound doesn't break, and doesn't take a changed package for the same" {
+    provide { std.sys.Host, std.os.Libc, Sys } {
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        let a = t.path().clone()
+        let _ = bash("cd '$a'; export COPYFILE_DISABLE=1; mkdir -p package/lib; echo 1 > package/lib/index.js; echo 2 > package/${"x".repeat(150)}; tar --format=ustar -cf b.tar package/lib; tar --format=pax -cf a.tar package; mv package ms")?
+        let tar = std.sys.Fs.read("$a/a.tar")?
+        let (folders, random) = (all_folders("$a/ms"), 1u64)
+        // Some programs write how big a folder was, though nothing follows. Others tell it from a file only by the slash at its end.
+        // This one has `lib` and then the file in it.
+        let (small, some) = (std.sys.Fs.read("$a/b.tar")?, all_folders("$a/ms/lib"))
+        assert small[156] == '5' && small[668] == '0'
+        for kinds in [b"150", b"0\0\0"] {
+            small[130] = kinds[0]
+            small[156] = kinds[1]
+            small[668] = kinds[2]
+            std.sys.Fs.write("$a/a.tgz", std.compress.gzip.compress(small))?
+            assert as_packed(std.bytes.of_str("$a/a.tgz"), std.bytes.of_str("$a/ms"), some).0 == .Same
+        }
+        // If it can't see a folder any more, that could hold anything.
+        some.append_move(all_folders("$a/ms/gone"))
+        assert as_packed(std.bytes.of_str("$a/a.tgz"), std.bytes.of_str("$a/ms"), some).0 == .Other
+        let _ = bash("echo 3 > '$a/ms/lib/index.js'")?
+        for i in 0..600 {
+            // One to three wrong bytes in what it says, and sometimes one in the packed archive.
+            let bytes = tar.clone()
+            for _ in 0..i % 3 + 1 { random = random * 48271 % 2147483647; let at = random % tar.len(); bytes[at] = (random >> 8 & 255).to_u8() }
+            let packed = std.compress.gzip.compress(bytes)
+            if i % 4 == 0 { let at = random % packed.len(); packed[at] = packed[at] ^ 16 }
+            std.sys.Fs.write("$a/a.tgz", packed)?
+            assert as_packed(std.bytes.of_str("$a/a.tgz"), std.bytes.of_str("$a/ms"), folders).0 != .Same
+        }
+    }
+}
+
+test "however often an archive names a file, Hound doesn't go through all folders or links each time" {
+    provide { std.sys.Host, std.os.Libc, Sys } {
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        let a = t.path().clone()
+        let _ = bash("cd '$a'; export COPYFILE_DISABLE=1; mkdir -p package/node_modules/none node_modules/.bin node_modules/ms/node_modules; touch package/node_modules/none/x; printf '#!a\\r\\n' > package/cli; printf '#!a\\n' > node_modules/ms/cli; tar --format=ustar -cf none.tar package/node_modules/none/x; tar --format=ustar -cf cli.tar package/cli")?
+        for i in 0..20_000 { std.sys.Fs.create_dir("$a/node_modules/ms/node_modules/$i")? }
+        for i in 0..2_000 { std.sys.Fs.symlink("../ms/$i", "$a/node_modules/.bin/$i")? }
+        std.sys.Fs.symlink("../ms/cli", "$a/node_modules/.bin/z")?
+        let folders = all_folders("$a/node_modules/ms")
+        // The first one is empty, so there's nothing behind its name.
+        for (name, length, times) in [("none", 512u64, 200_000u64), ("cli", 1024, 50_000)] {
+            let (one, last, all) = (std.sys.Fs.read("$a/$name.tar")?, std.sys.Fs.read("$a/cli.tar")?, std.bytes.Bytes.new())
+            for _ in 0..times { all.push_bytes(one[..length]) }
+            all.push_bytes(last)
+            std.sys.Fs.write("$a/a.tgz", std.compress.gzip.compress(all))?
+            assert as_packed(std.bytes.of_str("$a/a.tgz"), std.bytes.of_str("$a/node_modules/ms"), folders).0 == .Same
+        }
+    }
+}

@@ -1,6 +1,6 @@
 # Getting Hound to agents and people
 
-**Build every release in public on GitHub, then put that same file on npm for cloud agents and in our own Homebrew tap for Macs. Never ask anyone to paste a `curl` command, unless the disk is already full and nothing else works.**
+**Build every release in public on GitHub, then put that same file on npm and in our own Homebrew tap. Where there’s neither, one `curl` line gets the file itself. Never ask anyone to run a script from the web.**
 
 Looked up on December 25, 2026. We also asked 60 Claude Opus agents what they’d do: a first impression, from one model family.
 
@@ -8,10 +8,12 @@ Looked up on December 25, 2026. We also asked 60 Claude Opus agents what they’
 
 1. **GitHub releases are the source.** GitHub builds the file, [locks it](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases) and [signs](https://docs.github.com/en/actions/concepts/security/artifact-attestations) which commit it came from. Offered six sources, all 6 cloud agents picked this. Other cloud machines can download it directly, using the least space.
 2. **npm for cloud agents.** The owner publishes the very file from the GitHub release, with two-factor login. Once the package exists, GitHub could [submit each version](https://docs.npmjs.com/staged-publishing/), and a person approves it. No tokens, no install script.
-3. **Our own Homebrew tap for Macs.** A tap, a package list we run, [installs in one line](https://docs.brew.sh/Tap-Trust), but Homebrew can’t find it until [someone adds it](https://docs.brew.sh/Taps).
+3. **Our own Homebrew tap, for Macs and Linux.** A tap, a package list we run, [installs in one line](https://docs.brew.sh/Tap-Trust), but Homebrew can’t find it until [someone adds it](https://docs.brew.sh/Taps). On Linux, it wants a compiler, even for a finished file like ours.
 4. **Homebrew’s main list next.** It wants [225 stars, 90 forks or 90 watchers](https://docs.brew.sh/Package-Acceptance-Policy) and [builds from source](https://docs.brew.sh/Acceptable-Formulae), so Blood probably has to be there first.
 
-PyPI, apt and containers can wait.
+PyPI can wait.
+
+**No `.deb`, no container image, and no file with hashes.** With a loose `.deb`, `apt install hound` still wouldn’t work. That takes a server for apt and a key of our own to guard. An image takes a second job that may write, and Codex’s newer list of sites lacks `ghcr.io`. [One line](../install.md) gets the same file onto a Linux machine or into a Dockerfile, with nothing more to keep. And GitHub [shows every file’s SHA-256](https://github.blog/changelog/2025-06-03-releases-now-expose-digests-for-release-assets/) by itself.
 
 ### The name
 
@@ -46,7 +48,7 @@ GitHub can show all but age from day one, npm from its first release. A new tap 
 
 Claude Code, Codex, [Cursor](https://docs.grok.com/build/agents-window/agent/security/run-modes) and Copilot list allowed sites. All have npm, PyPI, GitHub’s files and Ubuntu’s packages. None has Homebrew, and Codex’s newer one also lacks ghcr.io.
 
-npm and pip come installed, though Codex’s and Cursor’s pages don’t say. So does Homebrew on Copilot, [Devin](https://docs.devin.ai/onboard-devin/environment/base-images) and [GitHub Actions](https://github.com/actions/runner-images/blob/main/images/ubuntu/Ubuntu2604-Readme.md).
+npm and pip come installed, though Codex’s and Cursor’s pages don’t say. So does Homebrew on Copilot, [Devin](https://docs.devin.ai/onboard-devin/environment/base-images) and [GitHub Actions](https://github.com/actions/runner-images/blob/main/images/ubuntu/Ubuntu2604-Readme.md), there [only on x64](https://github.com/actions/partner-runner-images/blob/main/images/arm-ubuntu-24-image.md).
 
 | Platform | Internet while the agent works | Where the install line goes |
 | --- | --- | --- |

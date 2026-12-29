@@ -1,10 +1,10 @@
 /// The other half of what depends on the Mac, with the same functions as `linux_use.blood`.
 namespace hound
 
-/// All places where something is mounted. `None` if macOS doesn't tell.
-pub fn mac_mounts() -> Option<Vec<std.bytes.Bytes>> needs { MacSys } {
-    let all: Vec<std.bytes.Bytes> = []
-    for v in volumes() { all.push(std.bytes.Bytes.from_vec(std.bytes.of_str(v.path))) }
+/// Everything that's mounted, or `None` if macOS doesn't tell. A disk and an image have a name such as `/dev/disk4s1`. Whatever else there is can show
+/// folders of this Mac once more, as `bindfs` does.
+pub fn mac_mounts() -> Option<Vec<Mount>> needs { MacSys } {
+    let all = [Mount { path: std.bytes.Bytes.from_vec(std.bytes.of_str(v.path)), source: v.source.clone(), is_far: !v.source.starts_with("/dev/") } for v in volumes()]
     if all.is_empty() { .None } else { .Some(all) }
 }
 
@@ -34,11 +34,11 @@ pub fn mac_is_in_the_cloud(path: [u8]) -> bool needs { MacSys } {
 /// Every file and folder that a program stands in, runs, was started with or has open, and which
 /// program, much as `in_use` says it on Linux. `None` if macOS hides something, as it can in a sandbox,
 /// or if a program stands on a disk that was pulled out. Only root may see everything about other
-/// people's programs, so that doesn't count as hidden.
+/// people's programs, so that doesn't count as hidden. What's deleted on `disks` goes into `gone`.
 ///
 /// This is only good where `mac_can_tell_use` says so. If a program stands in a folder on a network
 /// drive whose server is gone, macOS never answers.
-pub fn mac_in_use(hound: i32, steps: std.sync.Atomic<u64> = std.sync.Atomic.new(0)) -> Option<Map<FileId, str>> needs { Sys } {
+pub fn mac_in_use(hound: i32, mut gone: Vec<Gone>, disks: Vec<Disk> = [], steps: std.sync.Atomic<u64> = std.sync.Atomic.new(0), guarded: Vec<std.bytes.Bytes> = []) -> Option<Map<FileId, str>> needs { std.os.Libc, Sys } {
     let me = std.os.current_euid() ?? 0
     // As long as macOS lets a list of words be.
     let buf = std.bytes.Bytes.zeroed(1 << 20)
@@ -49,9 +49,9 @@ pub fn mac_in_use(hound: i32, steps: std.sync.Atomic<u64> = std.sync.Atomic.new(
         above = std.bytes.load_u32_le(buf, 4).to_i32()
     }
     let list = [0i32; 16384]
-    let all: Map<FileId, str> = Map.new()
+    let (all, seen): (Map<FileId, str>, Set<Vec<u8>>) = (Map.new(), Set.new())
     let outputs: Vec<u64> = []
-    let far = volumes()
+    let far = [std.bytes.Bytes.from_vec(std.bytes.of_str(v.path)) for v in volumes() if v.is_far]
     // Zero is macOS itself.
     let known: Set<i32> = Set.new()
     let _ = known.insert(0)
@@ -96,20 +96,28 @@ pub fn mac_in_use(hound: i32, steps: std.sync.Atomic<u64> = std.sync.Atomic.new(
             let answer: [u8] = buf.slice_mut(0, 4096)
             let file = if MacSys.proc_pidpath(number, mut answer, 4096) > 0 { text_at(buf, 0).to_vec() } else { [] }
             // This name isn't cut off after 15 letters.
-            name = std.path.file_name(std.text.from_utf8_lossy(file)) ?? name
+            if !file.is_empty() { name = std.text.from_utf8_lossy(name_of(file)) }
+            let line = words ?? std.bytes.Bytes.new()
             let used: Vec<FileId> = [id_at(file, far)]
             // What a Hound has open is only what it's looking at.
-            if number != hound && name != "hound" { used.append_move(opened_by(number, mut buf)) }
-            note(mut all, name, "$number", is_ours, words ?? std.bytes.Bytes.new(), folder, used) { path => if path == folder { id } else { id_at(path, far) } }
+            if number != hound && name != "hound" { used.append_move(opened_by(number, mut buf, called(name, std.text.from_utf8_lossy(line), "$number"), mut gone, disks)) }
+            note(mut all, mut seen, far, guarded, name, "$number", is_ours, line, folder, folder, used, if is_package(file) { [std.bytes.Bytes.from_vec(around(file).to_vec())] } else { [] }) { path, mut names =>
+                let _ = steps.fetch_add(1, .Relaxed)
+                // What's left of `{a,b}/.git` after its bracket looks like such an odd name, too, and it's no drive.
+                let is_guarded = !is_odd(path) && is_in(guarded, path)
+                if is_guarded { names.append_move(names_of(path)) }
+                (if path == folder { id } else { id_at(path, far) }, if is_guarded { how_far(guarded, path, path) } else { 0 })
+            }
         }
     }
     .None
 }
 
-/// What's at `path` after all links, or zeros. Nobody waits for a server that's gone.
-priv fn id_at(path: [u8], far: Vec<Volume>) -> FileId needs { MacSys } {
-    let is_far = far.any({ v => v.is_far && inside(path, std.bytes.of_str(v.path)).is_some() })
-    if !is_far && (try facts_about(path, 0)) is .Ok(f) { f.1.id } else { FileId { dev: 0, ino: 0 } }
+/// What's at `path` after all links, or zeros. Nobody waits for a server that's gone. A name such as `/.vol/1/2` doesn't say whether it leads to
+/// one, but it's from a program and not from a stranger's file.
+priv fn id_at(path: [u8], far: Vec<std.bytes.Bytes>) -> FileId needs { std.os.Libc, Sys } {
+    if mac_straight(far, path) is .Some(it) { return it.1 }
+    if (is_odd(path) || way(far, path).is_some()) && (try facts_about(path, 0)) is .Ok(f) { f.1.id } else { FileId { dev: 0, ino: 0 } }
 }
 
 /// Puts what macOS says about a program into `buf`: 13 for its numbers and its name, 9 for the
@@ -121,8 +129,8 @@ priv fn says(number: i32, what: i32, size: u64, mut buf: std.bytes.Bytes) -> boo
 }
 
 /// The files and folders that a program has open. For a container on a Mac, that's the only sign: its
-/// programs run in a Linux machine, and macOS sees only what this machine has open for them.
-priv fn opened_by(number: i32, mut buf: std.bytes.Bytes) -> Vec<FileId> needs { MacSys } {
+/// programs run in a Linux machine, and macOS sees only what this machine has open for them. Deleted files go into `gone`, too.
+priv fn opened_by(number: i32, mut buf: std.bytes.Bytes, who: str, mut gone: Vec<Gone>, disks: Vec<Disk>) -> Vec<FileId> needs { MacSys } {
     let len = buf.len()
     while len == buf.len() {
         let list: [u8] = buf.slice_mut(0, len)
@@ -135,7 +143,14 @@ priv fn opened_by(number: i32, mut buf: std.bytes.Bytes) -> Vec<FileId> needs { 
     let found: Vec<FileId> = []
     for file in files {
         let answer: [u8] = buf.slice_mut(0, 176)
-        if MacSys.proc_pidfdinfo(number, file, 1, mut answer) == 176 { found.push(FileId { dev: std.bytes.load_u32_le(buf, 24).to_u64(), ino: std.bytes.load_u64_le(buf, 32) }) }
+        if MacSys.proc_pidfdinfo(number, file, 1, mut answer) != 176 { continue }
+        let (id, bytes) = (FileId { dev: std.bytes.load_u32_le(buf, 24).to_u64(), ino: std.bytes.load_u64_le(buf, 32) }, std.bytes.load_u64_le(buf, 120).saturating_mul(512))
+        // An ordinary file, and it has no name any more. The longer answer still knows the last one.
+        if std.bytes.load_u32_le(buf, 28) & 0xFFFFF000 == 0x8000 && bytes >= SMALL && disks.any({ d => d.folders.any({ f => f.1.id.dev == id.dev }) }) {
+            let answer: [u8] = buf.slice_mut(0, 1200)
+            if MacSys.proc_pidfdinfo(number, file, 2, mut answer) == 1200 && disks.any({ d => d.folders.any({ f => (inside(text_at(buf, 176), f.0) ?? b"").len > 0 }) }) { add_gone(mut gone, id, std.bytes.Bytes.from_vec(text_at(buf, 176).to_vec()), bytes, (number.to_u64(), who.clone())) }
+        }
+        found.push(id)
     }
     found
 }

@@ -44,6 +44,7 @@ Finding nothing is a good result, too, if you say what you’ve tried.
 - **Take the real thing:** real npm from 7 to 12, a real overlay, a real database, a real network drive. What you make up yourself has the same mistake as the code, if the same person made both.
 - **Compare two versions.** Let the old and the new Hound judge the same thousand random cases, and look at every single difference.
 - **Hold a rare moment instead of waiting for it.** One gap showed twice in 64,392 random tries. Then we let Linux hold the program at just the right moment (`fanotify`), and it showed in each of 24 rounds. Where that isn’t allowed, `inotify` and SIGSTOP do it, too.
+- **List every loop inside another one,** and ask of each what a stranger’s archive can make long. Two models and two review bots had looked for files that keep Hound busy. Then such a list found eight more within half an hour, one of them with only 800 files.
 - **Kill it, at any moment.** Cut the power, too.
 - **Come along with something else.** Save a file, start a server or run `npm install` while Hound is deciding, moving and deleting.
 - **Try an ordinary machine again.** What went before, and stays now?
@@ -64,9 +65,9 @@ First [set yourself up](AGENTS.md#start-here). Then type these in the main folde
 | A messy machine full of traps, and every wrong command that models guessed | [the trials](hound/trials/README.md#run-them) | Linux, `sudo`, `npm`, `cargo`, `strace` | 4 to 6 minutes |
 | Seven versions of Linux and three of macOS | `gh workflow run hound-slow-checks.yml --ref YOUR-BRANCH` | the right to push | 25 minutes |
 | Hound against `rm -rf` and AI models | [the race](hound/race/README.md#run-it-yourself) | Linux, 30 GB, Docker | an hour |
-| What models make of Hound’s page | `run.json` in [`hound/race`](hound/race/run.json) or [`hound/eval`](hound/eval/README.md) | the owner’s OK, unless every model in it is free and it says `"cap_cents": 0` | 40 minutes |
+| What models make of Hound’s page | `run.json` in [`hound/race`](hound/race/run.json) or [`hound/eval`](hound/eval/README.md) | the owner’s OK, unless every model in it is free and it says `"cap_cents": 0`. On December 29, no model on Neon was free any more | 40 minutes |
 
-A test of your own goes to the end of the file whose helpers it uses, such as with `cat my-test >> hound/check_tests.blood`. Outside of `hound/`, Blood doesn’t find it. On a busy machine, some tests can be red without a reason. So run a red one alone before you believe it.
+A test of your own goes to the end of the file whose helpers it uses, such as with `cat my-test >> hound/check_tests.blood`. Outside of `hound/`, Blood doesn’t find it. If another program goes through all folders at that moment, such as `find /`, Hound takes it for somebody at work, and some tests turn red. So run a red one alone before you believe it.
 
 **See what has been tried before you start,** so that you try something else:
 
@@ -82,7 +83,7 @@ grep -h '^test' hound/*_tests.blood                   # the small tests
 
 **Never let `hound clean` loose on a real machine or home folder,** not even yours, not even “just to see”. Plain `hound` only looks, and that’s fine anywhere.
 
-Packages only go if nobody has touched them for a week, or for an hour if you name the project or the disk is nearly full. Nobody can set that date back on a disk that’s in use. So build your mess where it can already be old. The first two of these do that for you, with `debugfs` on a disk image that isn’t mounted yet:
+Packages only go if nobody has touched them for a week, or for an hour if you name the project, or for an hour on a nearly full disk, if nobody has read an older package there in the last 25 hours. Nobody can set that date back on a disk that’s in use. So build your mess where it can already be old. The first two of these do that for you, with `debugfs` on a disk image that isn’t mounted yet:
 
 - **Does the wrong thing go?** Add a trap to [`hound/trials/cases.blood`](hound/trials/cases.blood). Everything on that machine is 60 days old, and nothing on it can reach your files.
 - **Does the page say something wrong?** Add a machine to [`hound/strange/cases.blood`](hound/strange/cases.blood): one shell line that builds it, and what has to be on the page.

@@ -10,6 +10,8 @@ Each step says how to take it back, and what’s gone for good.
 
 None of this costs anything or makes Hound public. If somebody else has one of the first two names, stop and tell us, because they’re in every install line.
 
+**As of December 29, 2026, steps 1 to 4 and 6 are done.** Agents can’t see step 5.
+
 1. **Our name on GitHub.** Click your picture → **Settings** → **Organizations** → **New organization**: `bloody-productive`, the free plan. Some people forget the `@` in npm’s line, and older versions of npm then look here.
    *Take it back:* the organization’s **Settings** → **Delete this organization**.
    *Gone for good:* the name, if you do that after a release. 90 days later, anybody can take it, and our install lines lead to them.
@@ -47,11 +49,10 @@ In this order, because npm and Homebrew need what step 4 makes public. You relea
    *Gone for good:* its number. The next release gets a new one.
 5. **npm.** On your computer, with the release’s number:
    ```sh
-   curl -fLO https://github.com/bcigdemoglu/bloody-productive/releases/download/hound-v0.1.0/bloody-productive-hound-0.1.0.tgz
    npm login
-   npm publish ./bloody-productive-hound-0.1.0.tgz --access public
+   npm publish https://github.com/bcigdemoglu/bloody-productive/releases/download/hound-v0.1.0/bloody-productive-hound-0.1.0.tgz --access public
    ```
-   Don’t leave out the file: `npm publish` alone publishes the folder you’re in.
+   Don’t leave out the address: `npm publish` alone publishes the folder you’re in. GitHub could do this for you [without a password](https://docs.npmjs.com/trusted-publishers), but only from the second version on, because npm wants the package to be there first.
    *Take it back:* `npm unpublish @bloody-productive/hound@0.1.0 --force`, for 72 hours. After that, `npm deprecate @bloody-productive/hound@0.1.0 "Please don't use this one"` warns everyone who installs it.
    *Gone for good:* the number, here too. And if it was the only version, npm takes the next one only 24 hours later.
 6. **Homebrew.** Download `hound.rb` from the release. It has to be called exactly that, and not `hound (1).rb`. In [`homebrew-tap`](https://github.com/bloody-productive/homebrew-tap): **Add file** → **Upload files** → drop it there → **Commit changes**.

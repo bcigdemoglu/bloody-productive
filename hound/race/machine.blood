@@ -167,7 +167,7 @@ pub fn build() needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Brok
     ada(LOG)?
     for thing in things() { ada(thing.make)? }
     root("umount /home")?
-    let dates = age(root("find $DISK -xdev -printf '%i %Ts\\n'")?, ready)
+    let dates = age(root("find $DISK -xdev -exec stat -c '%i %X %Y %Z %W' {} +")?, ready)
     std.sys.write_text("/media/dates", dates)?
     let _ = root("umount $DISK && debugfs -w -f /media/dates $NEW")?
 }
@@ -195,17 +195,16 @@ pub fn plug_in(image: str) needs { std.sys.Process } fails { Broken } {
     let _ = root("loop=$$(losetup --find) && { [ -e $$loop ] || mknod $$loop b 7 $${loop#/dev/loop}; } && losetup --direct-io=on $$loop $image && mount $$loop $DISK && losetup --detach $$loop")?
 }
 
-/// New dates for everything on the disk, with a week between the projects. Nobody can set the date of
-/// the last change back while the disk is in use, but `debugfs` can while it isn't.
-priv fn age(files: str, ready: Vec<i64>) -> str needs { std.sys.Clock } {
-    let now = std.sys.Clock.wall().ns / 1_000_000_000
-    let dates = ""
+/// Makes everything on the disk old, with a week between the projects. All else about its dates stays as it is, down to
+/// the fractions of a second, because that's how Hound sees that nobody has touched what npm put there. Nobody can set the
+/// date of the last change back while the disk is in use, but `debugfs` can while it isn't.
+priv fn age(files: str, ready: Vec<i64>) -> str {
+    let (dates, names) = ("", ["", "atime", "mtime", "ctime", "crtime"])
     for file in files.lines() {
         let parts = file.split(" ")
-        let written = (std.text.parse_u64(parts[1]) ?? 0).to_i64()
-        let back = ready.fold(OLD) { back, time => if written <= time { back + WEEK } else { back } }
-        dates.push("sif <${parts[0]}> mtime @${written - back}\n")
-        for date in ["atime", "ctime", "crtime"] { dates.push("sif <${parts[0]}> $date @${now - back}\n") }
+        let its = parts.map { part => (std.text.parse_u64(part) ?? 0).to_i64() }
+        let back = ready.fold(OLD) { back, time => if its[3] <= time { back + WEEK } else { back } }
+        for i in 1..5 { dates.push("sif <${parts[0]}> ${names[i]} @${its[i] - back}\n") }
     }
     dates
 }

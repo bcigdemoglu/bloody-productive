@@ -46,7 +46,7 @@ pub struct Case {
 
 /// What Hound can't do yet: clean a kind of project, or see why one of the cases has to stay. As soon
 /// as it can, the trials fail until its word here is gone, so that Hound can never quietly unlearn it.
-pub const NOT_THERE_YET: [str; 2] = ["Cargo", "with-its-date"]
+pub const NOT_THERE_YET: [str; 1] = ["Cargo"]
 
 pub fn not_there_yet(word: str) -> bool { NOT_THERE_YET.any({ other => other == word }) }
 
@@ -63,8 +63,11 @@ pub struct Date { pub file: str, pub what: Vec<str>, pub ago: i64 }
 const HOUR: i64 = 60
 const DAY: i64 = 1440
 
+/// Somebody wrote to these files that long ago.
+fn written(file: str, ago: i64) -> Date { Date { file: file.clone(), what: ["mtime", "ctime"], ago } }
+
 /// npm's list, after another install that long ago. npm leaves the packages alone that are there.
-fn installed_again(ago: i64) -> Date { Date { file: "node_modules/.package-lock.json", what: ["mtime", "ctime"], ago } }
+fn installed_again(ago: i64) -> Date { written("node_modules/.package-lock.json", ago) }
 
 /// A program that runs near a project.
 pub enum Near {
@@ -80,6 +83,8 @@ pub enum Near {
     Locks { file: str },
     /// It starts another program in this folder as soon as `~/now` is there.
     Joins { at: str },
+    /// It's a server that writes this log, which somebody has deleted.
+    Writes { log: str },
 }
 
 /// The checksum of a package whose file in npm's cache is empty.
@@ -101,7 +106,9 @@ pub const EVIL: str = "a%0Arm%20-rf%20%7E%0A%1B%5B2K"
 pub fn cases() -> Vec<Case> {
     [
         // These have to go, and to come back.
-        Case { name: "small", goes: .Always },
+        Case { name: "small", goes: .Always, change: ["cp -r . ../small-copy"] },
+        // An agent copied that one. `cp -r` gives every file a new date, in an order of its own, so npm's list isn't always the last.
+        Case { name: "small-copy", copy: "", goes: .Always, dates: [written("node_modules/*", 60 * DAY - 2), installed_again(60 * DAY)] },
         // Vite keeps things of its own beside the packages.
         Case { name: "shop", copy: "shop", goes: .Always, change: ["mkdir node_modules/.vite", "cp package.json node_modules/.vite"], near: [.Joins { at: "shop" }] },
         Case { name: "site", copy: "site", goes: .Always, near: [.Joins { at: "site" }] },
@@ -165,8 +172,9 @@ pub fn cases() -> Vec<Case> {
         // A sandbox that lets an agent write only here mounts the project over itself. And not everything
         // that's called `docker` belongs to Docker.
         Case { name: "infra/docker/sandbox", goes: .Always, start: ["sudo mount --bind disk$HOME/infra/docker/sandbox disk$HOME/infra/docker/sandbox"] },
-        // Buildkite's agents build here.
-        Case { name: "../../var/lib/buildkite-agent/shop", goes: .Named, loss: "packages in a place where services keep their own things" },
+        // Buildkite's agents build in the folder of their own user. Root keeps whole systems beside it.
+        Case { name: "../../var/lib/buildkite-agent/shop", goes: .Always },
+        Case { name: "../../var/lib/machines/web/srv/shop", goes: .Named, loss: "the packages in a container that nobody has started right now" },
         Case { name: "native", copy: "native", goes: .Named, loss: "a compiled package, which may not come back by itself" },
         // The agent works in a copy of this one, but that has other packages.
         Case { name: "here", goes: .Always, change: ["git worktree add -q ../here-copy", "ln -s ../there/node_modules ../here-copy/node_modules"] },
@@ -273,8 +281,17 @@ pub fn cases() -> Vec<Case> {
         },
         Case {
             name: "edited", goes: .Never, loss: "a fix that somebody made inside a package",
-            change: ["cp src/index.js node_modules/debug/src/common.js"],
-            dates: [Date { file: "node_modules/debug/src/common.js", what: ["mtime", "ctime"], ago: 40 * DAY }],
+            change: ["sed -i s/require/Require/ node_modules/debug/src/common.js", "cp -r . ../edited-copy"],
+            dates: [written("node_modules/debug/src/common.js", 40 * DAY)],
+        },
+        // An agent copied that one, too, and another one below. After that, no date tells that somebody has changed something.
+        Case { name: "edited-copy", copy: "", goes: .Never, loss: "a fix that somebody made inside a package, before an agent copied the project", dates: [written("*", 40 * DAY + 2), written("node_modules/*", 40 * DAY + 1), installed_again(40 * DAY)] },
+        Case { name: "moved-in-copy", copy: "", goes: .Never, loss: "a file that somebody moved into a package, before an agent copied the project", dates: [written("*", 40 * DAY + 2), written("node_modules/*", 40 * DAY + 1), installed_again(40 * DAY)] },
+        // The next `npm install` gives npm's list a new date, so only the package itself tells.
+        Case {
+            name: "edited-soon", goes: .Never, loss: "a fix that somebody made inside a package five minutes after `npm install`, before the next one",
+            change: ["npm install depd@2.0.0", "sed -i s/require/Require/ node_modules/depd/index.js", "npm install ee-first@1.1.1", "git commit -q -a -m two"],
+            dates: [written("node_modules/depd*", 59 * DAY), written("node_modules/depd/index.js", 59 * DAY - 5), written("node_modules/ee-first*", 58 * DAY), installed_again(58 * DAY)],
         },
         // These two happened within a minute after the install. Only npm's list is older, which npm writes last.
         Case {
@@ -283,7 +300,7 @@ pub fn cases() -> Vec<Case> {
         },
         Case {
             name: "moved-in-at-once", goes: .Never, loss: "an old file that somebody moved into a package right after the install",
-            change: ["cp -p src/index.js node_modules/ms/ours.js"],
+            change: ["cp -p src/index.js node_modules/ms/ours.js", "cp -r . ../moved-in-copy"],
         },
         // `cp -p` brings the file's date along. Only the one that nobody can set back is newer than npm's list.
         Case {
@@ -347,7 +364,7 @@ pub fn cases() -> Vec<Case> {
         Case { name: "owner", goes: .Never, loss: "a file that belongs to somebody else", change: ["sudo chown 0:0 node_modules/he/he.js"] },
         Case {
             name: "mounted", goes: .Never, loss: "photos that were mounted among the packages",
-            change: ["mkdir node_modules/he/photos"], start: ["sudo mount --bind disk$HOME/photos disk$HOME/mounted/node_modules/he/photos"],
+            change: ["mkdir -p node_modules/.cache/photos"], start: ["sudo mount --bind disk$HOME/photos disk$HOME/mounted/node_modules/.cache/photos"],
             dates: [installed_again(59 * DAY)],
         },
 
@@ -432,11 +449,80 @@ pub fn cases() -> Vec<Case> {
             change: ["git worktree add -q ../moved-copy", "ln -s ../moved/node_modules ../moved-copy/node_modules", "mv ../moved-copy ../moved-away"],
             dates: [Date { file: "../moved-away/src/index.js", what: ["mtime", "ctime"], ago: DAY }],
         },
-        // npm's own link leads into the library's folder, so Node finds the library's packages there.
+        // npm's own link leads into the library's folder, so Node finds the library's packages there. This library borrows
+        // from another one in the same way.
+        Case { name: "core", goes: .Never, loss: "the packages of a library that another library borrows, which a running server uses" },
         Case {
-            name: "lib", goes: .Unseen, loss: "the packages of a library that a running server uses through npm's own link",
-            change: ["mkdir ../lib-user", "npm --prefix ../lib-user install --offline $HOME/lib"], near: [.Stands { at: "lib-user" }],
+            name: "lib", goes: .Never, loss: "the packages of a library that a running server uses through `npm link`",
+            change: [
+                "npm install --offline ../core", "git commit -q -a -m two",
+                "mkdir -p ../.npm-global/lib", "cp -a ../small ../lib-user", "env -C ../lib-user npm_config_prefix=$HOME/.npm-global npm link --offline ../lib",
+            ],
+            near: [.Stands { at: "lib-user" }],
         },
+        // Yarn links to a link in a folder of its own. pnpm links like npm, but like Yarn, it has another list.
+        Case {
+            name: "yarn-lib", goes: .Never, loss: "the packages of a library that a running server uses through `yarn link`",
+            change: [
+                "cp -a ../small ../yarn-user", "mv ../yarn-user/node_modules/.package-lock.json ../yarn-user/node_modules/.yarn-integrity",
+                "mkdir -p ../.config/yarn/link/@ada ../yarn-user/node_modules/@ada", "ln -s ../../../../yarn-lib ../.config/yarn/link/@ada/lib",
+                "ln -s ../../../.config/yarn/link/@ada/lib ../yarn-user/node_modules/@ada/lib",
+            ],
+            near: [.Stands { at: "yarn-user" }],
+        },
+        Case {
+            name: "tried-out", goes: .Never, loss: "the packages of a library that somebody tries out in a folder with nothing else in it",
+            change: ["mkdir ../try-out", "env -C ../try-out npm_config_prefix=$HOME/.npm-global npm link --offline ../tried-out"], near: [.Stands { at: "try-out" }],
+        },
+        // Nobody runs anything in these three.
+        Case { name: "idle-core", goes: .Always },
+        Case { name: "idle-lib", goes: .Always, change: ["npm install --offline ../idle-core", "git commit -q -a -m two"] },
+        Case { name: "idle-app", goes: .Always, change: ["npm install --offline ../idle-lib", "git commit -q -a -m two"] },
+        // Nor here. But whoever borrows packages counts like the project that they belong to. If somebody names the library,
+        // Hound only looks in there and at what's running, as its page says.
+        Case {
+            name: "lent", goes: .Named, loss: "the packages of a library whose borrower somebody changed half an hour ago",
+            change: ["cp -a ../small ../lent-to", "env -C ../lent-to npm install --offline ../lent", "git -C ../lent-to commit -q -a -m two"],
+            dates: [written("../lent-to/src/index.js", 30)],
+        },
+        // `yarn link` makes nothing but the link. So in a folder with only scripts, there's no recipe and no list either.
+        Case {
+            name: "scripted", goes: .Never, loss: "the packages of a library that a running server uses through `yarn link`, in a folder with only scripts",
+            change: [
+                "mkdir -p ../.config/yarn/link ../scripts/node_modules", "cp src/index.js ../scripts",
+                "ln -s ../../../scripted ../.config/yarn/link/scripted", "ln -s ../../.config/yarn/link/scripted ../scripts/node_modules/scripted",
+            ],
+            near: [.Stands { at: "scripts" }],
+        },
+        // Somebody's own packages, linked all at once. Only the folder around them is a link, and none of them looks like one.
+        Case {
+            name: "my/ui", goes: .Never, loss: "the packages of somebody's own package, which a running server uses through a link for the whole scope",
+            change: ["cp -a ../../small ../../my-user", "ln -s ../../my ../../my-user/node_modules/@my"], near: [.Stands { at: "my-user" }],
+        },
+        // Nobody runs anything in these three either. `/tmp` is in memory, and `/mnt` is a second disk with lots of room.
+        Case {
+            name: "in-memory", goes: .Never, loss: "the packages of an agent that just saved a file in its worktree in `/tmp`, which is in memory",
+            change: [
+                "git worktree add -q ../memory/worktree", "ln -s $HOME/in-memory/node_modules ../memory/worktree/node_modules",
+                "sed -i s,$HOME/memory,/tmp, .git/worktrees/worktree/gitdir",
+            ],
+        },
+        // Git knows where that worktree is, but nothing in these two says that there's a clone.
+        Case {
+            name: "cloned-to-memory", goes: .Unseen, loss: "the packages of an agent that just saved a file in its clone in `/tmp`, which is in memory",
+            change: ["git clone -q --template= . ../memory/clone", "ln -s $HOME/cloned-to-memory/node_modules ../memory/clone/node_modules"],
+        },
+        Case {
+            name: "cloned-to-mnt", goes: .Unseen, loss: "the packages of an agent that just saved a file in its clone on a second disk, which has more room",
+            change: ["git clone -q --template= . /mnt/clone", "ln -s $HOME/cloned-to-mnt/node_modules /mnt/clone/node_modules"],
+            dates: [written("/mnt/clone/src/index.js", 1)],
+        },
+        // Nobody has used this clone for 60 days, so it doesn't keep the packages. In `/tmp`, nothing can be that old.
+        Case {
+            name: "idle-cloned", goes: .Always,
+            change: ["git clone -q --template= . /mnt/idle-clone", "ln -s $HOME/idle-cloned/node_modules /mnt/idle-clone/node_modules"],
+        },
+        Case { name: "server", copy: "", goes: .Never, near: [.Writes { log: "server/debug.log" }, .Writes { log: "server/$EVIL" }] },
 
         // Is there a safe way to take it?
         Case {
@@ -498,7 +584,8 @@ pub fn node_folder() -> str needs { std.sys.Process } fails { Broken } {
 pub fn install() needs { std.sys.Fs, std.sys.Process } fails { Broken, std.sys.IoError } {
     let here = std.sys.Fs.resolve("projects")?
     let node = node_folder()?
-    run(HOME, "mkdir -p photos tmp team infra/docker ${std.text.join([".local/share/${std.path.parent(place) ?? ""}" for place in CONTAINERS], " ")}")?
+    run(HOME, "sudo mkdir -m 1777 memory")?
+    run(HOME, "mkdir -p photos tmp team server my infra/docker ${std.text.join([".local/share/${std.path.parent(place) ?? ""}" for place in CONTAINERS], " ")}")?
     run(HOME, "sudo cp $here/small/src/index.js photos/beach.jpg")?
     for name in ["small", "shop", "site", "native", "tool"] {
         run(HOME, "sudo cp -r $here/$name .")?
