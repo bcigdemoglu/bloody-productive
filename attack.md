@@ -45,6 +45,8 @@ Finding nothing is a good result, too, if you say what you’ve tried.
 - **Compare two versions.** Let the old and the new Hound judge the same thousand random cases, and look at every single difference.
 - **Hold a rare moment instead of waiting for it.** One gap showed twice in 64,392 random tries. Then we let Linux hold the program at just the right moment (`fanotify`), and it showed in each of 24 rounds. Where that isn’t allowed, `inotify` and SIGSTOP do it, too.
 - **List every loop inside another one,** and ask of each what a stranger’s archive can make long. Two models and two review bots had looked for files that keep Hound busy. Then such a list found eight more within half an hour, one of them with only 800 files.
+- **Try right below a limit, too.** Somebody found a hole above one of ours, with more than 65,536 pairs of a copy and a folder. Just below it, 3,200 files kept Hound busy for 47 seconds. A limit on how many says nothing about how long each one takes.
+- **Ask when “already seen” is wrong.** Hound skips a folder that it knows. The same folder can be at two places, with something mounted in only one of them.
 - **Kill it, at any moment.** Cut the power, too.
 - **Come along with something else.** Save a file, start a server or run `npm install` while Hound is deciding, moving and deleting.
 - **Try an ordinary machine again.** What went before, and stays now?

@@ -19,7 +19,7 @@ pub fn project_of(folder: [u8]) -> Option<[u8]> from { folder } needs { std.os.L
 pub fn git_folder(folder: [u8], guarded: Vec<std.bytes.Bytes> = []) -> Option<std.bytes.Bytes> needs { std.os.Libc, Sys } {
     let git = under(folder, b".git")
     if kind(git) == FOLDER { return .Some(git) }
-    let text = read_plain(git)?
+    let text = read_plain(git, NOTE)?
     if !text.view_of().starts_with(b"gitdir: ") { return .None }
     way(guarded, under(folder, std.bytes.trim_ascii_end(text.view_range(8, text.len()))))
 }
@@ -27,25 +27,25 @@ pub fn git_folder(folder: [u8], guarded: Vec<std.bytes.Bytes> = []) -> Option<st
 /// The other way round: the project that git keeps the folder `git` for. In a worktree's folder, there's a
 /// note about where that is. `None` if git doesn't say.
 pub fn project_with(git: [u8]) -> Option<std.bytes.Bytes> needs { std.os.Libc } {
-    let path = if read_plain(under(git, b"gitdir")) is .Some(note) { under(git, std.bytes.trim_ascii_end(note)) } else { std.bytes.Bytes.from_vec(git.to_vec()) }
+    let path = if read_plain(under(git, b"gitdir"), NOTE) is .Some(note) { under(git, std.bytes.trim_ascii_end(note)) } else { std.bytes.Bytes.from_vec(git.to_vec()) }
     if path.view_of().ends_with(b"/.git") { .Some(std.bytes.Bytes.from_vec(around(path).to_vec())) } else { .None }
 }
 
 /// The folder that git keeps for all copies of the project in `folder`. In that of a worktree, there's a note about where it is.
 pub fn shared_by(folder: [u8], guarded: Vec<std.bytes.Bytes>) -> Option<std.bytes.Bytes> needs { std.os.Libc, Sys } {
     let git = git_folder(folder, guarded)?
-    let note = read_plain(under(git, b"commondir")) ?? std.bytes.Bytes.new()
+    let note = read_plain(under(git, b"commondir"), NOTE) ?? std.bytes.Bytes.new()
     if note.is_empty() && git.view_of().ends_with(b"/.git") { return .Some(git) }
     match (try folder_at(under(git, std.bytes.trim_ascii_end(note)), guarded)) { .Ok((it, _)) => .Some(it), .Err(_) => .None }
 }
 
 /// All copies of a project that git knows. It keeps the folder `shared` for them. Git never puts a link in there, but Hound wouldn't follow one into
 /// something `guarded`.
-pub fn copies_with(shared: [u8], guarded: Vec<std.bytes.Bytes> = []) -> Vec<std.bytes.Bytes> needs { std.os.Libc, Sys } {
+pub fn copies_with(shared: [u8], guarded: Vec<std.bytes.Bytes> = [], steps: std.sync.Atomic<u64> = std.sync.Atomic.new(0)) -> Vec<std.bytes.Bytes> needs { std.os.Libc, Sys } {
     let list = under(shared, b"worktrees")
     let (all, asks): (Vec<std.bytes.Bytes>, Vec<std.bytes.Bytes>) = ([], [std.bytes.Bytes.from_vec(shared.to_vec())])
     if way(guarded, list).is_some() { for e in names_at(list) { asks.push(under(list, std.bytes.of_str(e.name))) } }
-    for a in asks { if way(guarded, a).is_some() && project_with(a) is .Some(copy) { all.push(copy) } }
+    for a in asks { let _ = steps.fetch_add(1, .Relaxed); if way(guarded, a).is_some() && project_with(a) is .Some(copy) { all.push(copy) } }
     all
 }
 
@@ -111,6 +111,9 @@ priv fn names_with(list: [u8], checksum: u64) -> Option<std.bytes.Bytes> {
     while at + 8 <= end && list[at] < 'a' { at += 8 + std.bytes.load_u32_be(list, at + 4).to_u64() }
     if at == end { .Some(small(names)) } else { .None }
 }
+
+/// More than anybody's path has. In a stranger's archive, one big file can have thousands of names, and be the `.git` of thousands of projects.
+priv const NOTE: i64 = 1 << 13
 
 /// What's in the file at `path`, or `None` if it isn't an ordinary one. Others can make Hound wait
 /// forever, and a huge one would fill the memory: JSON takes 20 times its size. The biggest recipe that we've seen has 4 MB.
