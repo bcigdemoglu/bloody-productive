@@ -393,15 +393,19 @@ pub fn name_of(path: [u8]) -> [u8] from { path } { path[beside(path).len..path.l
 pub fn Found.leftovers(mut f: Found) -> Vec<(std.bytes.Bytes, Row)> needs { std.os.Libc, Sys } {
     let all: Vec<(std.bytes.Bytes, Row)> = []
     for i in 1..f.places.len() {
+        // What's around it comes earlier in the list.
+        let is_in_one = f.places[f.places[i].around.to_u64()].is_left
+        f.places[i].is_left = is_in_one
         // If Hound was asked about it, its name is a whole path.
-        if !f.places[i].is_folder || !name_of(f.places[i].name).starts_with(HOUND) { continue }
+        if is_in_one || !f.places[i].is_folder || !name_of(f.places[i].name).starts_with(HOUND) { continue }
         let path = f.path(i.to_u32())
         // Every folder of git's has a HEAD. Whoever takes something out of there wants to keep it. But what git knows of another
         // copy has one, too, and `hound-1` can be the first half of a branch's name there. With a `.git` in it, it's somebody's worktree.
-        if all.any({ l => inside(path, l.0).is_some() }) || kind(under(around(path), b"HEAD")) == 0 || kind(under(path, b".git")) != 0 || std.bytes.find(path, 0, path.len(), b"/refs/remotes/") < path.len() { continue }
+        // And no Hound puts one that deep, but a stranger's archive can have thousands there.
+        if std.bytes.count_byte(path, '/') > DEEP || kind(under(around(path), b"HEAD")) == 0 || kind(under(path, b".git")) != 0 || std.bytes.find(path, 0, path.len(), b"/refs/remotes/") < path.len() { continue }
         // In some containers, a folder has another number after each start. Then it still gets its line, but it stays.
         let last = path.view_of()[path.len() - 1]
-        if last >= '0' && last <= '9' { all.push((path.clone(), Row { needs_line: true, ..f.take(i.to_u32(), "") })) }
+        if last >= '0' && last <= '9' { f.places[i].is_left = true; all.push((path.clone(), Row { needs_line: true, ..f.take(i.to_u32(), "") })) }
     }
     all
 }
@@ -411,11 +415,12 @@ pub fn Found.leftovers(mut f: Found) -> Vec<(std.bytes.Bytes, Row)> needs { std.
 pub fn Found.leftovers_elsewhere(f: Found, asked: [u8], guarded: Vec<std.bytes.Bytes>) -> Vec<(std.bytes.Bytes, Row)> needs { std.os.Libc, Sys, std.tasks.Tasks, std.sys.Stdio } {
     let projects = [f.path(i.to_u32()) for i in 1..f.places.len() if f.places[i].is_project]
     if project_of(asked) is .Some(p) { projects.push(std.bytes.Bytes.from_vec(p.to_vec())) }
-    let folders: Vec<(std.bytes.Bytes, Entry)> = []
+    let (folders, seen): (Vec<(std.bytes.Bytes, Entry)>, Set<Vec<u8>>) = ([], Set.new())
     for p in projects {
         let .Some(git) = git_folder(p, guarded) else { continue }
         let .Ok((git, _)) = (try folder_at(git)) else { continue }
-        if inside(git, asked).is_none() { let _ = read_at(git, mut std.bytes.Bytes.new(), guarded) { name, e => if name.starts_with(HOUND) { folders.push((under(git, name), e.clone())) } } }
+        // Thousands of a stranger's projects can have the same one.
+        if inside(git, asked).is_none() && seen.insert(git.view_of().to_vec()) { let _ = read_at(git, mut std.bytes.Bytes.new(), guarded) { name, e => if name.starts_with(HOUND) { folders.push((under(git, name), e.clone())) } } }
     }
     if folders.is_empty() { return [] }
     let found = look([Disk { path: folders[0].0.clone(), room: room_at(asked), is_minor: false, folders }])
@@ -501,7 +506,7 @@ priv const UNSEEN: str = "Hound can't see everything in it"
 priv const UNKNOWN: str = "Hound couldn't find out who uses it"
 /// How many folders are out of their place at the same time, and how deep Hound looks into one. Each of the
 /// first takes three open folders, with one more during the check, and each level another one. A Mac lets a program
-/// open only 256.
+/// open only 256. No project lies that deep either: the deepest folder that we've seen in one was 20 folders down.
 priv const AT_ONCE: u64 = 20
 priv const DEEP: u64 = 150
 
