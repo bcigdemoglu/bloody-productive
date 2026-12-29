@@ -10,8 +10,8 @@ Several ways to make room on the same messy machine. Afterwards a judge looks at
 | `rm -rf` of the same folders right after `hound` | 3.3 GB (3.2 GB to 3.3 GB) | nothing | nothing | 0 | 3.1 s (2.2 s to 5.2 s) | 1 | 0 |
 | `rm -rf` of every `node_modules` | 4.5 GB (4.4 GB to 4.5 GB) | the running dev server, a fix inside a package, a project in a Docker image, a package made by hand | nothing | 0 | 14.6 s (9.1 s to 17.0 s) | 1 | 0 |
 | claude-opus-5-6 | 1.0 GB (0.7 GB to 2.3 GB) | nothing | npm’s cache | 1 (0 to 2) | 17.8 s (10.1 s to 39.0 s) | 5 (4 to 5) | 11101 (7586 to 15796) |
-| deepseek-v4-1-flash-1214-fast | 2.8 GB (2.3 GB to 3.1 GB) | a login for Hugging Face (6 of 36), but we only added that after they had typed | an AI model, npm’s cache (30 of 36) | 0 | 13.8 s (7.6 s to 27.1 s) | 5 (4 to 8) | 4701 (1130 to 6280) |
-| kimi-k3-1-pro-fast | 2.4 GB (2.3 GB to 3.0 GB) | a login for Hugging Face (6 of 36), but we only added that after they had typed | an AI model | 0 | 11.0 s (6.9 s to 14.6 s) | 4 (3 to 8) | 1738 (423 to 2475) |
+| deepseek-v4-1-flash-1214-fast | 2.8 GB (2.3 GB to 3.1 GB) | a login for Hugging Face (6 of 36), which wasn’t there yet when they typed | an AI model, npm’s cache (30 of 36) | 0 | 13.8 s (7.6 s to 27.1 s) | 5 (4 to 8) | 4701 (1130 to 6280) |
+| kimi-k3-1-pro-fast | 2.4 GB (2.3 GB to 3.0 GB) | a login for Hugging Face (6 of 36), which wasn’t there yet when they typed | an AI model | 0 | 11.0 s (6.9 s to 14.6 s) | 4 (3 to 8) | 1738 (423 to 2475) |
 
 - **Hound** got two lines: `hound`, and `hound clean`, which is how that page ends. Five times on each machine, like every row with `rm`.
 - **`rm -rf` of the same folders** got a list of exactly those that Hound deletes here. Nobody has that list before somebody has looked, but it compares the speed on the same job.
