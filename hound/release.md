@@ -1,6 +1,6 @@
 # Release Hound
 
-**A new version number on `main` is a release.** As soon as somebody merges one, GitHub builds Hound, puts it through its tests and [its trials](trials/README.md), and makes the release public if everything is green. Any admin can do that. Agents get everything ready, and leave that click to an admin.
+**A new version number on `main` is a release.** As soon as somebody merges one, GitHub builds Hound, puts it through its tests and [its trials](trials/README.md), and makes the release public if everything is green. Any admin can do that. Agents get everything ready, and only merge it if an admin says so.
 
 **It isn’t released yet.** npm and Homebrew still take a step by hand.
 

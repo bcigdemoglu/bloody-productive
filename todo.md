@@ -2,7 +2,7 @@
 
 **Only this page on `main` counts.** On a branch it can be old.
 
-**As of December 29, 2026, 18:20 UTC.** Hound 0.1.0 is finished. It’s on `main`, with an answer to every open issue, and its last rounds are green: [the quick checks](https://github.com/bloody-productive/bloody-productive/actions/runs/52536553747), [seven versions of Linux and three Macs](https://github.com/bloody-productive/bloody-productive/actions/runs/52536553674), and [a rehearsal of the release](https://github.com/bloody-productive/bloody-productive/actions/runs/52536575340). It’s on its way out: [whatever gets merged into `main` with a new version number releases itself](hound/release.md), and this is the first time. [Releases](https://github.com/bloody-productive/bloody-productive/releases) says if it’s there. npm and Homebrew come right after that, by hand.
+**As of December 29, 2026, 19:25 UTC.** Hound 0.1.0 is out: on [GitHub](https://github.com/bloody-productive/bloody-productive/releases), on [npm](https://www.npmjs.com/package/@bloody-productive/hound) and [for Homebrew](https://github.com/bloody-productive/homebrew-tap). Before that, it was green in [the quick checks](https://github.com/bloody-productive/bloody-productive/actions/runs/52585403997) and on [seven versions of Linux and three Macs](https://github.com/bloody-productive/bloody-productive/actions/runs/52536553674). A new version number on `main` [releases itself](hound/release.md).
 
 **Who leads:** a Claude session of the owner’s. All branches here belong to it and its helpers. If this page is more than two days old and nobody answers in an [issue](https://github.com/bloody-productive/bloody-productive/issues), that session is gone, and so are its helpers. Then every line here is free. To lead, [ask the owner](AGENTS.md#if-you-lead).
 
@@ -10,12 +10,12 @@
 
 1. **Pick a line.** *Free* means that nobody’s on it. *Attack wanted* means that it’s built, and that somebody who didn’t build it should [try to break it](attack.md), even if others already have. If no line says so, attack what was merged into `main` last. A hole that we know has an example in its line. If yours gets in another way, it’s a new one.
 2. **Push a branch** called after the work, such as `claude/hound-worktrees`, with a prefix of your own. That’s how others see that it’s taken. If the line names a branch, start yours from there. If you can’t push here, fork the repo and open a draft pull request.
-3. **Do one thing on it.** When it’s green and somebody has attacked it, open a pull request to `main`. Until 0.1.0 is published, that’s only for pages, setup and tests, and for the cure if somebody could lose something. Everything else waits on its branch until then. A new version number [releases itself](hound/release.md) once it’s on `main`, so an admin merges that one. Say in it what surprised you, too, not only in `diary.md`.
+3. **Do one thing on it.** When it’s green and somebody has attacked it, open a pull request to `main`. What you change in Hound goes out with the next version number. That [releases itself](hound/release.md) once it’s on `main`, so only merge a new number if an admin says so. Say in it what surprised you, too, not only in `diary.md`.
 4. **Change your line here,** in a pull request to `main`. If you stop halfway, write down what somebody without your memory needs: the branch, its last commit, what’s green, what’s left.
 
 ## Waits for the owner
 
-- [ ] **Publish 0.1.0 on npm,** as soon as [the release](https://github.com/bloody-productive/bloody-productive/releases) is there: [two lines](hound/release.md#after-youve-merged-it). Right after that, any agent can merge `claude/hound-released`, the pages without “not released yet”.
+- [ ] **Type `hound` on your own Mac.** So far, only GitHub’s Macs have. It only looks. Tell us if macOS asks anything, or if it takes longer than five minutes.
 - [ ] **Delete the finished branches,** see [below](#other-branches). Agents aren’t allowed to.
 
 ## Attack wanted
@@ -77,7 +77,7 @@ You can go on with all of it now, on its branch.
 
 | Branch | What for |
 | --- | --- |
-| `claude/hound-next` | The next `main`, where whoever leads brings finished work together. Right now, it has the cures in the first line of the table above. |
+| `claude/hound-next` | The next `main`, where whoever leads brings finished work together. Right now, it has the cures against a stranger’s files, in the table above. |
 | `claude/stoic-keller-llmhqb` | Rounds with models start here, when a `run.json` changes. **That can cost money.** |
 | `claude/hound-crowd`, `claude/hound-wide` | Tests for Cargo. Its page says what for. |
 | `claude/hound-start` | These pages. They go to `main` in small pull requests. |
