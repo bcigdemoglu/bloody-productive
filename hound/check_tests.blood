@@ -49,7 +49,7 @@ priv fn Machine.follow(mut m: Machine, folder: str) needs { std.os.Libc, Sys, st
 }
 
 /// What it says about the packages of the project in `$a/$project`.
-priv fn Machine.says(m: Machine, a: str, project: str, limit: u64 = u64.MAX) -> str needs { std.os.Libc, Sys, std.tasks.Tasks } {
+priv fn Machine.says(m: Machine, a: str, project: str, limit: u64 = u64.MAX) -> str needs { std.sys.Clock, std.os.Libc, Sys, std.tasks.Tasks } {
     let (folder, links) = (std.bytes.Bytes.from_vec(std.bytes.of_str("$a/$project/node_modules")), m.links.clone())
     let now = Machine { stores: [folder.clone()], ..m.clone() }
     now.add_copies(mut links)
@@ -128,6 +128,7 @@ test "a folder goes if nothing speaks against it, and one thing is enough to kee
             ("mv parts/part/package.json ..", "goes"),
             // `npm ci` also renews what a part of the project has, or a library in it.
             ("mkdir -p parts/part/node_modules/mine", "npm didn't put parts/part/node_modules/mine there"), ("mkdir ../other; ln -s ../../../other parts/part/node_modules", "parts/part/node_modules is a link"),
+            ("mkdir -p parts/part/node_modules parts/web; ln -s ../part/node_modules parts/web; ln -s ../parts/web node_modules; swap 'true}' 'true},\"node_modules/web\":{\"resolved\":\"parts/web\",\"link\":true}'", "parts/web/node_modules is a link"),
             ("mkdir parts/part/node_modules; mv node_modules/@types/node parts/part/node_modules; swap node_modules/@types parts/part/node_modules", "goes"),
             // Beside the project, only what it calls a part. And some projects have a link to themselves.
             ("swap parts/part ../lib; mkdir -p ../lib/node_modules/mine; echo '{\"workspaces\":[]}' > package.json", "npm didn't put ../lib/node_modules/mine there"), ("swap parts/part ../lib; mkdir -p ../lib/node_modules/mine", "goes"),
@@ -351,6 +352,11 @@ mkdir -p lost src/node_modules/mine; echo gitdir: /nowhere/shop/.git/worktrees/l
         // On most disks, an hour isn't enough. Hound looks at each project's own disk for that.
         let m = quiet_machine(a, 3)
         assert (m.decide([bytes_of("$a/shop/node_modules")])[0] is .Goes(_)) == room_at(std.bytes.of_str(a)).is_tight()
+        // A stranger can have thousands of projects that borrow from each other. Checking them all would take hours.
+        assert (match m.decide([bytes_of("$a/shop/node_modules")], 0)[0] { .ByName(why) => why.clone(), _ => "-" }) == "Hound didn't get to it within a minute"
+        // On a slow drive, a big one that somebody names can take longer.
+        m.named = bytes_of("$a/shop")
+        assert !(m.decide([bytes_of("$a/shop/node_modules")], 0)[0] is .ByName(_))
         for (hours, is_full, locked, answer) in [
             (0i64, true, "", "used just now, needs an hour without use"), (3, true, "", "goes"), (3, false, "", "by name: used 3 hours ago"), (24 * 6, false, "", "by name: used 6 days ago"), (24 * 8, false, "", "goes"),
             // The clock was set back.
@@ -461,7 +467,7 @@ mkdir -p {on,scoped,through,itself}/node_modules/@my itself/node_modules/real/su
             for project in projects { m.follow("$a/$project/node_modules")? }
             assert "$order: ${m.says(a, "shop")}" == "$order: $STRANGER"
             // The way that they lead is enough, without the number.
-            for i in 0..m.links.len() { m.links[i].1.retain({ n => n.dev == NAMED }) }
+            for i in 0..m.links.all.len() { m.links.all[i].1.retain({ n => n.dev == NAMED }) }
             if std.os.target() is .Linux { assert "$order: ${m.says(a, "shop")}" == "$order: $STRANGER" }
         }
         // npm's folder for all projects also has a link to each one where somebody typed `npm link`. But the tools in there don't need it.
@@ -485,11 +491,27 @@ mkdir -p {on,scoped,through,itself}/node_modules/@my itself/node_modules/real/su
         // In a big repo, each part has links to many others. Those in one folder take its path only once, and each of them still counts.
         let _ = bash("cd '$a'; mkdir -p big/app/node_modules/@big big/parts; for i in {1..200}; do mkdir big/parts/$$i; ln -s ../../../parts/$$i big/app/node_modules/@big; done; ln -s ../../../../shop/parts/part big/app/node_modules/@big/0; ln -s ../../../shop/node_modules big/app/node_modules")?
         let m = quiet_machine(a, 200)
-        m.links = []
+        m.links = Links {}
         m.follow("$a/big")?
-        assert [(std.text.from_utf8_lossy(l.0).split("/big/app/")[1].clone(), l.1.len() < 450) for l in m.links] == [("node_modules/node_modules", true), ("node_modules/@big/", true)]
+        assert [(std.text.from_utf8_lossy(l.0).split("/big/app/")[1].clone(), l.1.len() < 450) for l in m.links.all] == [("node_modules/node_modules", true), ("node_modules/@big/", true)]
+        for i in 1..201 { assert m.links.all[1].1.contains(id_of("$a/big/parts/$i")?) }
         m.using.insert(id_of("$a/big/app")?, "node (process 4711)")
-        for one in m.links { assert Machine { links: [(one.0.clone(), one.1.clone())], ..m.clone() }.says(a, "shop") == STRANGER }
+        for one in m.links.all { assert Machine { links: Links { all: [(one.0.clone(), one.1.clone())] }, ..m.clone() }.says(a, "shop") == STRANGER }
+
+        // A stranger can have hundreds of links for all packages of somebody, or tell git of hundreds of copies, and all of them lead to the same
+        // few folders. Hound looks only once at what's in there, and each link still counts.
+        let _ = bash("cd '$a'; mkdir -p same/all same/{one,two}/node_modules; git init -q same; ln -s ../../shop same/all/shop
+for i in {1..300}; do mkdir -p same/all/$$i same/$$i/node_modules; ln -s ../../all same/$$i/node_modules/@me; ln -s ../../all same/one/node_modules/$$i; ln -s ../../all same/two/node_modules/$$i; done
+for copy in one two; do for i in {1..150}; do mkdir -p same/.git/worktrees/$$copy$$i; echo '$a/same/'$$i/../$$copy/.git > same/.git/worktrees/$$copy$$i/gitdir; done; done")?
+        let m = quiet_machine(a, 200)
+        m.outs = [(bytes_of("$a/same/$i/node_modules"), [bytes_of("@me")]) for i in 1..301]
+        m.stores = [bytes_of("$a/same/node_modules")]
+        m.using.insert(id_of("$a/same/300")?, "node (process 4711)")
+        // As on every Mac.
+        m.guarded = [bytes_of("/nowhere")]
+        let steps = std.sync.Atomic.new(0u64)
+        assert (m.right_now(.Some(m.using.clone()), FileId { dev: 0, ino: 0 }, steps) ?? quiet_machine(a, 200)).says(a, "shop") == STRANGER
+        assert steps.load(.Relaxed) < 2000
 
         // While Hound looked, a link still led elsewhere. Before anything goes, Hound reads it again.
         let m = quiet_machine(a, 200)
@@ -558,10 +580,10 @@ mkdir -p {on,scoped,through,itself}/node_modules/@my itself/node_modules/real/su
             defer { let _: Option<str> = try bash("rm -r '$copy'") }
             for (hours, answer) in [(24i64, "by name: used 1 day ago, and git has locked a copy"), (24 * 8, "goes")] {
                 let m = quiet_machine(a, hours)
-                m.links = []
+                m.links = Links {}
                 m.mounts.push(Mount { kind: "overlay", path: bytes_of(copy) })
                 m.follow(copy)?
-                assert m.links.len() == 1 && "$hours: ${m.says(a, "shop")}" == "$hours: $answer"
+                assert m.links.all.len() == 1 && "$hours: ${m.says(a, "shop")}" == "$hours: $answer"
             }
         }
 
@@ -776,5 +798,26 @@ test "a folder in the packages may be new, but not from this very second" {
         let u = Use {}
         for changed in [m.now - 1, m.now - 2] { note_use(mut u, m, Entry { is_folder: false, is_elsewhere: false, bytes: 0, links: 1, id: FileId { dev: 1, ino: 1 }, room: 1, written: 0, changed, read: 0 }, false, true) }
         assert u.index == m.now - 1
+    }
+}
+
+test "Hound doesn't read the same thing again and again for a stranger's project" {
+    provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        let a = t.path().clone()
+        make_shop(a, "mkdir -p parts/part/node_modules/.cache/{1..500} x/{1..3000}
+for i in {1..3000}; do echo \",\\\"node_modules/$$i\\\":{\\\"resolved\\\":\\\"x/$$i/../../parts/part\\\",\\\"link\\\":true}\"; done > ../more
+for list in package-lock.json node_modules/.package-lock.json; do sed 's/}}$$//' $$list > new; cat new ../more > $$list; echo '}}' >> $$list; done; rm new; git commit -qam two")?
+        // A recipe can name the same part thousands of times, and in any way.
+        let m = quiet_machine(a, 200)
+        m.until = std.sys.Clock.now() + 3000000000
+        assert m.says(a, "shop") == "goes"
+        // And hundreds of folders can be below the same recipe.
+        let _ = bash("cd '$a'; git init -q big; cd big; echo '{\"workspaces\":[\"*\"]}' > package.json; echo node_modules > .gitignore
+{ echo '{\"packages\":{\"\":{}'; for i in {1..60000}; do echo \",\\\"p$$i\\\":{\\\"resolved\\\":\\\"p$$i\\\"}\"; done; echo '}}'; } > package-lock.json
+for i in {1..600}; do mkdir -p $$i/node_modules; echo {} > $$i/package.json; echo '{\"packages\":{\"\":{}}}' > $$i/package-lock.json; echo '{\"packages\":{}}' > $$i/node_modules/.package-lock.json; done; git add .")?
+        m.until = std.sys.Clock.now() + 3000000000
+        for v in m.check(bytes_of("$a/big"), [bytes_of("$a/big/$i/node_modules") for i in 1..601]).0 { assert v is .Goes(_) }
     }
 }

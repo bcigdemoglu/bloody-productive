@@ -30,12 +30,23 @@ pub struct Machine {
     pub named: std.bytes.Bytes,
     /// Folders with links that can lead to another project, and the names of these links: those called `node_modules`, and those among packages.
     pub outs: Vec<(std.bytes.Bytes, Vec<std.bytes.Bytes>)> = [],
-    /// The names and the numbers of where they lead, for each folder among packages, and for each link called `node_modules`.
-    pub links: Vec<(std.bytes.Bytes, Set<FileId>)> = [],
+    pub links: Links = Links {},
     /// All packages that Hound has found. Git can know other copies of their projects.
     pub stores: Vec<std.bytes.Bytes> = [],
     /// Who runs Hound.
     pub user: u32,
+    /// When Hound has to stop deciding, going by `std.sys.Clock.now()`.
+    priv until: u64 = u64.MAX,
+}
+
+/// Where links lead that others may borrow packages through.
+pub struct Links {
+    /// The names and the numbers, for each folder among packages, and for each link called `node_modules`.
+    pub all: Vec<(std.bytes.Bytes, Set<FileId>)> = [],
+    /// Folders that a link such as `node_modules/@me` leads to, for all of somebody's packages at once, and the numbers of what's in there.
+    pub scopes: Vec<(std.bytes.Bytes, Set<FileId>)> = [],
+    /// The names of these folders. A stranger can have thousands of links to the same one.
+    pub known: Set<FileId> = Set.new(),
 }
 
 /// Who used a project last.
@@ -56,6 +67,8 @@ priv struct Use {
     /// Everything in there. Of the packages it's only the folders, with the date of their last change.
     priv all: Map<FileId, i64> = Map.new(),
     priv saw_all: bool = true,
+    /// Which folders above it Hound has read, and which parts they have: first the one above by the hash of its name, then the part by its own.
+    priv above: Set<FileId> = Set.new(),
 }
 
 /// What speaks against deleting a folder.
@@ -71,9 +84,11 @@ priv struct Case {
 /// A project, its packages, and the place of each of them in the list of all.
 priv struct Project { priv path: std.bytes.Bytes, priv folders: Vec<std.bytes.Bytes> = [], priv places: Vec<u64> = [] }
 
-/// Decides about all `folders`, which are called `node_modules`. Answers in the same order.
-pub fn Machine.decide(mut m: Machine, folders: Vec<std.bytes.Bytes>) -> Vec<Verdict> needs { std.os.Libc, Sys, std.tasks.Tasks } {
+/// Decides about all `folders`, which are called `node_modules`. Answers in the same order. A stranger's archive can bring thousands of projects that all borrow
+/// from each other, or one with thousands of folders. So after `most` nanoseconds, Hound leaves the rest alone, unless somebody named a project.
+pub fn Machine.decide(mut m: Machine, folders: Vec<std.bytes.Bytes>, most: u64 = 60000000000) -> Vec<Verdict> needs { std.sys.Clock, std.os.Libc, Sys, std.tasks.Tasks } {
     let (verdicts, limit): (Vec<Verdict>, u64) = ([], BLINK / (folders.len() + 1))
+    if m.named.is_empty() { m.until = std.sys.Clock.now() + most }
     let projects: Map<FileId, Project> = Map.new()
     for i in 0..folders.len() {
         verdicts.push(.Stays("isn't in a git project"))
@@ -85,6 +100,7 @@ pub fn Machine.decide(mut m: Machine, folders: Vec<std.bytes.Bytes>) -> Vec<Verd
     }
     let all = projects.values_view()
     let answers = std.tasks.par_map_dynamic(all, 1) { p => m.check(p.path, p.folders, if m.is_far(p.path) { 0 } else { limit }).0 }
+    m.until = u64.MAX
     for i in 0..all.len() { for k in 0..all[i].places.len() { verdicts[all[i].places[k]] = answers[i][k].clone() } }
     verdicts
 }
@@ -93,34 +109,38 @@ pub fn Machine.decide(mut m: Machine, folders: Vec<std.bytes.Bytes>) -> Vec<Verd
 /// only compares those right before they go.
 priv fn Machine.is_far(m: Machine, path: [u8]) -> bool { m.mounts.any({ at => at.is_far && inside(path, at.path).is_some() }) }
 
-/// More `steps` than any machine needs. A stranger's links can lead to the same big folder again and again, and Hound can't keep all of that.
-pub const MANY: u64 = 1 << 22
-
 /// Adds the names and the number of where the link at `path` leads, unless that's in something `guarded`. On a Mac, numbers last, and opening that
 /// folder could put up a question. All links in one folder among packages belong to the same project, so they share its path, with a `/` at the
 /// end. In a big repo, there can be 100,000 of them. It's one of the `steps`, and so is each name in there that counts.
-pub fn add_link(mut links: Vec<(std.bytes.Bytes, Set<FileId>)>, guarded: Vec<std.bytes.Bytes>, path: [u8], steps: std.sync.Atomic<u64> = std.sync.Atomic.new(0)) needs { std.os.Libc, Sys } {
+pub fn add_link(mut links: Links, guarded: Vec<std.bytes.Bytes>, path: [u8], steps: std.sync.Atomic<u64> = std.sync.Atomic.new(0)) needs { std.os.Libc, Sys } {
     let _ = steps.fetch_add(1, .Relaxed)
     let place = if name_of(path) == b"node_modules" { std.bytes.Bytes.from_vec(path.to_vec()) } else { under(around(path), b"") }
-    if links.is_empty() || links[links.len() - 1].0.view_of() != place.view_of() { links.push((place, Set.new())) }
+    if links.all.is_empty() || links.all[links.all.len() - 1].0.view_of() != place.view_of() { links.all.push((place, Set.new())) }
     let (there, is_guarded) = trail(guarded, path)
     // Such as `/mnt/pool/shop` in a pool of disks. Hound knows its own folders by that name, too.
-    let goal = if is_guarded { names_of(there) } else if std.os.target() is .Linux && (try folder_at(there)) is .Ok((it, _)) { names_of(it) } else { [] }
+    let (goal, real): (Vec<FileId>, std.bytes.Bytes) = if is_guarded { (names_of(there), there.clone()) } else if std.os.target() is .Linux && (try folder_at(there)) is .Ok((it, _)) { (names_of(it), it) } else { ([], there.clone()) }
     if !is_guarded {
         if (try std.os.stat_bytes(there)) is .Ok(s) { goal.push(FileId { dev: std.sys.stat_dev(s), ino: std.sys.stat_ino(s) }) }
-        // Such as `node_modules/@me`, for all of somebody's packages at once.
-        if name_of(path).starts_with(b"@") && steps.load(.Relaxed) < MANY { for e in names_at(there) {
-            let _ = steps.fetch_add(1, .Relaxed)
-            goal.push(number_at(under(there, std.bytes.of_str(e.name)), guarded))
-        } }
+        // With a `/` at the end, the name stands for whatever is in there.
+        if name_of(path).starts_with(b"@") {
+            let all = under(real, b"")
+            goal.push(named(all))
+            if links.known.insert(named(all)) {
+                links.scopes.push((all, Set.new()))
+                for e in names_at(there) {
+                    let _ = steps.fetch_add(1, .Relaxed)
+                    let _ = links.scopes[links.scopes.len() - 1].1.insert(number_at(under(there, std.bytes.of_str(e.name)), guarded))
+                }
+            }
+        }
     }
-    for n in goal { let _ = links[links.len() - 1].1.insert(n) }
+    for n in goal { let _ = links.all[links.all.len() - 1].1.insert(n) }
 }
 
 /// Adds the links in other copies of these projects, at the same places, wherever git says that those copies are. Each copy and each link in there is
 /// one of the `steps`.
-pub fn Machine.add_copies(m: Machine, mut links: Vec<(std.bytes.Bytes, Set<FileId>)>, steps: std.sync.Atomic<u64> = std.sync.Atomic.new(0)) needs { std.os.Libc, Sys } {
-    let (asked, target): (Set<Vec<u8>>, [u8; 4096]) = (Set.new(), [0u8; 4096])
+pub fn Machine.add_copies(m: Machine, mut links: Links, steps: std.sync.Atomic<u64> = std.sync.Atomic.new(0)) needs { std.os.Libc, Sys } {
+    let (asked, known, target): (Set<Vec<u8>>, Set<Vec<u8>>, [u8; 4096]) = (Set.new(), Set.new(), [0u8; 4096])
     for s in m.stores { if project_of(around(s)) is .Some(p) && shared_by(p, m.guarded) is .Some(shared) { for place in [inside(s, p) ?? b"", b"node_modules"] {
         if !asked.insert(under(shared, place).into_vec()) { continue }
         for copy in copies_with(shared, m.guarded) {
@@ -128,9 +148,12 @@ pub fn Machine.add_copies(m: Machine, mut links: Vec<(std.bytes.Bytes, Set<FileI
             let (its, is_guarded) = trail(m.guarded, copy)
             let code = if is_guarded { std.os.EXDEV } else { match (try folder_at(its)) { .Ok((real, _)) => { its = real; 0 }, .Err(e) => e.code } }
             // Nobody knows what's in there, but maybe who works there.
-            if is_closed(code) { links.push((under(its, b"node_modules"), Set.new())); let _ = links[links.len() - 1].1.insert(named(shared)) }
-            let store = under(its, place)
+            if is_closed(code) { links.all.push((under(its, b"node_modules"), Set.new())); let _ = links.all[links.all.len() - 1].1.insert(named(shared)) }
+            let (store, before) = (under(its, place), steps.load(.Relaxed))
+            // A stranger's `.git` can name the same folder thousands of times.
+            if known.contains(store.view_of().to_vec()) { continue }
             if link_in(m.guarded, store, "", mut target).is_some() { add_link(mut links, m.guarded, store, steps) } else { links_out(store, m.guarded) { path, _ => add_link(mut links, m.guarded, path, steps) } }
+            if steps.load(.Relaxed) > before { let _ = known.insert(store.into_vec()) }
         }
     } } }
 }
@@ -138,26 +161,27 @@ pub fn Machine.add_copies(m: Machine, mut links: Vec<(std.bytes.Bytes, Set<FileI
 /// Decides about some `folders` in `project`. Also answers the numbers of everything in there, because a
 /// program that uses one of those may need the packages. The packages' own folders come with their dates. If there's
 /// more than `limit` bytes to compare with npm's archives, the answer says that this comes later.
-pub fn Machine.check(m: Machine, project: [u8], folders: Vec<std.bytes.Bytes>, limit: u64 = u64.MAX) -> (Vec<Verdict>, Map<FileId, i64>) needs { std.os.Libc, Sys, std.tasks.Tasks } {
+pub fn Machine.check(m: Machine, project: [u8], folders: Vec<std.bytes.Bytes>, limit: u64 = u64.MAX) -> (Vec<Verdict>, Map<FileId, i64>) needs { std.sys.Clock, std.os.Libc, Sys, std.tasks.Tasks } {
     let git = git_folder(project, m.guarded) ?? std.bytes.Bytes.new()
     let names: Option<std.bytes.Bytes> = if m.is_guarded(git) { .None } else { git_names(read_plain(under(git, b"index"), 1 << 28) ?? std.bytes.Bytes.new()) }
     let u = Use { last: 0 }
     // Most folders that stay do so for a reason that's quick to see.
-    let cases = folders.map { folder => Case { doubt: m.first_doubt(project, names, folder) ?? what_blocks(git, folder) } }
-    if cases.any({ c => c.doubt.is_empty() }) {
+    let cases = folders.map { folder => Case { doubt: if m.is_late() { "" } else { m.first_doubt(project, names, folder) ?? what_blocks(git, folder) } } }
+    if cases.any({ c => c.doubt.is_empty() }) && !m.is_late() {
         u.look(m, project)
         if shared_by(project, m.guarded) is .Some(shared) { u.note_name(m, shared) }
     }
-    for i in 0..folders.len() { if cases[i].doubt.is_empty() { cases[i].look(m, project, folders[i], limit, mut u) } }
+    for i in 0..folders.len() { if cases[i].doubt.is_empty() && !m.is_late() { cases[i].look(m, project, folders[i], limit, mut u) } }
     let reasons: Vec<str> = []
     if cases.any({ c => c.doubt.is_empty() }) {
         // Copies for agents often share the packages of another one. And a third one can have a link to such a copy, as after
         // `npm link`. So Hound asks again until nobody new turns up.
-        let (left, before, users): (Vec<u64>, u64, Vec<std.bytes.Bytes>) = ([i for i in 0..m.links.len()], ~0, [])
-        while left.len() < before {
+        let (left, before, users): (Vec<u64>, u64, Vec<std.bytes.Bytes>) = ([i for i in 0..m.links.all.len()], ~0, [])
+        while left.len() < before && !m.is_late() {
             before = left.len()
+            for (all, its) in m.links.scopes { if its.items_view().any({ n => u.all.contains(n) }) { let _ = u.all.insert(named(all), 0) } }
             left.retain { i =>
-                let (link, goal) = m.links[i]
+                let (link, goal) = m.links.all[i]
                 let (is_user, path) = (inside(link, project).is_none() && goal.items_view().any({ n => u.all.contains(n) }), under(link, b""))
                 // If somebody works on a drive that Hound leaves out, whatever others can borrow may be needed there, too.
                 if is_user && m.using.contains(AWAY) { u.saw_all = false }
@@ -182,7 +206,8 @@ pub fn Machine.check(m: Machine, project: [u8], folders: Vec<std.bytes.Bytes>, l
     let is_full = (try folder_at(project)) is .Ok((_, e)) && m.full.contains(e.id.dev)
     // After a quiet week, whoever wanted the lock is gone, too.
     if quiet < (if is_full && !u.is_locked && !u.was_read { HOUR } else { WEEK }) { reasons.push("${if quiet < age { "git was used there" } else { "used" }} ${ago(quiet)}${if u.is_locked { ", and git has locked a copy" } else { "" }}") }
-    let verdicts: Vec<Verdict> = []
+    // If any of the above has stopped early, it's late here, too.
+    let (verdicts, is_late): (Vec<Verdict>, bool) = ([], m.is_late())
     for c in cases {
         let all = c.reasons.clone()
         all.append_cloned(reasons)
@@ -192,6 +217,7 @@ pub fn Machine.check(m: Machine, project: [u8], folders: Vec<std.bytes.Bytes>, l
         verdicts.push(if !c.doubt.is_empty() { .Stays(c.doubt.clone()) }
             else if !u.program.is_empty() { .InUse("${u.program} is running in there. A person decides.") }
             else if age < HOUR { .InUse("used ${ago(age)}, needs an hour without use") }
+            else if is_late { .ByName("Hound didn't get to it within a minute") }
             else if why.is_empty() { .Goes("\"npm ci\" next to it brings it back from npm's cache$first") }
             else if project == m.named { .Goes("\"npm ci\" next to it brings it back ($why)$first") }
             else { .ByName("$why$first") })
@@ -237,6 +263,9 @@ pub fn what_blocks(git: [u8], folder: [u8]) -> str needs { std.os.Libc, Sys } {
         else { "" }
     } catch { std.os.Errno { .. } => "Hound can't open what git keeps" }
 }
+
+/// Whether it's time to stop. Once it is, it stays so.
+priv fn Machine.is_late(m: Machine) -> bool needs { std.sys.Clock } { std.sys.Clock.now() > m.until }
 
 /// Whether the folder at `path` is one that nobody asked about.
 priv fn Machine.is_guarded(m: Machine, path: [u8]) -> bool { is_in(m.guarded, path) }
@@ -402,13 +431,13 @@ priv const SECOND: i64 = 1_000_000_000
 priv const MOMENT: i64 = 100_000_000
 
 /// Goes through what npm put into `folder`, and also notes who used it.
-priv fn Case.look(mut c: Case, m: Machine, project: [u8], folder: [u8], limit: u64, mut u: Use) needs { std.os.Libc, Sys, std.tasks.Tasks } {
+priv fn Case.look(mut c: Case, m: Machine, project: [u8], folder: [u8], limit: u64, mut u: Use) needs { std.sys.Clock, std.os.Libc, Sys, std.tasks.Tasks } {
     let .Some(installed) = npm_list(under(folder, LIST)) else { c.no("Hound can't read npm's own list"); return }
     let .Some(recipe) = npm_list(under(around(folder), b"package-lock.json")) else { c.no("Hound can't read its package-lock.json"); return }
-    // The project's own parts and libraries.
-    let parts = [under(around(folder), std.bytes.of_str("${p.resolved}/node_modules")) for p in recipe.packages.values_view() if p.link && !p.resolved.is_empty()]
-    let work: u64 = 0
-    if parts.any({ p => !may_ask(m.guarded, p, mut work) }) { c.no(UNSEEN); return }
+    // Where the project's own parts and libraries have their packages. A recipe can name thousands of them, and be far down on the disk, so Hound never
+    // keeps all these paths in full.
+    let (parts, work): (Vec<str>, u64) = (["${p.resolved}/node_modules" for p in recipe.packages.values_view() if p.link && !p.resolved.is_empty()], 0)
+    if parts.any({ p => !may_ask(m.guarded, under(around(folder), std.bytes.of_str(p)), mut work) }) { c.no(UNSEEN); return }
     if npm_refusal(around(folder), recipe, m.guarded) is .Some(why) { c.no(why) }
     let (start, owner) = try { (folder_at(folder)?.1, folder_at(project)?.1.owner) } catch { std.os.Errno { .. } => { c.no("Hound can't open it"); return } }
     if start.owner != owner { c.no("belongs to somebody else than its project") }
@@ -417,10 +446,18 @@ priv fn Case.look(mut c: Case, m: Machine, project: [u8], folder: [u8], limit: u
     if start.is_protected { c.no("is protected against changes") }
     note_use(mut u, m, start, false)
     let oldest = start.born
-    // In a part of a bigger project, `npm ci` works on that one instead, or refuses if npm has no recipe there.
+    // In a part of a bigger project, `npm ci` works on that one instead, or refuses if npm has no recipe there. Hundreds of folders can be below the same
+    // big recipe, so Hound reads that only once.
     for i in 0..around(folder).len {
-        let (up, has_parts) = (folder[0..i], folder[i] == '/' && read_plain(under(folder[0..i], b"package.json")) is .Some(own) && std.text.from_utf8_lossy(own).contains("\"workspaces\""))
-        if has_parts && !(npm_list(under(up, b"package-lock.json")) is .Some(all) && all.packages.values_view().all({ p => under(up, std.bytes.of_str(p.resolved)) != around(folder) })) { c.no("\"npm ci\" in there may work on ${quoted(up)} instead") }
+        if folder[i] != '/' || m.is_late() { continue }
+        let (up, id) = (folder[0..i], named(folder[0..i]).ino)
+        if u.above.insert(FileId { dev: id, ino: 0 }) && read_plain(under(up, b"package.json")) is .Some(own) && std.text.from_utf8_lossy(own).contains("\"workspaces\"") {
+            match npm_list(under(up, b"package-lock.json")) {
+                .Some(all) => for p in all.packages.values_view() { if !p.resolved.is_empty() { let _ = u.above.insert(FileId { dev: id, ino: named(under(up, std.bytes.of_str(p.resolved))).ino }) } },
+                .None => { let _ = u.above.insert(FileId { dev: id, ino: 1 }) },
+            }
+        }
+        if u.above.contains(FileId { dev: id, ino: 1 }) || u.above.contains(FileId { dev: id, ino: named(around(folder)).ino }) { c.no("\"npm ci\" in there may work on ${quoted(up)} instead") }
     }
     let packages: Vec<Dates> = []
     let list = start.clone()
@@ -431,10 +468,14 @@ priv fn Case.look(mut c: Case, m: Machine, project: [u8], folder: [u8], limit: u
     let waiting: Vec<(std.bytes.Bytes, Where)> = [(std.bytes.Bytes.from_vec(folder.to_vec()), .Between(0, 0))]
     // `npm ci` also renews what the project's own parts and libraries have. Outside of it, only parts.
     let has_no_parts = read_plain(under(around(folder), b"package.json")) is .Some(own) && !std.text.from_utf8_lossy(own).contains("\"workspaces\"")
-    for its in parts {
-        if has_no_parts && its.view_range(beside(folder).len, its.len()).starts_with(b"..") { continue }
-        if kind(its) == LINK { c.no("${quoted(its.view_range(beside(folder).len, its.len()))} is a link") }
-        if !is_missing(its) { waiting.push((its.clone(), .Between(0, 0))) }
+    // A stranger's recipe can have the same one thousands of times, and by many names.
+    let known: Set<FileId> = Set.new()
+    for part in parts {
+        if has_no_parts && part.starts_with("..") { continue }
+        let its = under(around(folder), std.bytes.of_str(part))
+        if kind(its) == LINK { c.no("${quoted(std.bytes.of_str(part))} is a link") }
+        let number = number_at(its)
+        if !is_missing(its) && (number.ino == 0 || known.insert(number)) { waiting.push((its, .Between(0, 0))) }
     }
     while waiting.try_pop() is .Some((here, at)) {
         let saw_all = read_at(here, mut buf) { name, e =>
@@ -506,7 +547,7 @@ priv fn Case.look(mut c: Case, m: Machine, project: [u8], folder: [u8], limit: u
     // Some lists also name an archive for what another package brings along, so that comes first.
     for is_inside in [true, false] {
         let some = [i for i in 0..packages.len() if is_time && packages[packages[i].source].is_asked && (packages[i].source != i) == is_inside]
-        let answers = std.tasks.par_map_dynamic(some, 1) { i => as_packed(packages[i].archive, packages[i].path, packages[i].folders) }
+        let answers = std.tasks.par_map_dynamic(some, 1) { i => if m.is_late() { (Packed.Unknown, std.bytes.Bytes.new()) } else { as_packed(packages[i].archive, packages[i].path, packages[i].folders) } }
         for k in 0..some.len() {
             let (i, packed, source) = (some[k], answers[k].0, packages[some[k]].source)
             if !is_inside && packed == .Unknown && !packages[i].archive.is_empty() { has_all = false }
