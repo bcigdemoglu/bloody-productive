@@ -44,6 +44,7 @@ Finding nothing is a good result, too, if you say what you’ve tried.
 - **Take the real thing:** real npm from 7 to 12, a real overlay, a real database, a real network drive. What you make up yourself has the same mistake as the code, if the same person made both.
 - **Compare two versions.** Let the old and the new Hound judge the same thousand random cases, and look at every single difference.
 - **Hold a rare moment instead of waiting for it.** One gap showed twice in 64,392 random tries. Then we let Linux hold the program at just the right moment (`fanotify`), and it showed in each of 24 rounds. Where that isn’t allowed, `inotify` and SIGSTOP do it, too.
+- **List every loop inside another one,** and ask of each what a stranger’s archive can make long. Two models and two review bots had looked for files that keep Hound busy. Then such a list found eight more within half an hour, one of them with only 800 files.
 - **Kill it, at any moment.** Cut the power, too.
 - **Come along with something else.** Save a file, start a server or run `npm install` while Hound is deciding, moving and deleting.
 - **Try an ordinary machine again.** What went before, and stays now?
