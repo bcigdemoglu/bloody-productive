@@ -310,11 +310,14 @@ pub fn link_text(path: [u8], mut buf: [u8], folder: i32 = -1) -> Option<[u8]> fr
     match (try LinuxSys.readlinkat(folder, ending_in_zero(path), mut buf)) { .Ok(len) => .Some(buf[0..len.to_u64()]), .Err(_) => .None }
 }
 
-/// Whether `path` is one of these folders, or lies in one. Most disks of a Mac don't tell capitals from small letters.
+/// Whether `path` is one of these folders, or lies in one. Most disks of a Mac don't tell capitals from small letters. And each folder there has
+/// more names, such as `/System/Volumes/Data/Users`, `/.nofollow/Users`, and `/.vol/1/2`, which doesn't even say where it is.
 pub fn is_in(folders: Vec<std.bytes.Bytes>, path: [u8], is_mac: bool = std.os.macos()) -> bool {
+    let data: [u8] = std.bytes.of_str(DATA)
     // For most of them, one letter is enough to say no. A Mac can have more than a hundred, and thousands of paths.
     folders.any { f => (path.len <= f.len() || path[f.len()] == '/' || f.view_of().ends_with(b"/"))
         && (inside(path, f).is_some() || (is_mac && path.len >= f.len() && (path.len == f.len() || path[f.len()] == '/') && is_same_word(path[0..f.len()], f))) }
+        || (is_mac && (path.starts_with(b"/.") || (path.len > data.len && is_same_word(path[0..data.len], data) && is_in(folders, path[data.len..path.len], true))))
 }
 
 /// Whether `a` and `b` have the same letters, be they capitals or not.
@@ -338,8 +341,9 @@ pub fn way(guarded: Vec<std.bytes.Bytes>, path: [u8], root: str = "", drives: Ve
 /// same `/`, wherever `path` is. Once there's too much `work`, Hound stays away as well, because a stranger's 40 long links take a second.
 pub fn trail(guarded: Vec<std.bytes.Bytes>, path: [u8], root: str = "", drives: Vec<Drive> = [], left: u64 = 40, is_theirs: bool = false, work: std.sync.Atomic<u64> = std.sync.Atomic.new(ALMOST)) -> (std.bytes.Bytes, bool) needs { std.os.Libc, Sys } {
     let at = std.bytes.Bytes.from_vec(path.to_vec())
-    // Nobody has a path as long as a stranger can write into a `.git` file. To go there step by step could take hours.
-    if path.len > 8192 { return (at, true) }
+    // Nobody has a path as long as a stranger can write into a `.git` file, where going step by step could take hours. And in a list of packages,
+    // there can be a zero byte, where the system stops reading.
+    if path.len > 8192 || std.bytes.find_byte(path, 0, path.len, 0) < path.len { return (at, true) }
     // For a program with its own `/`, such as in a container, Linux would follow a link such as `/work -> /data/work` from Hound's.
     if left == 40 && guarded.is_empty() && root.is_empty() { return (at, false) }
     // Where a folder is missing, macOS never gets to what comes after a `..`, but the long way does.

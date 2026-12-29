@@ -134,17 +134,19 @@ test "where a project is mounted a second time, its links can lead elsewhere" {
         let t = std.r#test.TempDir.with_prefix("hound")?
         defer { std.r#test.TempDir.close_quiet(move t) }
         let a = t.path().clone()
-        let _ = bash("cd '$a'; mkdir -p {1,2}/{app,lib}/node_modules; echo {} | tee {1,2}/app/package.json; ln -s ../../lib 1/app/node_modules; ln -s ../../lib 2/app/node_modules")?
+        let _ = bash("cd '$a'; mkdir -p {1,2}/{app,lib,deep,my/one}/node_modules; echo {} | tee {1,2}/app/package.json; for i in 1 2; do ln -s ../../lib $$i/app/node_modules; ln -s ../../my $$i/app/node_modules/@my; ln -s ../../../deep $$i/my/one/node_modules; done")?
         let (all, seen): (Map<FileId, str>, Set<Vec<u8>>) = (Map.new(), Set.new())
-        for i in ["1", "2"] {
-            note(mut all, mut seen, [], [], "node", i, false, b"node", std.bytes.of_str("$a/$i/app"), std.bytes.of_str("$a/$i/app"), []) { path, _ =>
+        // The last one uses both.
+        for (i, words) in [("1", "node"), ("2", "node"), ("1", "node\0$a/2/app/x")] {
+            all = Map.new()
+            note(mut all, mut seen, [], [], "node", i, false, std.bytes.of_str(words), std.bytes.of_str("$a/$i/app"), std.bytes.of_str("$a/$i/app"), [], [], [""], words) { path, _ =>
                 // Only the number of the mount is another one.
                 let its = std.text.from_utf8_lossy(path)
-                let same = if its == "$a/2/app" || its == "$a/2/app/node_modules" { its.replace("$a/2", "$a/1") } else { its.clone() }
+                let same = if ["/app", "/app/node_modules", "/@my", "/one", "/one/node_modules"].any({ end => its.ends_with(end) }) { its.replace("$a/2", "$a/1") } else { its.clone() }
                 (number_at(std.bytes.of_str(same)), if its.starts_with("$a/2") { 2 } else { 1 })
             }
+            for n in ["1", "2"] { for name in ["lib", "deep"] { assert "$words $n/$name: ${all.contains(number_at(std.bytes.of_str("$a/$n/$name")))}" == "$words $n/$name: ${n == i || words != "node"}" } }
         }
-        assert [all.contains(number_at(std.bytes.of_str("$a/$i/lib"))) for i in ["1", "2"]] == [true, true]
     }
 }
 
