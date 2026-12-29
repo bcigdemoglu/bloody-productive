@@ -35,15 +35,17 @@ $change")?
 /// What Hound knows if nothing special is going on, some hours after now.
 priv fn quiet_machine(a: str, hours: i64) -> Machine needs { std.sys.Clock, std.os.Libc, Sys } {
     let npm_cache = std.bytes.Bytes.from_vec(std.bytes.of_str("$a/cache"))
-    Machine { using: Map.new(), mounts: [], guarded: [], npm_cache, now: std.sys.Clock.wall().ns / 1000000000 + hours * 3600, full: Set.new(), named: std.bytes.Bytes.new(), links: [link_at([], std.bytes.Bytes.from_vec(std.bytes.of_str("$a/linked/node_modules")))], user: 0 }
+    let m = Machine { using: Map.new(), mounts: [], guarded: [], npm_cache, now: std.sys.Clock.wall().ns / 1000000000 + hours * 3600, full: Set.new(), named: std.bytes.Bytes.new(), user: 0 }
+    add_link(mut m.links, [], std.bytes.of_str("$a/linked/node_modules"))
+    m
 }
 
 /// Adds the links that a look at `folder` finds.
 priv fn Machine.follow(mut m: Machine, folder: str) needs { std.os.Libc, Sys, std.tasks.Tasks, std.sys.Stdio } fails { std.os.Errno } {
     let it = folder_at(std.bytes.of_str(folder))?
-    let links: Vec<(std.bytes.Bytes, Vec<FileId>)> = []
-    look([Disk { path: it.0.clone(), room: room_at(it.0), is_minor: false, folders: [it] }]).add_links(mut links)
-    for (link, _) in links { m.links.push(link_at(m.guarded, link.clone())) }
+    let outs: Vec<(std.bytes.Bytes, Vec<std.bytes.Bytes>)> = []
+    look([Disk { path: it.0.clone(), room: room_at(it.0), is_minor: false, folders: [it] }]).add_links(mut outs)
+    for (near, names) in outs { for name in names { add_link(mut m.links, m.guarded, under(near, name)) } }
 }
 
 /// What it says about the packages of the project in `$a/$project`.
@@ -459,7 +461,7 @@ mkdir -p {on,scoped,through,itself}/node_modules/@my itself/node_modules/real/su
             for project in projects { m.follow("$a/$project/node_modules")? }
             assert "$order: ${m.says(a, "shop")}" == "$order: $STRANGER"
             // The way that they lead is enough, without the number.
-            m.links = m.links.map { l => (l.0.clone(), l.1.filter({ n => n.dev == NAMED })) }
+            for i in 0..m.links.len() { m.links[i].1.retain({ n => n.dev == NAMED }) }
             if std.os.target() is .Linux { assert "$order: ${m.says(a, "shop")}" == "$order: $STRANGER" }
         }
         // npm's folder for all projects also has a link to each one where somebody typed `npm link`. But the tools in there don't need it.
@@ -480,9 +482,18 @@ mkdir -p {on,scoped,through,itself}/node_modules/@my itself/node_modules/real/su
             assert "$path: ${m.says(a, "shop")}" == "$path: $answer"
         }
 
+        // In a big repo, each part has links to many others. Those in one folder take its path only once, and each of them still counts.
+        let _ = bash("cd '$a'; mkdir -p big/app/node_modules/@big big/parts; for i in {1..200}; do mkdir big/parts/$$i; ln -s ../../../parts/$$i big/app/node_modules/@big; done; ln -s ../../../../shop/parts/part big/app/node_modules/@big/0; ln -s ../../../shop/node_modules big/app/node_modules")?
+        let m = quiet_machine(a, 200)
+        m.links = []
+        m.follow("$a/big")?
+        assert [(std.text.from_utf8_lossy(l.0).split("/big/app/")[1].clone(), l.1.len() < 450) for l in m.links] == [("node_modules/node_modules", true), ("node_modules/@big/", true)]
+        m.using.insert(id_of("$a/big/app")?, "node (process 4711)")
+        for one in m.links { assert Machine { links: [(one.0.clone(), one.1.clone())], ..m.clone() }.says(a, "shop") == STRANGER }
+
         // While Hound looked, a link still led elsewhere. Before anything goes, Hound reads it again.
         let m = quiet_machine(a, 200)
-        m.links = [(bytes_of("$a/scripts/node_modules/shop"), [])]
+        m.outs = [(bytes_of("$a/scripts/node_modules"), [bytes_of("shop")])]
         m.using.insert(id_of("$a/scripts")?, "node (process 4711)")
         let steps = std.sync.Atomic.new(0u64)
         assert [m.says(a, "shop"), (m.right_now(.Some(m.using.clone()), FileId { dev: 0, ino: 0 }, steps) ?? m).says(a, "shop")] == ["goes", STRANGER]
@@ -506,7 +517,7 @@ mkdir -p {on,scoped,through,itself}/node_modules/@my itself/node_modules/real/su
             if !is_asked { m.guarded.push(bytes_of("$a/pool")) }
             m.mounts.push(Mount { path: bytes_of("$a/pool"), is_far: true })
             m.mounts.push(Mount { path: bytes_of("$a/pool/local") })
-            m.links.push(link_at(m.guarded, bytes_of("$a/idle/node_modules")))
+            add_link(mut m.links, m.guarded, std.bytes.of_str("$a/idle/node_modules"))
             m.using.insert(if path == "idle" { id_of("$a/idle")? } else { named(std.bytes.of_str("$a/$path")) }, "node (process 4711)")
             assert "$path, $is_asked: ${m.says(a, "shop")}" == "$path, $is_asked: $answer"
         }
@@ -558,7 +569,7 @@ mkdir -p {on,scoped,through,itself}/node_modules/@my itself/node_modules/real/su
         let _ = bash("cd '$a'; mkdir -p node_modules_old/app third/node_modules/.cache/copy/src; ln -s ../../shop/node_modules node_modules_old/app; ln -s '$a/shop/node_modules' third/node_modules/.cache/copy")?
         for (path, answer) in [("node_modules_old/app", STRANGER), ("node_modules_old", "goes"), ("other", "goes"), ("third/node_modules/.cache/copy/src", STRANGER), ("third", STRANGER)] {
             let m = quiet_machine(a, 200)
-            for link in ["node_modules_old/app/node_modules", "third/node_modules/.cache/copy/node_modules"] { m.links.push(link_at([], bytes_of("$a/$link"))) }
+            for link in ["node_modules_old/app/node_modules", "third/node_modules/.cache/copy/node_modules"] { add_link(mut m.links, [], std.bytes.of_str("$a/$link")) }
             m.using.insert(id_of("$a/$path")?, "node (process 4711)")
             assert "$path: ${m.says(a, "shop")}" == "$path: $answer"
         }

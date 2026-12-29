@@ -28,8 +28,10 @@ pub struct Machine {
     pub full: Set<u64>,
     /// The project that somebody named, or nothing.
     pub named: std.bytes.Bytes,
-    /// Links that can lead to another project, and the names and the number of where they do: those called `node_modules`, and those among packages.
-    pub links: Vec<(std.bytes.Bytes, Vec<FileId>)>,
+    /// Folders with links that can lead to another project, and the names of these links: those called `node_modules`, and those among packages.
+    pub outs: Vec<(std.bytes.Bytes, Vec<std.bytes.Bytes>)> = [],
+    /// The names and the numbers of where they lead, for each folder among packages, and for each link called `node_modules`.
+    pub links: Vec<(std.bytes.Bytes, Set<FileId>)> = [],
     /// All packages that Hound has found. Git can know other copies of their projects.
     pub stores: Vec<std.bytes.Bytes> = [],
     /// Who runs Hound.
@@ -94,26 +96,30 @@ priv fn Machine.is_far(m: Machine, path: [u8]) -> bool { m.mounts.any({ at => at
 /// More `steps` than any machine needs. A stranger's links can lead to the same big folder again and again, and Hound can't keep all of that.
 pub const MANY: u64 = 1 << 22
 
-/// The link at `path`, and the names and the number of where it leads, unless that's in something `guarded`. On a Mac, numbers last, and
-/// opening that folder could put up a question. It's one of the `steps`, and so is each name in there that counts.
-pub fn link_at(guarded: Vec<std.bytes.Bytes>, move path: std.bytes.Bytes, steps: std.sync.Atomic<u64> = std.sync.Atomic.new(0)) -> (std.bytes.Bytes, Vec<FileId>) needs { std.os.Libc, Sys } {
+/// Adds the names and the number of where the link at `path` leads, unless that's in something `guarded`. On a Mac, numbers last, and opening that
+/// folder could put up a question. All links in one folder among packages belong to the same project, so they share its path, with a `/` at the
+/// end. In a big repo, there can be 100,000 of them. It's one of the `steps`, and so is each name in there that counts.
+pub fn add_link(mut links: Vec<(std.bytes.Bytes, Set<FileId>)>, guarded: Vec<std.bytes.Bytes>, path: [u8], steps: std.sync.Atomic<u64> = std.sync.Atomic.new(0)) needs { std.os.Libc, Sys } {
     let _ = steps.fetch_add(1, .Relaxed)
+    let place = if name_of(path) == b"node_modules" { std.bytes.Bytes.from_vec(path.to_vec()) } else { under(around(path), b"") }
+    if links.is_empty() || links[links.len() - 1].0.view_of() != place.view_of() { links.push((place, Set.new())) }
     let (there, is_guarded) = trail(guarded, path)
     // Such as `/mnt/pool/shop` in a pool of disks. Hound knows its own folders by that name, too.
-    if is_guarded { return (path, names_of(there)) }
-    let goal = if std.os.target() is .Linux && (try folder_at(there)) is .Ok((it, _)) { names_of(it) } else { [] }
-    if (try std.os.stat_bytes(there)) is .Ok(s) { goal.push(FileId { dev: std.sys.stat_dev(s), ino: std.sys.stat_ino(s) }) }
-    // Such as `node_modules/@me`, for all of somebody's packages at once.
-    if name_of(path).starts_with(b"@") && steps.load(.Relaxed) < MANY { for e in names_at(there) {
-        let _ = steps.fetch_add(1, .Relaxed)
-        goal.push(number_at(under(there, std.bytes.of_str(e.name)), guarded))
-    } }
-    (path, goal)
+    let goal = if is_guarded { names_of(there) } else if std.os.target() is .Linux && (try folder_at(there)) is .Ok((it, _)) { names_of(it) } else { [] }
+    if !is_guarded {
+        if (try std.os.stat_bytes(there)) is .Ok(s) { goal.push(FileId { dev: std.sys.stat_dev(s), ino: std.sys.stat_ino(s) }) }
+        // Such as `node_modules/@me`, for all of somebody's packages at once.
+        if name_of(path).starts_with(b"@") && steps.load(.Relaxed) < MANY { for e in names_at(there) {
+            let _ = steps.fetch_add(1, .Relaxed)
+            goal.push(number_at(under(there, std.bytes.of_str(e.name)), guarded))
+        } }
+    }
+    for n in goal { let _ = links[links.len() - 1].1.insert(n) }
 }
 
 /// Adds the links in other copies of these projects, at the same places, wherever git says that those copies are. Each copy and each link in there is
 /// one of the `steps`.
-pub fn Machine.add_copies(m: Machine, mut links: Vec<(std.bytes.Bytes, Vec<FileId>)>, steps: std.sync.Atomic<u64> = std.sync.Atomic.new(0)) needs { std.os.Libc, Sys } {
+pub fn Machine.add_copies(m: Machine, mut links: Vec<(std.bytes.Bytes, Set<FileId>)>, steps: std.sync.Atomic<u64> = std.sync.Atomic.new(0)) needs { std.os.Libc, Sys } {
     let (asked, target): (Set<Vec<u8>>, [u8; 4096]) = (Set.new(), [0u8; 4096])
     for s in m.stores { if project_of(around(s)) is .Some(p) && shared_by(p, m.guarded) is .Some(shared) { for place in [inside(s, p) ?? b"", b"node_modules"] {
         if !asked.insert(under(shared, place).into_vec()) { continue }
@@ -122,11 +128,9 @@ pub fn Machine.add_copies(m: Machine, mut links: Vec<(std.bytes.Bytes, Vec<FileI
             let (its, is_guarded) = trail(m.guarded, copy)
             let code = if is_guarded { std.os.EXDEV } else { match (try folder_at(its)) { .Ok((real, _)) => { its = real; 0 }, .Err(e) => e.code } }
             // Nobody knows what's in there, but maybe who works there.
-            if is_closed(code) { links.push((under(its, b"node_modules"), [named(shared)])) }
+            if is_closed(code) { links.push((under(its, b"node_modules"), Set.new())); let _ = links[links.len() - 1].1.insert(named(shared)) }
             let store = under(its, place)
-            if link_in(m.guarded, store, "", mut target).is_some() { links.push(link_at(m.guarded, store, steps)) } else { links_out(store, m.guarded) { path, _ =>
-                links.push(link_at(m.guarded, std.bytes.Bytes.from_vec(path.to_vec()), steps))
-            } }
+            if link_in(m.guarded, store, "", mut target).is_some() { add_link(mut links, m.guarded, store, steps) } else { links_out(store, m.guarded) { path, _ => add_link(mut links, m.guarded, path, steps) } }
         }
     } } }
 }
@@ -154,7 +158,7 @@ pub fn Machine.check(m: Machine, project: [u8], folders: Vec<std.bytes.Bytes>, l
             before = left.len()
             left.retain { i =>
                 let (link, goal) = m.links[i]
-                let (is_user, path) = (inside(link, project).is_none() && goal.any({ n => u.all.contains(n) }), under(link, b""))
+                let (is_user, path) = (inside(link, project).is_none() && goal.items_view().any({ n => u.all.contains(n) }), under(link, b""))
                 // If somebody works on a drive that Hound leaves out, whatever others can borrow may be needed there, too.
                 if is_user && m.using.contains(AWAY) { u.saw_all = false }
                 // Whoever these packages belong to. That can be a copy in the packages of another project, but not a folder that's only called similar, such
