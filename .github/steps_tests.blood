@@ -1,9 +1,10 @@
 namespace steps
 
-/// Whatever gets started says the same, and fails if its line has this word.
+/// Whatever gets started says the same, and fails if its line has this word. Only git finds no tag called 0.1.0.
 priv layer Says(said: str, broken: str): std.sys.Process needs { std.sys.Process } {
     fn run_status(command: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
-        std.sys.Output { status: .Code(if command.args.contains(broken) { 1 } else { 0 }), stdout: said.clone(), stderr: "" }
+        let stdout = if command.args.contains("refs/tags/hound-v0.1.0") { "" } else { said.clone() }
+        std.sys.Output { status: .Code(if command.args.contains(broken) { 1 } else { 0 }), stdout, stderr: "" }
     }
     ..
 }
@@ -60,6 +61,17 @@ test "a step turns red when it should" {
         assert why(["pack", "out"], "Hound 0.2.0 makes room.\n")? == "that isn't Hound 0.1.0"
         assert why(["pack", "out"], "Hound 0.1.0 makes room.\n")? == ""
         assert std.sys.Fs.read_text("out/README.md")? == "# Get Hound\n\n"
+        // The job that releases gets a version, unless that's out already.
+        provide { std.sys.Env.Test } {
+            std.sys.Env.TestControl.set("GITHUB_OUTPUT", "out/said")
+            for (version, handed) in [("0.2.0", ""), ("0.1.0", "version=0.1.0\n")] {
+                std.sys.write_text("out/said", "")?
+                std.sys.write_text("hound/package.blood", "    version: \"$version\"\n")?
+                std.sys.write_text("out/bloody-productive-hound-$version.tgz", "")?
+                assert why(["pack", "out"], "Hound $version makes room.\n")? == ""
+                assert std.sys.Fs.read_text("out/said")? == handed
+            }
+        }
         let hash = std.enc.hex_32(std.crypto.sha256(std.bytes.of_str("hound")))
         assert std.sys.Fs.read_text("out/hound.rb")? == "  url \"https://github.com/hound-v0.1.0/hound-Darwin-arm64\"\n  sha256 \"$hash\"\n"
         let brew = if std.os.linux() { "/home/linuxbrew/.linuxbrew/bin/brew" } else { "brew" }

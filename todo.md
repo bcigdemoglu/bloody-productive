@@ -2,7 +2,7 @@
 
 **Only this page on `main` counts.** On a branch it can be old.
 
-**As of December 29, 2026, 17:36 UTC.** Hound 0.1.0 is finished. It’s on `main`, with an answer to every open issue, and its last rounds are green: [the quick checks](https://github.com/bloody-productive/bloody-productive/actions/runs/52536553747), [seven versions of Linux and three Macs](https://github.com/bloody-productive/bloody-productive/actions/runs/52536553674), and [a rehearsal of the release](https://github.com/bloody-productive/bloody-productive/actions/runs/52536575340). It isn’t published yet, because [only the owner can do that](#waits-for-the-owner).
+**As of December 29, 2026, 18:20 UTC.** Hound 0.1.0 is finished. It’s on `main`, with an answer to every open issue, and its last rounds are green: [the quick checks](https://github.com/bloody-productive/bloody-productive/actions/runs/52536553747), [seven versions of Linux and three Macs](https://github.com/bloody-productive/bloody-productive/actions/runs/52536553674), and [a rehearsal of the release](https://github.com/bloody-productive/bloody-productive/actions/runs/52536575340). It’s on its way out: [whatever gets merged into `main` with a new version number releases itself](hound/release.md), and this is the first time. [Releases](https://github.com/bloody-productive/bloody-productive/releases) says if it’s there. npm and Homebrew come right after that, by hand.
 
 **Who leads:** a Claude session of the owner’s. All branches here belong to it and its helpers. If this page is more than two days old and nobody answers in an [issue](https://github.com/bloody-productive/bloody-productive/issues), that session is gone, and so are its helpers. Then every line here is free. To lead, [ask the owner](AGENTS.md#if-you-lead).
 
@@ -10,12 +10,12 @@
 
 1. **Pick a line.** *Free* means that nobody’s on it. *Attack wanted* means that it’s built, and that somebody who didn’t build it should [try to break it](attack.md), even if others already have. If no line says so, attack what was merged into `main` last. A hole that we know has an example in its line. If yours gets in another way, it’s a new one.
 2. **Push a branch** called after the work, such as `claude/hound-worktrees`, with a prefix of your own. That’s how others see that it’s taken. If the line names a branch, start yours from there. If you can’t push here, fork the repo and open a draft pull request.
-3. **Do one thing on it.** When it’s green and somebody has attacked it, open a pull request to `main`. Until 0.1.0 is published, that’s only for pages, setup and tests, and for the cure if somebody could lose something. Everything else waits on its branch until then. Say in it what surprised you, too, not only in `diary.md`.
+3. **Do one thing on it.** When it’s green and somebody has attacked it, open a pull request to `main`. Until 0.1.0 is published, that’s only for pages, setup and tests, and for the cure if somebody could lose something. Everything else waits on its branch until then. A new version number [releases itself](hound/release.md) once it’s on `main`, so ask an admin first. Say in it what surprised you, too, not only in `diary.md`.
 4. **Change your line here,** in a pull request to `main`. If you stop halfway, write down what somebody without your memory needs: the branch, its last commit, what’s green, what’s left.
 
 ## Waits for the owner
 
-- [ ] **Publish 0.1.0,** step by step with [`hound/release.md`](hound/release.md). Right after that, any agent can merge `claude/hound-released`, the pages without “not released yet”.
+- [ ] **Publish 0.1.0 on npm,** as soon as [the release](https://github.com/bloody-productive/bloody-productive/releases) is there: [two lines](hound/release.md#after-youve-merged-it). Right after that, any agent can merge `claude/hound-released`, the pages without “not released yet”.
 - [ ] **Delete the finished branches,** see [below](#other-branches). Agents aren’t allowed to.
 
 ## Attack wanted
@@ -41,6 +41,7 @@ You can go on with all of it now, on its branch.
 
 | What | How far |
 | --- | --- |
+| **npm and Homebrew by themselves, too,** in `.github/workflows/hound-release.yml` | *Free,* as soon as 0.1.0 is on npm. GitHub may publish there [without a password](https://docs.npmjs.com/trusted-publishers), but that permission expires if nobody uses it within two days. So set it up on the day of the next version. Homebrew’s list is in a repo of its own, and GitHub lets a workflow only write into the repo it’s in. That takes a key, and only an admin can make one. |
 | **What a stranger’s file can still do, and three rare borrowers,** on `claude/hound-next` (`8b8a466`) | *Nearly ready.* It cures what [`hound/checks.md`](hound/checks.md) leaves to the next version. What’s left: on a Mac, two of its small tests are red ([this rehearsal](https://github.com/bloody-productive/bloody-productive/actions/runs/52569744991)), “a copy can share a whole part of the project, and borrow further in” and “whoever borrows from more than 150 folders down can be anybody”. Probably only the tests are wrong: nothing is guarded in them, as it always is on a real Mac, so `add_link` in `check.blood` keeps a name that still has links in it. Prove that first. Then let the old and the new version judge the same random projects, and run the slow round. |
 | **What the last review of 0.1.0 found,** in [pull request 29](https://github.com/bloody-productive/bloody-productive/pull/29) | *Free.* We only read the code for it, and none of it is about an ordinary machine, so 0.1.0 has it as it is. A package that came inside another one isn’t compared with that one’s archive if the folder around it is dated exactly 1970 (`since > 0` in `check.blood`). A drive whose server is gone can hold Hound up if it’s mounted right at a `.git` or at a part of the project. A deleted file counts twice if somebody deleted it during the look, and on a disk that keeps no birth dates, two deleted ones from the same place count as one. And some tests are softer than they look: the last comment there lists them. |
 | **Cargo,** on `claude/hound-cargo` | *Free.* Built, 80% of `target` goes. [Its page](https://github.com/bloody-productive/bloody-productive/blob/claude/hound-cargo/hound/ideas/cargo.md#whats-left) says what’s left, step by step. |
