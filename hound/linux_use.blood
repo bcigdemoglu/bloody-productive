@@ -55,13 +55,25 @@ pub fn add_gone(mut gone: Vec<Gone>, id: FileId, place: std.bytes.Bytes, bytes: 
     if !gone[i].who.any({ w => w.0 == who.0 }) { gone[i].who.push(who.clone()) }
 }
 
+/// What helps if Hound is in a sandbox that hides other programs, such as Claude Code's or Codex's on Linux. Anywhere else, that's nothing.
+pub fn way_out() -> str needs { std.os.Libc } {
+    if hides_programs(read_plain(b"/proc/self/uid_map") ?? std.bytes.Bytes.new(), read_plain(b"/proc/1/comm") ?? std.bytes.Bytes.new()) { " Outside of this sandbox, it can find out." } else { "" }
+}
+
+/// Whether it's one, going by its list of `users` and by the name of its `first` program. A sandbox has a single user, and a container has more.
+/// Only for root, some sandboxes keep all users.
+priv fn hides_programs(users: [u8], first: [u8]) -> bool {
+    (std.bytes.count_byte(users, '\n') == 1 && users.ends_with(b" 1\n")) || first == b"bwrap\n" || first == b"firejail\n"
+}
+
 /// Every file and folder that a program stands in, runs, has open or in memory, names in its command line or
 /// was given in a container, and which program. They go by their two numbers, because links and containers
 /// have other names for them. The program is empty if it's only Hound, what started Hound, or the rest
-/// of the same line, such as `| tail`. `None` if Linux doesn't tell. `hound` is Hound's number, or `self`.
+/// of the same line, such as `| tail`. `None` if Linux doesn't tell, or a sandbox hides them. `hound` is Hound's number, or `self`.
 /// `steps` goes up with every program and every file that it has open, so others can see that Hound isn't stuck. What's deleted on `disks` goes into `gone`.
 pub fn in_use(move hound: str, mut gone: Vec<Gone>, disks: Vec<Disk> = [], steps: std.sync.Atomic<u64> = std.sync.Atomic.new(0), guarded: Vec<std.bytes.Bytes> = []) -> Option<Map<FileId, str>> needs { std.os.Libc, Sys } {
     if std.os.target() is .MacOs { return mac_in_use(std.os.current_pid().to_i32(), mut gone, disks, steps, guarded) }
+    if !way_out().is_empty() { return .None }
     let ours: Vec<str> = []
     while program(hound) is .Some(p) {
         ours.push(p.0)
@@ -338,10 +350,12 @@ pub fn note(mut all: Map<FileId, str>, mut seen: Set<Vec<u8>>, guarded: Vec<std.
     // From these places upwards, Node looks for packages. A link in there leads to another project, and that one needs its own. So Hound goes on
     // from there in the same way. Each program walks for itself, because the same folder can be at several places, but links are read only once
     // for all that mean the same with `/`.
-    let (next, dead, went): (u64, u64, Set<FileId>) = (0, 0, Set.new())
+    let (next, dead, went, asked): (u64, u64, Set<FileId>, Set<Vec<u8>>) = (0, 0, Set.new(), Set.new())
     while next < places.len() {
         let place = places[next].clone()
         next += 1
+        // Hundreds of links can lead into one folder that isn't there, as in a container that only has the app.
+        if !asked.insert(place.clone().into_vec()) { continue }
         let (id, mount) = look(place, mut used)
         if mount >= ITS_PLACE { used.push(AWAY) }
         // If Hound has just moved some packages away, a link to them leads nowhere. But what was around them still tells whose they are.

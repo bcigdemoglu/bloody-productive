@@ -24,7 +24,7 @@ One kind of folder so far: npm’s `node_modules`, if it passes three checks. If
 
 1. **This machine can make it again.** Git tracks the recipe, `package-lock.json`, and npm still has every package from it in its own cache. So `npm ci` usually brings the folder back without the internet. What can get in the way, mostly a package’s own install script, is on that list, too.
 2. **Nothing in it looks like your work.** Every package in there comes from the recipe, git tracks nothing in there, and nobody has changed a file after the install. Where the dates don’t prove that, Hound compares every file with npm’s own archives, if npm’s cache still has them. But what starts with a dot right in there, such as `.env`, doesn’t stop Hound.
-3. **Nothing says that it’s in use.** For a week, no file in the project changed, and nobody read the packages, as far as the disk notes that. (A Mac’s hardly does.) If the disk was nearly full at the start (under 10% and under 20 GB usable, or nearly out of inodes), an hour is enough, unless git has locked a copy. No program works there, and you didn’t start Hound in there. Other open terminals don’t count.
+3. **Nothing says that it’s in use.** For a week, no file in the project changed, and nobody read the packages, as far as the disk notes that. (A Mac’s hardly does.) If the disk was nearly full at the start (under 10% and under 20 GB usable, or nearly out of inodes), an hour is enough, unless git has locked a copy. But if somebody read a package in the last 25 hours that’s older than that, it still takes the week, because most Linux disks note only one reading a day. No program works there, and you didn’t start Hound in there. Other open terminals don’t count.
 
 **Name the project,** such as `hound clean ~/projects/shop`, and Hound is less strict. (`~/projects` alone names none of them.) Then one quiet hour is always enough, even if you’re in there or have just typed `git status`. The packages also go if npm has to download them again, or if Hound can’t see everybody who uses them. A running program, or anything that looks like your work, still stops it. But where Hound says “only dates say that nobody changed it”, npm’s cache doesn’t have everything to compare with. Then a change of yours can go, too, such as one made before a `cp -r`, or within ten minutes after `npm install`.
 
@@ -48,8 +48,8 @@ $ hound
 
 "hound clean" checks again and then deletes these without asking, 3.3 GB. Hound found no package changed by hand in them,
 no program running in these projects, and no change there for at least an hour:
-   619 MB  /home/ada/.codex/worktrees/3f1c/bootstrap/node_modules    "npm ci" next to it brings it back from npm's cache
-   619 MB  /home/ada/.cursor/worktrees/bootstrap/qjx/node_modules    "npm ci" next to it brings it back from npm's cache
+   619 MB  /home/ada/.codex/worktrees/3f1c/bootstrap/node_modules    "npm ci" next to it brings it back from npm's cache, still has to be compared with npm's files
+   619 MB  /home/ada/.cursor/worktrees/bootstrap/qjx/node_modules    "npm ci" next to it brings it back from npm's cache, still has to be compared with npm's files
    …
 
 In use, so not now, 619 MB:
@@ -80,7 +80,7 @@ $ hound clean
 ## How it works
 
 - It never goes online and never starts another program. (With npm, a small shell script first picks the file for your system.) It reads git’s list of files itself, because just asking git can run a stranger’s code.
-- It starts in under a millisecond. On a cloud machine with four processors, a file that GitHub had built for the release looked through ten npm projects with 268,000 files and folders in 1.1 seconds, straight from the disk, and took 6 MB of memory. `du` needed 4.8 seconds for that. In a tiny folder, `du` is quicker: Hound also looks at every running program, so even an empty one takes it [about 17 milliseconds](https://github.com/bcigdemoglu/bloody-productive/issues/13).
+- It starts in under a millisecond. On one of GitHub’s machines with four processors, a file built like the one for the release looked through ten npm projects with 268,000 files and folders in 1.1 seconds, with nothing of them in memory yet, and took 8 MB of memory. `du` needed about four times as long. In a tiny folder, `du` is quicker: Hound also looks at every running program, so even an empty one took it about 30 milliseconds. That was [the slowest of four machines](https://github.com/bcigdemoglu/bloody-productive/actions/runs/52366374052). `hound clean` took 84 milliseconds there for a project with 50 small packages. With the name of the folder around it, it took [up to 0.84 seconds](https://github.com/bcigdemoglu/bloody-productive/actions/runs/52369978144) on others, because it first looks through the whole machine for whoever borrows from there.
 - It moves a folder into the project’s `.git` before deleting it. So nobody works with half a folder, git never picks it up, and the next `hound clean` finishes what a stopped one left there. Only on a disk so full that nothing can move, it deletes the first packages where they are.
 - It works with nothing free, when [other ways out stop working](hound/research/people-and-ai-clutter.md#15-once-the-disk-is-full-the-ways-out-stop-working). It writes no files, and output that can’t be written doesn’t stop it. Only the few files that it reads, such as `package-lock.json`, get a new reading date.
 
