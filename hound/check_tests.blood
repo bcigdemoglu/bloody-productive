@@ -618,6 +618,32 @@ test "only root can take a file from somebody, so only root can test it" {
     }
 }
 
+test "on a nearly full disk, an hour without use only counts if a second reading would have left a date" {
+    provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        let a = t.path().clone()
+        make_shop(a, "")?
+        // How many hours ago everything there last changed, and how many hours ago, and a half, somebody read this file.
+        for (file, changed, read, answer) in [
+            // Only the packages count, and npm's list doesn't, because Hound reads that itself.
+            ("src/index.js", 100i64, 3i64, "goes"), ("node_modules/.package-lock.json", 100, 3, "goes"),
+            ("node_modules/ms/index.js", 100, 3, "by name: used 3 hours ago"), ("node_modules/ms/index.js", 100, 24, "by name: used 1 day ago"), ("node_modules/ms/index.js", 100, 25, "goes"),
+            // Agents fill disks with copies from the same day, so there, an hour stays enough.
+            ("node_modules/ms/index.js", 26, 3, "by name: used 3 hours ago"), ("node_modules/ms/index.js", 24, 3, "goes"),
+        ] {
+            let date = std.sys.Clock.wall().ns / 1000000000 + (changed - read) * 3600 - 1800
+            // On Linux, `-r` wants a file.
+            let _ = bash("touch -a -t $$(date -r $date +%Y%m%d%H%M.%S 2> /dev/null || date -d @$date +%Y%m%d%H%M.%S) '$a/shop/$file'")?
+            let m = quiet_machine(a, changed)
+            let _ = m.full.insert(id_of(a)?.dev)
+            assert "$file, $changed, $read: ${m.says(a, "shop")}" == "$file, $changed, $read: $answer"
+            m.named.push_bytes(std.bytes.of_str("$a/shop"))
+            assert m.says(a, "shop") == (if answer == "goes" { answer.clone() } else { "\"npm ci\" next to it brings it back (${answer[9..]})" })
+        }
+    }
+}
+
 test "whoever has just typed \"git status\" can still name the project" {
     provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
         let t = std.r#test.TempDir.with_prefix("hound")?

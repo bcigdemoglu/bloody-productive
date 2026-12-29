@@ -24,7 +24,7 @@ pub struct Machine {
     pub npm_cache: std.bytes.Bytes,
     /// In seconds since 1970.
     pub now: i64,
-    /// The disks that were nearly full at the start. There, an hour without use is enough.
+    /// The disks that were nearly full at the start. There, an hour without use is enough, if dates can prove it.
     pub full: Set<u64>,
     /// The project that somebody named, or nothing.
     pub named: std.bytes.Bytes,
@@ -48,6 +48,9 @@ priv struct Use {
     priv is_ours: bool = false,
     /// Whether git has locked it, as agents do with copies they work in.
     priv is_locked: bool = false,
+    /// Whether somebody read one of its older packages in the last 25 hours. Most Linux disks note that only once in 24, so whoever did it again since shows
+    /// only after one more.
+    priv was_read: bool = false,
     /// Everything in there. Of the packages it's only the folders, with the date of their last change.
     priv all: Map<FileId, i64> = Map.new(),
     priv saw_all: bool = true,
@@ -164,7 +167,7 @@ pub fn Machine.check(m: Machine, project: [u8], folders: Vec<std.bytes.Bytes>, l
     let (age, quiet) = (m.now.saturating_sub(u.last), m.now.saturating_sub(std.num.max(u.last, u.index)))
     let is_full = (try folder_at(project)) is .Ok((_, e)) && m.full.contains(e.id.dev)
     // After a quiet week, whoever wanted the lock is gone, too.
-    if quiet < (if is_full && !u.is_locked { HOUR } else { WEEK }) { reasons.push("${if quiet < age { "git was used there" } else { "used" }} ${ago(quiet)}${if u.is_locked { ", and git has locked a copy" } else { "" }}") }
+    if quiet < (if is_full && !u.is_locked && !u.was_read { HOUR } else { WEEK }) { reasons.push("${if quiet < age { "git was used there" } else { "used" }} ${ago(quiet)}${if u.is_locked { ", and git has locked a copy" } else { "" }}") }
     let verdicts: Vec<Verdict> = []
     for c in cases {
         let all = c.reasons.clone()
@@ -279,6 +282,9 @@ priv fn note_use(mut u: Use, m: Machine, e: Entry, is_package: bool, is_index: b
         // A date that's missing or still to come can stand for right now.
         let last = std.num.min(m.now, if e.changed == 0 { m.now } else if is_package { std.num.max(e.changed, e.read) } else { e.changed })
         if is_index { u.index = std.num.max(u.index, last) } else { u.last = std.num.max(u.last, last) }
+        // Agents fill disks with copies from the same day. For those, an hour stays enough.
+        let since = m.now - 25 * HOUR
+        if is_package && e.changed < since && e.read > since { u.was_read = true }
     }
     if m.using.get_view(e.id) is .Some(who) { if who.is_empty() { u.is_ours = true } else { u.program = who.to_owned() } }
 }
