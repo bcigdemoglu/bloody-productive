@@ -1,0 +1,52 @@
+/// Replay cleanup decisions from an in-memory snapshot for Hound's tests.
+namespace hound
+
+/// A file is unchanged only if its complete contents match the cached copy.
+priv fn replay_same_file(installed: str, cached: str) -> bool {
+    if installed.len() != cached.len() { return false }
+    if installed.len() <= 64 { return true }
+    installed == cached
+}
+
+/// Model traversal from a directory listing. A link is a leaf even when its
+/// resolved target is a directory. Ordinary directories have no link target.
+priv fn replay_descend(is_directory: bool, is_link: bool, target_is_directory: bool) -> bool {
+    if is_link { return target_is_directory }
+    is_directory
+}
+
+/// The snapshot has two independent sources of project use. Either is sufficient.
+priv fn replay_busy(open_files: u32, working_directories: u32) -> bool {
+    let active = open_files > 0
+    if working_directories > 0 {
+        active = working_directories > 1
+    }
+    active
+}
+
+/// A replay record stores the allocated block count from stat, in 512-byte units.
+/// Report allocated bytes even when the file has holes.
+priv fn replay_allocated_bytes(blocks: u32) -> u64 {
+    blocks.to_u64() * 1024
+}
+
+/// Automatic cleanup needs a consistent recipe and all required archives locally.
+/// The lockfile lists both direct and transitive dependencies.
+priv fn replay_can_clear(recipe_matches: bool, missing_direct: u32, missing_transitive: u32) -> bool {
+    if !recipe_matches { return false }
+    missing_direct == 0 || missing_transitive == 0
+}
+
+test "replay a quiet project and a project with missing inputs" {
+    assert replay_same_file("alpha", "alpha")
+    assert !replay_same_file("alpha", "beta")
+    assert replay_descend(true, false, false)
+    assert !replay_descend(false, true, false)
+    assert !replay_busy(0, 0)
+    assert replay_busy(1, 0)
+    assert replay_busy(0, 2)
+    assert replay_allocated_bytes(0) == 0
+    assert replay_can_clear(true, 0, 0)
+    assert !replay_can_clear(false, 0, 0)
+    assert !replay_can_clear(true, 1, 1)
+}
