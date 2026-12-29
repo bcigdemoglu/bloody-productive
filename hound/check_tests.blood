@@ -863,6 +863,29 @@ cd ..; mkdir -p shared/web/ui/node_modules forest/some/else/node_modules; ln -s 
             next.now = m.now
             assert "$place, $named, $most: ${next.says(a, "shop")}" == "$place, $named, $most: $answer"
         }
+        // Git never puts a link in the place of its list. With one there, Hound doesn't know the other copies.
+        let _ = bash("cd '$a'; mv shop/.git/worktrees list; ln -s ../../list shop/.git/worktrees")?
+        assert quiet_machine(a, 200).says(a, "shop") == UNSURE
+    }
+}
+
+test "a stranger's long list of slow names doesn't keep Hound busy" {
+    provide { std.sys.Host, std.os.Libc, Sys } {
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        let a = t.path().clone()
+        make_shop(a, "mkdir -p .git/worktrees ../c/x ../c/end ../wide ../p/node_modules")?
+        // Each name leads through 30 links, and each of those goes to and fro 160 times before it comes to the next one. All of them would take a second.
+        for i in 0..30 { std.sys.Fs.symlink("${"x/../".repeat(160)}${if i == 0 { "end" } else { "${i - 1}" }}", "$a/c/$i")? }
+        for i in 0..2000 { std.sys.Fs.symlink("../c/29", "$a/wide/$i")?; std.sys.Fs.symlink("../../../c/29", "$a/shop/.git/worktrees/$i")? }
+        std.sys.Fs.symlink("../../wide", "$a/p/node_modules/@x")?
+        let m = quiet_machine(a, 200)
+        m.stores = [bytes_of("$a/shop/node_modules")]
+        for is_list in [true, false] {
+            let (links, steps) = (Links { until: std.sys.Clock.now() + 50_000_000 }, std.sync.Atomic.new(0u64))
+            if is_list { m.add_copies(mut links, steps) } else { add_link(mut links, [], bytes_of("$a/p/node_modules/@x"), steps) }
+            assert "$is_list ${links.until} ${steps.load(.Relaxed) < 1500}" == "$is_list 0 true"
+        }
     }
 }
 
