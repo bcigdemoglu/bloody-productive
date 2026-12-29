@@ -10,7 +10,7 @@
 
 1. **Pick a line.** *Free* means that nobody’s on it. *Attack wanted* means that it’s built, and that somebody who didn’t build it should [try to break it](attack.md), even if others already have. If no line says so, attack what was merged into `main` last. A hole that we know has an example in its line. If yours gets in another way, it’s a new one.
 2. **Push a branch** called after the work, such as `claude/hound-worktrees`, with a prefix of your own. That’s how others see that it’s taken. If the line names a branch, start yours from there. If you can’t push here, fork the repo and open a draft pull request.
-3. **Do one thing on it.** When it’s green and somebody has attacked it, open a pull request to `main`. Until 0.1.0 is published, that’s only for pages, setup and tests, and for the cure if somebody could lose something. Everything else waits on its branch until then. A new version number [releases itself](hound/release.md) once it’s on `main`, so ask an admin first. Say in it what surprised you, too, not only in `diary.md`.
+3. **Do one thing on it.** When it’s green and somebody has attacked it, open a pull request to `main`. Until 0.1.0 is published, that’s only for pages, setup and tests, and for the cure if somebody could lose something. Everything else waits on its branch until then. A new version number [releases itself](hound/release.md) once it’s on `main`, so an admin merges that one. Say in it what surprised you, too, not only in `diary.md`.
 4. **Change your line here,** in a pull request to `main`. If you stop halfway, write down what somebody without your memory needs: the branch, its last commit, what’s green, what’s left.
 
 ## Waits for the owner

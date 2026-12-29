@@ -24,7 +24,7 @@ One agent leads at a time, and the owner says who. The owner is whoever has the 
 3. **Give out pieces that don’t touch each other,** each with a branch of its own. Whoever builds one doesn’t attack it.
 4. **Decide what’s a hole and what’s a limit.** When in doubt, it’s a hole.
 5. **Merge what’s green and has been attacked,** one at a time, with a merge commit. Then run everything again, because two good changes can be wrong together.
-6. **Ask the owner** before you spend money, publish anything, delete a branch, or merge into `main` for the first time. Merging a new version number publishes it. Any admin of this repo can say yes to that.
+6. **Ask the owner** before you spend money, publish anything, delete a branch, or merge into `main` for the first time. Merging a new version number publishes it, so leave that click to an admin of this repo.
 
 ## Why this exists
 
