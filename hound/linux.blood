@@ -249,11 +249,12 @@ pub fn read_folder(folder: std.os.DirFd, mut buf: std.bytes.Bytes, asks: bool, e
 /// somebody whose `/` is at `root`, and who has these `drives`.
 pub fn links_out(store: [u8], closed: Vec<std.bytes.Bytes>, root: str = "", drives: Vec<Drive> = [], each: ([u8], [u8]) -> () from {}) needs { std.os.Libc, Sys } {
     // The tools in `.bin` come last, because one can go on from any of these links, such as `../monorepo/packages/tool/cli.js`. In most projects,
-    // nothing leads out, and nobody has to read hundreds of them.
+    // nothing leads out, and nobody has to read hundreds of them. If `.bin` itself is a link, that says enough. In a stranger's archive, thousands of
+    // these can lead to the same folder.
     let (target, outs, waiting): ([u8; 4096], Set<str>, Vec<(std.bytes.Bytes, u64)>) = ([0u8; 4096], Set.new(), [(under(store, b".bin"), 2), (std.bytes.Bytes.from_vec(store.to_vec()), 1)])
     while waiting.try_pop() is .Some((next, depth)) {
         let are_tools = waiting.is_empty()
-        if are_tools && outs.is_empty() { return }
+        if are_tools && (outs.is_empty() || outs.contains(".bin")) { return }
         let .Some(here) = way(closed, next, root, drives) else { continue }
         let deep = depth
         if deep == 1 && unlisted(here) is .Some(real) {
@@ -269,7 +270,7 @@ pub fn links_out(store: [u8], closed: Vec<std.bytes.Bytes>, root: str = "", driv
             else if is_link && link_text(path, mut target) is .Some(goal) {
                 // Node looks for packages from the tool's folder upwards. If that's one of the links, Hound has already gone there.
                 if are_tools { if std.text.from_utf8_lossy(around(around(goal))).split("/").any({ n => outs.contains(n) }) { each(path, around(goal)) } }
-                else if is_scope || leads_out(goal, deep) { let _ = outs.insert(e.name.clone()); each(path, goal) }
+                else if is_scope || e.name == ".bin" || leads_out(goal, deep) { let _ = outs.insert(e.name.clone()); each(path, goal) }
             }
         }
     }
@@ -341,16 +342,17 @@ pub fn way(guarded: Vec<std.bytes.Bytes>, path: [u8], root: str = "", drives: Ve
 
 /// The same, and whether that's into something `guarded`. Then it's only the name in there. Hound goes there step by step and never touches
 /// that: once a server is gone, the answer can take forever, and then not even `kill -9` ends Hound. If it `is_theirs`, links in there mean the
-/// same `/`, wherever `path` is. Once there's too much `work`, Hound stays away as well, because a stranger's 40 long links take a second.
+/// same `/`, wherever `path` is. Once there's too much `work`, Hound stays away as well, because a stranger can write thousands of long links.
 pub fn trail(guarded: Vec<std.bytes.Bytes>, path: [u8], root: str = "", drives: Vec<Drive> = [], left: u64 = 40, is_theirs: bool = false, work: std.sync.Atomic<u64> = std.sync.Atomic.new(ALMOST)) -> (std.bytes.Bytes, bool) needs { std.os.Libc, Sys } {
     let at = std.bytes.Bytes.from_vec(path.to_vec())
-    // Nobody has a path as long as a stranger can write into a `.git` file, where going step by step could take hours. And in a list of packages,
-    // there can be a zero byte, where the system stops reading.
+    // Nobody has a path as long as a stranger can write into a list of packages. And there can be a zero byte in it, where the system stops reading.
     if path.len > 8192 || std.bytes.find_byte(path, 0, path.len, 0) < path.len { return (at, true) }
     // For a program with its own `/`, such as in a container, Linux would follow a link such as `/work -> /data/work` from Hound's.
     if left == 40 && guarded.is_empty() && root.is_empty() { return (at, false) }
     // Where a folder is missing, macOS never gets to what comes after a `..`, but the long way does.
     if std.os.target() is .MacOs { if mac_straight(guarded, path) is .Some(it) && (it.1.ino != 0 || std.bytes.find(path, 0, path.len, b"/..") == path.len) { return (it.0, false) } }
+    // Going step by step through hundreds of folders in each other takes the square of that. Nobody has those either, but a stranger's archive can.
+    if path.len * std.bytes.count_byte(path, '/') > 1 << 19 { return (at, true) }
     let (its, is_below) = (std.bytes.of_str(root), inside(path, std.bytes.of_str(root)).is_some())
     let top = if is_below || is_theirs { root } else { "" }
     let first = if is_below { root.len() } else { 0 }
@@ -365,7 +367,7 @@ pub fn trail(guarded: Vec<std.bytes.Bytes>, path: [u8], root: str = "", drives: 
         if name.is_empty() || name == b"." || name == b".." { continue }
         let next = under(at, name)
         // Linux starts at `/` each time, so a long path takes longer.
-        if is_guarded || left == 0 || is_in(guarded, next) || (left < 40 && work.fetch_add(next.len(), .Relaxed) > ENOUGH) { is_guarded = true; at = next; continue }
+        if is_guarded || left == 0 || is_in(guarded, next) || work.fetch_add(next.len(), .Relaxed) > ENOUGH { is_guarded = true; at = next; continue }
         match (try LinuxSys.readlinkat(-1, ending_in_zero(next), mut target)) {
             .Ok(len) => {
                 let rest = under(at, target[0..len.to_u64()], top)
