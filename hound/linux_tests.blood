@@ -107,9 +107,11 @@ test "Hound keeps away from what may be on another computer, and from every disk
     }
 }
 
-test "on a Mac, capitals don't matter for what Hound leaves out" {
+test "on a Mac, neither capitals nor a folder's other names get past what Hound leaves out" {
     let folders: Vec<std.bytes.Bytes> = [bytes_of("/Users/me/Documents"), bytes_of("/Volumes/NAS")]
-    for (path, on_a_mac, elsewhere) in [("/Users/me/Documents/app", true, true), ("/users/me/documents", true, false), ("/volumes/nas/x", true, false), ("/Users/me/Documents2", false, false), ("/Volumes/OLD/x", false, false), ("/Users/me", false, false)] {
+    for (path, on_a_mac, elsewhere) in [("/Users/me/Documents/app", true, true), ("/users/me/documents", true, false), ("/volumes/nas/x", true, false), ("/Users/me/Documents2", false, false), ("/Volumes/OLD/x", false, false), ("/Users/me", false, false),
+        ("/System/Volumes/Data/Volumes/NAS/x", true, false), ("/system/volumes/data/users/me/documents", true, false), ("/System/Volumes/Data/Users/me", false, false), ("/System/Volumes/Data", false, false), ("/System/Volumes/Data2/Volumes/NAS", false, false),
+        ("/.vol/16777234/2/x", true, false), ("/.nofollow/Volumes/NAS", true, false), ("/.resolve/1/Volumes/NAS", true, false)] {
         assert "$path: ${is_in(folders, std.bytes.of_str(path), true)} ${is_in(folders, std.bytes.of_str(path), false)}" == "$path: $on_a_mac $elsewhere"
     }
 }
@@ -120,17 +122,18 @@ test "Hound doesn't follow a link that says it leads there" {
         defer { std.r#test.TempDir.close_quiet(move t) }
         let a = folder_at(std.bytes.of_str(t.path()))?.0.into_str_lossy()
         let _ = bash("cd '$a'; mkdir -p app/{src,node_modules/@me} nas/etc nasty libs/one pool; echo {} | tee app/package.json > nas/etc/os-release; ln -s nas/etc etc; ln -s /none/x pool/abs; ln -s ../../libs app/node_modules/@libs; ln -s nas net; ln -s '$a/net/x' more; ln -s ring ring; ln -s ./nas dotted; ln -s app/../nas//. turns; cd app/node_modules; ln -s ./../../nas/lib dot; ln -s ../src/../../nas/lib turn; ln -s ..//../nas/lib slashes; ln -s ../../dotted//lib dotted; ln -s ../../turns/lib turns; ln -s ../../net/lib net; ln -s ../../more/lib more; ln -s ../../ring ring; ln -s ../../lib near; ln -s ../../nasty nasty; ln -s ../src own; ln -s ../../nas/lib far; ln -s '$a/nas' all; ln -s ../../../nas/lib @me/far; ln -s ../../../lib @me/near; ln -s ..//..//../lib @me/odd; ln -s far/sub on; ln -s .//near//sub onwards; ln -s ../near/sub @me/on; ln -s @me/near/sub onscope; ln -s on/more onon; ln -s .pnpm/a@1/node_modules/a a; ln -s ../.bun/b@1/node_modules/@me/b @me/b; ln -s .store/c-1/package c; ln -s near same; mkdir .bin; ln -s ../far/a/cli.js .bin/a; ln -s ../@me/far/b/cli.js .bin/b; ln -s ../@libs/one/c/cli.js .bin/c; ln -s ../far/cli.js .bin/far; ln -s ../ms/bin/cli.js .bin/ms")?
-        // The ring leads nowhere. Behind the link for `@libs`, everything is outside. And a link can go on from another one, also in `.bin`. But most
-        // only lead to where pnpm, Bun or Yarn has the package, or to one beside them.
-        let all = ".bin/a .bin/b .bin/c @me/far @me/near @me/odd @me/on all dot dotted far libs/one more nasty near net on onon onscope onwards own same slashes turn turns"
-        for (guarded, links) in [("$a/nas", ".bin/c @me/near @me/odd @me/on libs/one nasty near onscope onwards own same"), ("$a/x", all.clone()), ("$a/app", ""), ("$a/app/node_modules/@me", all.replace("@me/far @me/near @me/odd @me/on ", "").replace("onscope ", "").replace(".bin/b ", ""))] {
+        // The ring leads nowhere. One link stands for all of `@libs`. And a link can go on from another one, also in `.bin`. But most only lead to
+        // where pnpm, Bun or Yarn has the package, or to one beside them.
+        let all = ".bin/a .bin/b .bin/c @libs @me/far @me/near @me/odd @me/on all dot dotted far more nasty near net on onon onscope onwards own same slashes turn turns"
+        for (guarded, links) in [("$a/nas", ".bin/c @libs @me/near @me/odd @me/on nasty near onscope onwards own same"), ("$a/x", all.clone()), ("$a/app", ""), ("$a/app/node_modules/@me", all.replace("@me/far @me/near @me/odd @me/on ", "").replace("onscope ", "").replace(".bin/b ", ""))] {
             let (found, closed): (Vec<str>, Vec<std.bytes.Bytes>) = ([], [std.bytes.Bytes.from_vec(std.bytes.of_str(guarded))])
             links_out(std.bytes.of_str("$a/app/src/../node_modules"), closed) { path, goal => if way(closed, under(around(path), goal)).is_some() { found.push(std.text.from_utf8_lossy(path).replace("$a/", "").replace("app/node_modules/", "")) } }
             found.sort()
             assert "$guarded: ${std.text.join(found, " ")}" == "$guarded: $links"
         }
-        // The name in there is clean, also if somebody has typed it with a slash at the end. And a program gets out of a folder that's gone.
-        for (path, there, is_guarded) in [("net/", "nas", true), ("net/x/.//../lib/", "nas/lib", true), ("nas/x/../../app", "app", true), ("missing/../nas", "nas", true), ("missing/nas", "missing/nas", false)] {
+        // The name in there is clean, also if somebody has typed it with a slash at the end. And a program gets out of a folder that's gone. A
+        // stranger's list of packages can also have a zero byte in a name. That's where the system stops reading, so it asks the drive.
+        for (path, there, is_guarded) in [("net/", "nas", true), ("net/x/.//../lib/", "nas/lib", true), ("nas/x/../../app", "app", true), ("missing/../nas", "nas", true), ("missing/nas", "missing/nas", false), ("nas\0/lib", "nas\0/lib", true)] {
             let (name, its) = trail([bytes_of("$a/nas")], std.bytes.of_str("$a/$path"))
             assert "$path: ${std.text.from_utf8_lossy(name)} $its" == "$path: $a/$there $is_guarded"
         }
@@ -160,17 +163,45 @@ test "Hound doesn't follow a link that says it leads there" {
     }
 }
 
-// Linux takes up to 4,095 characters for each link and never puts them together. A Mac's links are too short for this.
+// Linux never puts what links say together, so all of it can be longer than any path. A link has up to 4,095 characters, or 1,023 on XFS.
 @target(os: "linux")
 test "links with very long names that lead to a drive don't get past Hound" {
     provide { std.sys.Host, std.os.Libc, Sys } {
         let t = std.r#test.TempDir.with_prefix("hound")?
         defer { std.r#test.TempDir.close_quiet(move t) }
         let a = folder_at(std.bytes.of_str(t.path()))?.0.into_str_lossy()
-        let _ = bash("cd '$a'; mkdir -p nas/lib d; ln -s '${"d/../".repeat(780)}.' one; ln -s 'one/${"d/../".repeat(780)}nas' two")?
-        let path = "$a/two/${"lib/../".repeat(100)}lib"
+        for name in ["nas/lib", "d"] { std.sys.Fs.make_dir_all("$a/$name")? }
+        for i in 0..5 { std.sys.Fs.symlink("${if i == 0 { "" } else { "l${i - 1}/" }}${"d/../".repeat(200)}", "$a/l$i")? }
+        let path = "$a/l4/nas/${"lib/../".repeat(100)}lib"
         assert bash("cd '$path' && pwd -P")? == "$a/nas/lib\n"
         assert way([bytes_of("$a/nas")], std.bytes.of_str(path)) is .None
+        // Linux doesn't open a path as long as this one at once, but Blood does it step by step.
+        let far = std.bytes.of_str("$a/${"d/../".repeat(2_000)}nas/lib")
+        std.os.DirFd.close_quiet(move std.os.DirFd.open_path_bytes(far, true)?)
+        for nas in ["nas", "d/other"] { assert (try folder_at(far, [bytes_of("$a/$nas")])).is_err() }
+        assert (try folder_at(far)).is_err()
+    }
+}
+
+@target(os: "linux")
+test "however far a stranger's links lead, Hound stops after a moment" {
+    provide { std.sys.Host, std.os.Libc, Sys } {
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        let (a, long) = (folder_at(std.bytes.of_str(t.path()))?.0.into_str_lossy(), "x".repeat(200))
+        // Down through 500 folders and up again, 19 times.
+        let down = "d${"/a".repeat(500)}"
+        for name in ["end", down.clone(), long.clone()] { std.sys.Fs.make_dir_all("$a/$name")? }
+        for i in 0..19 {
+            std.sys.Fs.symlink("$a/${if i == 0 { "end" } else { "l${i - 1}" }}", "$a/$down/u$i")?
+            std.sys.Fs.symlink("$down/u$i", "$a/l$i")?
+        }
+        // The longest ones that somebody could really have.
+        for i in 0..39 { std.sys.Fs.symlink("$long/../${if i == 0 { "end" } else { "s${i - 1}" }}", "$a/s$i")? }
+        for link in ["l18", "s38"] {
+            assert folder_at(std.bytes.of_str("$a/$link"))?.0.into_str_lossy() == "$a/end"
+            for _ in 0..200 { assert way([bytes_of("$a/nas")], std.bytes.of_str("$a/$link")).is_some() == (link == "s38") }
+        }
     }
 }
 

@@ -134,17 +134,19 @@ test "where a project is mounted a second time, its links can lead elsewhere" {
         let t = std.r#test.TempDir.with_prefix("hound")?
         defer { std.r#test.TempDir.close_quiet(move t) }
         let a = t.path().clone()
-        let _ = bash("cd '$a'; mkdir -p {1,2}/{app,lib}/node_modules; echo {} | tee {1,2}/app/package.json; ln -s ../../lib 1/app/node_modules; ln -s ../../lib 2/app/node_modules")?
+        let _ = bash("cd '$a'; mkdir -p {1,2}/{app,lib,deep,my/one}/node_modules; echo {} | tee {1,2}/app/package.json; for i in 1 2; do ln -s ../../lib $$i/app/node_modules; ln -s ../../my $$i/app/node_modules/@my; ln -s ../../../deep $$i/my/one/node_modules; done")?
         let (all, seen): (Map<FileId, str>, Set<Vec<u8>>) = (Map.new(), Set.new())
-        for i in ["1", "2"] {
-            note(mut all, mut seen, [], [], "node", i, false, b"node", std.bytes.of_str("$a/$i/app"), std.bytes.of_str("$a/$i/app"), []) { path, _ =>
+        // The last one uses both.
+        for (i, words) in [("1", "node"), ("2", "node"), ("1", "node\0$a/2/app/x")] {
+            all = Map.new()
+            note(mut all, mut seen, [], [], "node", i, false, std.bytes.of_str(words), std.bytes.of_str("$a/$i/app"), std.bytes.of_str("$a/$i/app"), [], [], [""], words) { path, _ =>
                 // Only the number of the mount is another one.
                 let its = std.text.from_utf8_lossy(path)
-                let same = if its == "$a/2/app" || its == "$a/2/app/node_modules" { its.replace("$a/2", "$a/1") } else { its.clone() }
+                let same = if ["/app", "/app/node_modules", "/@my", "/one", "/one/node_modules"].any({ end => its.ends_with(end) }) { its.replace("$a/2", "$a/1") } else { its.clone() }
                 (number_at(std.bytes.of_str(same)), if its.starts_with("$a/2") { 2 } else { 1 })
             }
+            for n in ["1", "2"] { for name in ["lib", "deep"] { assert "$words $n/$name: ${all.contains(number_at(std.bytes.of_str("$a/$n/$name")))}" == "$words $n/$name: ${n == i || words != "node"}" } }
         }
-        assert [all.contains(number_at(std.bytes.of_str("$a/$i/lib"))) for i in ["1", "2"]] == [true, true]
     }
 }
 
@@ -282,6 +284,17 @@ test "Hound knows what a program uses in a network drive by its name there, what
         defer std.os.DirFd.close_quiet(move proc)
         let (id, _) = look_for(proc, [bytes_of("/proc/self/root/work"), bytes_of("$a/pool")], b"/proc/self/root/work/none/..//shop/src/", "/proc/self/root", [Drive { path: bytes_of("/proc/self/root/work"), goal: bytes_of("$a/pool") }], std.sync.Atomic.new(0), mut names)
         assert (id.ino, names.contains(named(std.bytes.of_str("$a/pool/shop/src")))) == (0, true)
+    }
+}
+
+test "many links to the same big folder don't make Hound look at everything in there again and again" {
+    provide { std.sys.Host, std.os.Libc, Sys } {
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        let _ = bash("cd '${t.path()}'; mkdir -p big app/node_modules next/node_modules; (cd big; mkdir {1..1000}; ln -s ../next 1/node_modules); ln -s ../../next app/node_modules; for i in {1..50}; do ln -s ../../big app/node_modules/@a$$i; ln -s ../../big/. next/node_modules/@b$$i; done")?
+        let (all, looks): (Map<FileId, str>, u64) = (Map.new(), 0)
+        note(mut all, mut Set.new(), [], [], "node", "1", false, b"", std.bytes.of_str("${t.path()}/app"), std.bytes.of_str("${t.path()}/app"), []) { path, _ => looks += 1; (number_at(path), 0) }
+        assert all.contains(number_at(std.bytes.of_str("${t.path()}/big/777"))) && looks < 5000
     }
 }
 

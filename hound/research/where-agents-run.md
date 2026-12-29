@@ -40,7 +40,7 @@ The links lead to where we found the layout: a list, or if it says so, notes, a 
 | [Claude Code’s cloud](https://code.claude.com/docs/en/cloud-environments) (docs), [GitHub’s runners](https://github.com/KaronLabs/ytdlp-korean-interface/blob/1fcdcbf2d3fa8f0374c17f12da36232d1d945e31/release/runtime/v2.19.1-karon.2/ffmpeg/evidence/job-104378132452.log) | One plain disk | Nothing | Looks at everything. **Real** |
 | [E2B, exe.dev, Freestyle, Cloudflare’s Sandbox](https://github.com/diggerhq/sandbox-fingerprinting/blob/43d34498353f7b593dbc8118f88f6efcb6728c7a/sandbox-comparison.md), [Tensorlake](https://github.com/diggerhq/sandbox-fingerprinting/blob/43d34498353f7b593dbc8118f88f6efcb6728c7a/tensorlake-fingerprint-findings.md), Cursor’s cloud agents | The same | Nothing | The same. **Code** |
 
-If `/` is an overlay, Hound leaves out what came with the image, because deleting it frees nothing, and says so. Hound names the drives that it leaves out. What to type for one, it only says if you stand in it, or if your home folder is there. In our boxes, a second disk with a made-up name stood in for shared folders and network drives.
+If `/` is an overlay, Hound leaves out what came with the image, because deleting it frees nothing, and says so. Hound names the drives that it leaves out, except for the system’s own. What to type for one, it only says if you stand in it, or if your home folder is there. In our boxes, a second disk with a made-up name stood in for shared folders and network drives.
 
 Two lists aren’t linked, because they show somebody’s name or account number: the one from Cursor, and a full one from AgentCore, with `/rom/overlay` in it.
 

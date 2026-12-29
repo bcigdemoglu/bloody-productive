@@ -72,8 +72,8 @@ pub fn npm_refusal(top: [u8], recipe: NpmList, guarded: Vec<std.bytes.Bytes> = [
         start = std.bytes.find(text, start, text.len(), std.bytes.of_str("\"$at\": {"))
         let (end, all): (u64, u64) = (start, 0)
         let (noted, wishes) = (wishes(text, mut end), wishes(std.bytes.of_str(own), mut all))
-        // Of 1,818 real ones, none needs more than a tenth of that.
-        work += end - start + wishes.len() * (noted.len() + wishes.len() + at.len() * at.len() / 64)
+        // Of 1,818 real ones, none needs more than a tenth of that. The names themselves can be long, too.
+        work += end - start + wishes.len() * (noted.len() + wishes.len() + at.len() * at.len() / 64) + (wishes.len() + at.len()) * own.len() / 256
         // It isn't a package from npm's list, but this says whether it's JSON. And npm can't follow a list without names, such as `["ms"]`.
         if work > ENOUGH || (try std.json.decode<Package>(own)) is .Err(_) || wishes.any({ w => w.1.is_empty() }) { return .Some(no) }
         for (kind, name, version) in wishes {
@@ -137,13 +137,19 @@ priv fn without(version: str, those: [u8]) -> str {
 }
 
 /// Whether Hound may ask for `path`, which is in one of npm's lists. Anybody can write one, and name a place in something `guarded`, or so many
-/// long ones that this alone takes hours. `work` counts that.
+/// long ones, or ones behind long links, that this alone takes hours. `work` counts that.
 pub fn may_ask(guarded: Vec<std.bytes.Bytes>, path: [u8], mut work: u64) -> bool needs { std.os.Libc, Sys } {
-    work += path.len * path.len / 16
-    work <= ENOUGH && way(guarded, path).is_some()
+    let all = std.sync.Atomic.new(work)
+    // With one link less than Linux allows, this goes step by step and counts, even if nothing is `guarded`.
+    let is_fine = !trail(guarded, path, "", [], 39, false, all).1
+    work = all.load(.Relaxed)
+    is_fine
 }
 
-priv const ENOUGH: u64 = 1 << 26
+pub const ENOUGH: u64 = 1 << 26
+
+/// Where that starts for the links behind one name. Real ones don't need a hundredth of what's left.
+pub const ALMOST: u64 = ENOUGH - (1 << 20)
 
 priv fn read_text(top: [u8], file: str, mut work: u64) -> str needs { std.os.Libc } {
     let text = (read_plain(under(top, std.bytes.of_str(file))) ?? std.bytes.Bytes.new()).into_str_lossy()

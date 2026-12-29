@@ -125,6 +125,28 @@ test "only what the recipe can do without may be missing in npm's cache" {
     }
 }
 
+test "however many packages a recipe has behind long links, Hound doesn't follow those for hours" {
+    provide { std.sys.Host, std.os.Libc, Sys } {
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        let a = folder_at(std.bytes.of_str(t.path()))?.0
+        let top = a.clone().into_str_lossy()
+        for name in ["d", "end"] { std.sys.Fs.create_dir("$top/$name")? }
+        // On XFS, a link has at most 1,023 characters. A Mac counts what's asked for behind it, too, and follows 32 of them.
+        let detour = "d/../".repeat(180)
+        for i in 0..30 { std.sys.Fs.symlink("$detour${if i == 0 { "end" } else { "l${i - 1}" }}", "$top/l$i")? }
+        assert folder_at(std.bytes.of_str("$top/l29"))?.0.into_str_lossy() == "$top/end"
+        for (place, count, is_fine) in [("l29", 100_000u64, false), ("end", 10_000, true), ("l0", 10, true)] {
+            let entries = ["\"$place/node_modules/n$i\":{\"resolved\":\"https://server/n.tgz\",\"integrity\":\"sha512-eA==\",\"optional\":true}" for i in 0..count]
+            let recipe = list_with(top, std.text.join(entries, ","))?
+            for drives in ["", "drive"] {
+                let guarded: Vec<std.bytes.Bytes> = [under(a, std.bytes.of_str(d)) for d in drives.split(" ") if !d.is_empty()]
+                assert is_in_npm_cache(a, recipe, a, guarded) == is_fine
+            }
+        }
+    }
+}
+
 test "a recipe for which Hound would need hours counts as one that it can't read" {
     provide { std.sys.Host, std.os.Libc, Sys } {
         let t = std.r#test.TempDir.with_prefix("hound")?
@@ -139,6 +161,8 @@ test "a recipe for which Hound would need hours counts as one that it can't read
             ("", "", "", "\"x\": {${names(60, ": {", "")}\"x\": \"$long\"${"}".repeat(61)}, ${names(60, ": {}", ", ")}", "Hound can't read one"),
             // A part that's very deep.
             ("", "", "\"dependencies\": {${many(500)}},", "\"one${"/".repeat(3_000)}\": {\"dependencies\": {${many(500)}}}, ${links(500)}", "Hound can't read one"),
+            // One like that, with a package whose name is very long.
+            ("", "", "\"dependencies\": {\"${long.repeat(6)}\": \"1\"},", "\"one${"/".repeat(3_000)}\": {}", "Hound can't read one"),
             // The project wants many packages, or many that lead to a part with a long file.
             (many(6_000), many(6_000), "", links(6_000), "Hound can't read package.json"), (many(60), "", "\"name\": \"$long\",", links(60), "Hound can't read package.json"),
         ] {

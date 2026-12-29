@@ -9,7 +9,7 @@ test "a package is the same as its archive, or it isn't" {
             ("", "echo 2 > ms/lib/index.js", "other lib/index.js"), ("", "echo 1 >> ms/lib/index.js", "other lib/index.js"), ("", "printf 1 > ms/lib/index.js", "other lib/index.js"), ("", "mv ms/lib/index.js .", "other lib/index.js"), ("", "mv ms/lib .", "other lib/index.js"),
             ("", "echo > ms/lib/mine", "more lib/mine"), ("", "ln -s index.js ms/lib/mine", "more lib/mine"), ("", "echo > ms/lib/mine; ln ms/lib/mine ms/lib/too", "more"), ("", "echo > ms/lib/mine; echo 2 > ms/lib/index.js", "other lib/index.js"), ("", "mv ms/lib/index.js .; ln -s ../../index.js ms/lib", "other lib/index.js"), ("", "mv ms/lib/index.js .; touch ms/lib/index.js", "other lib/index.js"), ("echo 2 > package/lib/z.js", "ln -f ms/lib/z.js ms/lib/index.js", "other"), ("touch package/empty", "mv ms/empty .; mkfifo ms/empty", "other empty"),
             // Or something else is there now: a folder, a link to a folder of their own, one to nothing, or a pipe.
-            ("", "mv ms/lib/index.js .; mkdir ms/lib/index.js", "other ."), ("", "mv ms/lib other; ln -s ../other ms/lib", "other ."), ("", "mv ms/lib other; ln -s ../other ms/lib; printf '\\177ELF' > other/index.js", "other ."), ("", "mv ms/lib/index.js .; ln -s nothing ms/lib/index.js", "other lib/index.js"), ("", "mv ms/lib/index.js .; mkfifo ms/lib/index.js", "other lib/index.js"),
+            ("", "mv ms/lib/index.js .; mkdir ms/lib/index.js", "other ."), ("", "mv ms/lib other; ln -s ../other ms/lib", "other lib"), ("", "mv ms/lib other; ln -s ../other ms/lib; printf '\\177ELF' > other/index.js", "other lib"), ("", "mv ms/lib/index.js .; ln -s nothing ms/lib/index.js", "other lib/index.js"), ("", "mv ms/lib/index.js .; mkfifo ms/lib/index.js", "other lib/index.js"),
             // A program took the place of a script, for Linux and for a Mac. The third one had been a program already.
             ("", "printf '\\177ELF' > ms/lib/index.js", "more lib/index.js"), ("", "printf '\\317\\372\\355\\376' > ms/lib/index.js", "more lib/index.js"), ("printf '\\177ELF1' > package/x", "printf '\\177ELF2' > ms/x", "other x"), ("head -c 65537 /dev/zero > package/x", "(head -c 65536 /dev/zero; printf '\\177ELF') > ms/x", "other x"), ("echo 1 > package/x", "printf '\\177ELF' > ms/lib/index.js; echo 2 > ms/x", "other x"),
             // Bun's script moves a program out of another package, to where two empty files are.
@@ -23,6 +23,8 @@ test "a package is the same as its archive, or it isn't" {
             ("echo a > package/.gitignore; echo b > package/.npmignore; add='.gitignore .npmignore'", "mv ms/.gitignore .", "same"), ("echo a > package/.gitignore; echo b > package/.npmignore; add='.npmignore .gitignore'", "mv ms/.gitignore .", "same"),
             // It mends the first line of a program that somebody wrote on Windows.
             ("printf '#!a\\r\\n1\\r\\n' > package/cli", "printf '#!a\\n1\\r\\n' > ms/cli", "same"), ("printf '#!a\\r\\n1\\r\\n' > package/cli", "printf '#!a\\r\\n1\\n' > ms/cli", "other cli"), ("printf 'abc\\r\\n' > package/cli", "printf 'abc\\n' > ms/cli", "other cli"), ("printf '#!a\\r\\n' > package/cli", "", "same"),
+            // Whatever else has a link in there stays what it is.
+            ("printf '#!a\\r\\n' > package/cli; echo 1 > package/x; add=cli", "printf '#!a\\n' > ms/cli; ln -s \"$$PWD/ms/x\" .bin", "same"),
             // Only that one, only if it has a link to that program, only if something's in between, and only if it isn't too long.
             ("printf '#!a\\n1\\r\\n' > package/cli", "printf '#!a\\n1\\n' > ms/cli", "other cli"), ("printf '#!abc\\n' > package/cli", "printf '#!ab\\n' > ms/cli", "other cli"), ("printf '#!a\\r\\n1' > package/x", "printf '#!a\\n1' > ms/x", "other x"), ("printf '#!\\r\\n1' > package/cli", "printf '#!\\n1' > ms/cli", "other cli"),
             ("printf '#!%2044s\\r\\n1' a > package/cli", "printf '#!%2044s\\n1' a > ms/cli", "same"), ("printf '#!%2045s\\r\\n1' a > package/cli", "printf '#!%2045s\\n1' a > ms/cli", "other cli"),
@@ -116,6 +118,27 @@ test "whatever an archive says, Hound doesn't break, and doesn't take a changed 
             if i % 4 == 0 { let at = random % packed.len(); packed[at] = packed[at] ^ 16 }
             std.sys.Fs.write("$a/a.tgz", packed)?
             assert as_packed(std.bytes.of_str("$a/a.tgz"), std.bytes.of_str("$a/ms"), folders).0 != .Same
+        }
+    }
+}
+
+test "however often an archive names a file, Hound doesn't go through all folders or links each time" {
+    provide { std.sys.Host, std.os.Libc, Sys } {
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        let a = t.path().clone()
+        let _ = bash("cd '$a'; export COPYFILE_DISABLE=1; mkdir -p package/node_modules/none node_modules/.bin node_modules/ms/node_modules; touch package/node_modules/none/x; printf '#!a\\r\\n' > package/cli; printf '#!a\\n' > node_modules/ms/cli; tar --format=ustar -cf none.tar package/node_modules/none/x; tar --format=ustar -cf cli.tar package/cli")?
+        for i in 0..20_000 { std.sys.Fs.create_dir("$a/node_modules/ms/node_modules/$i")? }
+        for i in 0..2_000 { std.sys.Fs.symlink("../ms/$i", "$a/node_modules/.bin/$i")? }
+        std.sys.Fs.symlink("../ms/cli", "$a/node_modules/.bin/z")?
+        let folders = all_folders("$a/node_modules/ms")
+        // The first one is empty, so there's nothing behind its name.
+        for (name, length, times) in [("none", 512u64, 200_000u64), ("cli", 1024, 50_000)] {
+            let (one, last, all) = (std.sys.Fs.read("$a/$name.tar")?, std.sys.Fs.read("$a/cli.tar")?, std.bytes.Bytes.new())
+            for _ in 0..times { all.push_bytes(one[..length]) }
+            all.push_bytes(last)
+            std.sys.Fs.write("$a/a.tgz", std.compress.gzip.compress(all))?
+            assert as_packed(std.bytes.of_str("$a/a.tgz"), std.bytes.of_str("$a/node_modules/ms"), folders).0 == .Same
         }
     }
 }
