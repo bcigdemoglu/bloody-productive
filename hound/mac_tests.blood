@@ -54,6 +54,24 @@ test "one question tells a Mac where a path leads, unless there's a link or a gu
 }
 
 @target(os: "macos")
+test "none of a folder's other names on a Mac leads a stranger's file past what Hound leaves out, but programs count with all of them" {
+    provide { std.sys.Host, std.os.Libc, Sys } {
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        let a = folder_at(std.bytes.of_str(t.path()))?.0.into_str_lossy()
+        let _ = bash("cd '$a'; mkfifo pipe; mkdir -p closed shop/node_modules; touch shop/package.json")?
+        let (shop, packages) = (facts_about(std.bytes.of_str("$a/shop"), 0)?.1.id, facts_about(std.bytes.of_str("$a/shop/node_modules"), 0)?.1.id)
+        for name in ["$a/shop", "$DATA$a/shop", "/.nofollow$a/shop", "/.resolve/0$a/shop", "/.vol/${shop.dev}/${shop.ino}"] {
+            assert "$name: ${way([bytes_of("$a/shop")], std.bytes.of_str("$name/any")).is_some()}" == "$name: false"
+            let number = bash("cd /; bash -c 'read -t 60 <> \"$$0\"' '$a/pipe' '$name/package.json' > /dev/null 2>&1 < /dev/null & echo $$!; sleep 0.3")?.trim().clone()
+            let all = in_use("self", mut [], [], std.sync.Atomic.new(0), [bytes_of("$a/closed")]) ?? Map.new()
+            let _ = bash("kill $number")?
+            assert "$name: ${all.get_view(packages) ?? "-"}" == "$name: bash (process $number)"
+        }
+    }
+}
+
+@target(os: "macos")
 test "guarded folders are left out until somebody names them" {
     provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
         let t = std.r#test.TempDir.with_prefix("hound")?
