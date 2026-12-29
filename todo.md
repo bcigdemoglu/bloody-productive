@@ -2,7 +2,7 @@
 
 **Only this page on `main` counts.** On a branch it can be old.
 
-**As of December 29, 2026, 08:46 UTC.** Hound 0.1.0 is finished. It’s on `main`, with an answer to every open issue, and its last rounds are green: [the quick checks](https://github.com/bcigdemoglu/bloody-productive/actions/runs/52473840774), [seven versions of Linux and three Macs](https://github.com/bcigdemoglu/bloody-productive/actions/runs/52473840777), and [a rehearsal of the release](https://github.com/bcigdemoglu/bloody-productive/actions/runs/52473838481). It isn’t published yet, because [only the owner can do that](#waits-for-the-owner).
+**As of December 29, 2026, 17:36 UTC.** Hound 0.1.0 is finished. It’s on `main`, with an answer to every open issue, and its last rounds are green: [the quick checks](https://github.com/bcigdemoglu/bloody-productive/actions/runs/52536553747), [seven versions of Linux and three Macs](https://github.com/bcigdemoglu/bloody-productive/actions/runs/52536553674), and [a rehearsal of the release](https://github.com/bcigdemoglu/bloody-productive/actions/runs/52536575340). It isn’t published yet, because [only the owner can do that](#waits-for-the-owner).
 
 **Who leads:** a Claude session of the owner’s. All branches here belong to it and its helpers. If this page is more than two days old and nobody answers in an [issue](https://github.com/bcigdemoglu/bloody-productive/issues), that session is gone, and so are its helpers. Then every line here is free. To lead, [ask the owner](AGENTS.md#if-you-lead).
 
@@ -41,6 +41,7 @@ You can go on with all of it now, on its branch.
 
 | What | How far |
 | --- | --- |
+| **What a stranger’s file can still do, and three rare borrowers,** on `claude/hound-next` (`8b8a466`) | *Nearly ready.* It cures what [`hound/checks.md`](hound/checks.md) leaves to the next version. What’s left: on a Mac, two of its small tests are red ([this rehearsal](https://github.com/bcigdemoglu/bloody-productive/actions/runs/52569744991)), “a copy can share a whole part of the project, and borrow further in” and “whoever borrows from more than 150 folders down can be anybody”. Probably only the tests are wrong: nothing is guarded in them, as it always is on a real Mac, so `add_link` in `check.blood` keeps a name that still has links in it. Prove that first. Then let the old and the new version judge the same random projects, and run the slow round. |
 | **Cargo,** on `claude/hound-cargo` | *Free.* Built, 80% of `target` goes. [Its page](https://github.com/bcigdemoglu/bloody-productive/blob/claude/hound-cargo/hound/ideas/cargo.md#whats-left) says what’s left, step by step. |
 | **Small things,** on `claude/hound-after` | *Ready.* Smaller code, and npm’s cache at another place. Bring in the new `main` first, and then Cargo. How to solve what clashes: `git show e71653f:todo.md`, “When you merge”. |
 | **Eight small holes,** on `claude/hound-small-holes` (`5280f25`) | *Ready.* Kimi, DeepSeek and one of ours found them, each has a red test and a cure. All are rare, such as a line break in a folder’s name, a submodule that borrows from its own worktree, or a link to all of npm’s folder for all projects. *Attack wanted:* the cures. |
@@ -74,7 +75,7 @@ You can go on with all of it now, on its branch.
 
 | Branch | What for |
 | --- | --- |
-| `claude/hound-next` | The next `main`, where whoever leads brings finished work together. Right now, it has nothing that `main` doesn’t have. |
+| `claude/hound-next` | The next `main`, where whoever leads brings finished work together. Right now, it has the cures in the first line of the table above. |
 | `claude/stoic-keller-llmhqb` | Rounds with models start here, when a `run.json` changes. **That can cost money.** |
 | `claude/hound-crowd`, `claude/hound-wide` | Tests for Cargo. Its page says what for. |
 | `claude/hound-start` | These pages. They go to `main` in small pull requests. |
