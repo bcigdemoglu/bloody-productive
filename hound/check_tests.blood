@@ -41,7 +41,7 @@ priv fn quiet_machine(a: str, hours: i64) -> Machine needs { std.sys.Clock, std.
 }
 
 /// Adds the links that a look at `folder` finds.
-priv fn Machine.follow(mut m: Machine, folder: str) needs { std.os.Libc, Sys, std.tasks.Tasks, std.sys.Stdio } fails { std.os.Errno } {
+priv fn Machine.follow(mut m: Machine, folder: str) needs { std.sys.Clock, std.os.Libc, Sys, std.tasks.Tasks, std.sys.Stdio } fails { std.os.Errno } {
     let it = folder_at(std.bytes.of_str(folder))?
     let outs: Vec<(std.bytes.Bytes, Vec<std.bytes.Bytes>)> = []
     look([Disk { path: it.0.clone(), room: room_at(it.0), is_minor: false, folders: [it] }]).add_links(mut outs)
@@ -808,17 +808,20 @@ test "git knows other copies of a project, and Hound finds what they borrow, how
         let a = t.path().clone()
         // These copies of `mono` borrow at their top, in a folder with capitals, and with one link for all packages. Or they share a part of the project that
         // has more in it, one that borrows, or a folder with everything. In a stranger's archive, git's list can also have `/`, and hundreds that are gone or in
-        // each other, hundreds of links in one can lead to the same folder with hundreds of links, and another project can say that it's a copy, too.
+        // each other, hundreds of links in one can lead to the same folder with hundreds of links, and hundreds of projects can say that they're copies,
+        // too, each by another name, or have a link to the same list.
         make_shop(a, "cd ..; git init -q mono; cd mono; git commit -q --allow-empty -m one; for i in top caps all part near up wide; do git worktree add -q ../$$i 2> /dev/null; done; cd ..
 for i in top caps/Apps/Web far/ui; do mkdir -p $$i/node_modules; ln -s '$a/shop' $$i/node_modules; done; mkdir all/apps near/libs; ln -s '$a/shop/node_modules' all/apps
 ln -s ../shop part/libs; ln -s ../../far/ui near/libs; ln -s .. up/libs; mkdir -p big/node_modules; for i in {1..300}; do ln -s ../big wide/p$$i; ln -s ../../shop big/node_modules/$$i; done
 deep=mono; for i in {1..100}; do deep=$$deep/n; mkdir -p $$deep mono/.git/worktrees/{in,gone}-$$i; echo \"$a/$$deep/.git\" > mono/.git/worktrees/in-$$i/gitdir; echo \"$a/gone/$$i/.git\" > mono/.git/worktrees/gone-$$i/gitdir; done
-mkdir evil mono/.git/worktrees/root; echo 'gitdir: $a/mono/.git' > evil/.git; echo /./.git > mono/.git/worktrees/root/gitdir")?
+mkdir evil mono/.git/worktrees/root; echo 'gitdir: $a/mono/.git' > evil/.git; echo /./.git > mono/.git/worktrees/root/gitdir
+for i in {1..100}; do mkdir -p more/$$i lists/$$i/.git; echo 'gitdir: ../../mono/.git' > more/$$i/.git; ln -s ../../../mono/.git/worktrees lists/$$i/.git; done")?
         for (copy, parts) in [("top", 0u64), ("top", 5000), ("caps", 0), ("caps", 5000), ("all", 5000), ("part", 0), ("near", 0), ("up", 0), ("wide", 0)] {
             let m = quiet_machine(a, 200)
             m.stores = [bytes_of("$a/$it/node_modules") for it in ["mono", "mono/apps", "mono/apps/web", "mono/libs/ui", "shop"]]
             for i in 0..100u64 { m.stores.push(bytes_of("$a/mono${"/n".repeat(i)}/node_modules")) }
             for i in 1..301u64 { m.stores.push(bytes_of("$a/mono/p$i/node_modules")) }
+            for i in 1..101u64 { m.stores.push(bytes_of("$a/more/$i/node_modules")); m.stores.push(bytes_of("$a/lists/$i/node_modules")) }
             for i in 0..parts { m.stores.push(bytes_of("$a/evil/$i/node_modules")) }
             m.using.insert(id_of("$a/$copy")?, "node (process 4711)")
             // Hound opens each folder on the way only once, whatever copies are around it, and whatever links lead there.
@@ -828,6 +831,37 @@ mkdir evil mono/.git/worktrees/root; echo 'gitdir: $a/mono/.git' > evil/.git; ec
             let next = m.right_now(.Some(m.using.clone()), FileId { dev: 0, ino: 0 }) ?? quiet_machine(a, 0)
             next.now = m.now
             assert "$copy, $parts: ${next.says(a, "shop")}" == "$copy, $parts: $STRANGER"
+        }
+    }
+}
+
+test "a copy can share a whole part of the project, and borrow further in" {
+    provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        let a = t.path().clone()
+        // On a Mac, a name has to be text, but on Linux, it can be `bücher` as an old Windows wrote it.
+        make_shop(a, "mkdir -p libs/web/ui/node_modules; for i in tree wood odd; do git worktree add -q ../$$i 2> /dev/null; done
+cd ..; mkdir -p shared/web/ui/node_modules forest/some/else/node_modules; ln -s ../../../../shop shared/web/ui/node_modules; ln -s ../../../../shop forest/some/else/node_modules; ln -s ../shared tree/libs; ln -s ../forest wood/libs
+{ mkdir -p {shop,odd}/$$'b\\374cher'/node_modules && ln -s ../../../shop odd/$$'b\\374cher'/node_modules; } 2> /dev/null || true")?
+        let odd = bytes_of("$a/shop/b")
+        odd.push_bytes([252u8])
+        odd.push_bytes(b"cher/node_modules")
+        let is_mac = std.os.macos()
+        for (place, named, most, answer) in [
+            ("tree/src", "", 1u64 << 60, STRANGER), ("odd/src", "", 1 << 60, if is_mac { "goes" } else { STRANGER }), ("cache", "", 1 << 60, "goes"),
+            // In here, the folder that borrows has a name that no part of the project has. So only a look at the whole machine finds it.
+            ("wood/src", "", 1 << 60, STRANGER), ("wood/src", "shop", 1 << 60, "goes"),
+            // A stranger's links can take minutes, so after a while, Hound doesn't follow more of them. But if somebody asks about this one, it takes the time.
+            ("tree/src", "", 0, UNSURE), ("cache", "", 0, UNSURE), ("tree/src", "shop", 0, STRANGER), ("cache", "shop", 0, "goes"),
+        ] {
+            let m = quiet_machine(a, 200)
+            m.stores = [bytes_of("$a/shop/node_modules"), bytes_of("$a/shop/libs/web/ui/node_modules"), odd.clone()]
+            if named.is_empty() { m.outs = [(bytes_of("$a/forest/some/else/node_modules"), [bytes_of("shop")])] } else { m.named = bytes_of("$a/$named") }
+            m.using.insert(id_of("$a/$place")?, "node (process 4711)")
+            let next = m.right_now(.Some(m.using.clone()), FileId { dev: 0, ino: 0 }, std.sync.Atomic.new(0u64), most) ?? quiet_machine(a, 0)
+            next.now = m.now
+            assert "$place, $named, $most: ${next.says(a, "shop")}" == "$place, $named, $most: $answer"
         }
     }
 }
@@ -859,8 +893,9 @@ test "Hound doesn't read the same thing again and again for a stranger's project
         let a = t.path().clone()
         make_shop(a, "mkdir -p parts/part/node_modules/.cache/{1..500} x/{1..3000}
 for i in {1..3000}; do echo \",\\\"node_modules/$$i\\\":{\\\"resolved\\\":\\\"x/$$i/../../parts/part\\\",\\\"link\\\":true}\"; done > ../more
-for list in package-lock.json node_modules/.package-lock.json; do sed 's/}}$$//' $$list > new; cat new ../more > $$list; echo '}}' >> $$list; done; rm new; git commit -qam two")?
-        // A recipe can name the same part thousands of times, and in any way.
+for list in package-lock.json node_modules/.package-lock.json; do sed 's/}}$$//' $$list > new; cat new ../more > $$list; echo '}}' >> $$list; done; rm new; git commit -qam two
+mkdir -p ../one/.git repos/{1..2000}; touch ../one/.git/{1..5000}; for i in {1..2000}; do echo 'gitdir: ../../../one/.git' > repos/$$i/.git; done")?
+        // A recipe can name the same part thousands of times, and in any way. And thousands of projects in this one can have the same big git folder.
         let m = quiet_machine(a, 200)
         m.until = std.sys.Clock.now() + 5000000000
         assert m.says(a, "shop") == "goes"

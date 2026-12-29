@@ -47,6 +47,14 @@ pub struct Links {
     pub scopes: Vec<(std.bytes.Bytes, Set<FileId>)> = [],
     /// The names of these folders. A stranger can have thousands of links to the same one.
     pub known: Set<Vec<u8>> = Set.new(),
+    /// When Hound has to stop following links, going by `std.sys.Clock.now()`, and 0 once it had to.
+    pub until: u64 = u64.MAX,
+}
+
+/// Whether Hound has to stop following links.
+priv fn Links.is_late(mut links: Links) -> bool needs { std.sys.Clock } {
+    if std.sys.Clock.now() > links.until { links.until = 0 }
+    links.until == 0
 }
 
 /// Who used a project last.
@@ -69,9 +77,9 @@ priv struct Use {
     priv saw_all: bool = true,
     /// Which folders above it Hound has read, and which parts they have: first the one above by the hash of its name, then the part by its own.
     priv above: Set<FileId> = Set.new(),
-    /// The folders that Hound has gone through, and those of git's. Whoever borrows packages can be in a folder that borrows some, too, hundreds of times.
+    /// The folders that Hound has gone through, those of git's with a `/` at the end of their names. Whoever borrows packages can be in a folder that
+    /// borrows some, too, hundreds of times.
     priv gone: Set<FileId> = Set.new(),
-    priv gits: Set<Vec<u8>> = Set.new(),
 }
 
 /// What speaks against deleting a folder.
@@ -116,18 +124,21 @@ priv fn Machine.is_far(m: Machine, path: [u8]) -> bool { m.mounts.any({ at => at
 /// folder could put up a question. All links in one folder among packages belong to the same project, so they share its path, with a `/` at the
 /// end. In a big repo, there can be 100,000 of them. One that `is_part` of a project, such as `libs`, counts as if it were among its packages, too, and
 /// stands for whatever is in there. It's one of the `steps`, and so is each name in there that counts.
-pub fn add_link(mut links: Links, guarded: Vec<std.bytes.Bytes>, path: [u8], steps: std.sync.Atomic<u64> = std.sync.Atomic.new(0), is_part: bool = false) needs { std.os.Libc, Sys } {
+pub fn add_link(mut links: Links, guarded: Vec<std.bytes.Bytes>, path: [u8], steps: std.sync.Atomic<u64> = std.sync.Atomic.new(0), is_part: bool = false) needs { std.sys.Clock, std.os.Libc, Sys } {
     let _ = steps.fetch_add(1, .Relaxed)
+    if links.is_late() { return }
     let place = if name_of(path) == b"node_modules" { std.bytes.Bytes.from_vec(path.to_vec()) } else { under(around(path), std.bytes.of_str(if is_part { "node_modules" } else { "" })) }
     if links.all.is_empty() || links.all[links.all.len() - 1].0.view_of() != place.view_of() { links.all.push((place, Set.new())) }
     let (there, is_guarded) = trail(guarded, path)
     // Such as `/mnt/pool/shop` in a pool of disks. Hound knows its own folders by that name, too.
-    let (goal, real): (Vec<FileId>, std.bytes.Bytes) = if is_guarded { (names_of(there, DEEP), there.clone()) } else if std.os.target() is .Linux && (try folder_at(there)) is .Ok((it, _)) { (names_of(it, DEEP), it) } else { ([], there.clone()) }
+    let goal: Vec<FileId> = if is_guarded { names_of(there, DEEP) } else { [] }
     if !is_guarded {
-        if (try std.os.stat_bytes(there)) is .Ok(s) { goal.push(FileId { dev: std.sys.stat_dev(s), ino: std.sys.stat_ino(s) }) }
+        // Through a stranger's links, each look at the same place can take milliseconds.
+        if std.os.target() is .Linux && (try folder_at(there)) is .Ok((real, e)) { goal = names_of(real, DEEP); goal.push(e.id); there = real }
+        else if (try std.os.stat_bytes(there)) is .Ok(s) { goal.push(FileId { dev: std.sys.stat_dev(s), ino: std.sys.stat_ino(s) }) }
         // With a `/` at the end, the name stands for whatever is in there.
         if is_part || name_of(path).starts_with(b"@") {
-            let all = under(real, b"")
+            let all = under(there, b"")
             goal.push(named(all))
             if links.known.insert(all.view_of().to_vec()) {
                 links.scopes.push((all, Set.new()))
@@ -143,26 +154,30 @@ pub fn add_link(mut links: Links, guarded: Vec<std.bytes.Bytes>, path: [u8], ste
 
 /// Adds the links in other copies of these projects, at the same places, wherever git says that those copies are. Each of the projects' folders, each copy,
 /// each folder in there on the way to such a place, and each link is one of the `steps`.
-pub fn Machine.add_copies(m: Machine, mut links: Links, steps: std.sync.Atomic<u64> = std.sync.Atomic.new(0)) needs { std.os.Libc, Sys } {
+pub fn Machine.add_copies(m: Machine, mut links: Links, steps: std.sync.Atomic<u64> = std.sync.Atomic.new(0)) needs { std.sys.Clock, std.os.Libc, Sys } {
     // The folders that git keeps for all copies of a project. And the names from there of those that have packages in one of them, and of those on the way,
-    // these also with a `/` at the end. On a Mac, the same folder can have a capital in one copy and none in another.
+    // these also with a `/` at the end. The last part of each comes with `//`. On a Mac, the same folder can have a capital in one copy and none in another.
     let (all, ways): (Set<Vec<u8>>, Set<FileId>) = (Set.new(), Set.new())
     for s in m.stores {
         let _ = steps.fetch_add(1, .Relaxed)
+        if links.is_late() { return }
         if project_of(around(s)) is .Some(p) && shared_by(p, m.guarded) is .Some(shared) {
             let _ = all.insert(shared.into_vec())
             let way = small(around(inside(s, p) ?? b""))
-            while !way.is_empty() && ways.insert(named(way)) { let _ = ways.insert(named(beside(way))); way.truncate(around(way).len) }
+            while !way.is_empty() && ways.insert(named(way)) { for its in [under(b"//", name_of(way)).view_of(), beside(way)] { let _ = ways.insert(named(its)) }; way.truncate(around(way).len) }
         }
     }
-    // The full names of all copies come to those.
-    let (known, waiting): (Set<Vec<u8>>, Vec<std.bytes.Bytes>) = (Set.new(), [])
+    // The full names of all copies come to those. The second one says whether a folder is behind a link.
+    let (known, waiting, buf): (Set<Vec<u8>>, Vec<(std.bytes.Bytes, bool)>, std.bytes.Bytes) = (Set.new(), [], std.bytes.Bytes.new())
     for shared in all.items_view() { for copy in copies_with(shared, m.guarded, steps) {
         let _ = steps.fetch_add(1, .Relaxed)
+        if links.is_late() { return }
         let (its, is_guarded) = trail(m.guarded, copy)
         let code = if is_guarded { std.os.EXDEV } else { match (try folder_at(its)) { .Ok((real, _)) => { its = real; 0 }, .Err(e) => e.code } }
         let is_deep = std.bytes.count_byte(its, '/') > DEEP
-        if code == 0 && !is_deep { let _ = ways.insert(named(small(its))); waiting.push(its); continue }
+        // A stranger's list can also say `/`, and that isn't one.
+        if its.len() == 1 { continue }
+        if code == 0 && !is_deep { let _ = ways.insert(named(small(its))); waiting.push((its, false)); continue }
         // Nobody knows what's in there, but maybe who works there. A stranger's `.git` can name the same one thousands of times.
         let name = under(its, b"")
         name.push_bytes(shared)
@@ -170,21 +185,30 @@ pub fn Machine.add_copies(m: Machine, mut links: Links, steps: std.sync.Atomic<u
     } }
     // Hundreds of copies can have hundreds of parts, and a stranger's archive thousands of both, and copies in copies. So Hound doesn't ask for each part in
     // each copy, but goes through the folders that are really there, and only once.
-    while waiting.try_pop() is .Some(here) {
+    while waiting.try_pop() is .Some((here, is_behind)) {
         let _ = steps.fetch_add(1, .Relaxed)
-        // Where the names start in each copy around it. A stranger's list can also say `/`, and that isn't one.
+        if links.is_late() { return }
+        // Where the names start in each copy around it.
         let (name, starts): (Vec<u8>, Vec<u64>) = (small(here).into_vec(), [])
-        for i in 2..name.len() + 1 { if (i == name.len() || name[i] == '/') && ways.contains(named(name[0..i])) { starts.push(i + 1) } }
+        for i in 1..name.len() + 1 { if !is_behind && (i == name.len() || name[i] == '/') && ways.contains(named(name[0..i])) { starts.push(i + 1) } }
         if (starts.contains(name.len() + 1) && !known.insert(here.view_of().to_vec())) || m.is_guarded(here) { continue }
         m.add_packages(mut links, here, steps)
-        if is_on_way(ways, starts, under(name, b"")) { for e in names_at(here) {
-            let next = under(here, std.bytes.of_str(e.name))
-            if !(e.kind is .Dir || e.kind is .Symlink) || !is_on_way(ways, starts, small(next)) { continue }
-            if e.kind is .Dir { waiting.push(next); continue }
-            // An agent's copy can share a whole part of the project. And in a stranger's, thousands of links can lead to the same big folder.
-            add_link(mut links, m.guarded, next, steps, true)
-            if way(m.guarded, next) is .Some(there) && (try folder_at(there)) is .Ok((real, _)) && known.insert(under(real, b"").into_vec()) { m.add_packages(mut links, real, steps) }
-        } }
+        if !is_behind && !is_on_way(ways, starts, under(name, b"")) { continue }
+        let _ = read_at(here, mut buf, m.guarded) { name, e =>
+            let next = under(here, name)
+            // An agent's copy can share a whole part of the project. And in a stranger's, thousands of links can lead to the same big folder. So behind a
+            // link, whatever is called like something on any way counts, and only once.
+            if !(if is_behind { ways.contains(named(under(b"//", small(name)))) } else { is_on_way(ways, starts, small(next)) }) { return }
+            if !e.is_folder {
+                if kind(next) != LINK { return }
+                add_link(mut links, m.guarded, next, steps, true)
+                if links.is_late() { return }
+                let .Ok((real, _)) = (try folder_at(next, m.guarded)) else { return }
+                next = real
+            }
+            let is_in_there = is_behind || !e.is_folder
+            if !is_in_there || std.bytes.count_byte(next, '/') <= DEEP && known.insert(under(next, b"").into_vec()) { waiting.push((next, is_in_there)) }
+        }
     }
 }
 
@@ -192,7 +216,7 @@ pub fn Machine.add_copies(m: Machine, mut links: Links, steps: std.sync.Atomic<u
 priv fn is_on_way(ways: Set<FileId>, starts: Vec<u64>, path: [u8]) -> bool { starts.any({ i => ways.contains(named(path[i..path.len])) }) }
 
 /// Adds the links among the packages in `folder`, or the one that leads to all of them.
-priv fn Machine.add_packages(m: Machine, mut links: Links, folder: [u8], steps: std.sync.Atomic<u64>) needs { std.os.Libc, Sys } {
+priv fn Machine.add_packages(m: Machine, mut links: Links, folder: [u8], steps: std.sync.Atomic<u64>) needs { std.sys.Clock, std.os.Libc, Sys } {
     let (store, target) = (under(folder, b"node_modules"), [0u8; 4096])
     if link_in(m.guarded, store, "", mut target).is_some() { add_link(mut links, m.guarded, store, steps) } else { links_out(store, m.guarded) { path, _ => add_link(mut links, m.guarded, path, steps) } }
 }
@@ -215,6 +239,7 @@ pub fn Machine.check(m: Machine, project: [u8], folders: Vec<std.bytes.Bytes>, l
     if cases.any({ c => c.doubt.is_empty() }) {
         // Copies for agents often share the packages of another one. And a third one can have a link to such a copy, as after
         // `npm link`. So Hound asks again until nobody new turns up.
+        if m.links.until == 0 { u.saw_all = false }
         let (left, before, asked, users): (Vec<u64>, u64, Set<Vec<u8>>, Set<Vec<u8>>) = ([i for i in 0..m.links.all.len()], ~0, Set.new(), Set.new())
         while left.len() < before && !m.is_late() {
             before = left.len()
@@ -234,7 +259,10 @@ pub fn Machine.check(m: Machine, project: [u8], folders: Vec<std.bytes.Bytes>, l
                         if end + 13 < link.len() && is_npms_own(under(user, b"node_modules")) { continue }
                         user = project_of(user) ?? user
                     }
-                    if users.insert(user.to_vec()) { u.look(m, user, true) }
+                    if !users.insert(user.to_vec()) || m.is_late() { continue }
+                    u.look(m, user, true)
+                    // And whoever has a link to a folder around that one, such as a copy to a whole part of the project.
+                    if std.bytes.count_byte(user, '/') <= DEEP { for i in 1..user.len { if user[i] == '/' { let _ = u.all.insert(named(user[0..i + 1]), 0) } } }
                 } } }
                 !is_user
             }
@@ -314,7 +342,7 @@ priv fn Machine.is_late(m: Machine) -> bool needs { std.sys.Clock } { std.sys.Cl
 priv fn Machine.is_guarded(m: Machine, path: [u8]) -> bool { is_in(m.guarded, path) }
 
 /// Goes through everything in `folder`, and notes who used it. If it only `borrows` packages, those of its own don't count, whatever made them.
-priv fn Use.look(mut u: Use, m: Machine, folder: [u8], borrows: bool = false) needs { std.os.Libc, Sys } {
+priv fn Use.look(mut u: Use, m: Machine, folder: [u8], borrows: bool = false) needs { std.sys.Clock, std.os.Libc, Sys } {
     if m.is_guarded(folder) { u.saw_all = false; u.note_name(m, folder); return }
     let .Ok((top, start)) = (try folder_at(folder)) else { u.saw_all = false; return }
     // In a pool, one project can lie on several disks, so no date on one of them proves that nobody uses it.
@@ -345,7 +373,12 @@ priv fn Use.look(mut u: Use, m: Machine, folder: [u8], borrows: bool = false) ne
             note_use(mut u, m, e, false, is_git && name == b"index")
             // Often, a copy that an agent made in a container points to a folder that's only there.
             if name == b".git" {
-                if git_folder(here, m.guarded) is .Some(git) { if !is_missing(git) && u.gits.insert(git.view_of().to_vec()) { waiting.push((git, true)) } } else if git_folder(here).is_some() { u.saw_all = false }
+                if m.is_late() { return }
+                if git_folder(here, m.guarded) is .Some(git) { match (try folder_at(git, m.guarded)) {
+                    // Hundreds of projects in there can have the same one, each by another name.
+                    .Ok((real, its)) => if u.gone.insert(id_at_place(its.id, under(real, b""))) { waiting.push((real, true)) },
+                    .Err(_) => if !is_missing(git) { u.saw_all = false },
+                } } else if git_folder(here).is_some() { u.saw_all = false }
                 return
             }
             // Whoever works in a copy in there counts, even if it has packages of its own. Only what's in those doesn't.

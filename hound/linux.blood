@@ -249,11 +249,12 @@ pub fn read_folder(folder: std.os.DirFd, mut buf: std.bytes.Bytes, asks: bool, e
 /// somebody whose `/` is at `root`, and who has these `drives`.
 pub fn links_out(store: [u8], closed: Vec<std.bytes.Bytes>, root: str = "", drives: Vec<Drive> = [], each: ([u8], [u8]) -> () from {}) needs { std.os.Libc, Sys } {
     // The tools in `.bin` come last, because one can go on from any of these links, such as `../monorepo/packages/tool/cli.js`. In most projects,
-    // nothing leads out, and nobody has to read hundreds of them.
+    // nothing leads out, and nobody has to read hundreds of them. If `.bin` itself is a link, that says enough. In a stranger's archive, thousands of
+    // these can lead to the same folder.
     let (target, outs, waiting): ([u8; 4096], Set<str>, Vec<(std.bytes.Bytes, u64)>) = ([0u8; 4096], Set.new(), [(under(store, b".bin"), 2), (std.bytes.Bytes.from_vec(store.to_vec()), 1)])
     while waiting.try_pop() is .Some((next, depth)) {
         let are_tools = waiting.is_empty()
-        if are_tools && outs.is_empty() { return }
+        if are_tools && (outs.is_empty() || outs.contains(".bin")) { return }
         let .Some(here) = way(closed, next, root, drives) else { continue }
         let deep = depth
         if deep == 1 && unlisted(here) is .Some(real) {
@@ -269,7 +270,7 @@ pub fn links_out(store: [u8], closed: Vec<std.bytes.Bytes>, root: str = "", driv
             else if is_link && link_text(path, mut target) is .Some(goal) {
                 // Node looks for packages from the tool's folder upwards. If that's one of the links, Hound has already gone there.
                 if are_tools { if std.text.from_utf8_lossy(around(around(goal))).split("/").any({ n => outs.contains(n) }) { each(path, around(goal)) } }
-                else if is_scope || leads_out(goal, deep) { let _ = outs.insert(e.name.clone()); each(path, goal) }
+                else if is_scope || e.name == ".bin" || leads_out(goal, deep) { let _ = outs.insert(e.name.clone()); each(path, goal) }
             }
         }
     }
