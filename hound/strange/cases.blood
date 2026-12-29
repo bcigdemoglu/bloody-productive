@@ -43,8 +43,10 @@ priv const IMAGE: str = "$MAKE; disk 60G ../host; cp -r . ../host/low; cd ../hos
 /// A machine with a network drive whose server is gone. Nobody answers what programs ask this one, so everything that waits for it hangs.
 priv const GONE: str = "mkdir nas; (exec 9<>/dev/fuse; mount -i -t fuse -o fd=9,rootmode=40000,user_id=0,group_id=0,allow_other gone nas; exec sleep 99) &> /dev/null & sleep 0.3; timeout -s KILL 1 stat nas && { echo 'its server answers' >&2; exit 1; }; fallocate -l 1G home/me/mine";
 
-/// Old projects, one of them with a link to it from somebody else, and a network drive at `/mnt` that isn't there yet.
-priv const DRIVE: str = "cd ..; cp --sparse=always ../old.img .; mount -o loop old.img root; cd root; mkdir -p dev mnt home/me/app/node_modules; cp -a /dev/fuse dev; ln -s ../../shop home/me/app/node_modules";
+/// Projects that nobody has used for two months.
+priv const OLD: str = "cd ..; cp --sparse=always ../old.img .; mount -o loop old.img root; cd root";
+/// The same, one of them with a link to it from somebody else, and a network drive at `/mnt` that isn't there yet.
+priv const DRIVE: str = "$OLD; mkdir -p dev mnt home/me/app/node_modules; cp -a /dev/fuse dev; ln -s ../../shop home/me/app/node_modules";
 /// Its server runs on this machine, as with sshfs. It answers until there's a file called `quiet`.
 priv const SERVER: str = "unshare --root=. --wd=/ /sleep drive /mnt /quiet 0 &> /dev/null & until mountpoint -q mnt; do sleep 0.1; done;";
 
@@ -219,7 +221,30 @@ pub fn cases(is_old: bool) -> Vec<Case> {
         Case {
             about: "a sandbox without /proc",
             build: "disk 60G data; fallocate -l 1G data/model; fallocate -l 1G home/me/mine",
-            looks: "/", shows: ["/home/me/mine", "Nothing can go, because Hound couldn't find out which programs are running."], has_proc: false,
+            looks: "/", shows: ["/home/me/mine", "Nothing can go, because Hound couldn't find out which programs are running.\n"], has_proc: false,
+        },
+        Case {
+            // One user and a list of programs of its own, as in Claude Code's and Codex's. Root makes it, because Ubuntu 24.04 can forbid others to. In there,
+            // nobody can change their groups, so instead of that, Hound gets mounts of its own.
+            about: "a sandbox that hides a server from somebody who names its project",
+            build: OLD, limit: "inside /home/me/shop; own() { unshare --map-root-user --pid --fork --kill-child --mount-proc=proc \"$${@/--set?id=0/--mount}\"; }; own",
+            looks: "", shows: ["\nNothing was deleted.\n\nHound couldn't find out which programs are running, so it leaves the rest alone. Outside of this sandbox, it can find out.\n"], words: "clean /home/me/shop", code: 1,
+        },
+        Case {
+            // For root, bubblewrap keeps all users. This is a shell with that name.
+            about: "a sandbox that root made, and somebody who only looks",
+            build: "$OLD; cp $$(type -P bash) bwrap", limit: "inside /home/me/shop; unshare --pid --fork --kill-child --mount-proc=proc ./bwrap -c '\"$$@\"; exit' bwrap",
+            looks: "", shows: ["\nNothing can go, because Hound couldn't find out which programs are running. Outside of this sandbox, it can find out.\n"], words: "/home/me/shop",
+        },
+        Case {
+            about: "the same server, and no sandbox that hides it",
+            build: OLD, limit: "inside /home/me/shop;",
+            looks: "", shows: ["\nNothing was deleted.\n", "  /home/me/shop/node_modules    sleep (process 2) is running in there. A person decides.\n"], hides: ["sandbox", "couldn't"], words: "clean /home/me/shop",
+        },
+        Case {
+            about: "a container with programs of its own, and an old project that nobody uses",
+            build: OLD, limit: "unshare --pid --fork --kill-child --mount-proc=proc",
+            looks: "", shows: ["\nDeleted. ", "  /home/me/shop/node_modules    \"npm ci\" next to it brings it back from npm's cache\n"], hides: ["sandbox", "couldn't"], words: "clean /home/me/shop",
         },
         Case {
             about: "a program that may open only 64 files, and folders 80 deep",
