@@ -1,6 +1,6 @@
 # Bloody Productive
 
-Tiny tools written in [Blood](https://github.com/anomalyco/blood), a new systems language. The first is Hound, a command-line tool to find what’s filling a disk and clear it safely. AI agents come first, people second. Macs, cloud agents and other cloud machines matter equally. Hound works, but it isn’t released yet.
+Tiny tools written in [Blood](https://github.com/anomalyco/blood), a new systems language. The first is Hound, a command-line tool to find what’s filling a disk and clear it safely. AI agents come first, people second. Macs, cloud agents and other cloud machines matter equally. Hound works, and it’s released.
 
 ## Start here
 
@@ -65,7 +65,7 @@ Our guiding principle: when in doubt, pick what would have helped these people.
 - `hound/strange/`: little machines that are strange in one way each, and Hound getting killed on them
 - `hound/race/`: Hound against `rm -rf`, and against models without it
 - `.github/steps.blood`: what GitHub’s workflows do, and you can type, too
-- `hound/install.md` and `hound/release.md`: how people will get Hound, and how a release goes out
+- `hound/install.md` and `hound/release.md`: how people get Hound, and how a release goes out
 - `hound/ideas/`: open ideas
 - `diary.md`: what surprised us, short and dated. It’s long, so search it for what you’re about to touch, such as `grep -i overlay diary.md`. And add yours.
 

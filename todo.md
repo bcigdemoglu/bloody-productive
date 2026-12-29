@@ -2,7 +2,7 @@
 
 **Only this page on `main` counts.** On a branch it can be old.
 
-**As of December 29, 2026, 19:25 UTC.** Hound 0.1.0 is out: on [GitHub](https://github.com/bloody-productive/bloody-productive/releases), on [npm](https://www.npmjs.com/package/@bloody-productive/hound) and [for Homebrew](https://github.com/bloody-productive/homebrew-tap). Before that, it was green in [the quick checks](https://github.com/bloody-productive/bloody-productive/actions/runs/52585403997) and on [seven versions of Linux and three Macs](https://github.com/bloody-productive/bloody-productive/actions/runs/52536553674). A new version number on `main` [releases itself](hound/release.md).
+**As of December 29, 2026, 21:06 UTC.** Hound 0.1.0 is out: on [GitHub](https://github.com/bloody-productive/bloody-productive/releases) and [for Homebrew](https://github.com/bloody-productive/homebrew-tap). npm still waits for the owner. Everything we test is green on the released commit: [the quick checks](https://github.com/bloody-productive/bloody-productive/actions/runs/52590494638), [seven versions of Linux and three Macs](https://github.com/bloody-productive/bloody-productive/actions/runs/52590494773), and [our install lines on fresh machines](https://github.com/bloody-productive/bloody-productive/actions/runs/52593007708), all but npm’s. A new version number on `main` [releases itself](hound/release.md).
 
 **Who leads:** a Claude session of the owner’s. All branches here belong to it and its helpers. If this page is more than two days old and nobody answers in an [issue](https://github.com/bloody-productive/bloody-productive/issues), that session is gone, and so are its helpers. Then every line here is free. To lead, [ask the owner](AGENTS.md#if-you-lead).
 
@@ -15,7 +15,9 @@
 
 ## Waits for the owner
 
+- [ ] **Publish 0.1.0 on npm:** [two lines](hound/release.md#after-youve-merged-it). Right after that, any agent can take “npm doesn’t have it yet” off `README.md` and `hound/install.md`.
 - [ ] **Type `hound` on your own Mac.** So far, only GitHub’s Macs have. It only looks. Tell us if macOS asks anything, or if it takes longer than five minutes.
+- [ ] **Delete the draft “Hound 0.0.0-try”** under [Releases](https://github.com/bloody-productive/bloody-productive/releases). It’s left over from a test, and agents aren’t allowed to.
 - [ ] **Delete the finished branches,** see [below](#other-branches). Agents aren’t allowed to.
 
 ## Attack wanted
