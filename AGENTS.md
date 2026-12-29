@@ -24,7 +24,7 @@ One agent leads at a time, and the owner says who. The owner is whoever has the 
 3. **Give out pieces that don’t touch each other,** each with a branch of its own. Whoever builds one doesn’t attack it.
 4. **Decide what’s a hole and what’s a limit.** When in doubt, it’s a hole.
 5. **Merge what’s green and has been attacked,** one at a time, with a merge commit. Then run everything again, because two good changes can be wrong together.
-6. **Ask the owner** before you spend money, publish anything, delete a branch, or merge into `main` for the first time.
+6. **Ask the owner** before you spend money, publish anything, delete a branch, or merge into `main` for the first time. Merging a new version number publishes it, so leave that click to an admin of this repo.
 
 ## Why this exists
 
@@ -65,7 +65,7 @@ Our guiding principle: when in doubt, pick what would have helped these people.
 - `hound/strange/`: little machines that are strange in one way each, and Hound getting killed on them
 - `hound/race/`: Hound against `rm -rf`, and against models without it
 - `.github/steps.blood`: what GitHub’s workflows do, and you can type, too
-- `hound/install.md` and `hound/release.md`: how people will get Hound, and what only the owner can do
+- `hound/install.md` and `hound/release.md`: how people will get Hound, and how a release goes out
 - `hound/ideas/`: open ideas
 - `diary.md`: what surprised us, short and dated. It’s long, so search it for what you’re about to touch, such as `grep -i overlay diary.md`. And add yours.
 
