@@ -1,6 +1,6 @@
 # Cargo’s part of `target`
 
-**Hound deletes most of four folders that Cargo makes. This is why it’s these four, and what we found out on the way.** What it checks before that is [on another page](../checks.md#whats-different-with-cargo). We tried all this on 25 and 26 December 2026 with Cargo 1.97, 1.99 and 1.101, on Linux and the last two on macOS 15.
+**Hound deletes most of four folders that Cargo makes. This is why it’s these four, and what we found out on the way.** What it checks before that is [on another page](../checks.md#whats-different-with-cargo). We tried all this in the last week of December 2026 with Cargo 1.97, 1.99 and 1.101, on Linux and the last two on macOS 15.
 
 ## Why these four
 
@@ -17,7 +17,7 @@ They lie right beside a `.cargo-lock`, such as in `target/debug` or `target/<sys
 After an update to 1.100, the old ones stay there, and nobody uses them. One project grew from 125 to 248 MB that way.
 
 - **They’re most of `target`.** Hound took 80% of it in 12 known projects, 10 of 12.4 GB, from 60% (fd) to 91% (zoxide, hyperfine). 26 worktrees of one project took [105 GB](https://github.com/rust-lang/cargo/issues/16804).
-- **All 12 came back without the internet,** as quickly as the first time: in 10 seconds (ripgrep) to 2 minutes (gitui). So did two new Tauri projects ([measured](https://github.com/bloody-productive/bloody-productive/actions/runs/51973181616)).
+- **All 12 came back without the internet,** as quickly as the first time: in 10 seconds (ripgrep) to 2 minutes (gitui). So did two new Tauri projects ([measured](https://github.com/bloody-productive/bloody-productive/actions/runs/52725048261)).
 - **Each folder can go, stay or come back alone,** and so can any part of them. We tried every mix of missing folders, and 3,035 random mixes of missing files.
 - **But not what a build script wrote.** With only a few of those files gone, Cargo believed its own notes that all was there. `cargo build` failed, and trying again didn’t help. So they stay, all of them. That’s 2% of `target` in those projects, but a third in fd, whose script compiles a library written in C.
 - **And not in any order.** If `query-cache.bin` is gone from `incremental` and `dep-graph.bin` is still there, the compiler itself crashes at every build until somebody deletes that folder.
@@ -54,12 +54,10 @@ The seam itself is one function. `Case.walk` goes through a folder, checks what 
 
 ## What’s left
 
-**This part is for whoever goes on from here, and goes away before the merge.** The code is written, and it has everything that’s new in 0.1.1. All small tests are green on Linux, and [the slow checks](https://github.com/bloody-productive/bloody-productive/actions/runs/52729848874) were green on macOS 15, 26 and 27.
+**This part is for whoever goes on from here, and goes away before the merge.** The code is written, and it has everything that’s new in 0.1.1, and npm’s cache at another place. On December 30, all small tests, all strange machines, the kills and the trials were green on our x64 machine.
 
 **How to check it:** [the table in `attack.md`](../../attack.md) says how to start each test. Also `blood check` and `blood lint *.blood` in `hound/strange/` and `hound/trials/`. A push that touches the code starts “Hound checks” and “Hound trials”. “Hound slow checks” has the Macs and the older versions of Linux, and somebody has to start it by hand on this branch.
 
-1. **Run the slow checks again.** All seven older versions of Linux were red, because two of our tests couldn’t work there. Now they should. In the trials on Linux 6.1, the project `updated` also stayed, and we don’t know why yet.
-2. **Run [the large round](https://github.com/bloody-productive/bloody-productive/actions/runs/52725570610) again,** from `claude/hound-wide-2-try`. It lost 10 files in 25,325 rounds, all in one way: something landed, Hound was killed while it was deleting, and another one came. That one now looks for such files first.
-3. **Read what no test notices.** [One round](https://github.com/bloody-productive/bloody-productive/actions/runs/52730202175) took out each of the 923 conditions that are new with Cargo, one at a time.
-4. **Bring in `claude/hound-after`,** so that Hound finds npm’s cache at another place, too.
-5. **Finish the pages:** `Hound.md`, `hound/checks.md`, `hound/install.md`, `README.md`, `hound/npm/package.json`, the diary and this one. Then delete `hound/known/` and `.github/workflows/hound-known.yml`, and let somebody read it all who has never seen it.
+1. **Run the slow checks again.** [The last ones](https://github.com/bloody-productive/bloody-productive/actions/runs/52739365037) were green on all three Macs and on five of seven older versions of Linux. The other two were red because of a mistake in our trials that’s cured now.
+2. **Read [the large round](https://github.com/bloody-productive/bloody-productive/actions/runs/52739742107),** from `claude/hound-wide-2-try`. Before the cure, it lost 10 files in 25,325 rounds. With it, none so far, but one of its 12 jobs hangs, and we don’t know yet why. And three times on a completely full disk, what somebody had just written wasn’t there afterwards. `claude/hound-mend-try` asks whether the disk had room for it.
+3. **Finish the pages:** `Hound.md`, `hound/checks.md`, `hound/install.md`, `README.md`, `hound/npm/package.json`, the diary and this one. Then delete `hound/known/` and `.github/workflows/hound-known.yml`, and let somebody read it all who has never seen it.

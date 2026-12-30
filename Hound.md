@@ -30,7 +30,7 @@ Two kinds of folders so far: npm’s `node_modules`, and four that Cargo makes. 
 
 On a Mac, projects in iCloud or Dropbox also need their name, because the packages then go on your other machines, too. On Linux, Hound doesn’t notice those. And on a machine that shows several disks as one, such as with Unraid or mergerfs, you have to name every project, and by its own disk, such as `/mnt/disk1/shop`. `hound` says which ones do, and why.
 
-**In a Rust project,** `build`, `deps`, `incremental` and `.fingerprint` go, such as those in `target/debug`, if git tracks `Cargo.toml` there and every file has a name that Cargo or the compiler gives. Finished programs stay, and so does whatever a build script wrote. `cargo build` makes the rest again, and needs the internet only if it did before. In 12 known projects, that was 80% of `target`, and all 12 came back without the internet ([measured](https://github.com/bloody-productive/bloody-productive/actions/runs/51973181616)).
+**In a Rust project,** `build`, `deps`, `incremental` and `.fingerprint` go, such as those in `target/debug`, if git tracks `Cargo.toml` there and every file has a name that Cargo or the compiler gives. Finished programs stay, and so does whatever a build script wrote. `cargo build` makes the rest again, and needs the internet only if it did before. In 12 known projects, that was 80% of `target`, and all 12 came back without the internet ([measured](https://github.com/bloody-productive/bloody-productive/actions/runs/52725048261)).
 
 [Every check, and what went wrong without it](hound/checks.md). Another kind of folder joins once a test has deleted a real one and brought it back.
 
