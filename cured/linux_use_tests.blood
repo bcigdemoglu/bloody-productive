@@ -1,0 +1,471 @@
+namespace hound
+
+/// Who uses each of these paths, as seen by the program with the number `hound`, if this machine has these drives. `-` if nobody does.
+priv fn users_of(paths: [str], hound: str, drives: Vec<std.bytes.Bytes> = []) -> Vec<str> needs { std.os.Libc, Sys } fails { std.os.Errno } {
+    let root = std.os.DirFd.open_dir("/")?
+    defer std.os.DirFd.close_quiet(move root)
+    let all = in_use(hound.clone(), mut [], [], std.sync.Atomic.new(0), drives) ?? Map.new()
+    let users: Vec<str> = []
+    for path in paths { users.push(match all.get_view(at(root, std.bytes.of_str(path)).0.id) { .Some(who) => "$who", .None => "-" }) }
+    users
+}
+
+@target(os: "linux")
+test "Hound sees which program uses a file or a folder, under any name" {
+    provide { std.sys.Host, std.os.Libc, Sys } {
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        let a = t.path().clone()
+        put("$a/new/p/src/index", 1)?
+        let _ = bash("cd '$a/new'; mkdir near; cp /bin/sleep 'p/to) ol'; ln -s p link; ln -s ../p/src/index near/linked; mkfifo pipe; mkdir -p p/target/debug p/node_modules p/hound-look-1 'p/a=\"b\", c' 'p/e=f;g'; mkdir -p near$$(printf '/%s' {1..30}); ln -s ../p/node_modules near; mkdir -p {app,web,global/lib,scripts,plain}/node_modules/{@my,tool}; touch {app,web}/{package.json,index} {global/lib,scripts}/node_modules/tool/cli.js plain/node_modules/.package-lock.json; ln -s ../../../web app/node_modules/@my; cp /bin/sleep app/node_modules/tool/run; ln -s ../../p web/node_modules; ln -s ../../../p global/lib/node_modules; ln -s ../../p scripts/node_modules; mkdir -p p/node_modules/.prisma/client; ln -s ./../../p/node_modules/.prisma/client plain/node_modules; mkdir -p lone/node_modules; touch lone/package.json; ln -s ../../near/node_modules/react lone/node_modules; ln -s /bin/bash 'tmux: server'; ln -s /bin/sleep hound; ln -s hound screen; echo 'read -t 20 <> ../../pipe' > wait; touch near/cli.js; mkdir bin lib; ln -s ../near lib/tool; ln -s ../lib/tool/cli.js bin/tool; ln -s tool bin/cli; mkdir -p on{1..7}/node_modules/{.bin,@my/part}; touch on{1..7}/package.json; for i in 1 2 3 6; do ln -s ../.. on$$i/node_modules/all; done; for i in 4 7; do ln -s ../../.. on$$i/node_modules/@my/all; done; ln -s ../../../.. on5/node_modules/@my/part/all; ln -s all/p on1/node_modules/p; ln -s ./all//p on2/node_modules/p; ln -s ../all/p on3/node_modules/@my/p; ln -s @my/all/p on4/node_modules/p; ln -s @my/part/all/p on5/node_modules/p; ln -s ../all/p/src/index on6/node_modules/.bin/p; ln -s ../@my/all/p/src/index on7/node_modules/.bin/p")?
+        let cases = [
+            ("exec sleep 20", "src", ""),
+            ("cd ../p/src; exec sleep 20", "src", "sleep"),
+            // People know a program by its first word, unless there's none. Some write a whole line in there.
+            ("exec -a '/bin/no)de --key=x' '../p/to) ol' 20", "to) ol", "'no)de'"), ("exec -a 'nginx: worker process' '../p/to) ol' 20", "to) ol", "nginx"), ("exec '$a/p/to) ol' 20", "to) ol", "'to) ol'"), ("exec -a '' '../p/to) ol' 20", "to) ol", "'to) ol'"),
+            ("exec tail -f '$a/link/src/index'", "src/index", "tail"), ("exec tail -f linked", "src/index", "tail"), ("cd ..; exec tail -f p/src/index", "src/index", "tail"),
+            ("cd .$$(printf '/%s' {1..30}); exec sleep 20", "node_modules", "sleep"), ("exec tail -f cli.js", "node_modules", "tail"),
+            // Node also looks there from a file or folder that its line names. Hound can't tell whether it's Node, or what the file is for.
+            ("cd ..; exec tail -f near/cli.js", "node_modules", "tail"), ("cd /; exec bash -c 'read -t 20 <> $a/pipe' x --prefix '$a/near'", "node_modules", "bash"),
+            // It follows links first, such as those that `npm link` makes, or `yarn global`.
+            ("cd ..; exec tail -f bin/tool", "node_modules", "tail"), ("cd /; exec tail -f '$a/bin/cli'", "node_modules", "tail"),
+            // One of the packages can be a link to another project, and that one can have such a link, too. A tool in npm's folder for all projects
+            // doesn't need the links beside it. After `yarn link` in a folder with only scripts, there's just as little beside them, but it does.
+            ("cd ../app/node_modules/tool; exec sleep 20", "node_modules", "sleep"), ("cd /; exec tail -f '$a/app/index'", "node_modules", "tail"), ("cd /; exec tail -f '$a/global/lib/node_modules/tool/cli.js'", "node_modules", ""), ("cd /; exec tail -f '$a/scripts/node_modules/tool/cli.js'", "node_modules", "tail"),
+            // Such a link can also go on from another one that leads out, such as `ui -> monorepo/packages/ui`. So can one for a tool in `.bin`.
+            ("cd ../on1; exec sleep 20", "node_modules", "sleep"), ("cd ../on2; exec sleep 20", "node_modules", "sleep"), ("cd ../on3; exec sleep 20", "node_modules", "sleep"), ("cd ../on4; exec sleep 20", "node_modules", "sleep"), ("cd ../on5; exec sleep 20", "node_modules", "sleep"), ("cd ../on6; exec sleep 20", "node_modules", "sleep"), ("cd ../on7; exec sleep 20", "node_modules", "sleep"),
+            // Only the file that this one runs says where it's from.
+            ("cd /; exec -a tool '$a/app/node_modules/tool/run' 20", "node_modules", "tool"),
+            // After `npm link` in a folder without a `package.json`, npm's list is in there. This link is one that somebody made by hand.
+            ("cd ../plain; exec sleep 20", "node_modules", "sleep"),
+            // Once Hound has moved the packages away, such links lead nowhere. But the project still is where they led.
+            ("mv ../p/node_modules ../moved; exec sleep 20", "", "sleep"), ("mv ../p/node_modules ../moved; cd ../lone; exec sleep 20", "", "sleep"),
+            ("mv ../p/node_modules ../moved; exec bash -c 'read -t 20 <> ../pipe' x '$a/near/node_modules/.bin/vite'", "", "bash"),
+            ("exec bash -c 'read -t 20 <> ../pipe' x -v '$a/p/src:/app'", "src", "bash"), ("exec bash -c 'read -t 20 <> ../pipe' x --mount 'type=bind,source=$a/p/src,target=/app'", "src", "bash"),
+            // Some names hold what others divide words with, some words hold a whole command, and some paths aren't there.
+            ("exec bash -c 'read -t 20 <> ../pipe' x '$a/p/a=\"b\", c'", "a=\"b\", c", "bash"), ("exec bash -c 'read -t 20 <> ../pipe' x '--dir=$a/p/to) ol'", "to) ol", "bash"),
+            ("exec bash -c 'read -t 20 <> ../pipe' x 'node $a/p/e=f;g'", "e=f;g", "bash"), ("exec bash -c 'read -t 20 <> ../pipe' x 'require(\"$a/p/to) ol\")'", "to) ol", "bash"),
+            ("exec bash -c 'read -t 20 <> ../pipe' x 'npm run clean $a/p/src/index; true'", "src/index", "bash"),
+            // The second is what's left to see of `vite` when Hound has just moved its packages away.
+            ("exec bash -c 'read -t 20 <> ../pipe' x '$a/p/src/*/*.js'", "src", "bash"), ("cd ..; exec bash -c 'read -t 20 <> pipe' x p/gone/.bin/vite", "", "bash"),
+            // A shell that's only open doesn't use the folder that it's in or the packages around that, and what holds shells uses nothing.
+            ("cd ../p/src; exec bash --rcfile '$a/p/src/gone' <> ../../pipe", "src", ""), ("cd ../p/src; exec bash --rcfile '$a/p/src/gone' <> ../../pipe", "node_modules", ""), ("cd ../p; exec bash --rcfile src/index <> ../pipe", "src/index", "bash"),
+            // In the packages it does, and in what Cargo made, also after Hound has moved them away for its last look.
+            ("cd ../p/node_modules; exec bash --norc <> ../../pipe", "node_modules", "bash"), ("cd ../p/target/debug; exec bash --norc <> ../../../pipe", "target/debug", "bash"), ("cd ../p/hound-look-1; exec bash --norc <> ../../pipe", "hound-look-1", "bash"),
+            ("cd ../p/src; exec bash ../../wait", "src", "bash"), ("cd ../p/src; exec bash -c 'read -t 20 <> ../../pipe'", "src", "bash"),
+            // A script can have options on both sides. VS Code opens its shells like the second one.
+            ("cd ../p/src; exec bash -e ../../wait -v", "src", "bash"), ("cd ../p/src; exec bash --init-file ../../wait -i <> ../../pipe", "src", ""),
+            ("cd ../p/src; exec '../../tmux: server' -c 'read -t 20 <> ../../pipe' index", "src", ""), ("cd ../p/src; exec '../../tmux: server' -c 'read -t 20 <> ../../pipe' index", "src/index", ""), ("cd ../p/src; exec ../../screen 20", "src", ""),
+            // But whoever has something open uses it.
+            ("exec sleep 20 9< ../p/src", "src", "sleep"), ("cd ../p; exec bash --norc <> ../pipe 9< src/index", "src/index", "bash"), ("exec '../tmux: server' -c 'read -t 20 <> ../pipe' 9< ../p/src", "src", "'tmux: server'"),
+            // So does whoever has it only in memory. A library is closed again right away, such as a package's `.node` file in Node.
+            ("cp $$(grep -om1 '/.*\\.so[.0-9]*$$' /proc/self/maps) ../p/x.node; LD_PRELOAD='$a/p/x.node' exec sleep 20", "x.node", "sleep"),
+            // That such a file lies beside some packages doesn't make it a part of them.
+            ("cp $$(grep -om1 '/.*\\.so[.0-9]*$$' /proc/self/maps) ../p/x.node; cd /; LD_PRELOAD='$a/p/x.node' exec sleep 20", "node_modules", ""),
+            // Another Hound that gets the same project, and the shell that waits for it.
+            ("cd ../p/src; exec ../../hound 20 9< .", "src", ""), ("exec bash -c 'read -t 20 <> ../pipe; hound clean $a/p/src'", "src", ""), ("exec bash -c 'read -t 20 <> ../pipe' x hound clean '$a/p/src'", "src", ""),
+        ]
+        // From Ubuntu 26.04 on, its `sleep` only runs under its own name. But the old one is still there. And in Codespaces, a new
+        // shell first starts all kinds of things in its folder, so `wait` says when that's over.
+        let _ = bash("cd '$a/new'; ! sleep=$$(command -v gnusleep) || { ln -sf $$sleep hound; find . -type f -exec cmp -s /bin/sleep {} ';' -exec cp $$sleep {} ';'; }; echo ': > $a/up$$$$; read -t 20 <> ../../pipe' > wait")?
+        // All of them run at once, each in a folder of its own, because looking takes a while.
+        let script = "cd '$a'\n"
+        let paths: Vec<str> = []
+        for i in 0..cases.len {
+            script.push("cp -R new $i; cd $i/near; { ${cases[i].0.replace(a, "$a/$i")}; } > /dev/null 2>&1 < /dev/null &\necho $$!; cd '$a'\n")
+            paths.push("$a/$i/p/${cases[i].1}")
+        }
+        // They take a moment to start. Until then, their command line is still that of the shell. And a library comes only after the new one.
+        let numbers = bash("${script}for n in $$(jobs -p); do until ! grep -q 'cp -R new\\|/wait' /proc/$$n/cmdline || [ -e '$a/up'$$n ]; do sleep 0.01; done
+while grep -q x.node /proc/$$n/environ && ! grep -q x.node /proc/$$n/maps; do sleep 0.01; done; done")?.trim().split("\n")
+        let users = users_of(paths, "self")?
+        // Nobody uses anything if it's gone already.
+        let _ = bash("for n in ${std.text.join(numbers, " ")}; do grep -q . /proc/$$n/cmdline || exit 1; kill -9 $$n; done")?
+        for i in 0..cases.len {
+            let (command, _, who) = cases[i]
+            assert "$command: ${users[i]}" == "$command: ${if who.is_empty() { "-" } else { "$who (process ${numbers[i]})" }}"
+        }
+    }
+}
+
+test "links that lead in a circle don't hold Hound up, and whoever started it doesn't run from what they lead to" {
+    provide { std.sys.Host, std.os.Libc, Sys } {
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        let _ = bash("ln -s loop '${t.path()}/loop'")?
+        let all: Map<FileId, str> = Map.new()
+        // The program sees something there, such as one in a container. Hound only sees the links.
+        note(mut all, mut Set.new(), [], [], "node", "1", false, std.bytes.of_str("node\0${t.path()}/loop"), b"/", b"/", []) { _, _ => (FileId { dev: 1, ino: 1 }, 0) }
+        assert [id for id in all.keys_view() if id.dev != NAMED].len() == 1
+        // Against having two Reacts, its makers recommend that a library borrows the one of the project that borrows the library.
+        let _ = bash("cd '${t.path()}'; mkdir -p shop/node_modules/react lib/node_modules; touch {shop,lib}/package.json; ln -s ../../lib shop/node_modules; ln -s ../../shop/node_modules/react lib/node_modules")?
+        for (is_ours, who) in [(true, "-"), (false, "node (process 1)")] {
+            let all: Map<FileId, str> = Map.new()
+            note(mut all, mut Set.new(), [], [], "node", "1", is_ours, std.bytes.of_str("node\0${t.path()}/shop"), b"/", b"/", []) { path, _ => (number_at(path), 0) }
+            assert (all.get_view(number_at(std.bytes.of_str("${t.path()}/shop/node_modules/react"))) ?? "-") == who
+            // And nobody works in a network drive only because Hound was started there.
+            note(mut all, mut Set.new(), [], [], "node", "1", is_ours, b"", b"/nas", b"/nas", []) { _, _ => (FileId { dev: 0, ino: 0 }, INSIDE) }
+            assert all.contains(AWAY) == !is_ours
+        }
+    }
+}
+
+test "the same folder can be at two places, and other packages are around it there" {
+    provide { std.sys.Host, std.os.Libc, Sys } {
+        // `other/core` is mounted inside `app`, too. Either another program stands there, or the same one names something in there.
+        let cases: Vec<Vec<(str, str)>> = [[("/other/core", ""), ("/app/parts/core", "")], [("/other/core", "/app/parts/core/x.js")]]
+        for programs in cases {
+            let (all, seen): (Map<FileId, str>, Set<Vec<u8>>) = (Map.new(), Set.new())
+            for i in 0..programs.len() {
+                let (folder, named) = programs[i]
+                note(mut all, mut seen, [], [], "node", "$i", false, std.bytes.of_str("node\0$named"), std.bytes.of_str(folder), std.bytes.of_str("/proc/$i/cwd"), []) { path, _ =>
+                    let way: Vec<str> = []
+                    for step in std.text.from_utf8_lossy(path).replace("/proc/$i/cwd", folder).split("/") { if step == ".." { let _ = way.try_pop() } else if !step.is_empty() { way.push(step.clone()) } }
+                    let ino: u64 = match std.text.join(way, "/") { "" => 1, "other" => 2, "app" => 3, "app/parts" => 4, "other/core" | "app/parts/core" => 5, "app/parts/core/x.js" => 6, "other/node_modules" => 7, "app/node_modules" => 8, _ => 0 }
+                    (FileId { dev: 1, ino }, 0)
+                }
+            }
+            assert all.contains(FileId { dev: 1, ino: 7 }) && all.contains(FileId { dev: 1, ino: 8 })
+        }
+    }
+}
+
+test "where a project is mounted a second time, its links can lead elsewhere" {
+    provide { std.sys.Host, std.os.Libc, Sys } {
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        let a = t.path().clone()
+        let _ = bash("cd '$a'; mkdir -p {1,2}/{app,lib,deep,my/one}/node_modules; echo {} | tee {1,2}/app/package.json; for i in 1 2; do ln -s ../../lib $$i/app/node_modules; ln -s ../../my $$i/app/node_modules/@my; ln -s ../../../deep $$i/my/one/node_modules; done")?
+        let (all, seen): (Map<FileId, str>, Set<Vec<u8>>) = (Map.new(), Set.new())
+        // The last one uses both.
+        for (i, words) in [("1", "node"), ("2", "node"), ("1", "node\0$a/2/app/x")] {
+            all = Map.new()
+            note(mut all, mut seen, [], [], "node", i, false, std.bytes.of_str(words), std.bytes.of_str("$a/$i/app"), std.bytes.of_str("$a/$i/app"), [], [], [""], words) { path, _ =>
+                // Only the number of the mount is another one.
+                let its = std.text.from_utf8_lossy(path)
+                let same = if ["/app", "/app/node_modules", "/@my", "/one", "/one/node_modules"].any({ end => its.ends_with(end) }) { its.replace("$a/2", "$a/1") } else { its.clone() }
+                (number_at(std.bytes.of_str(same)), if its.starts_with("$a/2") { 2 } else { 1 })
+            }
+            for n in ["1", "2"] { for name in ["lib", "deep"] { assert "$words $n/$name: ${all.contains(number_at(std.bytes.of_str("$a/$n/$name")))}" == "$words $n/$name: ${n == i || words != "node"}" } }
+        }
+    }
+}
+
+test "whoever serves a drive only names its place, and whoever works in there leads further inside" {
+    let drives: Vec<std.bytes.Bytes> = [bytes_of("/nas"), bytes_of("/run/user/1000/gvfs"), bytes_of("/tmp/.mount_CursorX"), bytes_of("/proc/9/cwd"), bytes_of("/Users/me/Library/Mail")]
+    for (path, far) in [("/nas/app/server.js", INSIDE), ("/nas/app", INSIDE), ("/nas", ITS_PLACE), ("/proc/9/cwd", ITS_PLACE), ("/tmp/.mount_CursorX/usr/bin/cursor", 0u64), ("/run/user/1000/gvfs/smb-share", 0), ("/Users/me/Library/Mail/x", 0)] {
+        assert "$path: ${how_far(drives, std.bytes.of_str(path), std.bytes.of_str(path))}" == "$path: $far"
+    }
+}
+
+test "Hound knows what's a network drive for a program in a container, and where it has the same itself" {
+    // Hound has one drive, with a disk of this machine in there twice that's also somewhere else, and another one that somebody asked about.
+    let here = mounts_in("20 1 8:1 / / rw - ext4 /dev/vda1 rw\n21 20 0:50 / /nas rw - nfs4 server:/a rw\n22 21 8:2 / /nas/data rw - ext4 /dev/vdb rw\n23 20 8:2 / /data rw - ext4 /dev/vdb rw\n24 20 0:51 / /asked rw - nfs4 server:/b rw\n25 21 8:2 / /nas/again rw - ext4 /dev/vdb rw")
+    // Hound doesn't know what's behind this container's own `/`. And the drive before the last one is one that nobody else has.
+    let theirs = mounts_in("30 1 0:60 / / rw - virtiofs root rw\n31 30 0:61 / /dev/shm rw - tmpfs shm rw\n32 30 8:1 /home/me/shop /shop rw - ext4 /dev/vda1 rw\n33 30 0:50 /lib /lib rw - nfs4 server:/a rw\n34 33 8:2 /x /lib/x rw - ext4 /dev/vdb rw\n35 30 8:2 /y /y rw - ext4 /dev/vdb rw\n36 30 0:51 / /asked rw - nfs4 server:/b rw\n37 30 0:70 / /other rw - nfs4 server:/c rw\n38 30 0:50 / /all rw - nfs4 server:/a rw")
+    let drives = ["${d.path.clone().into_str_lossy()}=${d.goal.clone().into_str_lossy()}" for d in drives_in(theirs, here, [bytes_of("/nas")], "/proc/9/root")]
+    assert std.text.join(drives, " ") == "/lib=/nas/lib /lib/x=/data/x /other= /all=/nas"
+    // Linux puts the two numbers of a disk, such as 8:1 or 0:300, into one.
+    for (disk, near, is_near) in [(0x801u64, "", true), (0x32, "", false), (0x32, "7", true), (0x32, "0:50", true), (0x10002C, "0:300", true), (0x10002C, "0:44", false)] {
+        let seen: Set<Vec<u8>> = Set.new()
+        let _ = seen.insert(std.bytes.of_str(near))
+        assert "$disk $near: ${is_local(seen, Entry { is_folder: true, is_elsewhere: false, bytes: 0, links: 1, id: FileId { dev: disk, ino: 1 }, room: 1, mount: 7 })}" == "$disk $near: $is_near"
+    }
+}
+
+@target(os: "linux")
+test "a program that ends while Hound follows its links doesn't hide the next one" {
+    provide { std.sys.Host, std.os.Libc, Sys } {
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        let a = t.path().clone()
+        let _ = bash("cd '$a'; mkdir -p app/node_modules lib/node_modules 1 2; echo {} > app/package.json; ln -s ../../lib app/node_modules; ln -s ../app 2/cwd")?
+        let lib = std.os.stat_bytes(std.bytes.of_str("$a/lib"))?
+        let lib = FileId { dev: std.sys.stat_dev(lib), ino: std.sys.stat_ino(lib) }
+        // Two made-up programs, with a `cwd` as in `/proc`. The first one ends after any number of questions.
+        for last in 0..30 {
+            let (all, seen, asked): (Map<FileId, str>, Set<Vec<u8>>, u64) = (Map.new(), Set.new(), 0)
+            std.os.symlink("../app", "$a/1/cwd")?
+            for number in ["1", "2"] {
+                note(mut all, mut seen, [], [], "node", number, false, b"node", std.bytes.of_str("$a/app"), std.bytes.of_str("$a/$number/cwd"), [], [], [""], "", [std.bytes.of_str(number)]) { path, _ =>
+                    if number == "1" { if asked == last { let _ = (try std.os.unlink_bytes(std.bytes.of_str("$a/1/cwd"))).is_ok() }; asked += 1 }
+                    (if (try std.os.stat_bytes(path)) is .Ok(s) { FileId { dev: std.sys.stat_dev(s), ino: std.sys.stat_ino(s) } } else { FileId { dev: 0, ino: 0 } }, 0)
+                }
+            }
+            let _ = (try std.os.unlink_bytes(std.bytes.of_str("$a/1/cwd"))).is_ok()
+            assert "after $last: ${all.contains(lib)} ${seen.contains(std.bytes.of_str("1"))}" == "after $last: true ${asked <= last}"
+        }
+    }
+}
+
+@target(os: "linux")
+test "whoever uses something in a folder also counts by its name, because on some disks, its number doesn't last" {
+    provide { std.sys.Host, std.os.Libc, Sys } {
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        let a = t.path().clone()
+        let cases = [
+            ("cd p/src; exec sleep 20", "sleep"), ("exec sleep 20 9< p/src", "sleep"), ("cd p; exec tail -f src/index", "tail"), ("exec tail -f '$a/p/src/index'", "tail"), ("exec bash -c 'read -t 20 <> pipe' x --mount 'type=bind,source=$a/p/src,target=/app'", "bash"),
+            // Whoever still has a deleted file open runs in the folders that it was in.
+            ("exec 9< p/src/index; rm p/src/index; exec sleep 20", "sleep"),
+            // And whoever stands in a deleted one finds packages in the new one of that name. But a folder can also be called that.
+            ("cd p; (cd ..; rm -r p; cp -R ../new/p p); exec sleep 20", "sleep"), ("mkdir 'p (deleted)'; cd 'p (deleted)'; exec sleep 20", "sleep"),
+            ("exec sleep 20", ""), ("cd p/src; exec bash --rcfile index <> ../../pipe", ""), ("cd p; exec ../hound 20 9< src", ""),
+            // A file that's still there only counts itself, and a folder doesn't count for one with a longer name.
+            ("exec sleep 20 9< p/src/index", ""), ("mkdir p-2; cd p-2; exec sleep 20", ""),
+        ]
+        let script = "cd '$a'; mkdir -p new/p/src; echo > new/p/src/index; mkfifo new/pipe; ln -s /bin/sleep new/hound\n"
+        for i in 0..cases.len { script.push("cp -R new $i; cd $i; { ${cases[i].0.replace(a, "$a/$i")}; } > /dev/null 2>&1 < /dev/null &\necho $$!; cd '$a'\n") }
+        let numbers = bash("${script}for n in $$(jobs -p); do while grep -q 'cp -R new' /proc/$$n/cmdline; do sleep 0.01; done; done")?.trim().split("\n")
+        let all = in_use("self", mut []) ?? Map.new()
+        let _ = bash("kill -9 ${std.text.join(numbers, " ")}")?
+        for i in 0..cases.len {
+            let (command, who) = cases[i]
+            let folder = if command.contains("(deleted)") { "p (deleted)" } else { "p" }
+            assert "$command: ${all.get_view(named(std.bytes.of_str("$a/$i/$folder"))) ?? "-"}" == "$command: ${if who.is_empty() { "-" } else { "$who (process ${numbers[i]})" }}"
+        }
+    }
+}
+
+@target(os: "linux")
+test "whatever a program does with a network drive that nobody asked about, Hound doesn't go there" {
+    provide { std.sys.Host, std.os.Libc, Sys } {
+        // The usual place for such folders can be in `/dev/shm`, and a drive in there would be the system's.
+        let t = std.r#test.TempDir.new_in("/var/tmp", "hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        let a = folder_at(std.bytes.of_str(t.path()))?.0.into_str_lossy()
+        let _ = bash("cd '$a'; mkfifo pipe; mkdir -p nas/{shop/node_modules,node_modules} {app,web}/node_modules/@me far; touch nas/shop/index {app,web}/package.json; ln -s nas/shop link; ln -s '$a/link/index' more; ln -s ../../../nas/shop app/node_modules/@me; ln -s '$a/nas/shop' web/node_modules; ln -s ../nas/shop/node_modules far")?
+        for line in [
+            "tail -f link/index", "tail -f more", "tail -f nas/shop/index", "tail -f app/../nas/shop/index", "bash -c 'read -t 20 <> pipe' x --folder='$a/nas/shop/gone'", "bash -c 'read -t 20 <> pipe' x 'cd $a/link; true'",
+            "bash -c 'read -t 20 <> pipe' x me@server:/ '$a/nas'", "bash -c 'read -t 20 <> pipe' x me@server:/x '$a/nas/'", "env --chdir=nas/shop sleep 20", "env --chdir=app sleep 20", "env --chdir=web/node_modules/@me sleep 20", "env --chdir=far sleep 20", "sleep 20 5< nas/shop",
+        ] {
+            let number = bash("cd '$a'; (exec $line) > /dev/null 2>&1 < /dev/null & while grep -Eaq 'done; echo|^env' /proc/$$!/cmdline; do sleep 0.01; done; echo $$!")?.trim().clone()
+            defer { let _: Option<str> = try bash("kill -9 $number") }
+            let inside = ["$a/nas/shop", "$a/nas/shop/node_modules", "$a/nas/node_modules", "$a/nas"]
+            let (all, some) = (users_of(inside, "self")?, users_of(inside, "self", [bytes_of("$a/nas")])?)
+            // Whoever works in there or has packages from there may need what others borrow from here, too. But not who only has something open there, or
+            // who serves the drive.
+            let is_away = (in_use("self", mut [], [], std.sync.Atomic.new(0), [bytes_of("$a/nas")]) ?? Map.new()).contains(AWAY)
+            assert "$line: $is_away" == "$line: ${!(line.contains("5<") || line.contains("me@server"))}"
+            assert "$line: ${all.any({ who => who.ends_with(" (process $number)") })}" == "$line: true"
+            // Linux says what's open and where a program stands without asking the server.
+            assert "$line: ${std.text.join(some, " ")}" == "$line: ${if line.contains("5<") || line.contains("=nas/shop ") { "sleep (process $number) - - -" } else { "- - - -" }}"
+        }
+    }
+}
+
+@target(os: "linux")
+test "Hound knows what a program uses in a network drive by its name there, whatever led to it" {
+    provide { std.sys.Host, std.os.Libc, Sys } {
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        let a = folder_at(std.bytes.of_str(t.path()))?.0.into_str_lossy()
+        // Such as a pool of disks, which shows the same projects once more.
+        let _ = bash("cd '$a'; mkdir -p pool/{none,shop/{build,node_modules/a}} web/node_modules; touch pool/shop/index web/package.json; ln -s pool code; ln -s pool/shop/index tool; ln -s '$a/pool/shop' web/node_modules; for i in build node_modules/a; do cp $$(grep -om1 '/.*\\.so[.0-9]*$$' /proc/self/maps) pool/shop/$$i/x.node; done")?
+        for line in [
+            "tail -f code/shop/index", "tail -f tool", "tail -f pool/none/.././/shop/./index", "env --chdir=web sleep 20",
+            "env LD_PRELOAD='$a/pool/shop/build/x.node' sleep 20", "env LD_PRELOAD='$a/pool/shop/node_modules/a/x.node' sleep 20",
+        ] {
+            // A program has its new name for a moment before it has its libraries.
+            let number = bash("cd '$a'; (exec $line) > /dev/null 2>&1 < /dev/null & while grep -Eaq 'done; echo|^env' /proc/$$!/cmdline || { grep -q x.node /proc/$$!/environ && ! grep -q x.node /proc/$$!/maps; }; do sleep 0.01; done; echo $$!")?.trim().clone()
+            defer { let _: Option<str> = try bash("kill -9 $number") }
+            let all = in_use("self", mut [], [], std.sync.Atomic.new(0), [bytes_of("$a/pool")]) ?? Map.new()
+            assert "$line: ${(all.get_view(named(std.bytes.of_str("$a/pool/shop"))) ?? "-").ends_with(" (process $number)")}" == "$line: true"
+        }
+        // This one stands on a disk of this machine, and Linux says so. Then its number counts, too, although every name leads through the pool.
+        let number = bash("cd '$a/pool/shop'; (exec sleep 20) > /dev/null 2>&1 < /dev/null & while ! grep -q ^sleep /proc/$$!/cmdline; do sleep 0.01; done; echo $$!")?.trim().clone()
+        defer { let _: Option<str> = try bash("kill -9 $number") }
+        let all = in_use("self", mut [], [], std.sync.Atomic.new(0), [bytes_of("$a/pool")]) ?? Map.new()
+        assert (all.get_view(id_of("$a/pool/shop")?) ?? "-") == "sleep (process $number)"
+        // Somebody has closed a folder to others since this one was started in there. Hound still gets to where it stands, and from there to `lib`.
+        let number = bash("cd '$a'; mkdir -p closed/app/node_modules lib; ln -s ../../../lib closed/app/node_modules; cd closed/app; (exec sleep 20) > /dev/null 2>&1 < /dev/null & while ! grep -q ^sleep /proc/$$!/cmdline; do sleep 0.01; done; echo $$!; chmod 0 '$a/closed'")?.trim().clone()
+        defer { let _: Option<str> = try bash("kill -9 $number; chmod 700 '$a/closed'") }
+        assert users_of(["$a/lib"], "self", [bytes_of("$a/pool")])?[0] == "sleep (process $number)"
+        // A container has names of its own for whatever it was given. Its `/work` is a folder of the pool.
+        let (proc, names): (std.os.DirFd, Vec<FileId>) = (std.os.DirFd.open_dir("/proc")?, [])
+        defer std.os.DirFd.close_quiet(move proc)
+        let (id, _) = look_for(proc, [bytes_of("/proc/self/root/work"), bytes_of("$a/pool")], b"/proc/self/root/work/none/..//shop/src/", "/proc/self/root", [Drive { path: bytes_of("/proc/self/root/work"), goal: bytes_of("$a/pool") }], std.sync.Atomic.new(0), mut names)
+        assert (id.ino, names.contains(named(std.bytes.of_str("$a/pool/shop/src")))) == (0, true)
+    }
+}
+
+test "many links to the same big folder don't make Hound look at everything in there again and again" {
+    provide { std.sys.Host, std.os.Libc, Sys } {
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        let _ = bash("cd '${t.path()}'; mkdir -p big app/node_modules next/node_modules; (cd big; mkdir {1..1000}; ln -s ../../next 1/node_modules); ln -s ../../next app/node_modules; for i in {1..50}; do ln -s ../../big app/node_modules/@a$$i; ln -s ../../big/. next/node_modules/@b$$i; done")?
+        let (all, looks): (Map<FileId, str>, u64) = (Map.new(), 0)
+        note(mut all, mut Set.new(), [], [], "node", "1", false, b"", std.bytes.of_str("${t.path()}/app"), std.bytes.of_str("${t.path()}/app"), []) { path, _ => looks += 1; (number_at(path), 0) }
+        assert all.contains(number_at(std.bytes.of_str("${t.path()}/big/777"))) && looks < 5000
+    }
+}
+
+test "however long a path is that a program names, Hound counts each look, so nobody thinks that it's stuck" {
+    provide { std.sys.Host, std.os.Libc, Sys } {
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        let a = t.path().clone()
+        let counts: Vec<u64> = []
+        // Other tests start programs meanwhile, so these are many.
+        for path in ["", "/1".repeat(1500), ""] {
+            let paths = std.text.join(["'$a/$i$path'" for i in 0..8], " ")
+            let number = bash("cd '$a'; [ -p pipe ] || mkfifo pipe; (exec bash -c 'read -t 20 <> pipe' x $paths) > /dev/null 2>&1 < /dev/null & until { tr '\\0' ' ' < /proc/$$!/cmdline || ps -o args= $$!; } 2> /dev/null | grep -q '^bash -c read'; do sleep 0.01; done; echo $$!")?.trim().clone()
+            defer { let _: Option<str> = try bash("kill -9 $number") }
+            let steps = std.sync.Atomic.new(0u64)
+            assert in_use("self", mut [], [], steps).is_some()
+            counts.push(steps.load(.Relaxed))
+        }
+        // Somebody else can have thousands of files open meanwhile, and each of them counts, too.
+        assert counts[1] > std.num.min(counts[0], counts[2]) + 6000
+    }
+}
+
+@target(os: "linux")
+test "Hound finds what a program uses that has its own /, but only root can start one" {
+    provide { std.sys.Host, std.os.Libc, Sys } {
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        let a = t.path().clone()
+        let is_root = (std.os.current_euid() ?? 1) == 0
+        let (line, root) = if is_root { ("chroot . /bin/tail", "") } else { ("/bin/tail", a.clone()) }
+        // With its own `/`, `shop.js` and `near.js` lead somewhere only in there, and so do links on their way, whether this machine has something
+        // else at that place or not. But what it has in memory, Linux lists as Hound sees it, and also a deleted file.
+        // The links in `app` and `tool` lead somewhere only in there, too, as after `yarn link`. And Hound first gets to somebody else, who stands
+        // in `app` and has the same file in memory. This machine could have a drive at `/far`, but that isn't theirs.
+        let numbers = bash("cd '$a'; fallocate -l 2M gone; exec 5< gone; rm gone; mkdir -p {shop,near,tool,app,lib,far,usr/cli,usr/part}/node_modules; touch {shop,near,usr/cli}/cli.js {app,tool}/package.json; ln -s '$root/shop/cli.js' shop.js; ln -s '$root/near' way; ln -s '$root/way/cli.js' near.js; ln -s '$root/usr' road; ln -s '$root/road/part' shop/node_modules/part; ln -s '$root/lib' app/node_modules; ln -s '$root/far' tool/node_modules; cp --parents /bin/tail $$(ldd /bin/tail | grep -o '/[^ ]*') .; cp $$(grep -om1 '/.*\\.so[.0-9]*$$' /proc/self/maps) tool/node_modules/x.node
+(cd app; LD_PRELOAD='$a/tool/node_modules/x.node' exec sleep 20 5<&-) > /dev/null 2>&1 & while ! grep -q x.node /proc/$$!/maps; do sleep 0.01; done; echo $$!
+LD_PRELOAD='$root/tool/node_modules/x.node' $line -f '$root/shop.js' '$root/app/package.json' {1..60} near.js '$root/road/cli/cli.js' > /dev/null 2>&1 & while ! grep -q x.node /proc/$$!/maps; do sleep 0.01; done; echo $$!")?.trim().split("\n")
+        let drives: Vec<Vec<std.bytes.Bytes>> = [[], [under(b"/", b"far")]]
+        let users = [users_of(["$a/shop/node_modules", "$a/near/node_modules", "$a/usr/cli/node_modules", "$a/usr/part/node_modules", "$a/tool/node_modules/x.node", "$a/lib/node_modules", "$a/far/node_modules"], "self", guarded)? for guarded in drives]
+        let (start, gone): ((std.bytes.Bytes, Entry), Vec<Gone>) = (folder_at(std.bytes.of_str(a))?, [])
+        let _ = in_use("self", mut gone, [Disk { path: start.0.clone(), room: room_at(start.0), is_minor: false, folders: [start] }])
+        let _ = bash("kill -9 ${std.text.join(numbers, " ")}")?
+        let (sleep, tail) = ("sleep (process ${numbers[0]})", "tail (process ${numbers[1]})")
+        let last = if is_root { tail.clone() } else { sleep }
+        let all: Vec<str> = [tail.clone(), tail.clone(), tail.clone(), tail, last.clone(), last.clone(), last]
+        assert users == [all.clone(), all]
+        assert gone.any({ g => g.place == std.bytes.of_str("$a/gone") })
+    }
+}
+
+@target(os: "linux")
+test "what started Hound and what reads from it is no stranger, but a server in the same folder is one" {
+    provide { std.sys.Host, std.os.Libc, Sys } {
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        let a = t.path().clone()
+        // All of this is one line in a shell. What wrote into `a` plays Hound, and what wrote into `b` is
+        // the server. They stand in `here`, just like the shell that started them. It only mentions `past`,
+        // and what Hound has open is only what it's looking at. Two agents can run from the same packages. What the one that typed `hound`
+        // has in memory still counts for the other one, although Hound gets to the one with the lower number first.
+        let _ = bash("cd '$a'; mkdir above here next last around past open; ls $a/past; gone=$a/past/gone; cp $$(grep -om1 '/.*\\.so[.0-9]*$$' /proc/self/maps) x.node; export LD_PRELOAD='$a/x.node'
+(cd above; (cd ../here; (echo $$BASHPID > ../a; exec tail -f /dev/null 9< ../open) | (cd ../next; exec cat) | (cd ../last; exec cat) & (echo $$BASHPID > ../b; exec tail -f /dev/null); true); true) 2> /dev/null | (cd around; exec cat > /dev/null 2>&1) &
+until [ -s a ] && [ -s b ]; do sleep 0.01; done")?
+        let hound = bash("cat '$a/a'")?.trim().clone()
+        let server = bash("cat '$a/b'")?.trim().clone()
+        let wanted = ["", "", "", "", "tail (process $server)", "tail (process $server)", "-", "-"]
+        let paths = ["$a/above", "$a/next", "$a/last", "$a/around", "$a/here", "$a/x.node", "$a/past", "$a/open"]
+        // This test is another Hound, see `bash`. So what it has open doesn't count either.
+        let past = std.os.DirFd.open_dir("$a/past")?
+        defer std.os.DirFd.close_quiet(move past)
+        let seen: Vec<str> = []
+        for _n in 0..30 {
+            seen = users_of(paths, hound)?
+            if seen == wanted { break }
+        }
+        // For anybody else, they're all strangers.
+        let others = users_of(["$a/last"], "self")?[0]
+        // For the server, the other one is, also where that was first and both use the same.
+        let first = users_of(["$a/here", "$a/x.node"], server)?
+        let _ = bash("kill $hound $server")?
+        assert seen == wanted
+        assert others.starts_with("cat (") && first == ["tail (process $hound)", "tail (process $hound)"]
+        // Whoever types `hound` in a shell that's only open works where that is.
+        let _ = bash("cd '$a'; mkdir open; mkfifo typed; (cd open; exec bash <> ../typed > /dev/null 2>&1) &
+echo '(cd /; echo $$BASHPID $$$$ > \"$$OLDPWD/../c\"; exec tail -f /dev/null) &' > typed; until [ -s c ]; do sleep 0.01; done")?
+        let numbers = bash("cat '$a/c'")?.trim().split(" ")
+        let user = users_of(["$a/open"], numbers[0])?[0]
+        let _ = bash("kill ${numbers[0]} ${numbers[1]}")?
+        assert user == ""
+        // If Hound doesn't even find itself on Linux's list, it knows nothing.
+        assert in_use("0", mut []) is .None
+    }
+}
+
+/// The users of a whole machine.
+priv const ALL: str = "         0          0 4294967295\n"
+
+test "a sandbox shows by its single user, or by its first program" {
+    for (users, first, answer) in [
+        // Claude Code's and Codex's, for somebody and for root. Root's own `bwrap` and Firejail keep all users.
+        ("      1000       1000          1\n", "bash\n", true), ("      1000          0          1\n", "bash\n", true), ("         0          0          1\n", "bash\n", true),
+        (ALL, "bwrap\n", true), (ALL, "firejail\n", true),
+        // The machine itself or Docker, Podman without root, Docker with users of its own, and Incus with somebody from outside.
+        (ALL, "systemd\n", false), ("         0       1000          1\n         1     100000      65536\n", "sh\n", false), ("         0     100000      65536\n", "sh\n", false),
+        ("         0     100000       1000\n      1000       1000          1\n", "sh\n", false),
+        // An old Linux or a Mac, and a sandbox that isn't ready yet.
+        ("", "", false), ("", "sh\n", false),
+    ] { assert "$users$first${hides_programs(std.bytes.of_str(users), std.bytes.of_str(first))}" == "$users$first$answer" }
+}
+
+test "a program that starts another one and ends while Hound looks doesn't hide it" {
+    provide { std.sys.Host, std.os.Libc, Sys } {
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        let a = t.path().clone()
+        // Each one starts the next one in the same folder, as long as it's there. That has to last longer than this test, and five looks can
+        // take a minute where programs have many files open. If somebody stops the test, the folder stays, so there's an end in any case.
+        let _ = bash("cd '$a'; next() { (sleep 0.01; [ $$1 -gt 0 ] && [ -d '$a' ] && next $$(($$1 - 1))) & }; next 10000 > /dev/null 2>&1 < /dev/null")?
+        let id = id_of(a)?
+        let times: u64 = 0
+        for _n in 0..5 { if (in_use("self", mut []) ?? Map.new()).get_view(id) is .Some(_) { times += 1 } }
+        assert "seen $times times" == "seen 5 times"
+    }
+}
+
+@target(os: "linux")
+test "Hound is no stranger, even while it does something else at the same time" {
+    provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
+        let is_back = std.sync.WaitFlag.new()
+        // It isn't called `hound` here, because its number has to be enough. So it stays out of the folders of other tests, see `bash`.
+        let theirs: Vec<std.bytes.Bytes> = [bytes_of(std.sys.Env.var("TMPDIR") ?? "/tmp")]
+        scope {
+            let asking = fork {
+                let all = in_use("self", mut [], [], std.sync.Atomic.new(0), theirs) ?? Map.new()
+                let me = program("thread-self") ?? ("nobody", "", "")
+                is_back.notify_all()
+                (me.0, all.values_view().any({ who => who.ends_with(" (process ${me.0})") }))
+            }
+            // Whoever joins it at once does it himself, and that isn't something else.
+            let _ = is_back.wait_timeout(9000000000)
+            let (me, is_stranger) = std.tasks.Task.join_ok(move asking)
+            assert me != "nobody" && me != "${std.os.current_pid()}" && !is_stranger
+        }
+        std.sync.WaitFlag.close(move is_back)
+    }
+}
+
+@target(os: "linux")
+test "Hound knows where something is mounted" {
+    provide { std.sys.Host, std.os.Libc, Sys } {
+        let all = mounts_of("self") ?? []
+        assert all.any { m => m.path == b"/" } && all.any { m => m.path == b"/proc" }
+    }
+}
+
+@target(os: "linux")
+test "the top folder of an overlay tells since when things are made in there" {
+    provide { std.sys.Host, std.os.Libc, Sys } {
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        let (top, e) = folder_at(std.bytes.of_str(t.path()))?
+        let _ = bash("mkdir '${t.path()}/b'")?
+        for (kind, part, place, dev, date) in [
+            ("overlay", "/", top.clone(), e.id.dev, e.born),
+            // Somebody may have moved older things into a part of one. Other disks have nothing below them.
+            ("overlay", "/a", top.clone(), e.id.dev, 0i64), ("ext4", "/", top.clone(), e.id.dev, 0),
+            // It's beside this one. Or something else is mounted where that was.
+            ("overlay", "/", under(top, b"b"), e.id.dev, 0), ("overlay", "/", top.clone(), e.id.dev + 1, 0),
+        ] { assert layer_date(under(top, b"a"), dev, [Mount { kind: kind.clone(), part: bytes_of(part), path: place.clone() }]) == date }
+    }
+}
