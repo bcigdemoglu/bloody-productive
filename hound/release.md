@@ -24,7 +24,7 @@ Each step says how to take it back, and what’s gone for good.
 
 ## After you’ve merged it
 
-1. **Watch [Hound release](https://github.com/bloody-productive/bloody-productive/actions/workflows/hound-release.yml).** It takes 5 to 40 minutes, because it sometimes has to wait for a Mac. GitHub gives up after 15 to 30 minutes without one. Then open the run and click **Re-run jobs** → **Re-run failed jobs**. If anything else is red, nothing is out, and we mend it. The [release](https://github.com/bloody-productive/bloody-productive/releases) has five files: `hound-Linux-x86_64`, `hound-Linux-aarch64`, `hound-Darwin-arm64`, `hound.rb`, and one for npm that ends in `.tgz`.
+1. **Watch [Hound release](https://github.com/bloody-productive/bloody-productive/actions/workflows/hound-release.yml).** It takes 5 minutes to an hour, because it sometimes has to wait for a Mac. GitHub gives up after 15 to 30 minutes without one. Then open the run and click **Re-run jobs** → **Re-run failed jobs**. If anything else is red, nothing is out, and we mend it. The [release](https://github.com/bloody-productive/bloody-productive/releases) has five files: `hound-Linux-x86_64`, `hound-Linux-aarch64`, `hound-Darwin-arm64`, `hound.rb`, and one for npm that ends in `.tgz`.
    *Take it back:* delete the release.
    *Gone for good:* its number. The next release gets a new one.
 2. **npm** gets it from the last part of the same run, [without a password](https://docs.npmjs.com/trusted-publishers), and everybody a few minutes later. If only that part is red, the release is out all the same. Mend it and click **Re-run failed jobs**, or publish by hand, with the release’s number:
