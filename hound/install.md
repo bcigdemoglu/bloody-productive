@@ -76,7 +76,7 @@ When Hound then says `hound clean`, type the path instead, such as `/dev/shm/hou
 **0.1.1.** To get it, type the same line as above, or `brew upgrade hound`.
 
 - `hound` says once, above its list, that a person decides. Before, nearly every line did.
-- It’s a tenth smaller.
+- It’s more than a tenth smaller.
 - It notices more of those who use a project’s packages from somewhere else: in a copy where a whole part of the project is only a link, from hundreds of folders down, or through a link to a single tool.
 - Files that somebody made odd on purpose can’t hold it up as long any more.
 
