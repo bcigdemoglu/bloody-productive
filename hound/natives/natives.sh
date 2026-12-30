@@ -45,16 +45,17 @@ tries() {
     for n in 1 2 3; do again "$at/$name" "$logs/$name-$which-$n.txt" "$@" && break; done
     if [ $? = 0 ]; then [ $n = 1 ] && echo yes || echo "at try $n"; else echo "**no**"; fi
 }
-rows=()
+rows=() bad=0
 for i in "${!names[@]}"; do
     name=${names[$i]}; set=(${sets[$i]})
     after=$(size "$made/$name"); after2=$(size "$top/moved/$name")
+    # Whoever takes nothing can't break anything either, so that proves nothing.
+    [ $((before[i] - after)) -gt 1024 ] || { bad=1; echo "$name: less than 1 MB went, though it's where it was made"; }
     caches=$(find "$made/$name/target" -name CMakeCache.txt | wc -l)
     rows+=("| $name | $caches | $((${before[$i]} / 1024)) MB, $(((${before[$i]} - after) * 100 / ${before[$i]}))% went | $(tries "$made" "$name" here "${set[@]}") | $(((${before[$i]} - after2) * 100 / ${before[$i]}))% went")
 done
 # Nobody is at the old place any more.
 mv "$made" "$top/gone"
-bad=0
 printf '\n| Package | CMakeCache.txt | target | Builds again there | Moved | Builds again | Moved after Hound |\n|---|---|---|---|---|---|---|\n'
 for i in "${!names[@]}"; do
     name=${names[$i]}; set=(${sets[$i]})
