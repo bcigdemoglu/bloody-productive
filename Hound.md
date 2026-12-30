@@ -40,7 +40,7 @@ On a Mac, Hound doesn’t enter the folders for which macOS would put a question
 
 ## What it prints
 
-This is from [our race](hound/race/README.md), on a machine full of leftovers from AI agents. Each “…” stands for lines that we left out:
+This is from [our race](hound/race/README.md), on a machine full of leftovers from AI agents, with today’s words. Each “…” stands for lines that we left out:
 
 ```text
 $ hound
@@ -55,11 +55,11 @@ no program running in these projects, and no change there for at least an hour:
 In use, so not now, 619 MB:
    619 MB  /home/ada/code/bootstrap/node_modules    node (process 33) is running in there. A person decides.
 
-Hound leaves the rest alone, 5.5 GB, biggest first:
-   2.3 GB  /home/ada/.cache/huggingface/hub    AI models and datasets from Hugging Face. A person decides.
+Hound leaves the rest alone, 5.5 GB. A person decides what goes. Biggest first:
+   2.3 GB  /home/ada/.cache/huggingface/hub    AI models and datasets from Hugging Face.
            If they agree, the folder can go. Then whatever is needed has to be downloaded again.
    …
-   201 MB  /home/ada/code/axios/node_modules    node_modules/follow-redirects/index.js was changed after npm put it there. A person decides.
+   201 MB  /home/ada/code/axios/node_modules    node_modules/follow-redirects/index.js was changed after npm put it there
    …
 
 Next: hound clean
