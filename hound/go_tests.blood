@@ -14,6 +14,8 @@ cd ..; $change")?
 /// What's left of it, with each name's 62 digits as `~`.
 priv fn left_in(a: str) -> Vec<str> needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError, std.sys.Nonzero } { bash("cd '$a/go'; z=$$(printf %062d 0); find . ! -name . | sed \"s/$$z/~/g; s,^[.]/,,\" | LC_ALL=C sort")?.split_whitespace() }
 
+priv fn numbers(old: Old) -> str { "${old.bytes} ${old.by_name} ${old.code}" }
+
 test "in Go's cache goes what nobody has needed for a day, and nothing else" {
     provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
         let t = std.r#test.TempDir.with_prefix("hound")?
@@ -25,15 +27,16 @@ test "in Go's cache goes what nobody has needed for a day, and nothing else" {
         let stays: Vec<str> = ["README", "a1", "a1/a1$zeros-d", "a1/a1${zeros}F-d", "a1/a1~-x", "a1/b2~-d", "a1/notes.txt", "b2", "b2/b2~-d", "c3", "fuzz", "fuzz/shop", "fuzz/shop/a1~-d", "trim.txt"]
         let go = bytes_of("$a/go")
         // Go's dates can be an hour old.
-        for hours in [1i64, 24] { assert quiet_machine(a, hours).old_in(go, 25, true) == (0, 0) }
+        for hours in [1i64, 24] { assert numbers(quiet_machine(a, hours).old_in(go, 25, true)) == "0 0 0" }
         assert left_in(a)?.len() == stays.len() + 6
         let m = quiet_machine(a, 26)
-        let (old, _) = m.old_in(go, 25)
+        let old = m.old_in(go, 25).bytes
         // The one result that's old enough, its note, and both tools with their folders.
         assert old >= 3 * 2097152 && old < 3 * 2097152 + 200000 && left_in(a)?.len() == stays.len() + 6
-        let gone = m.old_in(go, 25, true)
-        assert "${gone.0} ${gone.1} ${std.text.join(left_in(a)?, " ")}" == "$old 0 ${std.text.join(stays, " ")}"
-        assert m.old_in(go, 25) == (0, 0)
+        // An hour more, and that's too long. Whoever names it needs less.
+        assert numbers(m.old_in(go, 27)) == "0 $old 0"
+        assert "${numbers(m.old_in(go, 25, true))} ${std.text.join(left_in(a)?, " ")}" == "$old $old 0 ${std.text.join(stays, " ")}"
+        assert numbers(m.old_in(go, 25)) == "0 0 0"
     }
 }
 
@@ -66,7 +69,7 @@ test "what runs from Go's cache, or has it open, keeps it" {
         let (go, z) = (bytes_of("$a/go"), "0".repeat(62))
         let m = quiet_machine(a, 26)
         for used in ["a1/a1$z-d", "c3/c3$z-d/tool"] { m.using.insert(id_of("$a/go/$used")?, "tool (process 5)") }
-        assert m.old_in(go, 25, true).1 == 0
+        assert m.old_in(go, 25, true).code == 0
         let left = left_in(a)?
         assert left.contains("a1/a1~-d") && left.contains("c3/c3~-d/tool") && !left.contains("a1/a1${"0".repeat(61)}1-a")
     }
@@ -108,7 +111,7 @@ test "Hound only touches a cache that's surely Go's, and nobody else's" {
             make_go(a, change)?
             // A name helps against what's only a guess, such as another system around it.
             let named = if change.ends_with("named") { bytes_of("$a/$at") } else { std.bytes.Bytes.new() }
-            assert "$change: ${Machine { named, ..quiet_machine(a, 26) }.old_in(bytes_of("$a/$at"), 25).0 > 0}" == "$change: $can_go"
+            assert "$change: ${Machine { named, ..quiet_machine(a, 26) }.old_in(bytes_of("$a/$at"), 25).bytes > 0}" == "$change: $can_go"
         }
         let t = std.r#test.TempDir.with_prefix("hound")?
         defer { std.r#test.TempDir.close_quiet(move t) }
@@ -116,7 +119,7 @@ test "Hound only touches a cache that's surely Go's, and nobody else's" {
         make_go(a, "")?
         let m = quiet_machine(a, 26)
         m.user = 12345
-        assert m.old_in(bytes_of("$a/go"), 25) == (0, 0)
+        assert numbers(m.old_in(bytes_of("$a/go"), 25)) == "0 0 0"
     }
 }
 

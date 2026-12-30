@@ -17,45 +17,72 @@ pub fn Machine.go_hours(m: Machine, path: [u8], dev: u64) -> i64 { if m.full.con
 /// That hour is a day while Go is running: what a build has found in there, it may still need later, however long it takes.
 pub fn Machine.go_hour(m: Machine) -> i64 { if m.using.values_view().any({ who => who.starts_with("go (") }) { 25 } else { 2 } }
 
-/// How many bytes in the Go cache at `path` nobody has needed for so many hours, or 0 if anything speaks against deleting there. If it `goes`, that's
-/// gone by then. The second one is an error, or 0.
-pub fn Machine.old_in(m: Machine, path: [u8], hours: i64, goes: bool = false) -> (u64, i32) needs { std.os.Libc, Sys, std.tasks.Tasks } {
-    let .Ok((top, start)) = (try folder_at(path)) else { return (0, 0) }
-    if !m.may_clear(top, start) { return (0, 0) }
-    // Deleting what came with a container's image frees nothing.
-    let (since, from, bytes) = (m.now - hours * HOUR, layer_date(top, start.id.dev, m.mounts), std.sync.Atomic.new(0u64))
-    let codes = std.tasks.for_n_bounded(256, 2) { i =>
+/// What's old in a Go cache.
+@derive(Copy)
+pub struct Old {
+    /// How many bytes nobody has needed for as many hours as somebody asked about.
+    pub bytes: u64,
+    /// And for as many as it takes if somebody names the cache.
+    pub by_name: u64,
+    /// An error, or 0.
+    pub code: i32,
+}
+
+/// What Hound looks for in there, and what it finds.
+priv struct Search {
+    /// Go can only give a new date to what belongs to whoever runs it. So what's somebody else's tells nothing.
+    priv owner: u32,
+    /// What came with a container's image is older than that. Deleting it frees nothing.
+    priv from: i64,
+    /// Since when nobody has needed it, and the same for whoever names the cache.
+    priv since: i64,
+    priv by_name: i64,
+    priv goes: bool,
+    priv bytes: std.sync.Atomic<u64>,
+    priv more: std.sync.Atomic<u64>,
+}
+
+/// What nobody has needed for so many `hours` in the Go cache at `path`. That's nothing if anything speaks against deleting there. If it `goes`, that's gone by then.
+pub fn Machine.old_in(m: Machine, path: [u8], hours: i64, goes: bool = false) -> Old needs { std.os.Libc, Sys, std.tasks.Tasks } {
+    let nothing = Old { bytes: 0, by_name: 0, code: 0 }
+    let .Ok((top, start)) = (try folder_at(path)) else { return nothing }
+    if !m.may_clear(top, start) { return nothing }
+    let since = m.now - hours * HOUR
+    let s = Search { owner: start.owner, from: layer_date(top, start.id.dev, m.mounts), since, by_name: if goes { since } else { m.now - m.go_hour() * HOUR }, goes, bytes: std.sync.Atomic.new(0u64), more: std.sync.Atomic.new(0u64) }
+    // Two are enough for deleting. For looking, more are faster.
+    let codes = std.tasks.for_n_bounded(256, if goes { 2 } else { 32 }) { i =>
         let (hex, name) = (b"0123456789abcdef", [0u8; 2])
         for k in 0..2 { name[k] = hex[if k == 0 { i / 16 } else { i % 16 }] }
         match (try std.os.DirFd.open_path_bytes(under(top, name), false)) {
-            .Ok(folder) => { let code = m.clear(folder, name, start.owner, since, from, goes, bytes); std.os.DirFd.close_quiet(move folder); code },
+            .Ok(folder) => { let code = m.clear(folder, name, s); std.os.DirFd.close_quiet(move folder); code },
             .Err(e) => if e.code == std.os.ENOENT { 0 } else { e.code },
         }
     }
-    (bytes.load(.Relaxed), codes.find({ c => c != 0 }) ?? 0)
+    Old { bytes: s.bytes.load(.Relaxed), by_name: s.more.load(.Relaxed), code: codes.find({ c => c != 0 }) ?? 0 }
 }
 
-/// The same for one of its folders, called `name`, with what was needed `since` then, and came after `from`. Adds the `bytes`, and answers with an error, or 0.
-priv fn Machine.clear(m: Machine, folder: std.os.DirFd, name: [u8], owner: u32, since: i64, from: i64, goes: bool, bytes: std.sync.Atomic<u64>) -> i32 needs { std.os.Libc, Sys } {
-    let (all, buf): (Vec<(std.bytes.Bytes, u64)>, std.bytes.Bytes) = ([], std.bytes.Bytes.new())
-    // Go can only give a new date to what belongs to whoever runs it. So what's somebody else's tells nothing.
+/// The same for one of its folders, called `name`. Answers with an error, or 0.
+priv fn Machine.clear(m: Machine, folder: std.os.DirFd, name: [u8], s: Search) -> i32 needs { std.os.Libc, Sys } {
+    let (all, buf, bytes, more): (Vec<(std.bytes.Bytes, u64)>, std.bytes.Bytes, u64, u64) = ([], std.bytes.Bytes.new(), 0, 0)
     let code = read_folder(folder, mut buf, true) { its, e =>
-        if is_gos_own(its, name) && is_old(e, since) && e.born >= from && e.owner == owner && !m.using.contains(e.id) {
-            if goes || e.is_folder { all.push((std.bytes.Bytes.from_vec(its.to_vec()), e.bytes)) } else { let _ = bytes.fetch_add(e.bytes, .Relaxed) }
+        if is_gos_own(its, name) && is_old(e, s.by_name) && e.born >= s.from && e.owner == s.owner && !m.using.contains(e.id) {
+            if s.goes || e.is_folder { all.push((std.bytes.Bytes.from_vec(its.to_vec()), e.bytes)) } else { more += e.bytes; if is_old(e, s.since) { bytes += e.bytes } }
         }
     }
     for (its, size) in all {
         // Somebody may have needed it since.
         let .Ok(e) = (try facts_of(folder, its)) else { continue }
-        if !is_old(e, since) { continue }
-        let (room, failed): (u64, i32) = if e.is_folder { m.tool(folder, its, owner, false) } else { (0, 0) }
-        if goes && failed == 0 {
-            let .Some(last) = aside(folder, its, since) else { continue }
-            if e.is_folder { failed = m.tool(folder, last, owner, true).1 }
+        if !is_old(e, s.by_name) { continue }
+        let (room, failed): (u64, i32) = if e.is_folder { m.tool(folder, its, s.owner, false) } else { (0, 0) }
+        if s.goes && failed == 0 {
+            let .Some(last) = aside(folder, its, s.since) else { continue }
+            if e.is_folder { failed = m.tool(folder, last, s.owner, true).1 }
             if failed == 0 { failed = remove(folder, last, if e.is_folder { std.os.AT_REMOVEDIR } else { 0 }) }
         }
-        if failed == 0 { let _ = bytes.fetch_add(size + room, .Relaxed) } else if failed != NEW { code = failed }
+        if failed == 0 { more += size + room; if is_old(e, s.since) { bytes += size + room } } else if failed != NEW { code = failed }
     }
+    let _ = s.bytes.fetch_add(bytes, .Relaxed)
+    let _ = s.more.fetch_add(more, .Relaxed)
     if code == std.os.ENOENT { 0 } else { code }
 }
 
