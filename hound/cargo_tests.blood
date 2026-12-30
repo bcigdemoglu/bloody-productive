@@ -322,6 +322,26 @@ priv fn says_of(m: Machine, project: str, folders: Vec<str>) -> Vec<str> needs {
     m.check(bytes_of(project), [bytes_of("$project/$f") for f in folders]).0.map { v => match v { .Goes(why) => why.clone(), .ByName(why) => "by name: $why", .InUse(why) | .Stays(why) => why.clone() } }
 }
 
+test "what stays of a `build` is one line, and nothing in there that goes gets another one" {
+    provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        let a = t.path().clone()
+        make_tool(a)?
+        // Two of those that go are bigger than what stays, and that's from two scripts.
+        let _ = bash("set -e; cd '$a/tool/target/debug/build'; fallocate -l 3M x-4b46ee53813a05a7/out/any-name; cp -r x-4b46ee53813a05a7 w-4b46ee53813a05a7
+for i in 1 2; do mkdir -p p$$i/4b46ee53813a05a7/out; fallocate -l 5M p$$i/4b46ee53813a05a7/out/libp-4b46ee53813a05a7.rlib; done")?
+        for (folder, line) in [("", "target"), ("/target", "target/debug/build"), ("/target/debug", "target/debug/build"), ("/target/debug/build", "target/debug/build")] {
+            let found = look_in("$a/tool$folder")?
+            let small = found.places[0].bytes / 50
+            let parts = with_cargos(mut found, found.node_modules())
+            for p in parts { let _ = found.take(p, "") }
+            let rows = found.rows(found.biggest(small, b""), b"")
+            assert "$folder: ${std.text.join(rows.map({ r => r.what.clone() }), ", ")}" == "$folder: the rest of $a/tool/$line"
+        }
+    }
+}
+
 test "a build that stays for another reason still shows who works in the project" {
     provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
         let t = std.r#test.TempDir.with_prefix("hound")?
