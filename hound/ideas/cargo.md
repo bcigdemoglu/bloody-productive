@@ -54,26 +54,12 @@ The seam itself is one function. `Case.walk` goes through a folder, checks what 
 
 ## What’s left
 
-**This part is for whoever goes on from here, and goes away before the merge.** The code is written, and it has everything that’s new in 0.1.1. All small tests are green on Linux.
+**This part is for whoever goes on from here, and goes away before the merge.** The code is written, and it has everything that’s new in 0.1.1. All small tests are green on Linux, and [the slow checks](https://github.com/bloody-productive/bloody-productive/actions/runs/52729848874) were green on macOS 15, 26 and 27.
 
 **How to check it:** [the table in `attack.md`](../../attack.md) says how to start each test. Also `blood check` and `blood lint *.blood` in `hound/strange/` and `hound/trials/`. A push that touches the code starts “Hound checks” and “Hound trials”. “Hound slow checks” has the Macs and the older versions of Linux, and somebody has to start it by hand on this branch.
 
-1. **Run [the large round](https://github.com/bloody-productive/bloody-productive/actions/runs/51985132876) again,** with `hound/strange/build.blood` from `claude/hound-wide`. It was red on 5 of 8 machines, before the merge:
-   - Three files got lost in 487 rounds in which something landed, Hound was killed in the middle, and another one came. That one now looks once more into what a stopped Hound had only moved.
-   - On completely full disks, a script’s folder was changed 19 of 49 times when Hound had already deleted `.fingerprint`, so the next `cargo build` wrote over it. Now `incremental` goes first, and that usually makes enough room to move the others.
-   - The compiler crashed once because `cargo clean` was in the same folder just when Hound moved it. Hound had deleted nothing there.
-   - In gVisor, something arrived twice while Hound was deleting. The test only allows that once, which is too strict.
-2. **Bring in `claude/hound-crowd`.** On this branch, the test `late` never gets to `build`, because that doesn’t move any more. There, it does. One of its jobs on x64 hit its limit of ten minutes once.
-3. **See every test fail once,** with a mistake on purpose. We made 86 in what’s new for Cargo, and `blood test` missed these eight:
-   - a name may go on after its code (`deps/app-4b46ee53813a05a7x.d`)
-   - any folder in `incremental` that starts with `s-` counts as the compiler’s
-   - so does any that starts with `rustc` or `rmeta`, however long its name is
-   - a lock that can’t be opened counts as taken by Hound
-   - the biggest folder doesn’t go first
-   - Hound keeps Cargo’s locks after a project is done
-   - a `build` with nothing in it that can go gets a line after a cleaning
-   - links called `target` don’t count (a strange machine may notice, not tried)
-
-   No file in `cargo_tests.blood` ends with `.dylib`, `.wasm`, `.s`, `.ll`, `.bc` or `.mir`. And in `hound/strange`, we haven’t seen these fail yet: the three machines for Cargo in `obstacles`, `build_meanwhile`, Cargo’s part of `stop.blood`, and `rust_projects` in `mac.blood`.
-4. **Run “Hound slow checks” once on this branch.** On a Mac, four small tests failed the last time, because `tee` writes in another order there. `d6475fb` should mend that.
+1. **Run the slow checks again.** All seven older versions of Linux were red, because two of our tests couldn’t work there. Now they should. In the trials on Linux 6.1, the project `updated` also stayed, and we don’t know why yet.
+2. **Run [the large round](https://github.com/bloody-productive/bloody-productive/actions/runs/52725570610) again,** from `claude/hound-wide-2-try`. It lost 10 files in 25,325 rounds, all in one way: something landed, Hound was killed while it was deleting, and another one came. That one now looks for such files first.
+3. **Read what no test notices.** [One round](https://github.com/bloody-productive/bloody-productive/actions/runs/52730202175) took out each of the 923 conditions that are new with Cargo, one at a time.
+4. **Bring in `claude/hound-after`,** so that Hound finds npm’s cache at another place, too.
 5. **Finish the pages:** `Hound.md`, `hound/checks.md`, `hound/install.md`, `README.md`, `hound/npm/package.json`, the diary and this one. Then delete `hound/known/` and `.github/workflows/hound-known.yml`, and let somebody read it all who has never seen it.

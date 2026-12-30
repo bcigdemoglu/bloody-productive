@@ -164,9 +164,38 @@ priv fn NpmList.brings_along(list: NpmList, p: Package, path: str) -> bool {
     p.is_inside && p.resolved.is_empty() && around.contains("node_modules/") && !(list.packages.get_view(around) is .Some(it) && it.is_inside && !it.resolved.is_empty())
 }
 
-/// Whether npm can follow the recipe in `folder` without the internet, from its cache. That's usually
-/// `~/.npm`. It wants everything in there, even what nobody installed here.
+/// Where npm's cache is, by somebody's `settings`, by those of the whole computer, or else in the home folder. It's nothing if Hound can't tell,
+/// because an old cache can still be there.
+pub fn npm_cache_in(home: [u8], settings: [u8], guarded: Vec<std.bytes.Bytes> = []) -> std.bytes.Bytes needs { std.os.Libc, Sys } {
+    // The computer's, for npm from nodejs.org and in most containers, from NodeSource, from Alpine or Debian, and from Homebrew.
+    let files: [[u8]; 5] = [settings, b"/usr/local/etc/npmrc", b"/usr/etc/npmrc", b"/etc/npmrc", b"/opt/homebrew/etc/npmrc"]
+    for f in files {
+        if named_cache(f, guarded) is .Some(at) {
+            if at.starts_with("~/") { return under(home, std.bytes.of_str(at[2..])) }
+            return if at.starts_with("/") { std.bytes.Bytes.from_vec(std.bytes.of_str(at)) } else { std.bytes.Bytes.new() }
+        }
+    }
+    under(home, b".npm")
+}
+
+/// The place that npm's settings in the file at `path` name for its cache, or an empty one if they're in something `guarded`. People keep their keys
+/// in there, too, so nothing else leaves this function.
+priv fn named_cache(path: [u8], guarded: Vec<std.bytes.Bytes>) -> Option<str> needs { std.os.Libc, Sys } {
+    // Some have a link there, such as to their dotfiles.
+    let (at, is_guarded) = trail(guarded, path, "", [], 39)
+    if is_guarded { return .Some("") }
+    let found: Option<str> = .None
+    for line in (read_plain(at) ?? std.bytes.Bytes.new()).into_str_lossy().split("\n") {
+        let i = line.find("=") ?? 0
+        if line[..i].trim() == "cache" { found = .Some(line[i + 1..].trim().clone()) }
+    }
+    found
+}
+
+/// Whether npm can follow the recipe in `folder` without the internet, from its cache. It wants everything in there, even what nobody installed
+/// here. And the project's own settings can name another cache.
 pub fn is_in_npm_cache(cache: [u8], recipe: NpmList, folder: [u8], guarded: Vec<std.bytes.Bytes> = []) -> bool needs { std.os.Libc, Sys } {
+    if named_cache(under(folder, b".npmrc"), guarded) is .Some(_) { return false }
     let work: u64 = 0
     for i in 0..recipe.packages.len() {
         let name = recipe.packages.keys_view()[i]
@@ -422,8 +451,8 @@ pub fn Case.look_npm(mut c: Case, m: Machine, project: [u8], folder: [u8], limit
         c.no("${quoted(which.view_range(beside(folder).len, which.len()))} was changed after npm put it there")
     }
     if !c.doubt.is_empty() { return }
-    // With `sudo`, that's the cache of somebody else.
-    if !has_all || !((try folder_at(m.npm_cache)) is .Ok((_, cache)) && cache.owner == start.owner && is_in_npm_cache(m.npm_cache, recipe, around(folder), m.guarded)) { c.reasons.push("needs the internet to come back") }
+    // With `sudo`, that's the cache of somebody else. And one in here would go along.
+    if !has_all || !((try folder_at(m.npm_cache)) is .Ok((at, cache)) && cache.owner == start.owner && inside(at, folder).is_none() && is_in_npm_cache(m.npm_cache, recipe, around(folder), m.guarded)) { c.reasons.push("needs the internet to come back") }
     if !has_all { c.reasons.push("only dates say that nobody changed it") }
     if was_built { c.reasons.push("a package was compiled for this machine") }
     // npm writes that file anew with every install. Whatever git doesn't have of it would be lost.

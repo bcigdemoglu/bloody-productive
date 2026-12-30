@@ -1,18 +1,21 @@
 /// `hound-strange` puts Hound on little machines that are strange in one way each, and checks that
 /// it's quick there, that what it says is true, and that it leaves no trace. Then it gets in Hound's way
-/// while it deletes, and kills it many times. Everything happens in memory, and is gone when this ends.
-/// On a Mac, it cleans real projects instead, see mac.blood. And everywhere, this kills and disturbs Hound at
-/// random moments, see stop.blood:
+/// while it deletes. Everything happens in memory, and is gone when this ends. On a Mac, it cleans real projects
+/// instead, see mac.blood. This tries only the machines on Linux that have these words in what they say about themselves:
+///
+///     sudo out/strange hound a network drive
+///
+/// This kills Hound many times on them, also after each single step, see kill.blood:
+///
+///     sudo out/strange hound kills
+///
+/// And everywhere, this kills and disturbs Hound at random moments, see stop.blood:
 ///
 ///     out/strange stops hound
 ///
 /// On Linux, this lets something arrive in the packages while Hound deletes them, see late.blood:
 ///
 ///     out/strange late hound
-///
-/// And this tries only the machines on Linux that have these words in what they say about themselves:
-///
-///     sudo out/strange hound a network drive
 namespace hound.strange
 
 pub fn main() -> u8 {
@@ -85,13 +88,13 @@ priv fn bash(script: str) -> str needs { std.sys.Process } fails { std.sys.IoErr
     std.sys.Process.run(c)?.stdout
 }
 
-/// Tries all machines, or only those with these `words`.
+/// Tries all machines, or only those with these `words`. If that's `kills`, it kills Hound instead.
 priv fn try_all(hound: str, dir: str, words: str) -> u8 needs { std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError, std.sys.Nonzero, Broken } {
     let is_old = !bash("case $$(uname -r) in 4.*|5.[0-7].*) echo old ;; esac")?.is_empty()
-    let (machines, others) = (cases(is_old).filter({ c => c.about.contains(words) }), obstacles().filter({ it => it.about.contains(words) }))
-    if machines.is_empty() && others.is_empty() { fail Broken { what: "no machine has these words: $words" } }
+    let (machines, others, kills) = (cases(is_old).filter({ c => c.about.contains(words) }), obstacles().filter({ it => it.about.contains(words) }), words == "kills")
+    if machines.is_empty() && others.is_empty() && !kills { fail Broken { what: "no machine has these words: $words" } }
     let _ = bash("mount -t tmpfs tmpfs $dir")?
-    let _ = bash("cd $dir; touch hound; mount --bind $hound hound; $PROJECTS; ${if others.any({ it => it.image == "full.img" }) { FULL } else { "" }}")?
+    let _ = bash("cd $dir; touch hound; mount --bind $hound hound; $PROJECTS; ${if kills || others.any({ it => it.image == "full.img" }) { FULL } else { "" }}")?
     let bad: u8 = 0
     for case in machines {
         // A new folder for each, because some of them can't be cleaned up before their programs end.
@@ -109,8 +112,8 @@ priv fn try_all(hound: str, dir: str, words: str) -> u8 needs { std.sys.Process,
         if !tell(case.about, check(case, m, folders)?)? { bad = 1 }
     }
     for it in others { if !tell(it.about, check_with(it, dir)?)? { bad = 1 } }
-    if !words.is_empty() { return bad }
-    if !tell("an old file that somebody has brought back in a copied Rust project, where a build script made it", check_old_file(dir)?)? { bad = 1 }
+    if words.is_empty() && !tell("an old file that somebody has brought back in a copied Rust project, where a build script made it", check_old_file(dir)?)? { bad = 1 }
+    if !kills { return bad }
     let _ = bash("mkdir $dir/small; cd $dir/small; touch hound; mount --bind $hound hound; big=1; $PROJECTS; $FULL
         cd $dir; for n in 0 1 2 3; do mkdir -p hand$$n/now; ln old.img full.img hand$$n; cp hound hand$$n; done")?
     for (about, faults) in kill_everywhere(dir) { if !tell(about, faults)? { bad = 1 } }
