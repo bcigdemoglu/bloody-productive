@@ -135,7 +135,7 @@ priv fn facts_in(list: str, moves: Vec<(str, str)>) -> Map<str, Fact> {
 priv fn on_a_copy(dir: str, image: str, script: str) -> Vec<str> needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
     // Whatever starts with mounts of its own gets a copy of all the others. So if another copy runs at the same time, it
     // could keep this disk in use after its end.
-    let alone = std.sys.argv_command(["unshare", "--mount", "bash", "-c", "cd $dir; for n in {1..500}; do [ \"$$(losetup -j now.img 2> /dev/null)\" ] || break; sleep 0.01; done; cp --sparse=always $image now.img; mount -o loop now.img now 2> /dev/null || { sleep 1; mount -o loop now.img now; }; mount --bind hound now/hound; mount -t proc proc now/proc
+    let alone = std.sys.argv_command(["unshare", "--mount", "bash", "-c", "cd $dir; $LET_GO; cp --sparse=always $image now.img; mount -o loop now.img now 2> /dev/null || { sleep 1; mount -o loop now.img now; }; mount --bind hound now/hound; mount -t proc proc now/proc
         clean() { \"$$@\" env -i HOME=/root unshare --mount --root=now --wd=/ /hound clean $$words 2>&1; }
         list() { find now -xdev \\( -path now/proc -o -path now/hound \\) -prune -o -printf '%P\\t%y %i %U %m\\t%s %T@ %C@\\n'; echo ----; }
         $script
@@ -219,7 +219,11 @@ priv fn kill_often(dir: str, image: str, times: u64, note: str) -> (str, Vec<str
 /// Two hours pass on a copy: whatever was just written or changed in the Rust project is that old then. A folder that only moved keeps its date of
 /// writing, and for what Cargo made, dates of reading don't count.
 priv const LATER: str = "find now/home/me/tool -newermt '1 hour ago' -exec touch -h -m -d '2 hours ago' {} +; find now/home/me/tool -newerct '1 hour ago' -printf \"set_inode_field <%i> ctime $$(date -u -d '2 hours ago' +%Y%m%d%H%M%S)\\n\" > dates
-umount -R now; debugfs -w -f dates now.img &> /dev/null; mount -o loop now.img now; mount --bind hound now/hound; mount -t proc proc now/proc"
+umount -R now; $LET_GO; debugfs -w -f dates now.img &> /dev/null; mount -o loop now.img now; mount --bind hound now/hound; mount -t proc proc now/proc
+find now/home/me/tool -newerct '1 hour ago' -printf 'The test says that this is still new: %P, written %t, changed %c\n'"
+
+/// Waits until Linux has let go of the last disk.
+priv const LET_GO: str = "for n in {1..500}; do [ \"$$(losetup -j now.img 2> /dev/null)\" ] || break; sleep 0.01; done"
 
 /// Kills Hound right after each single thing that it moves or deletes in the Rust project. Whatever is left, both kinds of
 /// Cargo have to get along with it, without the internet. And two hours later, the next Hound has to take all of it. The
@@ -294,7 +298,9 @@ priv fn check_with(it: Obstacle, dir: str) -> Vec<str> needs { std.sys.Process }
     let told = parts_of(answer[1])
     if it.stays != (told.len() == 2) || !told[told.len() - 1].contains(it.says.replace("N", number)) || !answer[1].ends_with("\ncode ${it.code}\n") { wrong.push(answer[1].clone()) }
     if !answer[3].ends_with("\ncode 0\n") { wrong.push("the next one says: ${answer[3]}") }
-    wrong.append_move(what_stays(before, facts_in(answer[4], moves), []))
+    let left = what_stays(before, facts_in(answer[4], moves), [])
+    if !left.is_empty() { left.push("first it said: ${answer[1]}\nand the next one: ${answer[3]}") }
+    wrong.append_move(left)
     wrong
 }
 
