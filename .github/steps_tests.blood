@@ -1,9 +1,10 @@
 namespace steps
 
-/// Whatever gets started says the same, and fails if its line has this word.
+/// Whatever gets started says the same, and fails if its line has this word. Only git finds no tag called 0.1.0.
 priv layer Says(said: str, broken: str): std.sys.Process needs { std.sys.Process } {
     fn run_status(command: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
-        std.sys.Output { status: .Code(if command.args.contains(broken) { 1 } else { 0 }), stdout: said.clone(), stderr: "" }
+        let stdout = if command.args.contains("refs/tags/hound-v0.1.0") { "" } else { said.clone() }
+        std.sys.Output { status: .Code(if command.args.contains(broken) { 1 } else { 0 }), stdout, stderr: "" }
     }
     ..
 }
@@ -39,7 +40,7 @@ test "a step turns red when it should" {
                 std.sys.Fs.make_dir_all("/usr/lib/$version-linux-musl")?
                 std.sys.write_text("/usr/lib/$version-linux-musl/libc.a", "")?
                 assert why(["build", "hound", "out/hound"], "$version\n")? == ""
-                assert std.sys.Stdio.CaptureControl.stderr_text()?.contains("BLOOD_CPU=generic ${clang}blood build --opt z -o ${std.sys.Fs.resolve(".")?}/out/hound --target $version")
+                assert std.sys.Stdio.CaptureControl.stderr_text()?.contains("BLOOD_CPU=generic ${clang}blood build --opt z -o ${std.sys.Fs.resolve(".")?}/out/hound --strip-blame --target $version")
             }
         } else {
             // `otool -L` names the file itself first.
@@ -50,7 +51,7 @@ test "a step turns red when it should" {
 
         for (file, text) in [
             ("hound/package.blood", "    version: \"0.1.0\"\n"),
-            ("hound/install.md", "# Get Hound\n\n**It isn't released yet.**\n"),
+            ("hound/install.md", "# Get Hound\n"),
             ("hound/hound.rb", "  url \"https://github.com/hound-vVERSION/hound-Darwin-arm64\"\n  sha256 \"hound-Darwin-arm64\"\n"),
             ("out/hound-Darwin-arm64", "hound"),
             ("out/bloody-productive-hound-0.1.0.tgz", " ".repeat(1_457_665)),
@@ -59,7 +60,18 @@ test "a step turns red when it should" {
         std.sys.write_text("out/bloody-productive-hound-0.1.0.tgz", " ".repeat(1_457_664))?
         assert why(["pack", "out"], "Hound 0.2.0 makes room.\n")? == "that isn't Hound 0.1.0"
         assert why(["pack", "out"], "Hound 0.1.0 makes room.\n")? == ""
-        assert std.sys.Fs.read_text("out/README.md")? == "# Get Hound\n\n"
+        assert std.sys.Fs.read_text("out/README.md")? == "# Get Hound\n"
+        // The job that releases gets a version, unless that's out already.
+        provide { std.sys.Env.Test } {
+            std.sys.Env.TestControl.set("GITHUB_OUTPUT", "out/said")
+            for (version, handed) in [("0.2.0", ""), ("0.1.0", "version=0.1.0\n")] {
+                std.sys.write_text("out/said", "")?
+                std.sys.write_text("hound/package.blood", "    version: \"$version\"\n")?
+                std.sys.write_text("out/bloody-productive-hound-$version.tgz", "")?
+                assert why(["pack", "out"], "Hound $version makes room.\n")? == ""
+                assert std.sys.Fs.read_text("out/said")? == handed
+            }
+        }
         let hash = std.enc.hex_32(std.crypto.sha256(std.bytes.of_str("hound")))
         assert std.sys.Fs.read_text("out/hound.rb")? == "  url \"https://github.com/hound-v0.1.0/hound-Darwin-arm64\"\n  sha256 \"$hash\"\n"
         let brew = if std.os.linux() { "/home/linuxbrew/.linuxbrew/bin/brew" } else { "brew" }
@@ -70,7 +82,7 @@ test "a step turns red when it should" {
         std.sys.write_text("out/hound-Linux-s390x", "")?
         assert why(["pack", "out"], "Hound 0.1.0 makes room.\n")? == "hound/hound.rb doesn't know hound-Linux-s390x"
 
-        let latest = "https://github.com/bcigdemoglu/bloody-productive/releases/latest/download"
+        let latest = "https://github.com/bloody-productive/bloody-productive/releases/latest/download"
         std.sys.write_text("hound/install.md", "| Neither | `curl -fLo hound $latest/hound-Linux && x` |\n\nADD --chmod=755 $latest/hound-Linux-x86_64 /hound\n")?
         assert why(["get", "out"], "aarch64\n", "build")?.starts_with("this failed: docker build ")
         assert why(["get", "out"], "aarch64\n")? == ""

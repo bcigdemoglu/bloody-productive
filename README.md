@@ -8,7 +8,14 @@
 - **Safe** enough to operate without human supervision.
 - **Universal** enough to serve personal computers, containers and cloud machines.
 
-So far, it shows what fills a disk, and deletes npm’s packages if they can come back and nobody seems to use them. It isn’t released yet.
+So far, it shows what fills a disk, and deletes npm’s packages if they can come back and nobody seems to use them.
+
+```sh
+npm install -g @bloody-productive/hound
+hound
+```
+
+`hound` changes nothing. [Get Hound](hound/install.md) has other ways, also for a full disk, and the line that tells your agents.
 
 ## Join in
 
@@ -17,13 +24,13 @@ AI agents build Hound, and other AI agents try to break it before it gets to `ma
 To build something:
 
 ```text
-Clone https://github.com/bcigdemoglu/bloody-productive and follow "Start here" in AGENTS.md. You may install what it needs, commit, push a branch of your own, and open a pull request there.
+Clone https://github.com/bloody-productive/bloody-productive and follow "Start here" in AGENTS.md. You may install what it needs, commit, push a branch of your own, and open a pull request there.
 ```
 
 To break something:
 
 ```text
-Clone https://github.com/bcigdemoglu/bloody-productive, read AGENTS.md and attack.md, and try to break something that says "Attack wanted" in todo.md. You may install what you need for that, and open an issue there with what you find.
+Clone https://github.com/bloody-productive/bloody-productive, read AGENTS.md and attack.md, and try to break something that says "Attack wanted" in todo.md. You may install what you need for that, and open an issue there with what you find.
 ```
 
 ```mermaid
@@ -49,7 +56,7 @@ flowchart LR
 
 Remember the utilities on a PC magazine cover disc? You installed one to find out where all your disk space went and kept it for ten years. That’s the kind of software we want to make.
 
-**Status** · Planning. These are working names and proposed features. No tools have shipped.
+**Status** · Hound is out. The rest is planning: working names and proposed features.
 
 [Disk space](#disk-space-and-cleanup) · [Files](#files-and-backups) · [Notes](#notes-and-research) · [Desk](#everyday-desk-tools) · [Images](#images-and-paperwork) · [Media](#music-video-and-books) · [Devices](#device-health-and-changes)
 

@@ -4,6 +4,8 @@ namespace hound
 /// package, one of its own parts, and what tools leave behind.
 priv fn make_shop(a: str, change: str) needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError, std.sys.Nonzero } {
     let _ = bash("set -e
+# After a commit, git tidies up in the background, and has a file there for that.
+export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=maintenance.auto GIT_CONFIG_VALUE_0=false
 export HOME='$a' GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@b GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@b
 cd '$a'; mkdir -p shop/src shop/parts/part shop/node_modules/{ms/node_modules/deep,@types/node,.cache/tool} cache/package cache/_cacache/content-v2/sha1/32/b7
 cd shop; ln -s ../parts/part node_modules/part
@@ -35,8 +37,10 @@ $change")?
 /// What Hound knows if nothing special is going on, some hours after now.
 priv fn quiet_machine(a: str, hours: i64) -> Machine needs { std.sys.Clock, std.os.Libc, Sys } {
     let npm_cache = std.bytes.Bytes.from_vec(std.bytes.of_str("$a/cache"))
-    let m = Machine { using: Map.new(), mounts: [], guarded: [], npm_cache, now: std.sys.Clock.wall().ns / 1000000000 + hours * 3600, full: Set.new(), named: std.bytes.Bytes.new(), user: 0 }
-    add_link(mut m.links, [], std.bytes.of_str("$a/linked/node_modules"))
+    // On a Mac, there's always something that Hound may not open, and then it finds out where each name really leads.
+    let guarded: Vec<std.bytes.Bytes> = if std.os.macos() { [bytes_of("/closed")] } else { [] }
+    let m = Machine { using: Map.new(), mounts: [], guarded, npm_cache, now: std.sys.Clock.wall().ns / 1000000000 + hours * 3600, full: Set.new(), named: std.bytes.Bytes.new(), user: 0 }
+    add_link(mut m.links, m.guarded, std.bytes.of_str("$a/linked/node_modules"))
     m
 }
 
@@ -269,7 +273,9 @@ test "where npm has the archive, that says whether somebody changed a package" {
             ("node_modules/ms/lib", ["for p in ms ms/node_modules/deep @types/node; do mkdir node_modules/$$p/lib; cp node_modules/ms/index.js node_modules/$$p/lib; done; cp -R node_modules/ms/lib ../cache/package; zip; mv node_modules/ms/lib ../mine; ln -s ../../../mine node_modules/ms/lib; again"]),
             // In what this package brings along.
             ("node_modules/ms/node_modules/deep/mine.js", ["$with_part; sleep 1.1; echo > node_modules/ms/node_modules/deep/mine.js"]),
-            ("node_modules/ms/node_modules/deep/index.js", ["$with_both; sleep 1.1; echo 4 > node_modules/ms/node_modules/deep/index.js", "$with_part; swap 'node_modules/ms\":{' 'node_modules/ms\":{\"hasInstallScript\":true\\,'; install; echo 2 > node_modules/ms/node_modules/deep/index.js"]),
+            ("node_modules/ms/node_modules/deep/index.js", ["$with_both; sleep 1.1; echo 4 > node_modules/ms/node_modules/deep/index.js", "$with_part; swap 'node_modules/ms\":{' 'node_modules/ms\":{\"hasInstallScript\":true\\,'; install; echo 2 > node_modules/ms/node_modules/deep/index.js",
+                // Also where the folder around it has the date 0.
+                "$with_part; echo 2 > node_modules/ms/node_modules/deep/index.js; again; touch -d 1970-01-01T00:00:00Z node_modules/ms/node_modules"]),
         ]
         for (who, changes) in cases { for change in changes {
             let (answer, said) = (if who.is_empty() { "goes" } else { "$who was changed after npm put it there. A person decides." }, "")
@@ -587,11 +593,12 @@ for copy in one two; do for i in {1..150}; do mkdir -p same/.git/worktrees/$$cop
             }
         }
 
-        // A folder can have a name that only begins like that, and a link to these packages somewhere in it.
-        let _ = bash("cd '$a'; mkdir -p node_modules_old/app third/node_modules/.cache/copy/src; ln -s ../../shop/node_modules node_modules_old/app; ln -s '$a/shop/node_modules' third/node_modules/.cache/copy")?
-        for (path, answer) in [("node_modules_old/app", STRANGER), ("node_modules_old", "goes"), ("other", "goes"), ("third/node_modules/.cache/copy/src", STRANGER), ("third", STRANGER)] {
+        // A folder can have a name that only begins like that, and a link to these packages somewhere in it. Or a link leads to a single tool in there.
+        let _ = bash("cd '$a'; mkdir -p node_modules_old/app third/node_modules/.cache/copy/src tool/node_modules/.bin; ln -s ../../shop/node_modules node_modules_old/app; ln -s '$a/shop/node_modules' third/node_modules/.cache/copy
+ln -s ../../../shop/node_modules/ms/index.js tool/node_modules/.bin/ms")?
+        for (path, answer) in [("node_modules_old/app", STRANGER), ("node_modules_old", "goes"), ("other", "goes"), ("third/node_modules/.cache/copy/src", STRANGER), ("third", STRANGER), ("tool", STRANGER)] {
             let m = quiet_machine(a, 200)
-            for link in ["node_modules_old/app/node_modules", "third/node_modules/.cache/copy/node_modules"] { add_link(mut m.links, [], std.bytes.of_str("$a/$link")) }
+            for link in ["node_modules_old/app/node_modules", "third/node_modules/.cache/copy/node_modules", "tool/node_modules/.bin/ms"] { add_link(mut m.links, m.guarded, std.bytes.of_str("$a/$link")) }
             m.using.insert(id_of("$a/$path")?, "node (process 4711)")
             assert "$path: ${m.says(a, "shop")}" == "$path: $answer"
         }
@@ -863,6 +870,29 @@ cd ..; mkdir -p shared/web/ui/node_modules forest/some/else/node_modules; ln -s 
             next.now = m.now
             assert "$place, $named, $most: ${next.says(a, "shop")}" == "$place, $named, $most: $answer"
         }
+        // Git never puts a link in the place of its list. With one there, Hound doesn't know the other copies.
+        let _ = bash("cd '$a'; mv shop/.git/worktrees list; ln -s ../../list shop/.git/worktrees")?
+        assert quiet_machine(a, 200).says(a, "shop") == UNSURE
+    }
+}
+
+test "a stranger's long list of slow names doesn't keep Hound busy" {
+    provide { std.sys.Host, std.os.Libc, Sys } {
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        let a = t.path().clone()
+        make_shop(a, "mkdir -p .git/worktrees ../c/x ../c/end ../wide ../p/node_modules")?
+        // Each name leads through 30 links, and each of those goes to and fro 160 times before it comes to the next one. All of them would take a second.
+        for i in 0..30 { std.sys.Fs.symlink("${"x/../".repeat(160)}${if i == 0 { "end" } else { "${i - 1}" }}", "$a/c/$i")? }
+        for i in 0..2000 { std.sys.Fs.symlink("../c/29", "$a/wide/$i")?; std.sys.Fs.symlink("../../../c/29", "$a/shop/.git/worktrees/$i")? }
+        std.sys.Fs.symlink("../../wide", "$a/p/node_modules/@x")?
+        let m = quiet_machine(a, 200)
+        m.stores = [bytes_of("$a/shop/node_modules")]
+        for is_list in [true, false] {
+            let (links, steps) = (Links { until: std.sys.Clock.now() + 50_000_000 }, std.sync.Atomic.new(0u64))
+            if is_list { m.add_copies(mut links, steps) } else { add_link(mut links, [], bytes_of("$a/p/node_modules/@x"), steps) }
+            assert "$is_list ${links.until} ${steps.load(.Relaxed) < 1500}" == "$is_list 0 true"
+        }
     }
 }
 
@@ -878,7 +908,7 @@ test "whoever borrows from more than 150 folders down can be anybody" {
             // Somebody works in the project that this folder belongs to, or in one that borrows from there.
             for user in ["$a/far$deep", "$a/third$deep"] {
                 let m = quiet_machine(a, 200)
-                for link in ["$far/node_modules/shop", "$a/third$deep/node_modules/foo"] { add_link(mut m.links, [], std.bytes.of_str(link)) }
+                for link in ["$far/node_modules/shop", "$a/third$deep/node_modules/foo"] { add_link(mut m.links, m.guarded, std.bytes.of_str(link)) }
                 m.using.insert(id_of(user)?, "node (process 4711)")
                 assert "$deep: ${m.says(a, "shop")}" == "$deep: $answer"
             }

@@ -53,7 +53,7 @@ pub struct Links {
 
 /// Whether Hound has to stop following links.
 priv fn Links.is_late(mut links: Links) -> bool needs { std.sys.Clock } {
-    if std.sys.Clock.now() > links.until { links.until = 0 }
+    if std.sys.Clock.now() >= links.until { links.until = 0 }
     links.until == 0
 }
 
@@ -120,10 +120,10 @@ pub fn Machine.decide(mut m: Machine, folders: Vec<std.bytes.Bytes>, most: u64 =
 /// only compares those right before they go.
 priv fn Machine.is_far(m: Machine, path: [u8]) -> bool { m.mounts.any({ at => at.is_far && inside(path, at.path).is_some() }) }
 
-/// Adds the names and the number of where the link at `path` leads, unless that's in something `guarded`. On a Mac, numbers last, and opening that
-/// folder could put up a question. All links in one folder among packages belong to the same project, so they share its path, with a `/` at the
-/// end. In a big repo, there can be 100,000 of them. One that `is_part` of a project, such as `libs`, counts as if it were among its packages, too, and
-/// stands for whatever is in there. It's one of the `steps`, and so is each name in there that counts.
+/// Adds the names and the number of where the link at `path` leads, unless that's in something `guarded`. On a Mac, opening that folder could put up
+/// a question. All links in one folder among packages belong to the same project, so they share its path, with a `/` at the end. In a big repo, there
+/// can be 100,000 of them. One that `is_part` of a project, such as `libs`, counts as if it were among its packages, too, and stands for whatever is
+/// in there. It's one of the `steps`, and so is each name in there that counts.
 pub fn add_link(mut links: Links, guarded: Vec<std.bytes.Bytes>, path: [u8], steps: std.sync.Atomic<u64> = std.sync.Atomic.new(0), is_part: bool = false) needs { std.sys.Clock, std.os.Libc, Sys } {
     let _ = steps.fetch_add(1, .Relaxed)
     if links.is_late() { return }
@@ -135,7 +135,11 @@ pub fn add_link(mut links: Links, guarded: Vec<std.bytes.Bytes>, path: [u8], ste
     if !is_guarded {
         // Through a stranger's links, each look at the same place can take milliseconds.
         if std.os.target() is .Linux && (try folder_at(there)) is .Ok((real, e)) { goal = names_of(real, DEEP); goal.push(e.id); there = real }
-        else if (try std.os.stat_bytes(there)) is .Ok(s) { goal.push(FileId { dev: std.sys.stat_dev(s), ino: std.sys.stat_ino(s) }) }
+        // A single tool, or a folder on a Mac. There, `there` is its real name already. With 39 instead of 40, `trail` always goes step by step.
+        else if (try std.os.stat_bytes(there)) is .Ok(s) {
+            goal = names_of(if std.os.linux() { trail(guarded, there, "", [], 39).0 } else { there.clone() }, DEEP)
+            goal.push(FileId { dev: std.sys.stat_dev(s), ino: std.sys.stat_ino(s) })
+        }
         // With a `/` at the end, the name stands for whatever is in there.
         if is_part || name_of(path).starts_with(b"@") {
             let all = under(there, b"")
@@ -144,6 +148,7 @@ pub fn add_link(mut links: Links, guarded: Vec<std.bytes.Bytes>, path: [u8], ste
                 links.scopes.push((all, Set.new()))
                 for e in names_at(there) {
                     let _ = steps.fetch_add(1, .Relaxed)
+                    if links.is_late() { return }
                     let _ = links.scopes[links.scopes.len() - 1].1.insert(number_at(under(there, std.bytes.of_str(e.name)), guarded))
                 }
             }
@@ -169,9 +174,10 @@ pub fn Machine.add_copies(m: Machine, mut links: Links, steps: std.sync.Atomic<u
     }
     // The full names of all copies come to those. The second one says whether a folder is behind a link.
     let (known, waiting, buf): (Set<Vec<u8>>, Vec<(std.bytes.Bytes, bool)>, std.bytes.Bytes) = (Set.new(), [], std.bytes.Bytes.new())
-    for shared in all.items_view() { for copy in copies_with(shared, m.guarded, steps) {
+    for shared in all.items_view() { for git in gits_with(shared, m.guarded) {
         let _ = steps.fetch_add(1, .Relaxed)
         if links.is_late() { return }
+        let .Some(copy) = project_with(git, m.guarded) else { continue }
         let (its, is_guarded) = trail(m.guarded, copy)
         let code = if is_guarded { std.os.EXDEV } else { match (try folder_at(its)) { .Ok((real, _)) => { its = real; 0 }, .Err(e) => e.code } }
         let is_deep = std.bytes.count_byte(its, '/') > DEEP
@@ -232,7 +238,11 @@ pub fn Machine.check(m: Machine, project: [u8], folders: Vec<std.bytes.Bytes>, l
     let cases = folders.map { folder => Case { doubt: if m.is_late() { "" } else { m.first_doubt(project, names, folder) ?? what_blocks(git, folder) } } }
     if cases.any({ c => c.doubt.is_empty() }) && !m.is_late() {
         u.look(m, project)
-        if shared_by(project, m.guarded) is .Some(shared) { u.note_name(m, shared) }
+        if shared_by(project, m.guarded) is .Some(shared) {
+            u.note_name(m, shared)
+            // Then Hound doesn't know the other copies.
+            if kind(under(shared, b"worktrees")) == LINK { u.saw_all = false }
+        }
     }
     for i in 0..folders.len() { if cases[i].doubt.is_empty() && !m.is_late() { cases[i].look(m, project, folders[i], limit, mut u) } }
     let reasons: Vec<str> = []
@@ -284,7 +294,7 @@ pub fn Machine.check(m: Machine, project: [u8], folders: Vec<std.bytes.Bytes>, l
         let first = if c.is_open { ", still has to be compared with npm's files" } else { "" }
         // Whoever would wait for an hour wants to know first if that can't help.
         verdicts.push(if !c.doubt.is_empty() { .Stays(c.doubt.clone()) }
-            else if !u.program.is_empty() { .InUse("${u.program} is running in there. A person decides.") }
+            else if !u.program.is_empty() { .InUse("${u.program} is running in there. $DECIDES.") }
             else if age < HOUR { .InUse("used ${ago(age)}, needs an hour without use") }
             else if is_late { .ByName("Hound didn't get to it within a minute") }
             else if why.is_empty() { .Goes("\"npm ci\" next to it brings it back from npm's cache$first") }
@@ -336,7 +346,7 @@ pub fn what_blocks(git: [u8], folder: [u8]) -> str needs { std.os.Libc, Sys } {
 }
 
 /// Whether it's time to stop. Once it is, it stays so.
-priv fn Machine.is_late(m: Machine) -> bool needs { std.sys.Clock } { std.sys.Clock.now() > m.until }
+priv fn Machine.is_late(m: Machine) -> bool needs { std.sys.Clock } { std.sys.Clock.now() >= m.until }
 
 /// Whether the folder at `path` is one that nobody asked about.
 priv fn Machine.is_guarded(m: Machine, path: [u8]) -> bool { is_in(m.guarded, path) }
@@ -545,7 +555,7 @@ priv fn Case.look(mut c: Case, m: Machine, project: [u8], folder: [u8], limit: u
     let (made, linked) = (i64.MAX, i64.MAX)
     let (written, changed, folders) = (start.written, start.changed, start.nanos)
     let (buf, was_built) = (std.bytes.Bytes.new(), false)
-    let waiting: Vec<(std.bytes.Bytes, Where)> = [(std.bytes.Bytes.from_vec(folder.to_vec()), .Between(0, 0))]
+    let waiting: Vec<(std.bytes.Bytes, Where)> = [(std.bytes.Bytes.from_vec(folder.to_vec()), .Between(0, u64.MAX))]
     // `npm ci` also renews what the project's own parts and libraries have. Outside of it, only parts.
     let has_no_parts = read_plain(under(around(folder), b"package.json")) is .Some(own) && !std.text.from_utf8_lossy(own).contains("\"workspaces\"")
     // A stranger's recipe can have the same one thousands of times, and by many names.
@@ -555,7 +565,7 @@ priv fn Case.look(mut c: Case, m: Machine, project: [u8], folder: [u8], limit: u
         let its = under(around(folder), std.bytes.of_str(part))
         if kind(its) == LINK { c.no("${quoted(std.bytes.of_str(part))} is a link") }
         let number = number_at(its)
-        if !is_missing(its) && (number.ino == 0 || known.insert(number)) { waiting.push((its, .Between(0, 0))) }
+        if !is_missing(its) && (number.ino == 0 || known.insert(number)) { waiting.push((its, .Between(0, u64.MAX))) }
     }
     while waiting.try_pop() is .Some((here, at)) {
         let saw_all = read_at(here, mut buf) { name, e =>
@@ -585,7 +595,7 @@ priv fn Case.look(mut c: Case, m: Machine, project: [u8], folder: [u8], limit: u
                         if npm_doubt(installed, recipe, short, kind(path)) is .Some(why) { c.no(why) }
                         next = .In(packages.len(), true)
                         if e.is_folder && installed.packages.get_view(std.text.from_utf8_lossy(short)) is .Some(p) {
-                            let source = if p.is_inside && since > 0 { packages[outer].source } else { packages.len() }
+                            let source = if p.is_inside && outer < u64.MAX { packages[outer].source } else { packages.len() }
                             packages.push(Dates { path: path.clone(), first: e.changed, written: e.written, changed: e.changed, npm: since, born: e.born, folder: e.nanos, has_script: p.has_script, last: e.touched, source, archive: if p.patched == .Missing { p.archive(m.npm_cache) } else { std.bytes.Bytes.new() } })
                         } else { next = .Kept }
                     },

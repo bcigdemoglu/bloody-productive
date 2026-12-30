@@ -25,8 +25,9 @@ pub fn git_folder(folder: [u8], guarded: Vec<std.bytes.Bytes> = []) -> Option<st
 }
 
 /// The other way round: the project that git keeps the folder `git` for. In a worktree's folder, there's a
-/// note about where that is. `None` if git doesn't say.
-pub fn project_with(git: [u8]) -> Option<std.bytes.Bytes> needs { std.os.Libc } {
+/// note about where that is. `None` if git doesn't say, or if `git` is in something `guarded`.
+pub fn project_with(git: [u8], guarded: Vec<std.bytes.Bytes> = []) -> Option<std.bytes.Bytes> needs { std.os.Libc, Sys } {
+    let _ = way(guarded, git)?
     let path = if read_plain(under(git, b"gitdir"), NOTE) is .Some(note) { under(git, std.bytes.trim_ascii_end(note)) } else { std.bytes.Bytes.from_vec(git.to_vec()) }
     if path.view_of().ends_with(b"/.git") { .Some(std.bytes.Bytes.from_vec(around(path).to_vec())) } else { .None }
 }
@@ -39,13 +40,11 @@ pub fn shared_by(folder: [u8], guarded: Vec<std.bytes.Bytes>) -> Option<std.byte
     match (try folder_at(under(git, std.bytes.trim_ascii_end(note)), guarded)) { .Ok((it, _)) => .Some(it), .Err(_) => .None }
 }
 
-/// All copies of a project that git knows. It keeps the folder `shared` for them. Git never puts a link in there, but a stranger's archive can have
-/// thousands to the same list.
-pub fn copies_with(shared: [u8], guarded: Vec<std.bytes.Bytes> = [], steps: std.sync.Atomic<u64> = std.sync.Atomic.new(0)) -> Vec<std.bytes.Bytes> needs { std.os.Libc, Sys } {
-    let list = under(shared, b"worktrees")
-    let (all, asks): (Vec<std.bytes.Bytes>, Vec<std.bytes.Bytes>) = ([], [std.bytes.Bytes.from_vec(shared.to_vec())])
-    if way(guarded, list).is_some() { let _ = read_at(list, mut std.bytes.Bytes.new(), guarded) { name, _ => asks.push(under(list, name)) } }
-    for a in asks { let _ = steps.fetch_add(1, .Relaxed); if way(guarded, a).is_some() && project_with(a) is .Some(copy) { all.push(copy) } }
+/// The folders that git keeps for all copies of a project: `shared`, and one in its list for each worktree. Git never puts a link in the place of that
+/// list, but a stranger's archive can have thousands to the same one. So Hound doesn't follow it.
+pub fn gits_with(shared: [u8], guarded: Vec<std.bytes.Bytes> = []) -> Vec<std.bytes.Bytes> needs { std.os.Libc, Sys } {
+    let (all, list): (Vec<std.bytes.Bytes>, std.bytes.Bytes) = ([std.bytes.Bytes.from_vec(shared.to_vec())], under(shared, b"worktrees"))
+    if way(guarded, list).is_some() { let _ = read_at(list, mut std.bytes.Bytes.new(), guarded) { name, _ => all.push(under(list, name)) } }
     all
 }
 
