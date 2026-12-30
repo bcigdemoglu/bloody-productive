@@ -2,7 +2,7 @@
 
 **Rust’s build folders come right after Hound’s first release. Until then, it leaves them alone.** This is what we found out with scripts on 25 and 26 December 2026, on Linux with Cargo 1.97 and 1.101, and how we’d build it.
 
-The first part of the code is in commit [62e2f3c](https://github.com/bcigdemoglu/bloody-productive/blob/62e2f3c/hound/cargo.blood). `hound/cargo.blood` finds the folders, checks the names in there and takes Cargo’s lock. Its tests [passed](https://github.com/bcigdemoglu/bloody-productive/actions/runs/51851271556) on Linux and on a Mac. We took it out because nothing used it yet.
+The first part of the code is in commit [62e2f3c](https://github.com/bloody-productive/bloody-productive/blob/62e2f3c/hound/cargo.blood). `hound/cargo.blood` finds the folders, checks the names in there and takes Cargo’s lock. Its tests [passed](https://github.com/bloody-productive/bloody-productive/actions/runs/51851271556) on Linux and on a Mac. We took it out because nothing used it yet.
 
 ## What can go
 
@@ -71,7 +71,7 @@ About 70% of `check.blood` holds for every kind of folder: who uses it, whose it
 
 **The smallest seam is one function:** the walk through a folder. It checks what holds for everybody, and hands each thing it finds to a block that knows the tool. npm’s block moves to `npm.blood`, and Cargo’s is one line. We tried it in a throwaway copy, and all tests of the check still passed.
 
-**It’s more code, not less.** The seam takes 17 lines, and Cargo’s check 13 more. Without a seam it’s only 9, but the check then asks in eight places whether npm made the folder. We’d still take the seam, because one of those questions is quickly forgotten. When we left it out of just [one of npm’s checks](https://github.com/bcigdemoglu/bloody-productive/commit/5b05662), Rust folders stayed in a project whose web part uses Yarn, because `npm ci` wouldn’t work there.
+**It’s more code, not less.** The seam takes 17 lines, and Cargo’s check 13 more. Without a seam it’s only 9, but the check then asks in eight places whether npm made the folder. We’d still take the seam, because one of those questions is quickly forgotten. When we left it out of just [one of npm’s checks](https://github.com/bloody-productive/bloody-productive/commit/5b05662), Rust folders stayed in a project whose web part uses Yarn, because `npm ci` wouldn’t work there.
 
 `clean.blood` needs less: a name for each folder instead of the constant, the lock, and other words where it says `npm ci`.
 

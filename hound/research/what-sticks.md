@@ -2,7 +2,7 @@
 
 **A tool sticks when the first thing you type already helps: fast, short and forgiving. The worst accidents came from deleting what only looked like junk, so Hound deletes only what can be had again, unless it’s in use.**
 
-Stars, GitHub’s likes, don’t say why. So we read what the makers of 13 projects say. Only in reason 4 does a maker explain popularity. Hound isn’t released yet.
+Stars, GitHub’s likes, don’t say why. So we read what the makers of 13 projects say. Only in reason 4 does a maker explain popularity.
 
 ## Reasons makers gave, strongest first
 
