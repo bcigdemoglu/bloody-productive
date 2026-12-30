@@ -112,9 +112,10 @@ pub fn Case.look_cargo(mut c: Case, m: Machine, project: [u8], folder: [u8], mut
 }
 
 /// Notes what's newer in the folder at `path` than the build script that ran there, if one did. If that runs again, it can
-/// write over it.
-pub fn Use.note_newer(mut u: Use, path: [u8]) needs { std.os.Libc, Sys } {
-    let last_note = under(path, std.bytes.of_str(if name_of(path).len == 16 { "run/root-output" } else { "root-output" }))
+/// write over it. CMake may also refuse to go on there.
+pub fn Use.note_newer(mut u: Use, path: [u8], guarded: Vec<std.bytes.Bytes>) needs { std.os.Libc, Sys } {
+    let (note, output) = if name_of(path).len == 16 { ("run/root-output", "run/stdout") } else { ("root-output", "output") }
+    let (last_note, said) = (under(path, std.bytes.of_str(note)), under(path, std.bytes.of_str(output)))
     let (written, changed) = dates_of(last_note)
     if changed == i64.MIN { return }
     u.scripts.push(std.bytes.Bytes.from_vec(path.to_vec()))
@@ -122,6 +123,9 @@ pub fn Use.note_newer(mut u: Use, path: [u8]) needs { std.os.Libc, Sys } {
     // minute after that note did so in the copy. On a Mac, `cp -cR` also gives every folder a new date of writing.
     let end = if changed.saturating_sub(written) > 10000000 { changed.saturating_add(60000000000) } else { changed }
     let folders_tell = dates_of(around(last_note)).0 <= written
+    // Somebody can also have mended what the script told Cargo.
+    let date = dates_of(said)
+    if date.0 > written || date.1 > end { u.newer = said }
     let waiting: Vec<std.bytes.Bytes> = [under(path, b"out")]
     while waiting.try_pop() is .Some(here) {
         let last = (written, end)
@@ -133,6 +137,8 @@ pub fn Use.note_newer(mut u: Use, path: [u8]) needs { std.os.Libc, Sys } {
             if e.is_folder { waiting.push(its) }
             // It tells more than the folder around it, which may be new as well.
             else if !is_tauris && (date.0 > written || date.1 > end) { u.newer = its; date = (i64.MAX, i64.MAX) }
+            // It only goes on in the folder where it started. Cargo's last note has the path that this had then.
+            else if name == b"CMakeCache.txt" && number_at(read_plain(last_note, 4096) ?? std.bytes.Bytes.new(), guarded) != number_at(under(path, b"out")) { u.elsewhere = its }
             last = (if is_tauris { i64.MAX } else { std.num.max(last.0, date.0) }, std.num.max(last.1, date.1))
         }
         // Whatever comes into a folder is as new as that. So something has left this one, or moved into it on a Mac.
