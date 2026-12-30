@@ -130,6 +130,25 @@ test "what another Hound moves after the question about programs stays" {
     }
 }
 
+test "what a stopped Hound left shows once, beside new packages, and if somebody types its name" {
+    provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        let a = t.path().clone()
+        make_shop(a, "git worktree add -q ../tree 2> /dev/null; cp -R node_modules ../tree; mkdir ../.git")?
+        let names = bash("cd '$a'; for git in shop/.git shop/.git/worktrees/tree; do mkdir new; touch -t 202001010000 new; set -- $$(ls -di new); mv new $$git/hound-$$1; echo '$a'/$$git/hound-$$1; done")?.trim().split("\n")
+        let now = std.sys.Clock.wall().ns.to_u64()
+        provide { std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Test } {
+            std.sys.Env.TestControl.set("npm_config_cache", "$a/cache")
+            std.sys.Clock.TestControl.advance(std.time.nanos(now + (200u64 * 3600 << 30)))
+            let page = hound("$a/tree")?
+            assert page.contains("  $a/tree/node_modules    \"npm ci\" next to it brings it back from npm's cache\n") && page.contains("  ${names[1]}    packages of a folder in $a/tree, left by ")
+            for line in [names[0].clone(), "clean ${names[0]}"] { assert hound(line)?.split("  ${names[0]}    ").len() == 2 }
+        }
+        assert is_missing(std.bytes.of_str(names[0]))
+    }
+}
+
 test "all folders of a project and of its copies go" {
     provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
         let t = std.r#test.TempDir.with_prefix("hound")?
