@@ -55,7 +55,7 @@ cd used/.git/hound-look-*; tail -f /dev/null > /dev/null 2>&1 & echo $$! > '$a/p
                 assert page.contains(if line == a { "deletes these without asking" } else { "\n\nDeleted. " })
                 // In `small`, git doesn't say where the worktree is.
                 for g in goes { assert page.contains("  $a/$g    packages${if g.starts_with("small") { "" } else { " of a folder in $a/${g.split("/")[0]}" }}, left by a stopped \"hound clean\"${if g.contains("look-") { "" } else { " that had checked them" }}. \"npm ci\" brings them back where there's a package-lock.json, but no node_modules\n") }
-                for s in stays { assert page.contains("  $a/$s    packages of a folder in $a/${s.split("/")[0]}, left by a stopped \"hound clean\" and maybe changed since. \"npm ci\" brings back clean ones where there's a package-lock.json, but no node_modules. A person decides.\n") }
+                for s in stays { assert page.contains("  $a/$s    packages of a folder in $a/${s.split("/")[0]}, left by a stopped \"hound clean\" and maybe changed since. \"npm ci\" brings back clean ones where there's a package-lock.json, but no node_modules\n") }
             }
         }
         let _ = bash("kill $$(cat '$a/pid')")?
@@ -79,7 +79,7 @@ test "whoever types a line again after a stop finds the rest, whatever folder it
                 let left = bash("cd '$a'; one() { mkdir -p new$$2; touch -t 202001010000 new; set -- \"$$1\" $$(ls -di new); mv new $git/hound-$$1$$2; echo '$a/$git'/hound-$$1$$2; }
 one '' /x; one look-; one look- /x")?.trim().split("\n")
                 let page = hound("clean $a/$named")?
-                for i in 0..3 { assert "$named: $page".contains("  ${left[i]}    ${if i < 2 { "packages of a folder in $a/$project, left by a stopped \"hound clean\"${if i == 0 { " that had checked them" } else { "" }}. \"npm ci\" brings them back where there's a package-lock.json, but no node_modules" } else { "packages of a folder in $a/$project, left by a stopped \"hound clean\" and maybe changed since. \"npm ci\" brings back clean ones where there's a package-lock.json, but no node_modules. A person decides." }}\n") }
+                for i in 0..3 { assert "$named: $page".contains("  ${left[i]}    ${if i < 2 { "packages of a folder in $a/$project, left by a stopped \"hound clean\"${if i == 0 { " that had checked them" } else { "" }}. \"npm ci\" brings them back where there's a package-lock.json, but no node_modules" } else { "packages of a folder in $a/$project, left by a stopped \"hound clean\" and maybe changed since. \"npm ci\" brings back clean ones where there's a package-lock.json, but no node_modules" }}\n") }
                 assert page.ends_with("\n0") && left.map({ l => (try folder_at(std.bytes.of_str(l))).is_ok() }) == [false, false, true]
             }
             let again = hound("clean $a/trees")?
@@ -87,7 +87,7 @@ one '' /x; one look-; one look- /x")?.trim().split("\n")
             // A Mac would ask a person first if Hound looked for them in a guarded folder.
             let trees = folder_at(std.bytes.of_str("$a/trees"))?
             let found = look([Disk { path: trees.0.clone(), room: room_at(trees.0), is_minor: false, folders: [trees.clone()] }])
-            assert found.leftovers_elsewhere(trees.0, []).len() == 2 && found.leftovers_elsewhere(trees.0, [bytes_of("$a/flat")]).is_empty()
+            assert found.leftovers_elsewhere(trees.0, []).len() == 2 && found.leftovers_elsewhere(trees.0, [], 0).is_empty() && found.leftovers_elsewhere(trees.0, [bytes_of("$a/flat")]).is_empty()
             // There's no recipe beside it, so that's a mistake.
             assert hound("clean $a/shop/src/node_modules")?.ends_with("Nothing was deleted.\n\nLook everywhere: hound\n2")
         }
@@ -100,10 +100,12 @@ test "150 folders down, Hound still finds projects and leftovers, and one furthe
         defer { std.r#test.TempDir.close_quiet(move t) }
         let start = folder_at(std.bytes.of_str(t.path()))?
         let far = "${start.0.clone().into_str_lossy()}${"/d".repeat(DEEP - 1 - std.bytes.count_byte(start.0, '/'))}"
-        let _ = bash("mkdir -p '$far'/{hound-1,p/.git,p/q/.git,git/hound-2}; touch '$far'/{HEAD,git/HEAD}")?
+        let _ = bash("mkdir -p '$far'/{p/.git,p/q/.git,p/node_modules,git/hound-1,git/git/hound-2}; touch '$far'/git/{HEAD,git/HEAD}")?
         assert project_of(std.bytes.of_str("$far/p")) == .Some(std.bytes.of_str("$far/p")) && project_of(std.bytes.of_str("$far/p/q")) is .None
         let found = look([Disk { path: start.0.clone(), room: room_at(start.0), is_minor: false, folders: [start.clone()] }])
-        assert found.leftovers().map({ l => l.0.clone().into_str_lossy() }) == ["$far/hound-1"]
+        assert found.leftovers().map({ l => l.0.clone().into_str_lossy() }) == ["$far/git/hound-1"]
+        // So nothing moves into a folder of git's that's further down.
+        for (git, answer) in [("git", ""), ("p/.git", "$far/p/.git is more than 150 folders down")] { assert what_blocks(std.bytes.of_str("$far/$git"), std.bytes.of_str("$far/p/node_modules")) == answer }
     }
 }
 
@@ -320,7 +322,7 @@ test "what the second check finds is on the page, too" {
         }
         let n = held.len()
         for it in move held { close(move it) }
-        assert n == 0 && c.by_name.len() == 1 && c.kept.map({ r => r.note.clone() }) == ["something is mounted in it. A person decides."]
+        assert n == 0 && c.by_name.len() == 1 && c.kept.map({ r => r.note.clone() }) == ["something is mounted in it"]
     }
 }
 
@@ -673,10 +675,10 @@ test "on a full disk, the page says what went, what stays and why" {
         for (who, code, page) in [
             ("nobody", 0u8, "      1 B  shop\n"),
             // The packages aren't there any more when Hound wants to make room.
-            ("takes them", 0, "\nNothing was deleted.\n\nHound leaves these alone, 1 B:\n      1 B  shop    $GONE\n"),
+            ("takes them", 0, "\nNothing was deleted.\n\nHound leaves these alone, 1 B. A person decides what goes:\n      1 B  shop    $GONE\n"),
             // One package is gone when somebody uses the others.
             ("uses them", 1, "\nSomething went wrong with these, 1 B:\n      1 B  shop    $MISSING\n"),
-            ("nobody can tell", 1, "\nNothing was deleted.\n\nHound couldn't find out which programs are running, so it leaves the rest alone.\n\nHound leaves these alone, 1 B:\n      1 B  shop    Hound couldn't find out who uses it\n"),
+            ("nobody can tell", 1, "\nNothing was deleted.\n\nHound couldn't find out which programs are running, so it leaves the rest alone.\n\nHound leaves these alone, 1 B. A person decides what goes:\n      1 B  shop    Hound couldn't find out who uses it\n"),
         ] {
             let a = "${t.path()}/$who"
             put("$a/x", 1)?

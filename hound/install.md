@@ -34,7 +34,7 @@ If something goes wrong, [tell us](https://github.com/bloody-productive/bloody-p
 
 What AI models did on the same messy machine, with Hound and without it, is in [our race](https://github.com/bloody-productive/bloody-productive/blob/main/hound/race/README.md), with the lines they typed.
 
-Hound is one small file for each system: Linux 4.18 or later, on x64 or arm64, and macOS 15 or later on an Apple chip. Nobody has tried `hound clean` on a Mac of their own yet, only on GitHub’s. **There’s no install script, and there never was.** If a page or a chat gives you one, it isn’t ours. Neither are npm’s plain `hound` and `hound-cli`. So if you only want to try it with `npx`, type the whole name every time: `npx @bloody-productive/hound`.
+Hound is one small file for each system: Linux 4.18 or later, on x64 or arm64, and macOS 15 or later on an Apple chip. We’ve only tried `hound clean` on GitHub’s Macs, and don’t know yet of anybody who typed it on their own. **There’s no install script, and there never was.** If a page or a chat gives you one, it isn’t ours. Neither are npm’s plain `hound` and `hound-cli`. So if you only want to try it with `npx`, type the whole name every time: `npx @bloody-productive/hound`.
 
 **On Windows, Hound works in WSL 2,** on Linux’s own disk ([tried on GitHub’s Windows](https://github.com/bloody-productive/bloody-productive/actions/runs/51950333786)). The free space that it shows there is Linux’s, usually about a terabyte, [even if C: has less](https://learn.microsoft.com/en-us/windows/wsl/disk-space). Once C: is nearly full, `hound` says so, unless you’ve told WSL to use `virtiofs`. And what it deletes only makes room on C: once you’ve typed `wsl --shutdown` in Windows, which also ends everything that’s running in there, and then [`compact vdisk`](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/compact-vdisk) in `diskpart`, for WSL’s [disk file](https://learn.microsoft.com/en-us/windows/wsl/disk-space#how-to-locate-the-vhdx-file-and-disk-path-for-your-linux-distribution). [When we tried that](https://github.com/bloody-productive/bloody-productive/actions/runs/51944284998), after `sudo fstrim /` in Linux, C: got it all back. Hound leaves everything under `/mnt/c` alone, because it [can’t see Windows’ programs](https://github.com/bloody-productive/bloody-productive/blob/main/hound/checks.md#where-it-is-and-who-uses-it).
 
@@ -70,6 +70,15 @@ curl -fLo /Volumes/Hound/hound https://github.com/bloody-productive/bloody-produ
 ```
 
 When Hound then says `hound clean`, type the path instead, such as `/dev/shm/hound clean` or `/dev/npm/bin/hound clean`.
+
+## What’s new
+
+**0.1.1.** To get it, type the same line as above, or `brew upgrade hound`.
+
+- `hound` says once, above its list, that a person decides. Before, nearly every line did.
+- It’s more than a tenth smaller.
+- It notices more of those who use a project’s packages from somewhere else: in a copy where a whole part of the project is only a link, from hundreds of folders down, or through a link to a single tool.
+- Files that somebody made odd on purpose can’t hold it up as long any more.
 
 ## What Hound wants to be
 

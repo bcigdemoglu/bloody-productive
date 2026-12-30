@@ -81,6 +81,9 @@ priv fn build(package: str, file: str) needs { std.sys.Env, std.sys.Fs, std.sys.
     let version: Option<str> = try hear(".", ["clang", "-dumpversion"])
     if ((version ?? "").split(".")[0].parse_u64() ?? 0) >= 16 { words.push("BLOOD_RELEASE_CC=clang") }
     words.append_move(["blood", "build", "--opt", "z", "-o", whole.clone()])
+    // The names of all functions, for a crash, are 12% of Hound. Without them, a crash only shows addresses. If it can be repeated, `blood build -o FILE`
+    // makes one that says where. If not, build the same commit with BLOOD_KEEP_SYMS=1: that's the same code, and `nm -n` lists what's at which address.
+    if package == "hound" { words.push("--strip-blame") }
     if std.os.linux() {
         let machine = hear(".", ["uname", "-m"])?.trim().clone()
         // Blood only notices at the end, and says so four lines above ours.
@@ -112,9 +115,7 @@ priv fn pack(folder: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.
     let package = "$folder/npm"
     std.sys.Fs.make_dir_all(package)?
     // npm shows this page, and so does the release.
-    let page = ""
-    for line in std.sys.Fs.read_text("hound/install.md")?.lines() { if !line.contains("released yet") { page.push("$line\n") } }
-    std.sys.write_text("$folder/README.md", page)?
+    std.sys.write_text("$folder/README.md", std.sys.Fs.read_text("hound/install.md")?)?
     start(".", ["install", "-m", "644", "LICENSE", "hound/npm/package.json", "$folder/README.md", package.clone()])?
     // GitHub forgets on the way from one job to the next that these are programs.
     let programs: Vec<str> = ["install", "-m", "755", "hound/npm/hound.bin"]
@@ -132,10 +133,11 @@ priv fn pack(folder: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.
     start(".", programs)?
     start(package, ["npm", "pkg", "set", "version=$version"])?
     start(package, ["npm", "pack", "--pack-destination", ".."])?
-    // `gzip` makes the same content 2% smaller than npm does, and it has to fit on a floppy disk.
+    // `pigz` makes the same content 6% smaller than npm does, and it has to fit on a floppy disk. GitHub's Macs don't have it, but what they pack here is
+    // only for a try.
     let packed = "bloody-productive-hound-$version"
     start(folder, ["gzip", "-d", "$packed.tgz"])?
-    start(folder, ["gzip", "-9", "-n", "$packed.tar"])?
+    start(folder, [if std.os.linux() { "pigz" } else { "gzip" }, if std.os.linux() { "-11" } else { "-9" }, "-n", "$packed.tar"])?
     start(folder, ["mv", "$packed.tar.gz", "$packed.tgz"])?
     let bytes = std.sys.Fs.read("$folder/$packed.tgz")?.len()
     std.sys.Stdio.eprintln("$packed.tgz: $bytes bytes")
@@ -144,8 +146,8 @@ priv fn pack(folder: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.
     if !hear(".", ["$folder/try/bin/hound", "--help"])?.starts_with("Hound $version ") { fail Broken { what: "that isn't Hound $version" } }
 }
 
-/// Installs Hound from the recipe for Homebrew in a folder, and takes it off again. Nothing is
-/// released yet, so Homebrew gets the file from that folder.
+/// Installs Hound from the recipe for Homebrew in a folder, and takes it off again. This version
+/// isn't released then, so Homebrew gets the file from that folder.
 priv fn brew(folder: str) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Broken, std.Malformed, std.sys.IoError } {
     // That's where it is on Linux. GitHub's machines have it there, but don't find it by its name.
     let brew = if std.os.linux() { "/home/linuxbrew/.linuxbrew/bin/brew" } else { "brew" }

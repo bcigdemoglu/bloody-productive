@@ -21,8 +21,8 @@ pub fn Out.end(mut out: Out, code: u8) -> u8 needs { std.sys.Stdio, std.sys.Env 
 }
 
 /// A line in a list: how much something takes, what it is, and what to say about it. Whatever isn't in its
-/// place or isn't whole any more `needs_line`, so that somebody finds it however small it is.
-pub struct Row { pub bytes: u64, pub what: str, pub note: str, pub needs_line: bool = false }
+/// place or isn't whole any more `needs_line`, so that somebody finds it however small it is. Some of that `is_left` by a stopped Hound.
+pub struct Row { pub bytes: u64, pub what: str, pub note: str, pub needs_line: bool = false, pub is_left: bool = false }
 
 /// What several of them take together.
 pub fn total(rows: Vec<Row>) -> u64 {
@@ -46,27 +46,28 @@ pub fn arrange<T>(mut all: Vec<T>, before: |T, T| -> bool) {
     }
 }
 
-/// A list, biggest first and with ten lines at most, plus those that need one. A stranger's archive can have thousands of these, so a hundred of them
-/// have to do. The last line says how much more there is, so the numbers always add up. The heading has them all between `before` and `after`. `extra`
+/// A list, biggest first and with ten lines at most, plus those that need one. A stranger's archive can have thousands of folders that look like what a
+/// stopped Hound left, so a hundred of these have to do. The last line says how much more there is, so the numbers always add up. The heading has them all between `before` and `after`. `extra`
 /// is what takes room without being in `rows`.
 pub fn section(move rows: Vec<Row>, extra: u64, before: str, after: str) -> str {
     let left = total(rows) + extra
     if left == 0 && rows.is_empty() { return "" }
     let text = "\n$before, ${size(left)}$after\n"
     arrange(mut rows, { a, b => a.bytes > b.bytes || (a.bytes == b.bytes && a.what.cmp(b.what) == .Less) })
-    let (more, needed) = (0u64, 0u64)
+    let (more, of_these) = (0u64, 0u64)
     for i in 0..rows.len() {
-        if rows[i].needs_line { needed += 1 }
-        if i >= 10 && (!rows[i].needs_line || needed > 100) { more += 1; continue }
+        if rows[i].is_left { of_these += 1 }
+        if i >= 10 && (!rows[i].needs_line || rows[i].is_left && of_these > 100) { more += 1; continue }
         text.push(line(rows[i]))
         left -= rows[i].bytes
     }
-    if left > 0 || more > 0 { text.push(line(if extra == 0 { Row { bytes: left, what: "$more more", note: "" } } else { Row { bytes: left, what: "everything else", note: DECIDES.clone() } })) }
+    if left > 0 || more > 0 { text.push(line(if extra == 0 { Row { bytes: left, what: "$more more", note: "" } } else { Row { bytes: left, what: "everything else", note: "" } })) }
     text
 }
 
-/// A folder without a note looks like one that may go.
-pub const DECIDES: str = "A person decides."
+/// Once in the heading is enough, for every line below it: of 47 replies from eight models, none deleted anything on its own then. Where Hound never
+/// said it, six of 30 did (rounds 21 and 22 in `eval/README.md`).
+pub const DECIDES: str = "A person decides"
 
 /// What comes after the size of everything that only goes by name.
 pub const UNLESS: str = ", unless you type the folder after \"hound clean\". Then only that one goes:"
@@ -80,7 +81,7 @@ pub fn Found.rows(f: Found, big: Vec<u32>, home: [u8]) -> Vec<Row> {
         let what = if !it.name.is_empty() { "${if it.is_rest { "the rest of " } else { "" }}${quoted(path)}" }
             else { "files with several names${if it.around == 0 { "" } else { " in ${quoted(f.path(it.around))}" }} ($SHARED). Deleting only one of them frees nothing." }
         // A part of a known folder only gets here if it's on a disk of its own, such as Docker's volumes.
-        rows.push(Row { bytes: it.bytes, what, note: if !is_said && warning(path, home) is .Some((_, note)) { note } else { DECIDES.clone() } })
+        rows.push(Row { bytes: it.bytes, what, note: if !is_said && warning(path, home) is .Some((_, note)) { note } else { "" } })
     }
     rows
 }
@@ -127,7 +128,7 @@ pub fn Found.so_far(f: Found, of_all: str, home: [u8]) -> str {
     if f.places[0].name.is_empty() { return of_all.clone() }
     let rows = f.rows(f.biggest(f.places[0].bytes / 50, home), home)
     let extra = f.places[0].bytes - total(rows)
-    "${section(move rows, extra, "Found so far", "$of_all, biggest first:")}\n"
+    "${section(move rows, extra, "Found so far", "$of_all. $DECIDES what goes. Biggest first:")}\n"
 }
 
 /// Ends Hound, because `what` never opened. `so_far` is what it has found by then.

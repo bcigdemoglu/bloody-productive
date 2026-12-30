@@ -94,10 +94,11 @@ pub fn Cleaning.run(mut c: Cleaning, known: Machine, asked: FileId, leftovers: V
     if code == 0 { c.end(disks) } else { code }
 }
 
-/// The same machine as it is now, or `None` if the system doesn't tell. Each link and each copy is one of the `steps`.
-pub fn Machine.right_now(m: Machine, using: Option<Map<FileId, str>>, asked: FileId, steps: std.sync.Atomic<u64> = std.sync.Atomic.new(0)) -> Option<Machine> needs { std.sys.Clock, std.os.Libc, Sys } {
+/// The same machine as it is now, or `None` if the system doesn't tell. Each link and each copy is one of the `steps`. A stranger's links can take
+/// minutes. So after `most` nanoseconds, Hound doesn't follow more of them, unless somebody named a project.
+pub fn Machine.right_now(m: Machine, using: Option<Map<FileId, str>>, asked: FileId, steps: std.sync.Atomic<u64> = std.sync.Atomic.new(0), most: u64 = 30000000000) -> Option<Machine> needs { std.sys.Clock, std.os.Libc, Sys } {
     let .Some(all) = using else { return .None }
-    let links = Links {}
+    let links = Links { until: if m.named.is_empty() { std.sys.Clock.now() + most } else { u64.MAX } }
     for (folder, names) in m.outs { for name in names { add_link(mut links, m.guarded, under(folder, name), steps) } }
     m.add_copies(mut links, steps)
     let now = Machine { using: all.clone(), mounts: mounts_of("self")?, now: std.sys.Clock.wall().ns / 1000000000, links, ..m.clone() }
@@ -128,7 +129,7 @@ pub fn Cleaning.check(mut c: Cleaning, m: Machine, project: [u8], folders: Vec<(
             },
             .ByName(why) => c.by_name.push(Row { note: why.clone(), ..row }),
             .InUse(why) => c.keep(move row, why),
-            .Stays(why) => c.keep(move row, "$why. $DECIDES"),
+            .Stays(why) => c.keep(move row, why),
         }
     }
     for it in move open { std.os.DirFd.close_quiet(move it) }
@@ -240,7 +241,7 @@ priv fn Cleaning.stay(mut c: Cleaning, mut it: Held, doubt: str, is_error: bool)
         // Somebody else can take it out of there. Or something new has its old name by now, or the folder around
         // that is gone, because git changed to a branch without it.
         if code == std.os.ENOENT && (try facts_of(it.git, name_of(it.path))).is_err() { why = GONE.clone() }
-        else if code != 0 { it.row.needs_line = true; why = "$why, and it can't go back. It's in ${quoted(it.path)} now. $DECIDES" }
+        else if code != 0 { it.row.needs_line = true; why = "$why, and it can't go back. It's in ${quoted(it.path)} now. $DECIDES." }
     }
     if it.missing > 0 {
         it.row.needs_line = true
@@ -354,7 +355,7 @@ priv fn Cleaning.end(mut c: Cleaning, disks: Vec<Disk>) -> u8 needs { std.sys.St
     if c.gone.is_empty() { c.out.say("\nNothing was deleted.\n") }
     if !c.can_tell { c.out.say("\nHound couldn't find out which programs are running, so it leaves the rest alone.${way_out()}\n") }
     c.out.say(section(c.failed.clone(), 0, "Something went wrong with these", ":"))
-    c.out.say(section(c.kept.clone(), 0, "Hound leaves these alone", ":"))
+    c.out.say(section(c.kept.clone(), 0, "Hound leaves these alone", ". $DECIDES what goes:"))
     c.out.say(section(c.by_name.clone(), 0, "These stay", UNLESS))
     if !c.left_out.is_empty() { c.out.say("\n${c.left_out}") }
     c.out.say("\nNot enough room? Ask a person what else can go. This shows what's there: hound\n")
@@ -402,21 +403,23 @@ pub fn Found.leftovers(mut f: Found) -> Vec<(std.bytes.Bytes, Row)> needs { std.
         // Every folder of git's has a HEAD. Whoever takes something out of there wants to keep it. But what git knows of another
         // copy has one, too, and `hound-1` can be the first half of a branch's name there. With a `.git` in it, it's somebody's worktree.
         // And no Hound puts one that deep, but a stranger's archive can have thousands there.
-        if std.bytes.count_byte(path, '/') > DEEP || kind(under(around(path), b"HEAD")) == 0 || kind(under(path, b".git")) != 0 || std.bytes.find(path, 0, path.len(), b"/refs/remotes/") < path.len() { continue }
+        if std.bytes.count_byte(path, '/') > DEEP + 1 || kind(under(around(path), b"HEAD")) == 0 || kind(under(path, b".git")) != 0 || std.bytes.find(path, 0, path.len(), b"/refs/remotes/") < path.len() { continue }
         // In some containers, a folder has another number after each start. Then it still gets its line, but it stays.
         let last = path.view_of()[path.len() - 1]
-        if last >= '0' && last <= '9' { f.places[i].is_left = true; all.push((path.clone(), Row { needs_line: true, ..f.take(i.to_u32(), "") })) }
+        if last >= '0' && last <= '9' { f.places[i].is_left = true; all.push((path.clone(), Row { needs_line: true, is_left: true, ..f.take(i.to_u32(), "") })) }
     }
     all
 }
 
 /// The same in the folders of git that aren't in `asked`: those of the project around it, and of the copies
-/// in there. It leaves the `guarded` ones alone.
-pub fn Found.leftovers_elsewhere(f: Found, asked: [u8], guarded: Vec<std.bytes.Bytes>) -> Vec<(std.bytes.Bytes, Row)> needs { std.os.Libc, Sys, std.tasks.Tasks, std.sys.Stdio } {
-    let projects = [f.path(i.to_u32()) for i in 1..f.places.len() if f.places[i].is_project]
-    if project_of(asked) is .Some(p) { projects.push(std.bytes.Bytes.from_vec(p.to_vec())) }
-    let (folders, seen): (Vec<(std.bytes.Bytes, Entry)>, Set<Vec<u8>>) = ([], Set.new())
+/// in there. It leaves the `guarded` ones alone. A stranger's archive can have thousands of projects, and take milliseconds for each to say where
+/// that folder is. So this ends after `most` nanoseconds.
+pub fn Found.leftovers_elsewhere(f: Found, asked: [u8], guarded: Vec<std.bytes.Bytes>, most: u64 = 10000000000) -> Vec<(std.bytes.Bytes, Row)> needs { std.sys.Clock, std.os.Libc, Sys, std.tasks.Tasks, std.sys.Stdio } {
+    let projects: Vec<std.bytes.Bytes> = if project_of(asked) is .Some(p) { [std.bytes.Bytes.from_vec(p.to_vec())] } else { [] }
+    for i in 1..f.places.len() { if f.places[i].is_project { projects.push(f.path(i.to_u32())) } }
+    let (folders, seen, until): (Vec<(std.bytes.Bytes, Entry)>, Set<Vec<u8>>, u64) = ([], Set.new(), std.sys.Clock.now() + most)
     for p in projects {
+        if std.sys.Clock.now() >= until { break }
         let .Some(git) = git_folder(p, guarded) else { continue }
         let .Ok((git, _)) = (try folder_at(git)) else { continue }
         // Thousands of a stranger's projects can have the same one.
