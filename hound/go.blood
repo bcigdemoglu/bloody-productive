@@ -18,7 +18,6 @@ pub fn Machine.go_hours(m: Machine, path: [u8], dev: u64) -> i64 { if m.full.con
 pub fn Machine.go_hour(m: Machine) -> i64 { if m.using.values_view().any({ who => who.starts_with("go (") }) { 25 } else { 2 } }
 
 /// What's old in a Go cache.
-@derive(Copy)
 pub struct Old {
     /// How many bytes nobody has needed for as many hours as somebody asked about.
     pub bytes: u64,
@@ -26,6 +25,8 @@ pub struct Old {
     pub by_name: u64,
     /// An error, or 0.
     pub code: i32,
+    /// What speaks against deleting anything in there, if somebody named the cache.
+    pub doubt: str = "",
 }
 
 /// What Hound looks for in there, and what it finds.
@@ -42,11 +43,10 @@ priv struct Search {
     priv more: std.sync.Atomic<u64>,
 }
 
-/// What nobody has needed for so many `hours` in the Go cache at `path`. That's nothing if anything speaks against deleting there. If it `goes`, that's gone by then.
+/// What nobody has needed for so many `hours` in the Go cache at `path`. If it `goes`, that's gone by then.
 pub fn Machine.old_in(m: Machine, path: [u8], hours: i64, goes: bool = false) -> Old needs { std.os.Libc, Sys, std.tasks.Tasks } {
-    let nothing = Old { bytes: 0, by_name: 0, code: 0 }
-    let .Ok((top, start)) = (try folder_at(path)) else { return nothing }
-    if !m.may_clear(top, start) { return nothing }
+    let .Ok((top, start)) = (try folder_at(path)) else { return Old { bytes: 0, by_name: 0, code: 0 } }
+    if m.go_doubt(top, start) is .Some(doubt) { return Old { bytes: 0, by_name: 0, code: 0, doubt } }
     let since = m.now - hours * HOUR
     let s = Search { owner: start.owner, from: layer_date(top, start.id.dev, m.mounts), since, by_name: if goes { since } else { m.now - m.go_hour() * HOUR }, goes, bytes: std.sync.Atomic.new(0u64), more: std.sync.Atomic.new(0u64) }
     // Two are enough for deleting. For looking, more are faster.
@@ -114,17 +114,23 @@ priv fn aside(folder: std.os.DirFd, name: [u8], since: i64) -> Option<std.bytes.
     .Some(note)
 }
 
-priv fn Machine.has_named(m: Machine, path: [u8]) -> bool { !m.named.is_empty() && inside(path, m.named).is_some() }
+/// Whether somebody named what's at `path`, or something around it.
+pub fn Machine.has_named(m: Machine, path: [u8]) -> bool { !m.named.is_empty() && inside(path, m.named).is_some() }
 
-/// Whether nothing speaks against clearing the Go cache at `path`.
-priv fn Machine.may_clear(m: Machine, path: [u8], start: Entry) -> bool needs { std.os.Libc, Sys } {
-    if !is_gos(path) || (m.user != 0 && m.user != start.owner) || start.is_protected || m.place_doubt(path).is_some() { return false }
-    if !m.has_named(path) && (also_in(path, m.mounts, m.guarded, { name => is_a_services(name) }).is_some() || also_in(path, m.mounts, m.guarded, { name => other_system(name, m.guarded).is_none() }).is_none()) { return false }
+/// What speaks against deleting anything in the Go cache at `path`.
+priv fn Machine.go_doubt(m: Machine, path: [u8], start: Entry) -> Option<str> needs { std.os.Libc, Sys } {
+    // Nobody reads the first one, because Hound only says why if somebody named the cache.
+    if !is_gos(path) || !m.has_named(path) && (also_in(path, m.mounts, m.guarded, { name => is_a_services(name) }).is_some() || also_in(path, m.mounts, m.guarded, { name => other_system(name, m.guarded).is_none() }).is_none()) { return .Some("") }
+    if m.user != 0 && m.user != start.owner { return .Some("belongs to somebody else") }
+    if start.is_protected { return .Some("is protected against changes") }
+    if m.place_doubt(path) is .Some(doubt) { return .Some(doubt) }
     // Some sandboxes only let Go write into the project. And whatever is in there, somebody can have committed.
-    let .Some(project) = project_of(path) else { return true }
-    let .Some(git) = git_folder(project, m.guarded) else { return false }
+    let project = project_of(path)?
+    let git = git_folder(project, m.guarded) ?? std.bytes.Bytes.new()
     let index = under(git, b"index")
-    !is_in(m.guarded, git) && (is_missing(index) || git_names(read_plain(index, 1 << 28) ?? std.bytes.Bytes.new()) is .Some(names) && git_doubt(names, inside(path, project) ?? path, []).is_none())
+    if !git.is_empty() && !is_in(m.guarded, git) && is_missing(index) { return .None }
+    let names: Option<std.bytes.Bytes> = if git.is_empty() || is_in(m.guarded, git) { .None } else { git_names(read_plain(index, 1 << 28) ?? std.bytes.Bytes.new()) }
+    match names { .Some(all) => git_doubt(all, inside(path, project) ?? path, []), .None => .Some(CANT_READ) }
 }
 
 /// What Go writes in its cache for whoever wonders.

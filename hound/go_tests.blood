@@ -93,17 +93,18 @@ test "whatever a build has needed right before it's its turn gets its name back"
 
 test "Hound only touches a cache that's surely Go's, and nobody else's" {
     provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
-        // The last one says whether something in there may go.
-        for (at, change, can_go) in [
-            ("go", "", true),
-            ("go", "rm go/README", false),
-            ("go", "echo 'This directory holds my notes.' > go/README", false),
-            ("go", "mkdir etc; touch etc/os-release", false), ("go", "mkdir etc; touch etc/os-release; touch named", true),
-            ("go", "git init -q .", true),
-            ("go", "git init -q .; git add -f go/a1", false),
-            ("go", "git init -q .; mkdir go2; echo 1 > go2/x; git add go2", true),
-            ("overlay2/x/diff/go", "mkdir -p overlay2/x/diff; cp -R go overlay2/x/diff", false),
-            ("shop/go", "mkdir shop; mv go shop; echo elsewhere > shop/.git", false),
+        // The last one says why nothing in there may go.
+        for (at, change, why) in [
+            ("go", "", "goes"),
+            ("go", "rm go/README", ""),
+            ("go", "echo 'This directory holds my notes.' > go/README", ""),
+            ("go", "mkdir etc; touch etc/os-release", ""), ("go", "mkdir etc; touch etc/os-release; touch named", "goes"),
+            ("go", "git init -q .", "goes"),
+            ("go", "git init -q .; git add -f go/a1", "git has files in it"),
+            ("go", "git init -q .; mkdir go2; echo 1 > go2/x; git add go2", "goes"),
+            ("go", "git init -q .; echo 1 > .git/index", "Hound can't read what git has"),
+            ("overlay2/x/diff/go", "mkdir -p overlay2/x/diff; cp -R go overlay2/x/diff", "belongs to a container"),
+            ("shop/go", "mkdir shop; mv go shop; echo elsewhere > shop/.git", "Hound can't read what git has"),
         ] {
             let t = std.r#test.TempDir.with_prefix("hound")?
             defer { std.r#test.TempDir.close_quiet(move t) }
@@ -111,7 +112,8 @@ test "Hound only touches a cache that's surely Go's, and nobody else's" {
             make_go(a, change)?
             // A name helps against what's only a guess, such as another system around it.
             let named = if change.ends_with("named") { bytes_of("$a/$at") } else { std.bytes.Bytes.new() }
-            assert "$change: ${Machine { named, ..quiet_machine(a, 26) }.old_in(bytes_of("$a/$at"), 25).bytes > 0}" == "$change: $can_go"
+            let old = Machine { named, ..quiet_machine(a, 26) }.old_in(bytes_of("$a/$at"), 25)
+            assert "$change: ${if old.bytes > 0 { "goes" } else { "" }}${old.doubt}" == "$change: $why"
         }
         let t = std.r#test.TempDir.with_prefix("hound")?
         defer { std.r#test.TempDir.close_quiet(move t) }
@@ -119,7 +121,23 @@ test "Hound only touches a cache that's surely Go's, and nobody else's" {
         make_go(a, "")?
         let m = quiet_machine(a, 26)
         m.user = 12345
-        assert numbers(m.old_in(bytes_of("$a/go"), 25)) == "0 0 0"
+        assert "${numbers(m.old_in(bytes_of("$a/go"), 25))} ${m.old_in(bytes_of("$a/go"), 25).doubt}" == "0 0 0 belongs to somebody else"
+    }
+}
+
+test "whoever names Go's cache reads why nothing goes" {
+    provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        let a = t.path().clone()
+        make_go(a, "mkdir shop; cp -R go shop; cd shop; git init -q; git add -f go")?
+        provide { std.sys.Env.Test, std.sys.Stdio.Capture } {
+            let (new, kept) = (hound("clean $a/go")?, hound("clean $a/shop/go")?)
+            assert new.contains("\nNothing was deleted.\n") && new.contains("/go    somebody needed nearly all of it within ")
+            assert kept.contains("\nNothing was deleted.\n") && kept.contains("/shop/go    git has files in it\n")
+            // Whoever cleans everything gets no list of what's in use.
+            assert !hound("clean $a")?.contains("/go    ")
+        }
     }
 }
 
