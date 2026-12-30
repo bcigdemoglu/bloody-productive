@@ -28,7 +28,7 @@ For cloud agents, your line belongs into the setup of their machine, and in a Do
 ADD --chmod=755 https://github.com/bloody-productive/bloody-productive/releases/latest/download/hound-Linux-x86_64 /usr/local/bin/hound
 ```
 
-Then type `hound`, without `sudo`. It changes nothing, and its last line says what to do next. What `hound clean` deletes comes back with `npm ci` in the folder where it was, or in a Rust project with `cargo build`, usually without the internet. [What can get in the way](https://github.com/bloody-productive/bloody-productive/blob/main/hound/checks.md#what-it-cant-see) is mostly a package’s own install script.
+Then type `hound`, without `sudo`. It changes nothing, and its last line says what to do next. What `hound clean` deletes comes back with `npm ci` in the folder where it was, or in a Rust project with `cargo build`, usually without the internet. [What can get in the way](https://github.com/bloody-productive/bloody-productive/blob/main/hound/checks.md#what-it-cant-see) is mostly a package’s own install or build script.
 
 If something goes wrong, [tell us](https://github.com/bloody-productive/bloody-productive/issues). `hound feedback` shows that address, too.
 
