@@ -216,7 +216,7 @@ We also let Hound and real Cargo 1.99 and 1.101 work side by side, in 55,647 rou
 - That a finished program loads a library from `deps`. It’s still there, but it doesn’t start until the next `cargo build`.
 - That projects share a `target` through `CARGO_TARGET_DIR`. If the tests of another one start in the middle of a cleaning, they can fail once.
 
-**What it keeps, although nothing in it is yours:** what build scripts wrote, 2% of `target` in the 12 known projects together, but a third in `fd`. All but `incremental`, if a test or a macro writes into such a folder, or if a project with CMake has moved since its last build. Folders with programs for Windows, or with a Mac’s `.dSYM`. And everything if the folder isn’t called `target`, has no `Cargo.toml` beside it or no `.cargo-lock` in it, such as with `CARGO_TARGET_DIR` or `build.build-dir`.
+**What it keeps, although nothing in it is yours:** what build scripts wrote, 1% of `target` in 13 known projects together, but a third in `fd`. All but `incremental`, if a test or a macro writes into such a folder, or if a project with CMake has moved since its last build. Folders with programs for Windows, or with a Mac’s `.dSYM`. And everything if the folder isn’t called `target`, has no `Cargo.toml` beside it or no `.cargo-lock` in it, such as with `CARGO_TARGET_DIR` or `build.build-dir`.
 
 ## What nobody has tried yet
 
