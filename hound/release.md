@@ -7,7 +7,7 @@ Each step says how to take it back, and what’s gone for good.
 ## Before you merge a new number
 
 1. **Read what’s open:** the [issues](https://github.com/bloody-productive/bloody-productive/issues), the [pull requests](https://github.com/bloody-productive/bloody-productive/pulls) and the [private reports](https://github.com/bloody-productive/bloody-productive/security/advisories). If one says that Hound deletes what it shouldn’t, and nobody has answered that it’s fixed, stop.
-2. **Change the number** in `hound/package.blood`, and in both places in `hound/main.blood`.
+2. **Change the number** in `hound/package.blood`, and in both places in `hound/main.blood`. And say what people will notice under “What’s new” in [`install.md`](install.md#whats-new), instead of what’s there: that page is also npm’s and the release’s.
 3. **Wait until everything is green on that very commit,** also the [slow checks](https://github.com/bloody-productive/bloody-productive/actions/workflows/hound-slow-checks.yml). The release itself only tries Hound on one Mac and two Linux machines.
 4. **Try it on a person’s Mac,** if it has an Apple chip and macOS 15 or later. GitHub’s Macs don’t show everything, and only an agent has looked with 0.1.0 on a person’s own. [Hound release](https://github.com/bloody-productive/bloody-productive/actions/workflows/hound-release.yml) → **Run workflow** → your branch. Anywhere but on `main`, that’s a rehearsal and releases nothing. Then in Terminal, with GitHub’s [`gh`](https://cli.github.com), and with the number at the end of the run’s address instead of `RUN`:
    ```sh
