@@ -11,11 +11,11 @@
 So far, it shows what fills a disk, and deletes npm’s packages if they can come back and nobody seems to use them.
 
 ```sh
-brew install bloody-productive/tap/hound
+npm install -g @bloody-productive/hound
 hound
 ```
 
-`hound` changes nothing. npm doesn’t have it yet. [Get Hound](hound/install.md) has other ways, also for a full disk, and the line that tells your agents.
+`hound` changes nothing. [Get Hound](hound/install.md) has other ways, also for a full disk, and the line that tells your agents.
 
 ## Join in
 

@@ -36,7 +36,8 @@ In this order, because npm and Homebrew need what step 1 makes public.
    npm login
    npm publish https://github.com/bloody-productive/bloody-productive/releases/download/hound-v0.1.0/bloody-productive-hound-0.1.0.tgz --access public
    ```
-   Don’t leave out the address: `npm publish` alone publishes the folder you’re in. From the second version on, GitHub can do this [without a password](https://docs.npmjs.com/trusted-publishers). npm wants the package to be there first.
+   Don’t leave out the address: `npm publish` alone publishes the folder you’re in. For each line, npm prints a link, to log in and then to confirm. Only those two links need the person, so an agent can do the rest, and type `npm logout` at the end. It needs a terminal for that, such as one from `script`. Without one, `npm publish` ends with `EOTP` instead of a link.
+   Everybody gets the new version a few minutes later. From the next one on, GitHub can publish it [without a password](https://docs.npmjs.com/trusted-publishers).
    *Take it back:* `npm unpublish @bloody-productive/hound@0.1.0 --force`, for 72 hours. After that, `npm deprecate @bloody-productive/hound@0.1.0 "Please don't use this one"` warns everyone who installs it.
    *Gone for good:* the number, here too. And if it was the only version, npm takes the next one only 24 hours later.
 3. **Homebrew.** Put `hound.rb` from the release into [`homebrew-tap`](https://github.com/bloody-productive/homebrew-tap), under exactly that name, and not as `hound (1).rb`. Any agent that may write there can do it.
