@@ -219,7 +219,7 @@ We also let Hound and real Cargo 1.99 and 1.101 work side by side, in [24,526 ro
 
 **Tricking Hound on purpose, from the same machine.** We made up files that a stranger could send, such as recipes, archives, and repositories full of links, and those that we know can’t silence Hound any more. But somebody on the same machine could wait for the right moment and put a link where a folder was. Hound works through folders that it holds open and follows no links, so that shouldn’t get them anywhere, but nobody has tested it. So on a machine that you share with people you don’t trust, don’t run Hound as root.
 
-**Systems that we never had, or only for a moment.** Nobody has really worked with `hound clean` on any of these yet:
+**Systems that we never had, or only for a moment.** We don’t know of anybody who has really worked with `hound clean` on any of these yet:
 - Anybody’s own Windows with WSL 2. We only had GitHub’s, with a fresh Ubuntu and without Docker Desktop. WSL 1 is [too old for Hound](https://github.com/bloody-productive/bloody-productive/actions/runs/51948063653), which says so and deletes nothing.
 - A Mac where containers run in Docker Desktop, OrbStack or Podman. Colima is the only one we know.
 - Anybody’s own Mac. It asks on its screen before a program may open `Documents`, Apple’s protection of the system is on, and maybe there’s iCloud Drive, Dropbox or OneDrive. GitHub’s Macs have none of that.

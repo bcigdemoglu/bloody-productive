@@ -2,7 +2,7 @@
 
 **Shows what fills a disk, and deletes what can come back: npm’s packages and most of what Cargo builds, so far.** A tiny, free command-line tool, for AI agents first and people second, on [Linux cloud machines](hound/research/where-agents-run.md) and on Macs with an Apple chip. All in [Blood](https://github.com/anomalyco/blood), one file under 1 MB for each system. npm’s package has all three, 1.4 MB to download, and even that fits on a floppy disk.
 
-[Bloody Productive](README.md) · [Get Hound](hound/install.md) · Everything on this page works, except for what’s under “Later”. Nobody has tried `hound clean` on a Mac of their own yet, only on cloud machines and on GitHub’s Macs.
+[Bloody Productive](README.md) · [Get Hound](hound/install.md) · Everything on this page works, except for what’s under “Later”. We’ve tried `hound clean` on cloud machines and on GitHub’s Macs. We don’t know of anybody who has on a Mac of their own.
 
 ## What you can type
 
