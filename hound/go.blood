@@ -49,23 +49,29 @@ pub fn Machine.old_in(m: Machine, path: [u8], hours: i64, goes: bool = false) ->
     if m.go_doubt(top, start) is .Some(doubt) { return Old { bytes: 0, by_name: 0, code: 0, doubt } }
     let since = m.now - hours * HOUR
     let s = Search { owner: start.owner, from: layer_date(top, start.id.dev, m.mounts), since, by_name: if goes { since } else { m.now - m.go_hour() * HOUR }, goes, bytes: std.sync.Atomic.new(0u64), more: std.sync.Atomic.new(0u64) }
-    // Two are enough for deleting. For looking, more are faster.
-    let codes = std.tasks.for_n_bounded(256, if goes { 2 } else { 32 }) { i =>
-        let (hex, name) = (b"0123456789abcdef", [0u8; 2])
-        for k in 0..2 { name[k] = hex[if k == 0 { i / 16 } else { i % 16 }] }
-        match (try std.os.DirFd.open_path_bytes(under(top, name), false)) {
-            .Ok(folder) => { let code = m.clear(folder, name, s); std.os.DirFd.close_quiet(move folder); code },
-            .Err(e) => if e.code == std.os.ENOENT { 0 } else { e.code },
+    let code: i32 = 0
+    // The notes go last. If one is gone, Go makes its result again. If that were still there, Go would take it as it is, with its old date, and lose it a moment later.
+    for kind in b"da" {
+        if kind == 'a' && !goes { break }
+        // Two are enough for deleting. For looking, more are faster.
+        let codes = std.tasks.for_n_bounded(256, if goes { 2 } else { 32 }) { i =>
+            let (hex, name) = (b"0123456789abcdef", [0u8; 2])
+            for k in 0..2 { name[k] = hex[if k == 0 { i / 16 } else { i % 16 }] }
+            match (try std.os.DirFd.open_path_bytes(under(top, name), false)) {
+                .Ok(folder) => { let code = m.clear(folder, name, kind, s); std.os.DirFd.close_quiet(move folder); code },
+                .Err(e) => if e.code == std.os.ENOENT { 0 } else { e.code },
+            }
         }
+        if code == 0 { code = codes.find({ c => c != 0 }) ?? 0 }
     }
-    Old { bytes: s.bytes.load(.Relaxed), by_name: s.more.load(.Relaxed), code: codes.find({ c => c != 0 }) ?? 0 }
+    Old { bytes: s.bytes.load(.Relaxed), by_name: s.more.load(.Relaxed), code }
 }
 
-/// The same for one of its folders, called `name`. Answers with an error, or 0.
-priv fn Machine.clear(m: Machine, folder: std.os.DirFd, name: [u8], s: Search) -> i32 needs { std.os.Libc, Sys } {
+/// The same for one of its folders, called `name`, and if it goes, only for this `kind`. Answers with an error, or 0.
+priv fn Machine.clear(m: Machine, folder: std.os.DirFd, name: [u8], kind: u8, s: Search) -> i32 needs { std.os.Libc, Sys } {
     let (all, buf, bytes, more): (Vec<(std.bytes.Bytes, u64)>, std.bytes.Bytes, u64, u64) = ([], std.bytes.Bytes.new(), 0, 0)
     let code = read_folder(folder, mut buf, true) { its, e =>
-        if is_gos_own(its, name) && is_old(e, s.by_name) && e.born >= s.from && e.owner == s.owner && !m.using.contains(e.id) {
+        if is_gos_own(its, name) && (!s.goes || its[65] == kind) && is_old(e, s.by_name) && e.born >= s.from && e.owner == s.owner && !m.using.contains(e.id) {
             if s.goes || e.is_folder { all.push((std.bytes.Bytes.from_vec(its.to_vec()), e.bytes)) } else { more += e.bytes; if is_old(e, s.since) { bytes += e.bytes } }
         }
     }
