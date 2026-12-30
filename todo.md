@@ -79,7 +79,7 @@ You can go on with all of it now, on its branch.
 | Branch | What for |
 | --- | --- |
 | `claude/hound-next` | The next `main`, where whoever leads brings finished work together. Right now, it has the cures against a stranger’s files, in the table above. |
-| `claude/stoic-keller-llmhqb` | Rounds with models start here, when a `run.json` changes. **That can cost money.** |
+| `claude/stoic-keller-llmhqb` | An older state of `claude/hound-next`, for [pull request 28](https://github.com/bloody-productive/bloody-productive/pull/28). Rounds with models started here until December 30. Now [they start on `main`](hound/eval/README.md#run-a-round). |
 | `claude/hound-crowd`, `claude/hound-wide` | Tests for Cargo. Its page says what for. |
 | `claude/hound-start` | These pages. They go to `main` in small pull requests. |
 | `claude/hound-notes` | Notes and drafts of whoever leads, from before 0.1.0 was on `main` |
