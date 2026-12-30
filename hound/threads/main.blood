@@ -1,0 +1,79 @@
+/// `hound-threads` finds out how many threads are quickest for Hound's look. It only looks, and it's only for GitHub's
+/// throwaway machines, because it empties their memory of files.
+///
+///     out/threads out/hound /Applications 3
+namespace hound.threads
+
+/// Something in here didn't work, so there's nothing to compare.
+priv struct Broken { priv what: str }
+
+/// Hound takes 16 to 32 today.
+const NUMBERS: [u64; 7] = [1, 2, 4, 6, 8, 16, 32]
+
+/// What a look took: nanoseconds, the processors' nanoseconds for Hound itself and for the system, and what it said first.
+priv struct Took { priv ns: u64, priv own: u64, priv system: u64, priv said: str }
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.sys.ProcSys } {
+        let words = std.os.args()
+        try {
+            if words.len() != 3 || std.sys.Env.var("GITHUB_ACTIONS") != .Some("true") { fail Broken { what: "say Hound's file, a folder and how often, on one of GitHub's machines" } }
+            measure(words[0], words[1], std.text.parse_u64(words[2]) ?? 1)?
+            0
+        } catch {
+            Broken { what } => { std.sys.Stdio.eprintln("hound-threads: $what"); 2 },
+            std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("hound-threads: $path: $kind"); 2 },
+            std.os.Errno { code } => { std.sys.Stdio.eprintln("hound-threads: error $code"); 2 },
+            std.Malformed { .. } => { std.sys.Stdio.eprintln("hound-threads: something isn't text"); 2 },
+        }
+    }
+}
+
+/// Each round starts with another number, so that nobody always goes first.
+priv fn measure(hound: str, place: str, rounds: u64) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Stdio } fails { Broken, std.Malformed, std.os.Errno, std.sys.IoError } {
+    for is_cold in [true, false] {
+        let all: Vec<Vec<Took>> = [[] for _ in NUMBERS]
+        let _ = look(hound, place, 16)?
+        for round in 0..rounds {
+            for i in 0..NUMBERS.len() {
+                let n = (i + round) % NUMBERS.len()
+                if is_cold { forget()? }
+                all[n].push(look(hound, place, NUMBERS[n])?)
+            }
+        }
+        std.sys.Stdio.write_out("\n$place, ${if is_cold { "nothing of it in memory" } else { "right after a look" }}, $rounds times each:\n")?
+        for i in 0..NUMBERS.len() {
+            let times = [t.ns for t in all[i]]
+            times.sort()
+            std.sys.Stdio.write_out("${NUMBERS[i]} threads: ${ms(times[times.len() / 2])} ms (${ms(times[0])} to ${ms(times[times.len() - 1])}), itself ${ms(middle([t.own for t in all[i]]))} ms, the system ${ms(middle([t.system for t in all[i]]))} ms. ${all[i][0].said}\n")?
+        }
+    }
+}
+
+/// Empties the machine's memory of files.
+priv fn forget() needs { std.sys.Process } fails { Broken, std.sys.IoError } {
+    let words: Vec<str> = if std.os.macos() { ["sudo", "purge"] } else { ["sudo", "sysctl", "-q", "vm.drop_caches=3"] }
+    let command = std.sys.argv_command(words)
+    command.stdout = .Capture
+    command.stderr = .Capture
+    if std.sys.Process.run_status(command)?.status != .Code(0) { fail Broken { what: "${words[1]} didn't work" } }
+}
+
+priv fn look(hound: str, place: str, threads: u64) -> Took needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys } fails { Broken, std.Malformed, std.os.Errno, std.sys.IoError } {
+    let actions = std.sys.SpawnActions { words: [0; 12] }
+    let _ = std.sys.ProcSys.actions_init(mut actions)
+    let _ = std.sys.ProcSys.actions_open(mut actions, 1, "out/page.txt", std.os.O_WRONLY | std.os.O_CREAT | std.os.O_TRUNC, 420)
+    let pid = std.sys.SpawnPid { value: 0 }
+    let home = std.sys.Env.var("HOME") ?? "/"
+    let start = std.perf.now_ns()
+    if std.sys.ProcSys.spawn_attrs(mut pid, hound, .Some(actions), .None, [hound.clone(), place.clone()], ["HOME=$home", "PATH=/usr/bin:/bin", "HOUND_THREADS=$threads"])? != 0 { fail Broken { what: "can't start $hound" } }
+    let (exit, used) = std.perf.wait4_rusage(pid.value)?
+    let ns = std.perf.now_ns() - start
+    if exit != .Code(0) { fail Broken { what: "$hound didn't end with 0" } }
+    let said = [line.trim().clone() for line in std.sys.Fs.read_text("out/page.txt")?.lines() if line.contains(" in all") || line.contains("used (")]
+    Took { ns, own: used.user_ns, system: used.sys_ns, said: std.text.join(said, "; ") }
+}
+
+fn middle(numbers: Vec<u64>) -> u64 { let all = numbers.clone(); all.sort(); all[all.len() / 2] }
+
+fn ms(ns: u64) -> str { "${(ns + 500_000) / 1_000_000}" }
