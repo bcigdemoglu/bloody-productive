@@ -75,7 +75,51 @@ func must(err error) {
 type one struct{ goes, version, home, app, was, cache string }
 
 // tally is what came of one kind of round.
-type tally struct{ rounds, met, saved, red, twice, named, gone, old int }
+type tally struct {
+	rounds, saved, red, twice, named, gone, old int
+	// How many old files were needed in time, for each round and version.
+	needed map[string][]int
+}
+
+// middle counts the rounds in which Hound was in the middle of it: some of what this kind needs was still there, and some was gone.
+func (t tally) middle() int {
+	n := 0
+	for _, all := range t.needed {
+		most := 0
+		for _, one := range all {
+			most = max(most, one)
+		}
+		for _, one := range all {
+			if one > 0 && one < most*9/10 {
+				n++
+			}
+		}
+	}
+	return n
+}
+
+// first waits until the first result is gone, or Hound has ended.
+func first(before map[string]uint64, over <-chan bool) {
+	names := []string{}
+	for name := range before {
+		if strings.HasSuffix(name, "-d") {
+			names = append(names, name)
+		}
+	}
+	sort.Strings(names)
+	for {
+		for _, name := range names[:8] {
+			if _, err := os.Lstat(name); err != nil {
+				return
+			}
+		}
+		select {
+		case <-over:
+			return
+		default:
+		}
+	}
+}
 
 func who() *syscall.SysProcAttr {
 	uid, _ := strconv.Atoi(os.Getenv("SUDO_UID"))
@@ -342,7 +386,7 @@ func main() {
 	}
 	tallies, bad, told := map[string]*tally{}, 0, 0
 	for _, kind := range kinds {
-		tallies[kind] = &tally{}
+		tallies[kind] = &tally{needed: map[string][]int{}}
 	}
 	say := func(format string, a ...any) {
 		if told++; told <= 30 {
@@ -391,7 +435,13 @@ func main() {
 		var named []string
 		switch kind {
 		case "mark", "again":
-			go func() { time.Sleep(late - time.Since(start)); close(begin) }()
+			go func() {
+				if kind == "mark" {
+					first(before, over)
+					time.Sleep(time.Duration(rand.Int63n(int64(took) * 3 / 4)))
+				}
+				close(begin)
+			}()
 			if kind == "mark" {
 				names := []string{}
 				for name := range before {
@@ -438,9 +488,7 @@ func main() {
 				}
 			}
 		}
-		if saved > 0 && saved < len(before) {
-			t.met++
-		}
+		t.needed[o.version] = append(t.needed[o.version], saved)
 		t.saved += saved
 		if old > 0 {
 			t.old++
@@ -451,13 +499,13 @@ func main() {
 			say("round %d, %s, %s: somebody's own test is gone\n", n, o.version, kind)
 		}
 	}
-	fmt.Printf("\n%-6s %7s %18s %11s %7s %11s %12s %10s %10s\n", "", "rounds", "a part was needed", "files saved", "failed", "and again", "files named", "some gone", "old left")
+	fmt.Printf("\n%-6s %7s %18s %11s %7s %11s %12s %10s %10s\n", "", "rounds", "in the middle", "files saved", "failed", "and again", "files named", "some gone", "old left")
 	names := append([]string{}, kinds...)
 	sort.Strings(names)
 	for _, kind := range names {
 		t := tallies[kind]
 		bad += t.red + t.twice + t.gone + t.old
-		fmt.Printf("%-6s %7d %18d %11d %7d %11d %12d %10d %10d\n", kind, t.rounds, t.met, t.saved, t.red, t.twice, t.named, t.gone, t.old)
+		fmt.Printf("%-6s %7d %18d %11d %7d %11d %12d %10d %10d\n", kind, t.rounds, t.middle(), t.saved, t.red, t.twice, t.named, t.gone, t.old)
 	}
 	if bad > 0 {
 		os.Exit(1)
