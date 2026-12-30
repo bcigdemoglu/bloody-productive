@@ -208,6 +208,8 @@ test "what a build script made stays, and what's newer than that keeps it from r
             ("copy; echo > $before/$sum; touch -t 200001010000 $before/$sum", ""), ("export TZ=UTC; find . -exec touch -t 197001010000 {} +", ""), ("export TZ=UTC; find . -exec touch -t 197001010000 {} +; echo mine > $before/made.rs", "$before/made.rs"),
             // One that somebody stopped runs again anyway.
             ("rm app-$code/root-output app/$code/run/root-output; echo mine | tee $before/made.rs $now/made.rs", ""),
+            // Somebody mended what it told Cargo.
+            ("echo mine > app-$code/output", "app-$code/output"), ("echo mine > app/$code/run/stdout", "app/$code/run/stdout"), ("copy; echo mine > app-$code/output", "app-$code/output"),
             // The same script can have run for another kind of program, or for another machine.
             ("mkdir -p ../../riscv64/release; cp -a . ../../riscv64/release/build; echo mine > ../../riscv64/release/build/$now/made.rs", "/../../riscv64/release/build/$now/made.rs"),
         ] {
@@ -219,13 +221,47 @@ copy() { find . -exec touch -t 202001011000 {} +; touch -t 202001011001 app-$cod
             let why = if newer.is_empty() { AGAIN.clone() } else { "target/debug/build/$newer is newer than its build script's last full run".replace("debug/build//../../", "") }
             assert "$change: ${std.text.join(says, ", ")}" == "$change: $why, $why, $AGAIN"
         }
-        // npm's packages in the same project have nothing to do with that.
+        // If another project uses these folders through a link, what its own build scripts made has nothing to do with them.
+        let theirs = says_about("ln -s ../tool/target ../other; cd ../other; mkdir -p web/target/debug/build/app-$code/out; echo created by cargo > web/target/CACHEDIR.TAG; cd web/target/debug/build/app-$code; echo > root-output; sleep 0.02; echo mine > out/made.rs", [".fingerprint"])?
+        assert theirs[0] == "node is running in there. A person decides."
+        // Neither do npm's packages in the same project.
         let t = std.r#test.TempDir.with_prefix("hound")?
         defer { std.r#test.TempDir.close_quiet(move t) }
         let a = t.path().clone()
         make_shop(a, "echo > Cargo.toml; git add Cargo.toml; mkdir -p target/debug/{deps,build/app-$code/out}; echo created by cargo > target/CACHEDIR.TAG; cd target/debug; echo | tee .cargo-lock deps/app-$code build/app-$code/root-output; sleep 0.02; echo mine > build/app-$code/out/made.rs")?
         let answers = quiet_machine(a, 200).check(bytes_of("$a/shop"), [bytes_of("$a/shop/$folder") for folder in ["node_modules", "target/debug/deps"]]).0
         assert answers[0] is .Goes(_) && answers[1] is .Stays(why) && why == "target/debug/build/app-$code/out/made.rs is newer than its build script's last full run"
+    }
+}
+
+test "CMake only goes on where it started, so what it needs stays in a project that has moved" {
+    provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
+        // Where a script ran, before Cargo's version 1.100 and since then, and where Cargo put its last note.
+        for (script, note) in [("build/app-4b46ee53813a05a7", "root-output"), ("build/app/4b46ee53813a05a7", "run/root-output")] {
+            // What the script had made by then, which path Cargo noted, and whether CMake refuses to go on.
+            for (made, path, refuses) in [
+                ("build/CMakeCache.txt", "$$PWD/target/debug/$script/out", false), ("build/CMakeCache.txt", "$$PWD/link/debug/$script/out", false),
+                ("build/CMakeCache.txt", "$$PWD/copy/debug/$script/out", true), ("CMakeCache.txt", "$$PWD/gone/debug/$script/out", true), ("deep/er/CMakeCache.txt", "", true),
+                ("config.status", "$$PWD/copy/debug/$script/out", false),
+            ] {
+                let says = says_about("put build/y-0123456789abcdef/build-script-build $script/out/$made; sleep 0.02; put $script/$note; printf %s \"$path\" > target/debug/$script/$note; ln -s target link; cp -a target copy", ["build", ".fingerprint", "incremental"])?
+                let why = if refuses { "\"cargo build\" may fail: CMake made target/debug/$script/out/$made somewhere else" } else { AGAIN.clone() }
+                assert "$made, $path: ${std.text.join(says, ", ")}" == "$made, $path: $why, $why, $AGAIN"
+            }
+        }
+        // Anybody can have written that note, and it can name a drive that Hound doesn't go to. Then it can't tell.
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        let script = "${t.path()}/app-4b46ee53813a05a7"
+        for (path, drive, is_fine) in [
+            ("printf %s \"$$PWD/out\"", "/somewhere/else", true), ("printf %s \"$$PWD/out\"", t.path().clone(), false), ("printf '%s\\0' \"$$PWD/out\"", "/somewhere/else", false),
+            ("printf /%s \"$$PWD/out\" {1..5000}", "/somewhere/else", false), ("mkfifo '$script/out/pipe'; echo '$script/out/pipe'", "/somewhere/else", false),
+        ] {
+            let _ = bash("rm -rf '$script'; mkdir -p '$script/out'; cd '$script'; echo > out/CMakeCache.txt; $path > '${t.path()}/note'; cat '${t.path()}/note' > root-output")?
+            let u = Use { last: 0 }
+            Use.note_newer(mut u, bytes_of(script), [bytes_of(drive)])
+            assert "$path, $drive: ${u.elsewhere.is_empty()} ${u.newer.is_empty()}" == "$path, $drive: $is_fine true"
+        }
     }
 }
 
@@ -448,6 +484,17 @@ test "without any room, the compiler's lists go last, because only they tell who
         let missing = it.missing
         close(move it)
         assert "$code $missing $doubt" == "$ALL_GONE 40 "
+        // If one file was enough, its folder has a new date, but only because of Hound. So the rest goes, too.
+        make_tool(a)?
+        let m = Machine { named: bytes_of("$a/tool"), ..quiet_machine(a, 1) }
+        let _ = bash("sleep 1.1")?
+        let (c, held) = (new_cleaning(), Vec.new_linear<Held>())
+        c.check(m, m.named, parts_of(a, "").filter({ p => name_of(p.0) != b"build" }), mut held)
+        provide { std.sys.Stdio.Capture } { for first in [std.os.ENOSPC, 0] { held = c.go_on(m, move held, first) } }
+        for it in move held { close(move it) }
+        c.unlock()
+        assert std.text.join([row.note.clone() for row in c.kept], ", ") == "" && c.failed.is_empty()
+        assert bash("cd '$a/tool/target/debug'; ls -A | tr '\\n' ' '")? == ".cargo-lock build tool "
     }
 }
 

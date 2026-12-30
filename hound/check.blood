@@ -76,9 +76,10 @@ priv struct Use {
     priv was_read: bool = false,
     /// Everything in there. Of the packages it's only the folders, with the date of their last change.
     priv all: Map<FileId, i64> = Map.new(),
-    /// Where build scripts ran, and something in there that's newer than that.
+    /// Where build scripts ran, something in there that's newer than that, and something that CMake made in another folder.
     priv scripts: Vec<std.bytes.Bytes> = [],
     priv newer: std.bytes.Bytes = std.bytes.Bytes.new(),
+    priv elsewhere: std.bytes.Bytes = std.bytes.Bytes.new(),
     priv saw_all: bool = true,
     /// Which folders above it Hound has read, and which parts they have: first the one above by the hash of its name, then the part by its own.
     priv above: Set<FileId> = Set.new(),
@@ -303,6 +304,10 @@ pub fn Machine.check(m: Machine, project: [u8], folders: Vec<std.bytes.Bytes>, l
     let is_full = (try folder_at(project)) is .Ok((_, e)) && m.full.contains(e.id.dev)
     // After a quiet week, whoever wanted the lock is gone, too.
     if quiet < (if is_full && !u.is_locked && !u.was_read { HOUR } else { WEEK }) { reasons.push("${if quiet < age { "git was used there ${ago(quiet)}" } else { used }}${if u.is_locked { ", and git has locked a copy" } else { "" }}") }
+    // Once more than `incremental` is gone, Cargo runs every build script again.
+    let at = if u.newer.is_empty() { u.elsewhere.clone() } else { u.newer.clone() }
+    let its = quoted(inside(at, project) ?? at)
+    let doubt = if at.is_empty() { "" } else if u.newer.is_empty() { "\"cargo build\" may fail: CMake made $its somewhere else" } else { "$its is newer than its build script's last full run" }
     // If any of the above has stopped early, it's late here, too.
     let (verdicts, is_late): (Vec<Verdict>, bool) = ([], m.is_late())
     for i in 0..cases.len() {
@@ -314,8 +319,7 @@ pub fn Machine.check(m: Machine, project: [u8], folders: Vec<std.bytes.Bytes>, l
         let first = if c.is_open { ", still has to be compared with npm's files" } else { "" }
         // Whoever would wait for an hour wants to know first if that can't help.
         verdicts.push(if !c.doubt.is_empty() { .Stays(c.doubt.clone()) }
-            // Without any of the others, Cargo runs that script again.
-            else if !u.newer.is_empty() && !is_npms(folders[i]) && name_of(folders[i]) != b"incremental" { .Stays("${quoted(inside(u.newer, project) ?? u.newer)} is newer than its build script's last full run") }
+            else if !doubt.is_empty() && !is_npms(folders[i]) && name_of(folders[i]) != b"incremental" { .Stays(doubt.clone()) }
             else if !u.program.is_empty() { .InUse("${u.program} is running in there. $DECIDES.") }
             else if age < HOUR { .InUse("$used, needs an hour without use") }
             else if is_late { .ByName("Hound didn't get to it within a minute") }
@@ -323,7 +327,7 @@ pub fn Machine.check(m: Machine, project: [u8], folders: Vec<std.bytes.Bytes>, l
             else if project == m.named { .Goes("$back ($why)$first") }
             else { .ByName("$why$first") })
     }
-    if !u.newer.is_empty() { u.scripts.clear() }
+    if !doubt.is_empty() { u.scripts.clear() }
     (verdicts, move u.all, move u.scripts)
 }
 
@@ -410,7 +414,7 @@ priv fn Use.look(mut u: Use, m: Machine, folder: [u8], borrows: bool = false, la
     let waiting: Vec<(std.bytes.Bytes, bool, bool)> = if u.gone.insert(id_at_place(start.id, top)) { [(top, false, false)] } else { [] }
     while waiting.try_pop() is .Some((here, is_git, is_built)) {
         if m.is_guarded(here) { u.saw_all = false; continue }
-        if is_built { u.note_newer(here) }
+        if is_built && !borrows { u.note_newer(here, m.guarded) }
         let saw_all = read_at(here, mut buf, m.guarded) { name, e =>
             if is_git && name == b"locked" { u.is_locked = true }
             if is_git && name == b"logs" { waiting.push((under(here, name), true, false)) }
@@ -443,7 +447,7 @@ priv fn id_at_place(id: FileId, path: [u8]) -> FileId { here_only(id, named(path
 priv fn Use.note_name(mut u: Use, m: Machine, path: [u8]) { note_use(mut u, m, Entry { is_folder: true, is_elsewhere: false, bytes: 0, links: 1, id: named(path), room: 0 }, false) }
 
 /// Whether anything in the folder at `path` is newer than the build script that ran there.
-pub fn has_newer(path: [u8]) -> bool needs { std.os.Libc, Sys } { let u = Use { last: 0 }; u.note_newer(path); !u.newer.is_empty() }
+pub fn has_newer(path: [u8], guarded: Vec<std.bytes.Bytes>) -> bool needs { std.os.Libc, Sys } { let u = Use { last: 0 }; u.note_newer(path, guarded); !u.newer.is_empty() }
 
 /// Notes what a file or folder says about it. Reading only counts for packages.
 priv fn note_use(mut u: Use, m: Machine, e: Entry, is_package: bool, is_index: bool = false, is_built: bool = false) {
@@ -484,7 +488,7 @@ pub fn Case.begin(mut c: Case, m: Machine, project: [u8], folder: [u8], mut u: U
 pub fn Case.walk(mut c: Case, m: Machine, folder: [u8], start: Entry, move waiting: Vec<(std.bytes.Bytes, Where)>, mut u: Use, each: ([u8], Entry, Where) -> (Option<str>, Where) from {}) needs { std.os.Libc, Sys } {
     let (oldest, buf, is_built) = (start.born, std.bytes.Bytes.new(), !is_npms(folder))
     while waiting.try_pop() is .Some((here, at)) {
-        if is_built { u.note_newer(here) }
+        if is_built { u.note_newer(here, m.guarded) }
         let saw_all = read_at(here, mut buf) { name, e =>
             let path = under(here, name)
             let short = path.view_range(beside(folder).len, path.len())

@@ -75,8 +75,8 @@ test "Hound sees which program uses a file or a folder, under any name" {
             script.push("cp -R new $i; cd $i/near; { ${cases[i].0.replace(a, "$a/$i")}; } > /dev/null 2>&1 < /dev/null &\necho $$!; cd '$a'\n")
             paths.push("$a/$i/p/${cases[i].1}")
         }
-        // They take a moment to start. Until then, their command line is still that of the shell. And a library comes only after the new one.
-        let numbers = bash("${script}for n in $$(jobs -p); do until ! grep -q 'cp -R new\\|/wait' /proc/$$n/cmdline || [ -e '$a/up'$$n ]; do sleep 0.01; done
+        // They take a moment to start. Until then, their command line is still that of the shell, and right after that, it's empty. A library comes last.
+        let numbers = bash("${script}for n in $$(jobs -p); do until ! grep -q 'cp -R new\\|/wait' /proc/$$n/cmdline && grep -q . /proc/$$n/cmdline || [ -e '$a/up'$$n ]; do sleep 0.01; done
 while grep -q x.node /proc/$$n/environ && ! grep -q x.node /proc/$$n/maps; do sleep 0.01; done; done")?.trim().split("\n")
         let users = users_of(paths, "self")?
         // Nobody uses anything if it's gone already.
@@ -216,7 +216,7 @@ test "whoever uses something in a folder also counts by its name, because on som
         ]
         let script = "cd '$a'; mkdir -p new/p/src; echo > new/p/src/index; mkfifo new/pipe; ln -s /bin/sleep new/hound\n"
         for i in 0..cases.len { script.push("cp -R new $i; cd $i; { ${cases[i].0.replace(a, "$a/$i")}; } > /dev/null 2>&1 < /dev/null &\necho $$!; cd '$a'\n") }
-        let numbers = bash("${script}for n in $$(jobs -p); do while grep -q 'cp -R new' /proc/$$n/cmdline; do sleep 0.01; done; done")?.trim().split("\n")
+        let numbers = bash("${script}for n in $$(jobs -p); do while grep -q 'cp -R new' /proc/$$n/cmdline || ! grep -q . /proc/$$n/cmdline; do sleep 0.01; done; done")?.trim().split("\n")
         let all = in_use("self", mut []) ?? Map.new()
         let _ = bash("kill -9 ${std.text.join(numbers, " ")}")?
         for i in 0..cases.len {
@@ -239,7 +239,7 @@ test "whatever a program does with a network drive that nobody asked about, Houn
             "tail -f link/index", "tail -f more", "tail -f nas/shop/index", "tail -f app/../nas/shop/index", "bash -c 'read -t 20 <> pipe' x --folder='$a/nas/shop/gone'", "bash -c 'read -t 20 <> pipe' x 'cd $a/link; true'",
             "bash -c 'read -t 20 <> pipe' x me@server:/ '$a/nas'", "bash -c 'read -t 20 <> pipe' x me@server:/x '$a/nas/'", "env --chdir=nas/shop sleep 20", "env --chdir=app sleep 20", "env --chdir=web/node_modules/@me sleep 20", "env --chdir=far sleep 20", "sleep 20 5< nas/shop",
         ] {
-            let number = bash("cd '$a'; (exec $line) > /dev/null 2>&1 < /dev/null & while grep -Eaq 'done; echo|^env' /proc/$$!/cmdline; do sleep 0.01; done; echo $$!")?.trim().clone()
+            let number = bash("cd '$a'; (exec $line) > /dev/null 2>&1 < /dev/null & while grep -Eaq 'done; echo|^env' /proc/$$!/cmdline || ! grep -q . /proc/$$!/cmdline; do sleep 0.01; done; echo $$!")?.trim().clone()
             defer { let _: Option<str> = try bash("kill -9 $number") }
             let inside = ["$a/nas/shop", "$a/nas/shop/node_modules", "$a/nas/node_modules", "$a/nas"]
             let (all, some) = (users_of(inside, "self")?, users_of(inside, "self", [bytes_of("$a/nas")])?)
@@ -267,7 +267,7 @@ test "Hound knows what a program uses in a network drive by its name there, what
             "env LD_PRELOAD='$a/pool/shop/build/x.node' sleep 20", "env LD_PRELOAD='$a/pool/shop/node_modules/a/x.node' sleep 20",
         ] {
             // A program has its new name for a moment before it has its libraries.
-            let number = bash("cd '$a'; (exec $line) > /dev/null 2>&1 < /dev/null & while grep -Eaq 'done; echo|^env' /proc/$$!/cmdline || { grep -q x.node /proc/$$!/environ && ! grep -q x.node /proc/$$!/maps; }; do sleep 0.01; done; echo $$!")?.trim().clone()
+            let number = bash("cd '$a'; (exec $line) > /dev/null 2>&1 < /dev/null & while grep -Eaq 'done; echo|^env' /proc/$$!/cmdline || ! grep -q . /proc/$$!/cmdline || { grep -q x.node /proc/$$!/environ && ! grep -q x.node /proc/$$!/maps; }; do sleep 0.01; done; echo $$!")?.trim().clone()
             defer { let _: Option<str> = try bash("kill -9 $number") }
             let all = in_use("self", mut [], [], std.sync.Atomic.new(0), [bytes_of("$a/pool")]) ?? Map.new()
             assert "$line: ${(all.get_view(named(std.bytes.of_str("$a/pool/shop"))) ?? "-").ends_with(" (process $number)")}" == "$line: true"
