@@ -20,7 +20,7 @@ test "what a stopped cleaning left behind goes, and nothing that only looks like
         let _ = bash("set -e; cd '$a'; mkdir -p .git {big,small,quiet,taken,added,used,busy,copied,linked,file}/.git small/.git/worktrees/x outside mine
 echo | tee {big,small,quiet,taken,added,used,busy,copied,linked,file}/.git/HEAD small/.git/worktrees/x/HEAD > mine/file
 name() { set -- \"$$1\" \"$$2\" $$(ls -di new); mv new \"$$1/hound-$$2$$3\"; }; old() { touch -t 202001010000 new \"$$@\"; }
-mkdir -p new/x/{node_modules/y/node_modules,hound-1}; echo > new/x/HEAD; fallocate -l 9000K new/file; name big/.git
+mkdir -p new/x/{node_modules/y/node_modules,hound-1}; echo > new/x/HEAD; fallocate -l 9000K new/file; find new -exec touch -t 202001010000 {} +; name big/.git
 mkdir new; name small/.git/worktrees/x; mkdir -p copied/.git/{hound-{1,mine,look-}/x,other1} outside/.git; fallocate -l 2M copied/.git/other1/x; mkdir new; name outside/.git
 ln -s ../../mine new; name linked/.git; fallocate -l 2M new; name file/.git
 mkdir -p busy/.git/refs/remotes/origin/hound-1; echo | tee busy/.git/refs/remotes/origin/{HEAD,hound-1/x}
@@ -269,7 +269,7 @@ echo $$(for d in */node_modules; do [ ! -d $$d ] || echo $$d$$([ -z \"$$(find $$
         // If something couldn't move, it's whole and in its place. Ten of those are enough.
         for i in 0..11 { c.failed.push(Row { bytes: 3, what: "whole $i", note: "can't be moved" }) }
         lines.push("      3 B  1 more\n")
-        let locked = bash("cd '$a'; mkdir -p locked/.git new/ms; echo | tee locked/.git/HEAD > new/ms/x; set -- $$(ls -di new); mv new locked/.git/hound-$$1; cd locked/.git/hound-$$1; echo $$PWD
+        let locked = bash("cd '$a'; mkdir -p locked/.git new/ms; echo | tee locked/.git/HEAD > new/ms/x; touch -t 202001010000 new/ms/x; set -- $$(ls -di new); mv new locked/.git/hound-$$1; cd locked/.git/hound-$$1; echo $$PWD
 chattr +i ms/x 2> /dev/null || chflags uchg ms/x 2> /dev/null || chmod 555 ms
 mv ms/x ms/y 2> /dev/null && mv ms/y ms/x && echo open || true")?.trim().split("\n")
         // Many containers don't let root lock a file.
@@ -491,7 +491,7 @@ test "whatever lands in packages while Hound deletes them comes back" {
 /// again. Answers how they're called.
 priv fn leave_behind(a: str) -> Vec<str> needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError, std.sys.Nonzero } {
     bash("set -e; cd '$a'; mkdir -p shop/.git; echo > shop/.git/HEAD
-for i in $$(seq 80); do mkdir -p new/{1,2,3,4,5,6,7,8}/lib; touch new/{1,2,3,4,5,6,7,8}/lib/{a,b,c}; set -- $$(ls -di new); mv new shop/.git/hound-$$1; echo hound-$$1; done")?.trim().split("\n")
+for i in $$(seq 80); do mkdir -p new/{1,2,3,4,5,6,7,8}/lib; touch -t 202001010000 new/{1,2,3,4,5,6,7,8}/lib/{a,b,c}; set -- $$(ls -di new); mv new shop/.git/hound-$$1; echo hound-$$1; done")?.trim().split("\n")
 }
 
 /// Deletes them.
@@ -565,6 +565,28 @@ set -- $$i/shop/.git/hound-look-$$(ls -di $$i/new); mv $$i/new $${1% *}; echo $$
         assert c.failed.map({ k => "${k.what} ${k.note}" }) == ["${names[i]} Parts of it are gone. The rest stays, because $USED" for i in 5..8]
         assert c.kept.map({ k => "${k.what} ${k.note}" }) == ["${names[i]} $USED" for i in 1..4]
         assert bash("cd '$a'; ls -d */shop/.git/hound-* | grep -c .; grep -rl mine */shop/.git/hound-look-* | grep -c .")? == "6\n6\n"
+    }
+}
+
+test "whatever landed in there while that Hound was already deleting stays, too" {
+    provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        let a = t.path().clone()
+        // It has renewed the dates of folders, and that of `app`, which had two names. In the last two, which are Cargo's, nothing says any more that
+        // `app` is from the compiler.
+        let acts: Vec<str> = ["true", "echo mine > ms/lib/work.js", "echo mine > .env", "echo mine > ms/index.js", "touch ../.cargo-lock", "touch ../.cargo-lock; echo mine > app"]
+        let names: Vec<str> = []
+        for i in 0..acts.len() {
+            names.push(bash("set -e; cd '$a'; mkdir -p $i/.git new/ms/lib; echo | tee $i/.git/HEAD new/{app,app.d,ms/{index.js,other,lib/{x,y}}}; ln new/app new/two; find new -exec touch -t 202001010000 {} +
+there=$i/.git/hound-$$(ls -di new | sed 's/ .*//'); mv new $$there; cd $$there; rm app.d two ms/other ms/lib/y; ${acts[i]}; echo $$there")?.trim().clone())
+        }
+        let (m, c) = (quiet_machine(a, 200), new_cleaning())
+        let leftovers = names.map { n => (bytes_of("$a/$n"), Row { bytes: 1, what: n.clone(), note: "" }) }
+        assert leftovers.map({ l => m.may_finish(l.0, true) }) == [true, false, false, false, true, false]
+        provide { std.sys.Env.Empty, std.sys.Stdio.Capture } { let _ = c.run(m, FileId { dev: 0, ino: 0 }, leftovers, [], []) }
+        assert c.failed.is_empty() && c.kept.map({ k => "${k.what} ${k.note}" }) == ["${names[i]} $USED" for i in [1u64, 2, 3, 5]]
+        assert bash("cd '$a'; ls -d */.git/hound-* | wc -l; grep -rl mine */.git/hound-*/ms/index.js */.git/hound-* | sort -u | wc -l")?.split_whitespace() == ["4", "4"]
     }
 }
 
