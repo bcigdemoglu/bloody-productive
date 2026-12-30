@@ -130,6 +130,25 @@ test "what another Hound moves after the question about programs stays" {
     }
 }
 
+test "what a stopped Hound left shows once, beside new packages, and if somebody types its name" {
+    provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        let a = t.path().clone()
+        make_shop(a, "git worktree add -q ../tree 2> /dev/null; cp -R node_modules ../tree; mkdir ../.git")?
+        let names = bash("cd '$a'; for git in shop/.git shop/.git/worktrees/tree; do mkdir new; touch -t 202001010000 new; set -- $$(ls -di new); mv new $$git/hound-$$1; echo '$a'/$$git/hound-$$1; done")?.trim().split("\n")
+        let now = std.sys.Clock.wall().ns.to_u64()
+        provide { std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Test } {
+            std.sys.Env.TestControl.set("npm_config_cache", "$a/cache")
+            std.sys.Clock.TestControl.advance(std.time.nanos(now + (200u64 * 3600 << 30)))
+            let page = hound("$a/tree")?
+            assert page.contains("  $a/tree/node_modules    \"npm ci\" next to it brings it back from npm's cache\n") && page.contains("  ${names[1]}    packages of a folder in $a/tree, left by ")
+            for line in [names[0].clone(), "clean ${names[0]}"] { assert hound(line)?.split("  ${names[0]}    ").len() == 2 }
+        }
+        assert is_missing(std.bytes.of_str(names[0]))
+    }
+}
+
 test "all folders of a project and of its copies go" {
     provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
         let t = std.r#test.TempDir.with_prefix("hound")?
@@ -201,9 +220,12 @@ test "whatever somebody does at the last moment, their work comes back" {
             ("echo fix >> shop/node_modules/ms/index.js", false, "", USED, "shop/node_modules, again"),
             // The file in there keeps its old date. And by now, the project can have another name.
             ("mv mine shop/node_modules/ms; mv shop blog", false, "", USED, "blog/node_modules, again"),
+            // An old file right in there shows, too, beside all the folders.
+            ("mv mine/work.js shop/node_modules", false, "", USED, "shop/node_modules, again"),
             ("", false, "echo fix >> there/ms/index.js", USED, "shop/node_modules, again"),
             ("", false, "echo fix >> there/ms/index.js; mv shop blog", USED, "blog/node_modules, again"),
             ("", false, "mv mine there/ms", USED, "shop/node_modules, again"),
+            ("", false, "mv mine/work.js there", USED, "shop/node_modules, again"),
             ("", false, "mv shop/src there/ms", USED, "shop/node_modules, again"),
             // Somebody works in a package, or in the project, or only reads a file of it under another name, as in a container, or names a package
             // that isn't there any more.
@@ -428,6 +450,8 @@ test "whatever somebody does after the last look comes back, too" {
             let there = "$a/$i/shop/.git/hound-look-${ids[i].ino}"
             assert "$i ${c.failed[i - 2].note}" == "$i ${if is_last { "$MISSING, and it can't go back. It's in $there now. A person decides." } else { MISSING }}"
             assert "$i ${bash("cd '$a/$i/shop/node_modules'; ls -d ../.git/hound-[0-9]* 2> /dev/null; grep -h mine ${cases[i].1} || true")?}" == "$i mine\n"
+            // npm believes a `package.json`. So that goes before what's in the folders beside it, and the other files after that.
+            if cases[i].1.starts_with("ms/node_modules/deep/") { assert bash("cd '$a/$i/shop/node_modules/ms'; ls package.json index.js 2> /dev/null || true")? == "index.js\n" }
         }
         assert bash("cd '$a'; ls -d [01]/shop/node_modules [01]/shop/.git/hound-* 2> /dev/null || true")? == ""
     }

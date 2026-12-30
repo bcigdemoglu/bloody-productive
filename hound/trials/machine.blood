@@ -80,30 +80,33 @@ pub fn fresh(dir: str, layered: bool = false) needs { std.sys.Fs, std.sys.Proces
     for case in cases() { for line in case.start { run(dir, line)? } }
 }
 
-/// Writes down new dates for everything on a disk. Nobody can set the date of the last change
-/// back while the disk is in use, which is why Hound trusts it. `debugfs` can while it isn't.
+/// Writes down new dates for everything on a disk: the same ones, but 60 days earlier, so whatever came first still does. Nobody can
+/// set the date of the last change back while the disk is in use, which is why Hound trusts it. `debugfs` can while it isn't.
 /// There's no such way for what's in memory.
 priv fn age(dir: str, place: str) needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Broken, std.sys.IoError } {
     let now = std.sys.Clock.wall().ns / 1_000_000_000
     let dates = ""
     let inodes: Map<str, str> = Map.new()
+    // `find` doesn't know when something was made. `stat` does, but not of the disk's own top folder, and not where a path gets too long.
+    let made: Map<str, str> = Map.new()
+    for line in std.text.from_utf8_lossy(ask(dir, "sudo find $place -path disk$HOME/deep/node_modules/he -prune -o -exec stat --printf '%i %W\\n' '{}' +")?).lines() {
+        let words = line.split(" ")
+        if words[1] != "0" { made.insert(words[0].clone(), words[1].clone()) }
+    }
     let top = if place == "disk" { "" } else { place.clone() }
-    let fields = plain(ask(dir, "sudo find $place -printf '%P\\0%i\\0%Ts\\0'")?).split("%00")
-    for i in 0..fields.len() / 3 {
-        let inode = fields[i * 3 + 1]
-        let written = (std.text.parse_u64(fields[i * 3 + 2]) ?? 0).to_i64()
-        dates.push("sif <$inode> mtime @${written - OLD}\n")
-        // Nothing in a container is older than its top folder, unless it came with the image. `debugfs` leaves the
-        // parts of a second alone, so that folder has to be older by a whole one.
-        let made = now - OLD - if fields[i * 3] == "srv" { 1 } else { 0 }
-        for date in ["atime", "ctime", "crtime"] { dates.push("sif <$inode> $date @$made\n") }
-        inodes.insert("$top/${fields[i * 3]}", inode.clone())
+    let fields = plain(ask(dir, "sudo find $place -printf '%P\\0%i\\0%Ts\\0%As\\0%Cs\\0'")?).split("%00")
+    for i in 0..fields.len() / 5 {
+        let (inode, changed) = (fields[i * 5 + 1].clone(), fields[i * 5 + 4].clone())
+        let was: [(str, str); 4] = [("mtime", fields[i * 5 + 2].clone()), ("atime", fields[i * 5 + 3].clone()), ("crtime", made.get_cloned(inode) ?? changed.clone()), ("ctime", changed)]
+        // `debugfs` leaves the parts of a second alone.
+        for (date, seconds) in was { dates.push("sif <$inode> $date @${(std.text.parse_u64(seconds) ?? 0).to_i64() - OLD}\n") }
+        inodes.insert("$top/${fields[i * 5]}", inode)
     }
     let files = inodes.entries()
     for case in cases() {
         for date in case.dates {
             let name = if date.file.starts_with("/") { date.file.clone() } else if date.file.starts_with("../") { "$HOME/${date.file[3..]}" } else { "$HOME/${case.name}/${date.file}" }
-            if under(name, "/mnt") != under(top, "/mnt") { continue }
+            if under(name, "/mnt") != (place == "/mnt") { continue }
             let ends = name.split("*")
             let mine = [inode.clone() for (file, inode) in files if file.starts_with(ends[0]) && file.ends_with(ends[ends.len() - 1])]
             if mine.is_empty() { fail Broken { what: "there's no $name" } }
