@@ -45,7 +45,7 @@ while sync; mv now/home/me/rest0 now/home/me/rest && mv now/home/me/rest now/hom
 /// script. `choose` takes one of Cargo's folders, one somewhere in there, and another one of the four, and `arrive` puts
 /// a file into such a folder, wherever Hound has moved it. Only `build` never moves. `move` waits until Hound moves
 /// something, and `delete` until it deletes that folder, or something in `build`. `mend` changes what a script has written,
-/// and `mended` tells whether that lives through the next build.
+/// or says that nobody could, for lack of room, and `mended` tells whether that lives through the next build.
 priv const WORK: str = "app=$$PWD/now/home/me/app; pause() { local s=$${EPOCHREALTIME/[.,]}; while [ $$(($${EPOCHREALTIME/[.,]} - s)) -lt $$1 ]; do :; done; }
 work() { local v=$$1 at=$$2; shift 2; case $$at in app) (cd $$app; exec timeout -s KILL 100 cargo +$$v \"$$@\" --offline);; wt) (cd $$app/../wt; CARGO_TARGET_DIR=$$app/target exec timeout -s KILL 100 cargo +$$v \"$$@\" --offline);; *) (cd /; exec timeout -s KILL 100 cargo +$$v \"$$@\" --offline --manifest-path $$app/Cargo.toml);; esac 2>&1; }
 change() { [ $$2 = 1 ] && return; echo \"fn main() { println!(\\\"{} $$2\\\", app::all()) }\" > $$app/../$$1/src/main.rs; [ $$(($$2 % 2)) = 0 ] || echo \"// $$2\" >> $$app/../$$1/part/src/lib.rs; [ $$(($$2 % 5)) != 0 ] || echo \"// $$2\" >> $$app/../$$1/part/build.rs; }
@@ -56,7 +56,7 @@ rest=$${sub#$$unit}; id=$$(stat -c %i $$t/$$f/$$unit); other=$$(stat -c %i $$t/$
 arrive() { local d; n=$$((n + 1)); for d in $$t/$$f/$$unit $$t/hound-look-$$id $$t/hound-$$id; do { echo mine $$n > $$d$$rest/mine-$$n.txt; } 2> /dev/null && echo $$n in $${d##*/}$$rest && return; done; echo nobody; }
 move() { while [ -e /proc/$$1 ] && [ -d $$app/target/debug/deps ] && [ -d $$app/target/debug/incremental ] && [ -d $$app/target/release/incremental ]; do :; done; }
 delete() { local all last=; while [ -e /proc/$$1 ] && ! [ -e $$t/hound-$$id ]; do if [ $$f = build ]; then all=($$t/build/*); [ $${#all[@]} -lt $${last:=$${#all[@]}} ] && break; fi; done; }
-mend() { local f; for f in $$mine; do echo '/* mine */' >> $$f; done; }
+mend() { local f all=; for f in $$mine; do echo '/* mine */' >> $$f && all=\"$$all $$f\" || echo nobody; done 2> /dev/null; mine=$$all; }
 mended() { local v f; for v in 1.99.0 1.101.0; do work $$v app build -q || echo \"$$v can't build it\"; done; echo fine; for f in $$mine; do grep -q mine $$f || echo \"the next build writes over $$f\"; done; }"
 
 /// The folders in which a build script ran. They always stay where they are, with all that's in there.
@@ -185,11 +185,13 @@ pub fn builds_on(dir: str, hound: str, seed: u64, kind: str, minutes: u64) -> u8
             let names = [n.clone() for n in ["deps", "build", "incremental", ".fingerprint"] if halves.any({ l => l.contains("/$n ") })]
             what = "${if way > 1 { "${came.len()} files landed" } else { "nothing landed" }}$what${if names.is_empty() { "" } else { ", and parts of ${std.text.join(names, " and ")} are gone" }}"
             if mends {
-                // Once Hound has had its last look, it can't know. But what it has noticed has to live.
+                // Once Hound has had its last look, it can't know. But what it has noticed has to live. Only if nothing can
+                // move on a full disk, some of Cargo's notes may be gone by then, and so that script runs again.
+                let is_late = kind == "full" && names.contains(".fingerprint") && answer[5].contains("writes over")
                 wrong.retain { w => !w.contains("/c7.c ") }
                 let is_noticed = page.lines().any({ l => l.contains("/app/target/") && l.contains("/build ") && l.contains("somebody just used it") })
-                what = if is_noticed { "a fix came in time" } else if answer[5].contains("writes over") { "a fix came after the last look" } else { "a fix came, and it lives" }
-                if is_noticed && answer[5].trim() != "fine" || !answer[5].trim().starts_with("fine") { wrong.push(answer[5].clone()) }
+                what = if answer[0].contains("nobody") { "a fix came, but there was no room for it" } else if is_late { "a fix came after some of Cargo's notes had gone, and the next build writes over it" } else if is_noticed { "a fix came in time" } else if answer[5].contains("writes over") { "a fix came after the last look" } else { "a fix came, and it lives" }
+                if is_noticed && !is_late && answer[5].trim() != "fine" || !answer[5].trim().starts_with("fine") { wrong.push(answer[5].clone()) }
             } else if answer[5].trim() != "fine" { wrong.push(answer[5].clone()) }
         } else {
             let said = answer[0].trim().clone()
