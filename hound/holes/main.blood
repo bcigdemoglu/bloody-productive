@@ -1,0 +1,332 @@
+/// Takes out each condition in a file, one after the other, runs the tests, and says which ones nobody missed.
+/// Never on a machine with anything on it: without its checks, Hound deletes what it shouldn't, and the tests delete, too.
+///
+///     holes FOLDER PART/PARTS FILE...      such as: holes hound 0/1 npm.blood archive.blood:3,17
+///     holes FOLDER list FILE...            only says what it would do
+///     holes FOLDER put FILE:N...           takes out the Nth one and leaves it like that
+///     holes many N FOLDER PART/PARTS FILE...   the same with N copies of the folder side by side
+///     holes strange FOLDER PART/PARTS FILE:N...   the same with the strange machines instead of the tests. 0 is Hound as it is.
+///     holes trials FOLDER PART/PARTS FILE:N...    the same with the trials
+namespace holes
+
+priv struct Change { priv from: u64, priv to: u64, priv new: str, priv kind: str }
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let words = std.os.args()
+        try {
+            if words[0] == "many" { return many(words[1].parse_u64()?, words[2], words[3], words[4..].to_vec())? }
+            if words[0] is "strange" | "trials" {
+                let (part, seen) = (words[2].split("/"), 0u64)
+                for word in words[3..] { strange(words[0], words[1], word, part[0].parse_u64()?, part[1].parse_u64()?, mut seen)? }
+                return 0
+            }
+            let mode = words[1].clone()
+            let part = (if mode == "list" || mode == "put" { "0/1" } else { mode }).split("/")
+            // Whichever test noticed the last ones has the best chance to notice the next one, too.
+            let good: Vec<str> = []
+            for word in words[2..] { one(words[0], word, part[0].parse_u64()?, part[1].parse_u64()?, mode, mut good)? }
+            0
+        } catch {
+            std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("holes: $path: $kind"); 2 },
+            std.Malformed { .. } | std.Overflow { .. } => { std.sys.Stdio.eprintln("holes: a number or a page isn't one"); 2 },
+        }
+    }
+}
+
+priv fn many(n: u64, folder: str, part: str, files: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    let parts = part.split("/")
+    let jobs: Vec<std.sys.Command> = []
+    for i in 0..n {
+        let copy = "$folder-$i"
+        // Root and everybody else see different things. So what root's tests don't notice gets a second look, as whoever typed `sudo`.
+        let user = std.sys.Env.var("SUDO_UID") ?? "1000"
+        for (to, owner) in [(copy.clone(), "0"), ("$copy-user", user)] {
+            let _ = std.sys.Process.run_status(std.sys.argv_command(["cp", "-r", folder.clone(), to.clone()]))?
+            let _ = std.sys.Process.run_status(std.sys.argv_command(["chown", "-R", "$owner:$owner", to.clone()]))?
+        }
+        let words: Vec<str> = [std.sys.Process.self_path()?, copy, "${parts[0].parse_u64()? * n + i}/${parts[1].parse_u64()? * n}"]
+        words.append_cloned(files)
+        let c = std.sys.argv_command(words)
+        c.stdout = .Inherit
+        c.stderr = .Inherit
+        jobs.push(c)
+    }
+    for out in std.sys.run_batch(jobs, n)? { if out.status != .Code(0) { return 1 } }
+    0
+}
+
+priv fn one(folder: str, word: str, mine: u64, parts: u64, mode: str, mut good: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    let pieces = word.split(":")
+    let (name, wanted) = (pieces[0].clone(), if pieces.len() > 1 { pieces[1].split(",") } else { [] })
+    let file = "$folder/$name"
+    let text = std.sys.Fs.read_text(file)?
+    let all = changes(text)
+    let tests = name.replace(".blood", "_tests.blood")
+    let own: Vec<str> = if std.sys.Fs.exists("$folder/$tests")? { [tests] } else { [] }
+    let (counts, n, tried) = ([0u64, 0, 0, 0], 0u64, 0u64)
+    for c in all {
+        n += 1
+        if n % parts != mine || (!wanted.is_empty() && !wanted.contains("$n")) { continue }
+        // A test that's sometimes red by itself would look like one that noticed something.
+        if mode != "list" && mode != "put" && tried % 20 == 0 { std.sys.write_text(file, text)?; let (code, said) = try_out(folder, [])?;std.sys.Stdio.write_out("BASE $name before #$n: ${if code == 0 { "green" } else { "red\n$said" }}\n")? }
+        tried += 1
+        let line = cut(text, 0, c.from).split("\n").len()
+        let what = "$name:$line #$n ${c.kind}: ${cut(text, c.from, c.to).replace("\n", " ")}  ->  ${c.new.replace("\n", " ")}"
+        if mode == "list" { std.sys.Stdio.write_out("$what\n")?; continue }
+        std.sys.write_text(file, "${text[..c.from]}${c.new}${text[c.to..]}")?
+        if mode == "put" { std.sys.Stdio.write_out("$what\n")?; return }
+        let names = own.clone()
+        names.append_cloned(good)
+        let (code, said) = if names.is_empty() { (0u8, "") } else { try_out(folder, names)? }
+        let how = "own"
+        if code == 0 { how = "all"; let (c2, s2) = try_out(folder, [])?; code = c2; said = s2 }
+        if code == 0 && std.sys.Fs.exists("$folder-user")? {
+            how = "user"
+            std.sys.write_text("$folder-user/$name", "${text[..c.from]}${c.new}${text[c.to..]}")?
+            let (c2, s2) = try_out("$folder-user", [])?
+            code = c2
+            said = s2
+            std.sys.write_text("$folder-user/$name", text)?
+        }
+        let k = if code == 0 { 0u64 } else if code == 1 { 1 } else if code == 2 { 2 } else { 3 }
+        counts[k] += 1
+        let who = ""
+        if code != 0 { for l in said.split("\n") { if who.is_empty() && (l.starts_with("  rerun: blood test '") || l.starts_with("refused request")) { who = l.replace("  rerun: blood test '", "").replace("' --engine native", "").replace("'\\''", "'").trim().clone() } } }
+        if how == "all" && code == 1 && !who.is_empty() { good.push(who.clone()); if good.len() > 3 { let _ = good.remove(0) ?? "" } }
+        std.sys.Stdio.write_out("${["UNNOTICED", "noticed", "refused", "odd"][k]} ($how) $what${if who.is_empty() { "" } else { "  [$who]" }}\n")?
+        if k == 3 { std.sys.Stdio.write_out("$said\n")? }
+    }
+    std.sys.write_text(file, text)?
+    if mode != "list" { std.sys.Stdio.write_out("SUM $name $mine/$parts: ${counts[0]} unnoticed, ${counts[1]} noticed, ${counts[2]} refused, ${counts[3]} odd, of ${all.len()} in all parts\n")? }
+}
+
+/// Builds a Hound without each of them, and shows it to the strange machines.
+priv fn strange(how: str, folder: str, word: str, mine: u64, parts: u64, mut seen: u64) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.Overflow } {
+    let pieces = word.split(":")
+    let file = "$folder/${pieces[0]}"
+    let text = std.sys.Fs.read_text(file)?
+    let all = changes(text)
+    for number in pieces[1].split(",") {
+        seen += 1
+        if seen % parts != mine { continue }
+        let (n, what) = (number.parse_u64()?, "${pieces[0]} as it is")
+        if n > 0 {
+            let c = all[n - 1].clone()
+            std.sys.write_text(file, "${text[..c.from]}${c.new}${text[c.to..]}")?
+            what = "${pieces[0]}:${cut(text, 0, c.from).split("\n").len()} #$n ${c.kind}: ${cut(text, c.from, c.to).replace("\n", " ")}  ->  ${c.new.replace("\n", " ")}"
+        }
+        let (code, said) = hear(["blood", "run", ".github/steps.blood", "--", "build", folder.clone(), "out/hole"])?
+        let answer = "refused"
+        // Some of them wait forever for a network drive.
+        if code == 0 { let (c2, s2) = hear(if how == "strange" { ["timeout", "-k", "9", "1200", "out/strange", "out/hole"] } else { ["sh", "-c", "cd hound/trials && exec timeout -k 9 1200 ../../out/trials ../../out/hole"] })?; said = s2; answer = if c2 == 0 { "UNNOTICED" } else { "noticed" } }
+        std.sys.Stdio.write_out("$answer ($how) $what\n")?
+        let shown: u64 = 0
+        for line in said.split("\n") { if answer != "UNNOTICED" && !line.starts_with("ok: ") && shown < 60 { shown += 1; std.sys.Stdio.write_out("    $line\n")? } }
+        std.sys.write_text(file, text)?
+    }
+}
+
+priv fn hear(words: Vec<str>) -> (u8, str) needs { std.sys.Process } fails { std.sys.IoError } {
+    let c = std.sys.argv_command(words)
+    c.stdout = .Capture
+    c.stderr = .MergeStdout
+    let out = std.sys.Process.run_status(c)?
+    (match out.status { .Code(code) => code, _ => 99 }, out.stdout)
+}
+
+priv fn cut(text: str, from: u64, to: u64) -> str { "${text[from..to]}" }
+
+priv fn try_out(folder: str, names: Vec<str>) -> (u8, str) needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+    let words: Vec<str> = if folder.ends_with("-user") { let user = std.sys.Env.var("SUDO_UID") ?? "1000"; ["setpriv", "--reuid", user.clone(), "--regid", user, "--clear-groups", "env", "HOME=$folder"] } else { [] }
+    // A Mac has no `timeout`.
+    if !(std.os.target() is .MacOs) { words.append_cloned(["timeout", "-k", "5", "600"]) }
+    words.append_cloned(["blood", "test"])
+    words.append_cloned(names)
+    words.append_cloned(["--timeout", "60", "-x"])
+    let c = std.sys.argv_command(words)
+    c.cwd = folder.clone()
+    c.stdout = .Capture
+    c.stderr = .MergeStdout
+    let out = std.sys.Process.run_status(c)?
+    (match out.status { .Code(code) => code, _ => 99 }, out.stdout)
+}
+
+/// Everything that's worth a try.
+priv fn changes(text: str) -> Vec<Change> {
+    let code = only_code(std.bytes.of_str(text))
+    let out: Vec<Change> = []
+    for i in 1..code.len() {
+        let rest = code[i..]
+        for op in ["&&", "||"] {
+            if !std.bytes.starts_with(rest, std.bytes.of_str(op)) { continue }
+            let (from, is_head) = left(code, i, op)
+            let to = right(code, i + 2, is_head, op)
+            for (a, b) in [(from, i), (i + 2, to)] { add(mut out, text, a, b, if op == "&&" { "part gone" } else { "part gone or" }, if op == "&&" { "|| true" } else { "&& false" }) }
+        }
+        for op in ["&&", "||", "==", "!=", "<=", ">=", "< ", "> ", "is "] {
+            if !std.bytes.starts_with(rest, std.bytes.of_str(op)) || code[i - 1] != ' ' { continue }
+            if op != "&&" && op != "||" && op != "is " && code[i + op.trim().len()] != ' ' { continue }
+            let (from, is_head) = left(code, i, "")
+            let to = right(code, i + 2, is_head, "")
+            // What stands in brackets of its own is a part of something bigger, and has its turn there.
+            if from > 1 && code[from - 1] == '(' && !is_word(code[from - 2]) { } else { whole(mut out, text, from, to) }
+            let edge = match op { "<=" => "<", ">=" => ">", "< " => "<= ", "> " => ">= ", _ => "" }
+            if !edge.is_empty() && !out.any({ c => c.from == i && c.kind == "edge" }) { out.push(Change { from: i, to: i + op.len(), new: edge.clone(), kind: "edge" }) }
+        }
+        // Only one side of a `max` or a `min`.
+        for word in ["std.num.max(", "std.num.min("] {
+            if !std.bytes.starts_with(rest, std.bytes.of_str(word)) { continue }
+            let from = i + word.len()
+            let comma = right(code, from, false, "")
+            let to = right(code, comma + 1, false, "")
+            for (a, b) in [(from, comma), (comma + 1, to)] { out.push(Change { from: i, to: to + 1, new: "(${cut(text, a, b).trim()})", kind: "one side" }) }
+        }
+        for word in ["if ", "while "] {
+            if std.bytes.starts_with(rest, std.bytes.of_str(word)) && !is_word(code[i - 1]) {
+                let from = i + word.len()
+                let to = right(code, from, true, "")
+                add(mut out, text, from, to, "never", "&& false")
+                if word == "if " { add(mut out, text, from, to, "always", "|| true") }
+            }
+        }
+        for word in [".any", ".all", ".filter", ".retain", ".find_index", ".find"] {
+            if !std.bytes.starts_with(rest, std.bytes.of_str(word)) { continue }
+            let at = i + word.len()
+            while code[at] == '(' || code[at] == ' ' { at += 1 }
+            if code[at] != '{' { continue }
+            let arrow = std.bytes.find(code, at, code.len(), b"=>")
+            whole(mut out, text, arrow + 2, right(code, arrow + 2, false, ""))
+        }
+        // Ways that aren't a condition with two sides: what a `let` does instead, what a `catch` or a `match` answers, and what's after `??`.
+        if std.bytes.starts_with(rest, b"else {") {
+            let start = i
+            while start > 0 && code[start - 1] != '\n' { start -= 1 }
+            let before = std.text.from_utf8_lossy(code[start..i])
+            if before.contains("let .") && !before[before.find("let .") ?? 0..].contains("if ") { out.push(Change { from: i + 6, to: i + 6, new: " assert false; ", kind: "way" }) }
+        }
+        for word in ["catch {", "match "] {
+            if !std.bytes.starts_with(rest, std.bytes.of_str(word)) || is_word(code[i - 1]) { continue }
+            let at = right(code, i + 5, true, "") + 1
+            let depth: u64 = 0
+            while at < code.len() && !(depth == 0 && code[at] == '}') {
+                if depth == 0 && std.bytes.starts_with(code[at..], b"=>") {
+                    let to = right(code, at + 3, false, "")
+                    way(mut out, text, code, at + 3, to)
+                    at = to
+                    if code[at] == '}' { break }
+                }
+                else if is_open(code[at]) { depth += 1 } else if is_shut(code[at]) { depth -= 1 }
+                at += 1
+            }
+        }
+        if std.bytes.starts_with(rest, b"?? ") { way(mut out, text, code, i + 3, right(code, i + 3, false, " ")) }
+    }
+    out
+}
+
+priv fn way(mut out: Vec<Change>, text: str, code: [u8], from: u64, to: u64) {
+    if code[from] == '{' { out.push(Change { from: from + 1, to: from + 1, new: " assert false; ", kind: "way" }) }
+    else { out.push(Change { from, to, new: "{ assert false; ${text[from..to]} }", kind: "way" }) }
+}
+
+priv fn whole(mut out: Vec<Change>, text: str, from: u64, to: u64) {
+    add(mut out, text, from, to, "never", "&& false")
+    add(mut out, text, from, to, "always", "|| true")
+}
+
+priv fn add(mut out: Vec<Change>, text: str, a: u64, b: u64, kind: str, more: str) {
+    let raw = std.bytes.of_str(text)
+    let (from, to) = (a, b)
+    while from < to && (raw[from] == ' ' || raw[from] == '\n') { from += 1 }
+    while to > from && (raw[to - 1] == ' ' || raw[to - 1] == '\n') { to -= 1 }
+    if from == to { return }
+    let new = "((${text[from..to]}) $more)"
+    if !out.any({ c => c.from == from && c.to == to && c.new == new }) { out.push(Change { from, to, new, kind: kind.clone() }) }
+}
+
+priv fn is_word(b: u8) -> bool { (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' }
+priv fn is_open(b: u8) -> bool { b == '(' || b == '[' || b == '{' }
+priv fn is_shut(b: u8) -> bool { b == ')' || b == ']' || b == '}' }
+
+/// Where the expression that ends before `at` starts, and whether that's the head of an `if` or a `while`.
+priv fn left(code: [u8], at: u64, op: str) -> (u64, bool) {
+    let (i, depth, from) = (at, 0u64, 0u64)
+    let is_found = false
+    while i > 0 {
+        i -= 1
+        let b = code[i]
+        if depth == 0 && !is_found {
+            if is_open(b) || b == ',' || b == ';' || (b == '\n' && !goes_on(code, i)) || (i > 0 && code[i - 1] == '=' && b == '>') || (b == '=' && code[i + 1] == ' ' && code[i - 1] == ' ') || (b == '=' && code[i + 1] == ' ' && (code[i - 1] == '+' || code[i - 1] == '-' || code[i - 1] == '*')) { return (i + 1, false) }
+            for word in ["if", "while", "return", "else", "in", "assert"] {
+                if i + word.len() < code.len && std.bytes.starts_with(code[i..], std.bytes.of_str(word)) && !is_word(code[i + word.len()]) && (i == 0 || !is_word(code[i - 1])) { return (i + word.len(), word == "if" || word == "while") }
+            }
+            if !op.is_empty() && i > 0 && (std.bytes.starts_with(code[i - 1..], b"||") || (op == "&&" && std.bytes.starts_with(code[i - 1..], b"&&"))) { from = i + 1; is_found = true }
+        }
+        // It's still open whether that's a head, so this goes on to where all of it starts.
+        if is_found && depth == 0 {
+            if is_open(b) || b == ',' || b == ';' || (b == '\n' && !goes_on(code, i)) { return (from, false) }
+            for word in ["if", "while"] { if std.bytes.starts_with(code[i..], std.bytes.of_str(word)) && !is_word(code[i + word.len()]) && !is_word(code[i - 1]) { return (from, true) } }
+        }
+        if is_shut(b) { depth += 1 } else if is_open(b) { depth -= 1 }
+    }
+    (from, false)
+}
+
+/// Where the expression that starts at `from` ends.
+priv fn right(code: [u8], from: u64, is_head: bool, op: str) -> u64 {
+    let (i, depth) = (from, 0u64)
+    while i < code.len {
+        let b = code[i]
+        if depth == 0 {
+            if is_shut(b) || b == ',' || b == ';' || (b == '{' && is_head) || (b == '\n' && !goes_on(code, i)) || std.bytes.starts_with(code[i..], b"=>") { return i }
+            for word in ["else", "catch"] { if std.bytes.starts_with(code[i..], std.bytes.of_str(word)) && !is_word(code[i - 1]) && !is_word(code[i + word.len()]) { return i } }
+            if op == " " && b == ' ' && i > from { return i }
+            if (op == "||" || op == "&&") && std.bytes.starts_with(code[i..], b"||") { return i }
+            if op == "&&" && std.bytes.starts_with(code[i..], b"&&") { return i }
+        }
+        if is_open(b) { depth += 1 } else if is_shut(b) { depth -= 1 }
+        i += 1
+    }
+    i
+}
+
+/// Whether an expression goes on after this end of a line.
+priv fn goes_on(code: [u8], at: u64) -> bool {
+    let i = at
+    while i < code.len && (code[i] == ' ' || code[i] == '\n') { i += 1 }
+    std.bytes.starts_with(code[i..], b"&&") || std.bytes.starts_with(code[i..], b"||")
+}
+
+/// The same text, but with blanks for comments, and with lines for strings and letters. So what's left is code.
+priv fn only_code(text: [u8]) -> Vec<u8> {
+    let out = text.to_vec()
+    let i: u64 = 0
+    while i < text.len {
+        let end = past(text, i)
+        let fill: u8 = if text[i] == '/' { ' ' } else { '_' }
+        if end > i + 1 { for k in i..end { out[k] = fill } }
+        i = end
+    }
+    out
+}
+
+/// Where the comment, the string or the letter that starts at `i` ends.
+priv fn past(text: [u8], i: u64) -> u64 {
+    if std.bytes.starts_with(text[i..], b"//") { return std.bytes.find_byte(text, i, text.len, '\n') }
+    if text[i] == '\'' { return std.bytes.find_byte(text, if text[i + 1] == '\\' { i + 3 } else { i + 2 }, text.len, '\'') + 1 }
+    if text[i] != '"' { return i + 1 }
+    let at = i + 1
+    while text[at] != '"' {
+        if text[at] == '\\' || std.bytes.starts_with(text[at..], b"$$$$") { at += 2 }
+        else if std.bytes.starts_with(text[at..], b"$${") {
+            at += 2
+            let depth: u64 = 1
+            while depth > 0 {
+                if text[at] == '{' { depth += 1 } else if text[at] == '}' { depth -= 1 }
+                at = past(text, at)
+            }
+        } else { at += 1 }
+    }
+    at + 1
+}
