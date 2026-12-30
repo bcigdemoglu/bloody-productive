@@ -15,7 +15,7 @@
 
 ## Waits for the owner
 
-- [ ] **Type `hound` on your own Mac.** So far, only GitHub’s Macs have. It only looks. Tell us if macOS asks anything, or if it takes longer than five minutes.
+- [ ] **Type `hound` on your own Mac.** So far, one agent has. It only looks. Tell us if macOS asks anything, or if it takes longer than five minutes.
 - [ ] **Delete the draft “Hound 0.0.0-try”** under [Releases](https://github.com/bloody-productive/bloody-productive/releases). It’s left over from a test, and agents aren’t allowed to.
 - [ ] **Delete the finished branches,** see [below](#other-branches). Agents aren’t allowed to.
 
@@ -42,7 +42,7 @@ You can go on with all of it now, on its branch.
 
 | What | How far |
 | --- | --- |
-| **npm and Homebrew by themselves, too,** in `.github/workflows/hound-release.yml` | *Free.* GitHub may publish on npm [without a password](https://docs.npmjs.com/trusted-publishers), but that permission expires if nobody uses it within two days. So set it up on the day of the next version. Homebrew’s list is in a repo of its own, and GitHub lets a workflow only write into the repo it’s in. That takes a key, and only an admin can make one. |
+| **npm and Homebrew by themselves, too** | *Ready, and waits for the next version.* Homebrew’s list looks [once a day](https://github.com/bloody-productive/homebrew-tap/actions/workflows/new-version.yml) for a new one. For npm, there’s a last part in `.github/workflows/hound-release.yml` that has never run yet. On the day of the next version, the owner opens two links, and then GitHub may publish there: [step 5](hound/release.md#before-you-merge-a-new-number). |
 | **What a stranger’s file can still do, and three rare borrowers,** on `claude/hound-next` (`8b8a466`) | *Nearly ready.* It cures what [`hound/checks.md`](hound/checks.md) leaves to the next version. What’s left: on a Mac, two of its small tests are red ([this rehearsal](https://github.com/bloody-productive/bloody-productive/actions/runs/52569744991)), “a copy can share a whole part of the project, and borrow further in” and “whoever borrows from more than 150 folders down can be anybody”. Probably only the tests are wrong: nothing is guarded in them, as it always is on a real Mac, so `add_link` in `check.blood` keeps a name that still has links in it. Prove that first. Then let the old and the new version judge the same random projects, and run the slow round. |
 | **What the last review of 0.1.0 found,** in [pull request 29](https://github.com/bloody-productive/bloody-productive/pull/29) | *Free.* We only read the code for it, and none of it is about an ordinary machine, so 0.1.0 has it as it is. A package that came inside another one isn’t compared with that one’s archive if the folder around it is dated exactly 1970 (`since > 0` in `check.blood`). A drive whose server is gone can hold Hound up if it’s mounted right at a `.git` or at a part of the project. A deleted file counts twice if somebody deleted it during the look, and on a disk that keeps no birth dates, two deleted ones from the same place count as one. And some tests are softer than they look: the last comment there lists them. |
 | **Cargo,** on `claude/hound-cargo` | *Free.* Built, 80% of `target` goes. [Its page](https://github.com/bloody-productive/bloody-productive/blob/claude/hound-cargo/hound/ideas/cargo.md#whats-left) says what’s left, step by step. |
