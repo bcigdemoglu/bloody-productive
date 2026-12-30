@@ -40,8 +40,8 @@ pub struct Case {
     pub start: Vec<str> = [],
     /// Folders that go too, besides `node_modules`, or Cargo's own in `target/debug`.
     pub more: Vec<str> = [],
-    /// One of these that has to stay, because somebody put something in there.
-    pub stays: str = "",
+    /// Those of them that have to stay, because somebody put something in there.
+    pub stays: Vec<str> = [],
 }
 
 /// What Hound can't do yet: clean a kind of project, or see why one of the cases has to stay. As soon
@@ -575,7 +575,7 @@ pub fn cases() -> Vec<Case> {
             near: [.Locks { file: "checking/target/rust-analyzer/debug/.cargo-lock" }],
         },
         // `cargo test` writes nothing if there's nothing to build.
-        Case { name: "tested", copy: "tool", goes: .Hurry, loss: "a build that somebody used yesterday", dates: [Date { file: "target/debug/*/dep-lib-itoa", what: ["atime"], ago: DAY }] },
+        Case { name: "tested", copy: "tool", goes: .Hurry, loss: "a build that somebody used two days ago", dates: [Date { file: "target/debug/*/dep-lib-itoa", what: ["atime"], ago: 2 * DAY }] },
         // Some guides say to put libraries in there.
         own_file("own-library", "deps", "libonnxruntime.so"),
         // Cargo never writes a source into these, only a build script does, into an `out` of its own.
@@ -583,7 +583,7 @@ pub fn cases() -> Vec<Case> {
         own_file("own-source-in-build", "build/itoa-0123456789abcdef", "main.rs"),
         own_file("own-source-in-out", "build/itoa/0123456789abcdef/out", "main.rs"),
         Case {
-            name: "own-library-moved", copy: "tool", goes: .Whole, stays: "target/debug/deps",
+            name: "own-library-moved", copy: "tool", goes: .Whole, stays: ["target/debug/deps"],
             change: [
                 "mkdir -p target/debug/deps", "cp src/main.rs target/debug/deps/libonnxruntime.so",
                 "sh -c 'mv target/debug/deps target/debug/hound-look-$$(stat -c %i target/debug/deps)'",
@@ -593,10 +593,21 @@ pub fn cases() -> Vec<Case> {
         Case {
             name: "updated", copy: "tool", goes: .Always,
             change: [
-                "sh -c 'cd target/debug && mkdir -p deps .fingerprint/itoa-0123456789abcdef build/itoa-0123456789abcdef build/itoa/0123456789abcdef/out'",
+                "sh -c 'cd target/debug && mkdir -p deps .fingerprint/itoa-0123456789abcdef build/itoa-0123456789abcdef/out build/itoa-fedcba9876543210 build/itoa/0123456789abcdef/out'",
                 "cp src/main.rs target/debug/deps/libitoa-0123456789abcdef.rlib", "cp src/main.rs target/debug/.fingerprint/itoa-0123456789abcdef/lib-itoa",
-                "cp src/main.rs target/debug/build/itoa-0123456789abcdef/output", "cp src/main.rs target/debug/build/itoa/0123456789abcdef/out/libitoa-0123456789abcdef.rlib",
+                "cp src/main.rs target/debug/build/itoa-0123456789abcdef/root-output", "cp src/main.rs target/debug/build/itoa-fedcba9876543210/build-script-build",
+                "cp src/main.rs target/debug/build/itoa/0123456789abcdef/out/libitoa-0123456789abcdef.rlib",
             ],
+        },
+        // If the rest goes, Cargo runs the build script again, and that writes over this.
+        Case {
+            name: "mended", copy: "tool", goes: .Whole, stays: ["target/debug/build", "target/debug/deps", "target/debug/.fingerprint"],
+            change: ["sh -c 'cp src/main.rs $$(find target/debug/build -name answer.rs)'"], dates: [written("target/debug/build/*/answer.rs", 50 * DAY)],
+        },
+        // A build script can start npm, too, and Cargo believes its own notes that everything from there is in place.
+        Case {
+            name: "npm-in-build", copy: "tool", goes: .Always,
+            change: ["sh -c 'cp -a ../small $$(dirname $$(find target/debug/build -name answer.rs))/web'", "sh -c 'touch $$(find target/debug/build -name root-output)'"],
         },
     ]
 }
@@ -604,7 +615,7 @@ pub fn cases() -> Vec<Case> {
 /// A project where somebody put a file of their own into one of Cargo's folders.
 fn own_file(name: str, folder: str, file: str) -> Case {
     Case {
-        name: name.clone(), copy: "tool", goes: .Whole, stays: "target/debug/${folder.split("/")[0]}",
+        name: name.clone(), copy: "tool", goes: .Whole, stays: ["target/debug/${folder.split("/")[0]}"],
         change: ["mkdir -p target/debug/$folder", "cp src/main.rs target/debug/$folder/$file"],
     }
 }
@@ -639,8 +650,30 @@ pub fn Case.build(case: Case) needs { std.sys.Process } fails { Broken } {
     for line in case.change { run(case.place(), line)? }
 }
 
-/// What goes of a `target`. Since version 1.100, Cargo keeps in `build` what used to be in the last two.
-const CARGOS: [str; 4] = ["build", "incremental", "deps", ".fingerprint"]
+/// What goes of a `target`, but for what's in `scripts_in`. Since version 1.100, Cargo keeps in `build` what used to be in
+/// the last two.
+pub const CARGOS: [str; 4] = ["build", "incremental", "deps", ".fingerprint"]
+
+/// The folders in which a build script of Cargo's ran, if these are all names. They stay, whatever is in there. Up to
+/// version 1.99, each `build/NAME-CODE` with an `out` is one, and since then each `build/NAME/CODE` with a `run`.
+pub fn scripts_in(names: Vec<str>) -> Vec<str> {
+    let scripts: Vec<str> = []
+    for name in names {
+        let parts = name.split("/build/")
+        let words = parts[parts.len() - 1].split("/")
+        if parts.len() > 1 && (words.len() == 2 && words[1] == "out" || words.len() == 3 && words[2] == "run") { scripts.push(std.path.parent(name) ?? "") }
+    }
+    scripts
+}
+
+/// What goes if a folder goes, but for those in `stays` and whatever is around them: the outermost of all names in there.
+pub fn outermost(folder: str, names: Vec<str>, stays: Vec<str>) -> Vec<str> {
+    let inside = [stay.clone() for stay in stays if under(stay, folder)]
+    if inside.len() == 0 { return [folder.clone()] }
+    [name.clone() for name in names if name.starts_with("$folder/") && is_around(std.path.parent(name) ?? "", inside) && !is_around(name, inside) && !inside.contains(name)]
+}
+
+priv fn is_around(name: str, stays: Vec<str>) -> bool { stays.any({ stay => stay.starts_with("$name/") }) }
 
 /// The system that this machine's Cargo builds for, the way Cargo writes it.
 fn system() -> str { match std.os.host_cpu() { .Aarch64 => "aarch64-unknown-linux-gnu", .X86_64 => "x86_64-unknown-linux-gnu" } }
@@ -649,9 +682,9 @@ fn system() -> str { match std.os.host_cpu() { .Aarch64 => "aarch64-unknown-linu
 pub fn Case.has_cargo(case: Case) -> bool { case.parts().any({ part => part.starts_with("target/") }) }
 
 /// The folders that go when this project gets cleaned, seen from its own folder. Not all of them have
-/// to be there.
+/// to be there, and of Cargo's `build`, not everything goes.
 pub fn Case.parts(case: Case) -> Vec<str> {
-    let parts: Vec<str> = if case.copy == "tool" { ["target/debug/$part" for part in CARGOS if "target/debug/$part" != case.stays] } else { ["node_modules"] }
+    let parts: Vec<str> = if case.copy == "tool" { ["target/debug/$part" for part in CARGOS if !case.stays.contains("target/debug/$part")] } else { ["node_modules"] }
     std.Vec.append_cloned(mut parts, case.more)
     parts
 }

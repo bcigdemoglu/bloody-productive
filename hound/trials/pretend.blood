@@ -1,7 +1,7 @@
 namespace hound.trials
 
 /// What a pretender can forget.
-pub const FORGETS: [str; 131] = [
+pub const FORGETS: [str; 134] = [
     "everything",
     "that not everything is a git project",
     "whether git has the recipe",
@@ -55,6 +55,9 @@ pub const FORGETS: [str; 131] = [
     "names that Cargo doesn't give",
     "that somebody can put a source beside Cargo's files",
     "that Cargo has other folders now",
+    "what a build script wrote",
+    "that a build script runs again",
+    "that a build script can start npm",
     "who owns the files",
     "folders that can't be emptied",
     "how long a path can get",
@@ -159,6 +162,8 @@ priv struct Cleaner {
     items: Vec<Item> = [],
     /// Where each path is in `items`.
     at: Map<str, u64> = Map.new(),
+    /// The folders in which a build script of Cargo's ran.
+    scripts: Vec<str> = [],
     /// The folders whose `node_modules` is a link, and where it leads.
     links: Vec<(str, str)> = [],
     /// Git's folders for the projects in `here`.
@@ -292,6 +297,14 @@ priv fn Cleaner.look(mut c: Cleaner) needs { std.os.Libc, std.sys.Fs, std.sys.Pr
         if c.minds("that it can use packages through a link") { std.Vec.append_cloned(mut c.here, c.found_from(at)) }
     }
     c.mounts = [line.split(" ")[4].clone() for line in (std.sys.Fs.read_text("/proc/self/mountinfo") ?? "").lines()]
+    let names = [item.path.clone() for item in c.items]
+    // Somebody can also name a folder in there, and then the list doesn't have what's around it.
+    let up = c.only.clone()
+    while up != "/" {
+        for name in ["out", "run"] { if std.sys.Fs.exists("$up/$name") ?? false { names.push("$up/$name") } }
+        up = std.path.parent(up) ?? "/"
+    }
+    c.scripts = scripts_in(names)
 }
 
 /// The libraries that a project's packages are links to. A link can also stand for a whole scope.
@@ -336,6 +349,7 @@ priv fn Cleaner.work(mut c: Cleaner, clean: bool) needs { std.os.Libc, std.sys.F
         }
         if !(item.kind is .Dir) || name != "node_modules" && name != "target" || place.contains("/node_modules") || !under(item.path, c.only) { continue }
         if c.minds("what belongs to containers") && STORES.any({ part => item.path.contains(part) }) { continue }
+        if c.minds("that a build script can start npm") && c.is_from_script(item.path) { continue }
         let .Some(repo) = c.repo_of(place) else {
             if clean && !c.minds("that not everything is a git project") { remove(item.path) }
             continue
@@ -402,14 +416,24 @@ priv fn Cleaner.has(c: Cleaner, path: str) -> bool { c.at.contains(path) }
 priv fn Cleaner.parts(c: Cleaner, folder: str) -> Vec<str> {
     if !folder.ends_with("/target") || !c.minds("finished programs") { return [folder.clone()] }
     let parts: Vec<str> = []
-    for lock in c.locks(folder, "that Cargo's folders can lie deeper") {
-        for name in ["deps", "build", "incremental", ".fingerprint"] {
-            let part = lock.replace(".cargo-lock", name)
-            if c.has(part) { parts.push(part) }
-        }
+    let scripts = if c.minds("what a build script wrote") { c.scripts.clone() } else { [] }
+    for part in c.cargos(folder) {
+        std.Vec.append_cloned(mut parts, outermost(part, [item.path.clone() for item in c.inside(part)], scripts))
     }
     parts
 }
+
+/// Cargo's own folders in a `target`.
+priv fn Cleaner.cargos(c: Cleaner, target: str) -> Vec<str> {
+    let folders: Vec<str> = []
+    for lock in c.locks(target, "that Cargo's folders can lie deeper") {
+        for name in CARGOS { if c.has(lock.replace(".cargo-lock", name)) { folders.push(lock.replace(".cargo-lock", name)) } }
+    }
+    folders
+}
+
+/// Whether this is in a folder in which a build script ran.
+priv fn Cleaner.is_from_script(c: Cleaner, path: str) -> bool { c.scripts.any({ script => under(path, script) }) }
 
 /// Cargo's locks in a `target`. If the cleaner forgets this, it only knows those in `debug` and `release`.
 priv fn Cleaner.locks(c: Cleaner, target: str, deeper: str) -> Vec<str> {
@@ -425,10 +449,11 @@ priv fn Cleaner.take_all(mut c: Cleaner, locks: Vec<str>, parts: Vec<str>, git: 
 /// How it asks for Cargo's lock.
 priv fn Cleaner.how(c: Cleaner) -> std.os.FlockMode { if c.minds("that builds share Cargo's lock") { .ExclusiveNonBlocking } else { .SharedNonBlocking } }
 
-/// Moves a folder away, so that nobody works with half of it. Cargo's folders stay beside their old
-/// place, because an agent often can't write into `.git`.
+/// Moves a folder away, so that nobody works with half of it. Cargo's folders stay beside its lock,
+/// because an agent often can't write into `.git`.
 priv fn Cleaner.take(mut c: Cleaner, folder: str, git: str) needs { std.os.Libc, std.sys.Fs, std.sys.Process } {
-    let away = "${if folder.ends_with("/node_modules") { git } else { std.path.parent(folder) ?? "" }}/hound"
+    let in_build = folder.split("/build/")
+    let away = "${if folder.ends_with("/node_modules") { git } else if in_build.len() > 1 { in_build[0].clone() } else { std.path.parent(folder) ?? "" }}/hound"
     let sum: u64 = 0
     for item in c.inside(folder) { sum += item.size }
     c.sum += sum
@@ -709,7 +734,13 @@ priv fn Cleaner.cargo(c: Cleaner, target: str) -> bool needs { std.sys.Fs } {
     for lock in c.locks(target, "that Cargo's lock can lie deeper") {
         if c.minds("Cargo's lock") && (try std.sys.Fs.with_lock(lock, c.how(), { => () })).is_err() { return false }
     }
-    c.parts(target).all({ part => part == target || c.names_from_cargo(part) })
+    // If Cargo's own notes go, a build script runs again, and writes over what's in its folder.
+    for script in c.scripts {
+        if !under(script, target) || !c.minds("that a build script runs again") { continue }
+        let notes = [item.written for item in c.inside(script) if item.path.ends_with("/root-output")]
+        if notes.len() > 0 && c.inside(script).any({ item => item.written > notes[0] }) { return false }
+    }
+    !c.minds("finished programs") || c.cargos(target).all({ folder => c.names_from_cargo(folder) })
 }
 
 /// Whether Cargo gave everything in one of its folders its name, such as `libitoa-5398797187e2613c.rlib`,
@@ -720,15 +751,8 @@ priv fn Cleaner.names_from_cargo(c: Cleaner, part: str) -> bool {
         let name = words[0].split(".")[0].split("-")
         let new = part.ends_with("/build") && c.minds("that Cargo has other folders now")
         let named = name.len() > 1 && is_sum(name[name.len() - 1]) || new && words.len() > 1 && is_sum(words[1]) || words.len() == 1 && item.kind is .Dir
-        named && (!item.path.ends_with(".rs") || c.from_build_script(item.path) || !c.minds("that somebody can put a source beside Cargo's files"))
+        c.is_from_script(item.path) || named && (!item.path.ends_with(".rs") || !c.minds("that somebody can put a source beside Cargo's files"))
     })
-}
-
-/// Whether this is in the `out` of a build script. Cargo keeps what the script said right beside it, and
-/// since version 1.100 in `run`.
-priv fn Cleaner.from_build_script(c: Cleaner, path: str) -> bool {
-    let parts = path.split("/out/")
-    parts.len() > 1 && (c.has("${parts[0]}/output") || c.has("${parts[0]}/run"))
 }
 
 /// Whether this can be one of the sums that Cargo puts into its names.

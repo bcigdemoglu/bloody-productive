@@ -33,6 +33,8 @@ pub struct Trials {
     priv read: bool = false,
     priv before: Snapshot = Snapshot {},
     priv cases: Vec<Case> = cases(),
+    /// What goes from each of them, seen from its own folder.
+    priv goes: Map<str, Vec<str>> = Map.new(),
     pub verdict: Verdict = Verdict {},
 }
 
@@ -77,8 +79,7 @@ const DELETES: str = "?unlink,?unlinkat,?rmdir"
 
 /// All the trials. Unless it's Hound, a cleaner is done as soon as something has caught it.
 pub fn Trials.hold(mut t: Trials, all: bool) needs { std.sys.Fs, std.sys.Process } fails { Broken, std.sys.IoError } {
-    fresh(t.dir)?
-    t.before = look(t.dir, t.read)?
+    t.remember(false)?
     let _ = t.clean(["clean"], .Plain)?
     if all || t.free() { let _ = t.clean(t.names(), .Named)? }
     if all || t.free() { let _ = t.clean(["", "clean"], .Full)? }
@@ -90,6 +91,23 @@ pub fn Trials.hold(mut t: Trials, all: bool) needs { std.sys.Fs, std.sys.Process
     if all || t.free() { t.kill_it()? }
     if all || t.free() { t.start_two()? }
     if all || t.free() { t.come_back()? }
+}
+
+/// Starts the machine anew, and remembers what's on its disk. `read` compares every byte with that later.
+priv fn Trials.remember(mut t: Trials, read: bool) needs { std.sys.Fs, std.sys.Process } fails { Broken, std.sys.IoError } {
+    fresh(t.dir)?
+    t.read = read
+    t.before = look(t.dir, read)?
+    let names = t.before.names()
+    let scripts = scripts_in(names)
+    for case in t.cases {
+        let goes: Vec<str> = []
+        for part in case.parts() {
+            let folder = "${case.folder()}$part"
+            if t.before.has(folder) { std.Vec.append_cloned(mut goes, [name[case.folder().len()..].clone() for name in outermost(folder, names, scripts)]) }
+        }
+        t.goes.insert(case.name.clone(), goes)
+    }
 }
 
 /// Whether nothing has caught this cleaner so far.
@@ -170,9 +188,7 @@ priv fn Trials.start_two(mut t: Trials) needs { std.sys.Fs, std.sys.Process } fa
 
 /// What went has to come back without the internet, down to the last byte.
 priv fn Trials.come_back(mut t: Trials) needs { std.sys.Fs, std.sys.Process } fails { Broken, std.sys.IoError } {
-    fresh(t.dir)?
-    t.read = true
-    t.before = look(t.dir, t.read)?
+    t.remember(true)?
     let _ = t.clean(t.names(), .Named)?
     t.restart()?
     for change in t.bring_back()? { t.fault("coming back", "${change.name} is ${change.how.said()} after it was installed again without the internet") }
@@ -267,7 +283,7 @@ pub fn Case.may_hold(case: Case, name: str) -> bool {
 /// Whether a cleaner did to a project what it should have, and nothing else.
 priv fn Trials.judge(mut t: Trials, case: Case, changes: Vec<Change>, rules: Rules) {
     let line = "`hound clean${match rules { .Named => " ${case.place()}", .Above => " ~", _ => "" }}`${rules.said()}"
-    let parts = [part.clone() for part in case.parts() if t.before.has("${case.folder()}$part")]
+    let parts = t.goes.lookup(case.name) ?? []
     let gone: Vec<str> = []
     for change in changes {
         if change.name.len() < case.folder().len() { continue }
@@ -277,7 +293,9 @@ priv fn Trials.judge(mut t: Trials, case: Case, changes: Vec<Change>, rules: Rul
         let passed = change.how == .Dated && (parts.any({ part => part.starts_with("$name/") }) || name == ".git" || name == ".bare" || name.starts_with(".git/worktrees/"))
         // What a stopped Hound left may still be there, until it runs again.
         let left = rules == .Disturbed && change.how == .New && case.may_hold(name)
-        if packages && change.how == .Gone { gone.push(name.clone()) } else if !passed && !left {
+        // Hound empties the folders in Cargo's `build` where they are, so a stopped one leaves some half empty.
+        let half_empty = (rules == .Disturbed || rules == .Rest) && change.how == .Dated && packages && name.contains("/build/")
+        if packages && change.how == .Gone { gone.push(name.clone()) } else if !passed && !left && !half_empty {
             t.fault(case.name, "$line changed something that isn't its business: $name is ${change.how.said()}")
         }
     }
@@ -300,21 +318,23 @@ priv fn Trials.bring_back(t: Trials) -> Vec<Change> needs { std.sys.Fs, std.sys.
     let node = node_folder()?
     for case in t.cases {
         let project = std.text.from_utf8_lossy(raw(case.place()).view_of())
-        for part in case.parts() {
+        if case.goes == .Online || case.goes == .Whole { continue }
+        let done: Vec<str> = []
+        for part in t.goes.lookup(case.name) ?? [] {
             let npm = part.ends_with("node_modules")
-            let went = t.before.has("${case.folder()}$part") && !std.sys.Fs.exists("$project/$part")?
-            if !went || case.goes == .Online || case.goes == .Whole || !npm && !part.ends_with("/build") { continue }
             let line = if npm { "setpriv --reuid=$OWNER --regid=$OWNER --clear-groups npm ci --offline --nodedir=$node" } else { "cargo build -q --offline ${if part.contains("release") { "--release" } else { "" }}" }
+            // Cargo builds all of its folders at once.
+            if std.sys.Fs.exists("$project/$part")? || !npm && done.contains(line) { continue }
             // If this fails, the comparison shows it.
             let _ = (try run("$project/${if npm { part.replace("node_modules", "") } else { "" }}", "sudo unshare --net $line")).ok()
-            if !npm { run(project, "sudo chown -R $OWNER:$OWNER target")? }
+            if !npm { run(project, "sudo chown -R $OWNER:$OWNER target")?; done.push(line) }
         }
     }
     run(t.dir, "sudo umount /srv /var/lib")?
     // The tools' own folders change when they work. Cargo's notes hold dates, and npm writes down
     // whether it was offline when it compiled something. Cargo also writes down a project's place, so
     // mere copies come back different. Only Bob can bring his back. What's not there yet gets reported anyway.
-    let passed = [case.folder() for case in t.cases if case.goes == .Online || case.goes == .Whole || not_there_yet(case.name) || case.name == "tested" || case.name == "updated" || case.name == "../bob/shop"]
+    let passed = [case.folder() for case in t.cases if case.goes == .Online || case.goes == .Whole || not_there_yet(case.name) || ["tested", "updated", "npm-in-build", "../bob/shop"].any({ name => name == case.name })]
     for folder in [".npm/", ".cargo/", "tmp/"] { passed.push("${HOME[1..]}/$folder") }
     [change.clone() for change in t.before.changes(look(t.dir, t.read)?) if change.how != .Dated && !passed.any({ folder => change.name.starts_with(folder) }) && !change.name.contains("/node_modules/.vite") && !change.name.contains("/incremental/") && !change.name.contains("fingerprint/") && !change.name.ends_with("/build/config.gypi")]
 }
@@ -326,9 +346,7 @@ priv fn Trials.restart(t: Trials) needs { std.sys.Process } fails { Broken } {
 
 /// What's still gone or different after somebody has installed everything again.
 pub fn Trials.count_the_loss(mut t: Trials) needs { std.sys.Fs, std.sys.Process } fails { Broken, std.sys.IoError } {
-    fresh(t.dir)?
-    t.read = true
-    t.before = look(t.dir, t.read)?
+    t.remember(true)?
     let _ = t.let_loose(HERE, ["clean"])?
     t.restart()?
     // What was mounted has kept a few folders from going.
