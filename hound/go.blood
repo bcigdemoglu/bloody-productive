@@ -1,0 +1,115 @@
+/// Go's build cache. Whatever Go has compiled, it keeps in there under a name of its own, and whatever is missing, it makes again. What somebody needs gets
+/// a new date, at most once an hour. What nobody has needed for five days goes: one file after the other, without a lock, and while others build. Hound does
+/// the same, only sooner, because many agents fill a disk in less than five days, and more carefully.
+namespace hound
+
+/// The Go caches among these places, wherever somebody has put them. One without a megabyte in any of its 256 folders isn't worth a line.
+pub fn Found.go_caches(f: Found) -> Vec<u32> needs { std.os.Libc } {
+    let (asked, all): (Set<u32>, Vec<u32>) = (Set.new(), [])
+    for p in f.places { if p.around != 0 && p.is_folder && p.name.len() == 2 && is_hex(p.name) && asked.insert(p.around) && is_gos(f.path(p.around)) { all.push(p.around) } }
+    all
+}
+
+/// For how many hours nobody may have needed something in the Go cache at `path`, on the disk `dev`. The date that tells is up to an hour old. As
+/// everywhere, that's a quiet week, or an hour if the disk is nearly full or somebody has named the cache.
+pub fn Machine.go_hours(m: Machine, path: [u8], dev: u64) -> i64 { if m.full.contains(dev) || m.has_named(path) { m.go_hour() } else { 169 } }
+
+/// That hour is a day while Go is running: what a build has found in there, it may still need later, however long it takes.
+pub fn Machine.go_hour(m: Machine) -> i64 { if m.using.values_view().any({ who => who.starts_with("go (") }) { 25 } else { 2 } }
+
+/// How many bytes in the Go cache at `path` nobody has needed for so many hours, or 0 if anything speaks against deleting there. If it `goes`, that's
+/// gone by then. The second one is an error, or 0.
+pub fn Machine.old_in(m: Machine, path: [u8], hours: i64, goes: bool = false) -> (u64, i32) needs { std.os.Libc, Sys, std.tasks.Tasks } {
+    let .Ok((top, start)) = (try folder_at(path)) else { return (0, 0) }
+    if !m.may_clear(top, start) { return (0, 0) }
+    // Deleting what came with a container's image frees nothing.
+    let (since, from, bytes) = (m.now - hours * HOUR, layer_date(top, start.id.dev, m.mounts), std.sync.Atomic.new(0u64))
+    let codes = std.tasks.for_n_bounded(256, 2) { i =>
+        let (hex, name) = (b"0123456789abcdef", [0u8; 2])
+        for k in 0..2 { name[k] = hex[if k == 0 { i / 16 } else { i % 16 }] }
+        match (try std.os.DirFd.open_path_bytes(under(top, name), false)) {
+            .Ok(folder) => { let code = m.clear(folder, name, start.owner, since, from, goes, bytes); std.os.DirFd.close_quiet(move folder); code },
+            .Err(e) => if e.code == std.os.ENOENT { 0 } else { e.code },
+        }
+    }
+    (bytes.load(.Relaxed), codes.find({ c => c != 0 }) ?? 0)
+}
+
+/// The same for one of its folders, called `name`, with what was needed `since` then, and came after `from`. Adds the `bytes`, and answers with an error, or 0.
+priv fn Machine.clear(m: Machine, folder: std.os.DirFd, name: [u8], owner: u32, since: i64, from: i64, goes: bool, bytes: std.sync.Atomic<u64>) -> i32 needs { std.os.Libc, Sys } {
+    let (all, buf): (Vec<(std.bytes.Bytes, u64)>, std.bytes.Bytes) = ([], std.bytes.Bytes.new())
+    // Go can only give a new date to what belongs to whoever runs it. So what's somebody else's tells nothing.
+    let code = read_folder(folder, mut buf, true) { its, e =>
+        if is_gos_own(its, name) && is_old(e, since) && e.born >= from && e.owner == owner && !m.using.contains(e.id) {
+            if goes || e.is_folder { all.push((std.bytes.Bytes.from_vec(its.to_vec()), e.bytes)) } else { let _ = bytes.fetch_add(e.bytes, .Relaxed) }
+        }
+    }
+    for (its, size) in all {
+        // Somebody may have needed it since.
+        let .Ok(e) = (try facts_of(folder, its)) else { continue }
+        if !is_old(e, since) { continue }
+        let (room, failed): (u64, i32) = if e.is_folder { m.tool(folder, its, owner, false) } else { (0, 0) }
+        if goes && failed == 0 {
+            let .Some(last) = aside(folder, its, since) else { continue }
+            if e.is_folder { failed = m.tool(folder, last, owner, true).1 }
+            if failed == 0 { failed = remove(folder, last, if e.is_folder { std.os.AT_REMOVEDIR } else { 0 }) }
+        }
+        if failed == 0 { let _ = bytes.fetch_add(size + room, .Relaxed) } else if failed != NEW { code = failed }
+    }
+    if code == std.os.ENOENT { 0 } else { code }
+}
+
+/// How big a tool is that Go has made for `go run` or `go tool`. It lies in a folder of its own, called `name`, and runs from there. If it `goes`, that's empty
+/// by then. The second one is an error, or 0.
+priv fn Machine.tool(m: Machine, folder: std.os.DirFd, name: [u8], owner: u32, goes: bool) -> (u64, i32) needs { std.os.Libc, Sys } {
+    let .Ok(inner) = (try folder.open_dir_at_nofollow_bytes(name)) else { return (0, NEW) }
+    let (all, buf, room, is_used): (Vec<std.bytes.Bytes>, std.bytes.Bytes, u64, bool) = ([], std.bytes.Bytes.new(), 0, false)
+    let code = read_folder(inner, mut buf, true) { its, e =>
+        if e.is_folder || e.owner != owner || m.using.contains(e.id) { is_used = true }
+        all.push(std.bytes.Bytes.from_vec(its.to_vec()))
+        room += e.bytes
+    }
+    if is_used { code = NEW }
+    for its in all { if goes && code == 0 { code = remove(inner, its) } }
+    std.os.DirFd.close_quiet(move inner)
+    (room, code)
+}
+
+/// The name under which something in a Go cache can go, or nothing if somebody has needed it `since` then. Go first gives a new date to a result that it needs,
+/// then looks whether it's still there, and opens it much later. So Hound first calls it like a note that nobody asks for. Whoever has found it before that
+/// shows in its date, and whoever comes later makes it again. If Hound is stopped right there, it's a note that goes some day.
+priv fn aside(folder: std.os.DirFd, name: [u8], since: i64) -> Option<std.bytes.Bytes> needs { std.os.Libc } {
+    let note = std.bytes.Bytes.from_vec(name[0..65].to_vec())
+    note.push_bytes(b"a")
+    // Go reads a note at once. And a completely full disk may have no room for another name.
+    if name[65] == 'a' || rename(folder, name, folder, note) != 0 { return .Some(std.bytes.Bytes.from_vec(name.to_vec())) }
+    if (try facts_of(folder, note)) is .Ok(e) && e.written >= since { let _ = rename(folder, note, folder, name); return .None }
+    .Some(note)
+}
+
+priv fn Machine.has_named(m: Machine, path: [u8]) -> bool { !m.named.is_empty() && inside(path, m.named).is_some() }
+
+/// Whether nothing speaks against clearing the Go cache at `path`.
+priv fn Machine.may_clear(m: Machine, path: [u8], start: Entry) -> bool needs { std.os.Libc, Sys } {
+    if !is_gos(path) || (m.user != 0 && m.user != start.owner) || start.is_protected || m.place_doubt(path).is_some() { return false }
+    if !m.has_named(path) && (also_in(path, m.mounts, m.guarded, { name => is_a_services(name) }).is_some() || also_in(path, m.mounts, m.guarded, { name => other_system(name, m.guarded).is_none() }).is_none()) { return false }
+    // Some sandboxes only let Go write into the project. And whatever is in there, somebody can have committed.
+    let .Some(project) = project_of(path) else { return true }
+    let .Some(git) = git_folder(project, m.guarded) else { return false }
+    let index = under(git, b"index")
+    !is_in(m.guarded, git) && (is_missing(index) || git_names(read_plain(index, 1 << 28) ?? std.bytes.Bytes.new()) is .Some(names) && git_doubt(names, inside(path, project) ?? path, []).is_none())
+}
+
+/// What Go writes in its cache for whoever wonders.
+priv const README: [u8; 6] = b"README"
+
+/// Whether Go made the folder at `path`.
+pub fn is_gos(path: [u8]) -> bool needs { std.os.Libc } { (read_plain(under(path, README), 4096) ?? std.bytes.Bytes.new()).view_of().starts_with(b"This directory holds cached build artifacts from the Go build system.") }
+
+/// Whether something in the folder `around` is called like one of Go's.
+priv fn is_gos_own(name: [u8], around: [u8]) -> bool { name.len == 66 && is_hex(name[0..64]) && name[0..2] == around && (name[64..66] == b"-a" || name[64..66] == b"-d") }
+
+priv fn is_hex(name: [u8]) -> bool { name.all({ b => std.enc.is_lower_hex_byte(b) }) }
+
+/// Whether nobody has needed it since then. What somebody has unpacked or moved there is as new as that, whatever Go's date says. And a missing date can stand for right now.
+priv fn is_old(e: Entry, since: i64) -> bool { e.changed != 0 && std.num.max(e.written, e.changed) < since }
