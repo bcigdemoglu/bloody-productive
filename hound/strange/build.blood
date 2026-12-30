@@ -1,0 +1,208 @@
+/// Real Cargo beside Hound, for a long time. On copies of little disks, Hound is killed at a random moment, or Cargo
+/// starts at one while Hound cleans, or a file lands in one of Cargo's folders. Whatever happens, Cargo has to do
+/// what it was asked for, nothing of somebody's may go, and afterwards the project has to build, run and pass its
+/// tests again without the internet.
+namespace hound.strange
+
+/// Makes `rust.img`, a little disk with a project that nobody has used for two months: a program with a library, a
+/// script that compiles C, a macro and tests. Both kinds of Cargo have built it, and so has a second worktree that
+/// shares the `target`. Beside Cargo's folders in there, somebody has notes, and also where the script ran.
+///
+/// `fixed` is the same project, but there, somebody has mended a file of the script's by hand ten days later. If Cargo
+/// ran the script again, that would be gone.
+priv const WORKSPACE: str = "set -e; $RUST; export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=maintenance.auto GIT_CONFIG_VALUE_0=false GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@b GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@b
+truncate -s 900M rust.img; mkfs.ext4 -q -m 0 -O ^has_journal rust.img; mkdir now; mount -o loop rust.img now
+mkdir -p now/proc now/tmp now/home/me/mine now/home/me/app; touch now/hound; echo mine > now/home/me/mine/notes; cd now/home/me/app; mkdir -p src part/src mac/src tests
+printf '[workspace]\\nmembers = [\"part\", \"mac\"]\\n[package]\\nname = \"app\"\\nedition = \"2021\"\\n[dependencies]\\npart.path = \"part\"\\nmac.path = \"mac\"\\n' > Cargo.toml
+printf '[package]\\nname = \"part\"\\nedition = \"2021\"\\n' > part/Cargo.toml; printf '[package]\\nname = \"mac\"\\nedition = \"2021\"\\n[lib]\\nproc-macro = true\\n' > mac/Cargo.toml
+echo 'use std::process::Command; fn main() { println!(\"cargo:rerun-if-changed=build.rs\"); let out = std::env::var(\"OUT_DIR\").unwrap(); let c = format!(\"{out}/c7\");
+std::fs::write(format!(\"{out}/seven.rs\"), \"pub const SEVEN: i32 = 7;\").unwrap(); std::fs::write(format!(\"{c}.c\"), \"int c7(void) { return 7; }\").unwrap(); for n in 0..300 { std::fs::write(format!(\"{out}/{n}.h\"), \"\").unwrap() }
+assert!(Command::new(\"cc\").args([\"-c\", \"-fPIC\", \"-o\", &format!(\"{c}.o\"), &format!(\"{c}.c\")]).status().unwrap().success()); assert!(Command::new(\"ar\").args([\"crs\", &format!(\"{out}/libc7.a\"), &format!(\"{c}.o\")]).status().unwrap().success());
+println!(\"cargo:rustc-link-search=native={out}\\ncargo:rustc-link-lib=static=c7\"); }' > part/build.rs
+echo 'include!(concat!(env!(\"OUT_DIR\"), \"/seven.rs\")); extern \"C\" { fn c7() -> i32; } pub fn from_c() -> i32 { unsafe { c7() } }' > part/src/lib.rs
+echo 'use proc_macro::TokenStream; #[proc_macro] pub fn seven(_: TokenStream) -> TokenStream { \"7\".parse().unwrap() }' > mac/src/lib.rs
+echo 'pub fn all() -> i32 { part::SEVEN + part::from_c() + mac::seven!() } pub fn rest() { if let Ok(n) = std::env::var(\"REST\") { std::thread::sleep(std::time::Duration::from_millis(n.parse().unwrap())) } } #[test] fn t() { rest() }' > src/lib.rs; echo 'fn main() { println!(\"{} 1\", app::all()) }' > src/main.rs; echo '#[test] fn t() { app::rest(); assert_eq!(app::all(), 21) }' > tests/t.rs; echo target > .gitignore
+for v in 1.99.0 1.101.0; do for w in build test 'build --release'; do cargo +$$v $$w -q --offline > /dev/null; done; done
+git init -q; git add .; git commit -qm one; git worktree add -q ../wt 2> /dev/null; for v in 1.99.0 1.101.0; do (cd ../wt; CARGO_TARGET_DIR=../app/target cargo +$$v build -q --offline); done
+echo 'gitdir: /home/me/app/.git/worktrees/wt' > ../wt/.git; echo /home/me/wt/.git > .git/worktrees/wt/gitdir; echo mine | tee target/notes.md target/debug/notes.md > target/release/notes.md
+mkdir ../fixed; cp -r Cargo.* src part mac tests .gitignore ../fixed/; cd ../fixed; for v in 1.99.0 1.101.0; do cargo +$$v build -q --offline; done; git init -q; git add .; git commit -qm one
+for f in $$(find ../app/target -name c7.c); do echo mine | tee $${f%/*}/notes.md > $${f%/*/*}/notes.md; done; for f in $$(find target -name c7.c); do echo '/* mine */' >> $$f; done
+cd ../../..; ago=@$$((EPOCHSECONDS - 5184000)); find . -xdev -exec touch -h -d \"$$ago\" {} +; find . -xdev -printf \"set_inode_field <%i> ctime $$(date -u -d \"$$ago\" +%Y%m%d%H%M%S)\\n\" > ../dates
+ago='50 days ago'; for f in $$(find home/me/fixed/target -name c7.c); do touch -d \"$$ago\" $$f; echo \"set_inode_field <$$(stat -c %i $$f)> ctime $$(date -u -d \"$$ago\" +%Y%m%d%H%M%S)\" >> ../dates; done
+cd ..; for n in 1 2 3 4 5; do umount now && break; sleep 1; done; debugfs -w -f dates rust.img &> /dev/null"
+
+/// The same on btrfs, which keeps all dates when it's made like that.
+priv const ON_BTRFS: str = "set -e; mount -o loop,ro rust.img now; truncate -s 900M btrfs.img; mkfs.btrfs -q --rootdir now btrfs.img; umount now"
+
+/// And on one that's so full that nothing can be moved any more.
+priv const ON_FULL: str = "set -e; mount -o loop,ro rust.img now; truncate -s $$(($$(du -sm now | cut -f1) * 5 / 4 + 40))M old.img; mkfs.btrfs -q --mixed --rootdir now old.img; umount now
+mount -o loop old.img now; n=0; set +e; for size in 64M 32M 16M 8M 4M 2M 1M 512K 256K 128K 64K 32K 16K 8K 4K; do while fallocate -l $$size now/home/me/rest$$((n++)); do :; done; done 2> /dev/null
+while sync; mv now/home/me/rest0 now/home/me/rest && mv now/home/me/rest now/home/me/rest0; do while mkdir now/home/me/rest$$((n++)); do :; done; done 2> /dev/null; umount now; mv old.img full.img"
+
+/// `pause` waits for that many microseconds, and `work` is Cargo of some version in one of the folders. `works` builds, runs
+/// and tests with it, and says what's wrong. `fixed` does that if what somebody has mended doesn't live through the next
+/// build. `change` lets the program print another number. Half of the time, its library is new, too, and sometimes the
+/// script. `choose` takes one of Cargo's folders, one somewhere in there, and another one of the four, and `arrive` puts
+/// a file into such a folder, wherever Hound has moved it. Only `build` never moves. `move` waits until Hound moves
+/// something, and `delete` until it deletes that folder, or something in `build`. `mend` changes what a script has written,
+/// and `mended` tells whether that lives through the next build.
+priv const WORK: str = "app=$$PWD/now/home/me/app; pause() { local s=$${EPOCHREALTIME/[.,]}; while [ $$(($${EPOCHREALTIME/[.,]} - s)) -lt $$1 ]; do :; done; }
+work() { local v=$$1 at=$$2; shift 2; case $$at in app) (cd $$app; exec timeout -s KILL 100 cargo +$$v \"$$@\" --offline);; wt) (cd $$app/../wt; CARGO_TARGET_DIR=$$app/target exec timeout -s KILL 100 cargo +$$v \"$$@\" --offline);; *) (cd /; exec timeout -s KILL 100 cargo +$$v \"$$@\" --offline --manifest-path $$app/Cargo.toml);; esac 2>&1; }
+change() { [ $$2 = 1 ] && return; echo \"fn main() { println!(\\\"{} $$2\\\", app::all()) }\" > $$app/../$$1/src/main.rs; [ $$(($$2 % 2)) = 0 ] || echo \"// $$2\" >> $$app/../$$1/part/src/lib.rs; [ $$(($$2 % 5)) != 0 ] || echo \"// $$2\" >> $$app/../$$1/part/build.rs; }
+works() { local w out; for w in 'build -q' 'run -q' 'test -q'; do out=$$(work $$1 $$2 $$w) || { echo \"$$1 can't $$w in $$2: $$out\"; return; }; if [ \"$$w\" = 'run -q' ] && [ \"$${out##*$$'\\n'}\" != \"21 $$3\" ]; then echo \"$$1 says $$out and not 21 $$3\"; return; fi; done; echo fine; }
+fixed() { local v f; for v in 1.99.0 1.101.0; do (cd $$app/../fixed; timeout -s KILL 100 cargo +$$v build -q --offline 2>&1) || echo \"$$v can't build it\"; done; for f in $$(find $$app/../fixed/target -name c7.c); do grep -q mine $$f || echo \"the next build writes over $$f\"; done; }
+choose() { local sub; t=$$app/target/$$1 f=$$2 unit=.; sub=$$(cd $$t/$$f; find . -type d | sort | shuf -n 1 --random-source=<(yes $$4)); if [ $$f = build ]; then unit=$$(cut -d/ -f-2 <<< $$sub); [[ $$unit == *-???????????????? ]] || unit=$$(cut -d/ -f-3 <<< $$sub); fi
+rest=$${sub#$$unit}; id=$$(stat -c %i $$t/$$f/$$unit); other=$$(stat -c %i $$t/$$3); }
+arrive() { local d; n=$$((n + 1)); for d in $$t/$$f/$$unit $$t/hound-look-$$id $$t/hound-$$id; do { echo mine $$n > $$d$$rest/mine-$$n.txt; } 2> /dev/null && echo $$n in $${d##*/}$$rest && return; done; echo nobody; }
+move() { while [ -e /proc/$$1 ] && [ -d $$app/target/debug/deps ] && [ -d $$app/target/debug/incremental ] && [ -d $$app/target/release/incremental ]; do :; done; }
+delete() { local all last=; while [ -e /proc/$$1 ] && ! [ -e $$t/hound-$$id ]; do if [ $$f = build ]; then all=($$t/build/*); [ $${#all[@]} -lt $${last:=$${#all[@]}} ] && break; fi; done; }
+mend() { local f; for f in $$mine; do echo '/* mine */' >> $$f; done; }
+mended() { local v f; for v in 1.99.0 1.101.0; do work $$v app build -q || echo \"$$v can't build it\"; done; echo fine; for f in $$mine; do grep -q mine $$f || echo \"the next build writes over $$f\"; done; }"
+
+/// The folders in which a build script ran. They always stay where they are, with all that's in there.
+priv fn where_scripts_ran(all: Map<str, Fact>) -> Vec<str> {
+    [p.split("/run/invoked.timestamp")[0].split("/invoked.timestamp")[0].clone() for p in all.keys_view() if p.contains("/build/") && p.ends_with("/invoked.timestamp") && !p.contains("/fingerprint/")]
+}
+
+/// What Hound may take: Cargo's own folders, but not where a script ran. If something there is newer than its script, it
+/// may only take `incremental`.
+priv fn may_go(path: str, scripts: Vec<str>) -> bool {
+    ["app/target/debug", "app/target/release", "fixed/target/debug"].any({ place =>
+        ["deps", "build", "incremental", ".fingerprint"].any({ n => (place != "fixed/target/debug" || n == "incremental") && "$path/".starts_with("home/me/$place/$n/") })
+    }) && !scripts.any({ s => "$path/".starts_with("$s/") })
+}
+
+/// What has changed outside of what Hound may take. If one name of a file goes, its other one gets a new date of change.
+/// And the folders around those have new dates, too. What Cargo itself writes or cleans doesn't count, if it `came` for that.
+priv fn changed(before: Map<str, Fact>, after: Map<str, Fact>, came: str) -> Vec<str> {
+    let wrong: Vec<str> = []
+    let scripts = where_scripts_ran(before)
+    for i in 0..before.len() {
+        let (path, was) = (before.keys_view()[i].clone(), before.values_view()[i].clone())
+        if path.is_empty() || may_go(path, scripts) { continue }
+        if !came.is_empty() && (path.ends_with("/src/main.rs") || path.ends_with("/part/src/lib.rs") || path.ends_with("/part/build.rs") || path.starts_with("home/me/app/target") && (came == "clean" || !path.ends_with("notes.md"))) { continue }
+        let .Some(now) = after.get_view(path) else { wrong.push("$path is gone"); continue }
+        let (old, new) = (was.rest.split(" "), now.rest.split(" "))
+        if now.id != was.id || (was.id.starts_with("f") && (old[0] != new[0] || old[1] != new[1])) { wrong.push("$path has changed") }
+    }
+    wrong
+}
+
+/// Tries it for that many `minutes`, on four disks at once. `hound` is the real one.
+pub fn builds(hound: str, seed: u64, minutes: u64) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { std.sys.IoError } {
+    let kinds = ["ext4", "btrfs", "full", "ext4"]
+    let (me, real) = (std.sys.Process.self_path()?, std.sys.Fs.resolve(hound)?)
+    let rustup = std.sys.Env.var("RUSTUP_HOME") ?? ""
+    let codes = std.tasks.run_workers<u8>(kinds.len()) { i =>
+        let line = "d=$$(mktemp -d) && sudo env $${RUSTUP_HOME:+RUSTUP_HOME=$rustup} unshare --mount --pid --fork --kill-child --mount-proc $me builds-on $$d $real ${seed + i * 100000} ${kinds[i]} $minutes; c=$$?; rmdir $$d; exit $$c"
+        let c = std.sys.argv_command(["bash", "-c", line])
+        c.stdout = .Inherit
+        c.stderr = .Inherit
+        match (try std.sys.Process.run_status(c)) { .Ok(out) => match out.status { .Code(code) => code, _ => 2 }, .Err(_) => 2 }
+    }
+    let worst = 0u8
+    for code in codes { worst = std.num.max(worst, code) }
+    worst
+}
+
+/// The same on one kind of disk, in memory.
+pub fn builds_on(dir: str, hound: str, seed: u64, kind: str, minutes: u64) -> u8 needs { std.sys.Clock, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero } {
+    let end = std.sys.Clock.now() + minutes * 60000000000
+    let _ = bash("mount -t tmpfs -o size=3G tmpfs $dir; cd $dir; touch hound; mount --bind $hound hound; $WORKSPACE")?
+    if kind == "btrfs" { let _ = bash("cd $dir; $ON_BTRFS")? }
+    if kind == "full" { let _ = bash("cd $dir; $ON_FULL")? }
+    let image = if kind == "ext4" { "rust.img" } else { "$kind.img" }
+    // One that nobody disturbs, to know how long it takes until it moves something, and until its end.
+    let first = on_a_copy(dir, image, "$RUST; $WORK; list; s=$${EPOCHREALTIME/[.,]}; clean exec > page & move $$!; echo $$(($${EPOCHREALTIME/[.,]} - s)); wait; echo $$(($${EPOCHREALTIME/[.,]} - s)); echo ----; list; cat page; echo ----; rm -rf now/home/me/rest*; works 1.99.0 app 1; works 1.101.0 app 1; fixed")?
+    let before = facts_in(first[0], [])
+    let times = first[1].trim().split("\n").map({ t => t.trim().parse_u64() ?? 0 })
+    let (after, scripts) = (facts_in(first[2], []), where_scripts_ran(before))
+    let faults = changed(before, after, "")
+    // All that may go has to go, except for the folders around those that stay.
+    let left = [p.clone() for p in after.keys_view() if may_go(p, scripts) && !scripts.any({ s => s.starts_with("$p/") })]
+    if first[4].trim() != "fine\nfine" || !left.is_empty() || scripts.len() != 6 { faults.push("without anybody around, ${left.len()} things stay, such as ${if left.is_empty() { "none" } else { left[0].clone() }}, and ${scripts.len()} scripts ran: ${first[3]}${first[4]}") }
+    let r = std.rand.seeded(seed)
+    let tally: Map<str, u64> = Map.new()
+    let round = 0u64
+    while std.sys.Clock.now() < end && faults.len() < 5 {
+        round += 1
+        let version = ["1.99.0", "1.101.0"][r.below(2)].clone()
+        let way = r.below(if kind == "full" { 6 } else { 12 })
+        // Half of the time, somebody changes the program before the next build.
+        let (number, place) = (if r.below(2) == 0 { 1 } else { round + 1 }, ["app", "app", "wt", "elsewhere"][r.below(4)].clone())
+        let project = if place == "wt" { "wt" } else { "app" }
+        let kill = if r.below(2) == 0 { "pause ${r.below(times[0])}" } else { "move $$hound; pause ${r.below(times[1] - times[0] + 1000)}" }
+        let (script, what, words, mends) = ("", "", "", false)
+        if way < 6 {
+            // It's killed, or something lands in Cargo's folders, or first that and then it's killed.
+            // Or somebody mends something in a script's folder right after Hound has moved the first of Cargo's folders.
+            let (is_killed, lands) = (way < 4, way > 1)
+            mends = way == 5 && r.below(2) == 0
+            let name = ["deps", "build", "incremental", ".fingerprint", "build", "build"][r.below(6)].clone()
+            let wait = match r.below(6) { 0 => "pause ${r.below(times[1])}", 1 => "move $$hound; pause ${r.below(times[1] - times[0] + 1000)}", 2 => "delete $$hound", _ => "delete $$hound; pause ${r.below(1500)}" }
+            // Cargo believes what `.fingerprint` says about `build`. So it matters if only one of the two stays.
+            let other = if name == "build" { ".fingerprint" } else { ["deps", "build", "incremental", ".fingerprint"][r.below(4)].clone() }
+            let first = if r.below(2) == 0 { "move $$hound; f=$other id=$$other unit=. rest=; arrive; " } else { "" }
+            let comes = if mends { "move $$hound; pause ${r.below(60000)}; mend; " } else if lands { "$first$wait; arrive; " } else { "" }
+            let stop = if !is_killed { "" } else if lands { "pause ${r.below(times[1])}; kill -KILL $$hound; " } else { "$kill; kill -KILL $$hound; " }
+            // The next one cleans up right away, or only after a build.
+            let next = if is_killed && r.below(2) == 0 { "clean > page; echo code $$? >> page" } else if is_killed { "echo nobody > page" } else { ":" }
+            script = "$RUST; $WORK; choose ${["debug", "release"][r.below(2)]} $name $other ${r.below(100000)}; mine=$$(find $$t/build -name c7.c); clean exec > page & hound=$$!; $comes${stop}wait; echo ----; list; $next; list; (cd now; find home/me/app/target -name 'mine-*.txt' -exec grep -H . {} +); echo ----; cat page; echo ----; rm -rf now/home/me/rest*; ${if mends { "mended" } else { "change app $number; works $version app $number; fixed" }}"
+            what = if next == ":" { "" } else if next.starts_with("clean") { "killed, then another Hound, then a build" } else { "killed, then a build" }
+        } else {
+            // Only who works in the project itself may test it, because nobody else shows that a test comes next.
+            words = ["build", "check", "run", "build --release", "clean", "test", "test --test t"][r.below(if place == "app" { 7 } else { 5 })].clone()
+            // Cargo needs a moment to start, so it can begin before Hound.
+            let (early, late) = if r.below(2) == 0 { (r.below(400000), 0u64) } else { (0u64, r.below(times[1] + 20000)) }
+            // If something is new before Hound comes, it stays away. So whoever comes first only runs what's there.
+            if early > 0 { number = 1 }
+            let hounds = match way { 6 => "(pause $early; clean > page) & (pause ${early + r.below(times[1])}; clean > page2)", 7 => "(pause $early; clean exec > page & hound=$$!; $kill; kill -KILL $$hound; wait) 2> /dev/null", _ => "(pause $early; clean > page)" }
+            script = "$RUST; $WORK; $hounds & (pause $late; change $project $number; REST=50 work $version $place $words -q > said; echo $$? > code); wait; echo $$(cat code) $$(cat said); echo ----; cat page; echo ----; list; works $version $project $number; fixed"
+            what = "${if words == "clean" { "cargo clean" } else { "Cargo" }} beside ${match way { 6 => "two Hounds", 7 => "one that's killed", _ => "Hound" }}"
+        }
+        let answer = on_a_copy(dir, image, script)?
+        let wrong: Vec<str> = []
+        if way < 6 {
+            let (left, scripts) = (facts_in(answer[1], []), where_scripts_ran(before))
+            wrong = changed(before, left, "")
+            let has_more = ![i for i in 0..left.len() if left.keys_view()[i].contains("/build/") && !left.values_view()[i].id.starts_with("d") && may_go(left.keys_view()[i], scripts)].is_empty()
+            wrong.append_move(changed(before, facts_in(answer[2], []), ""))
+            let (came, found, page) = (answer[0].trim().split("\n").filter({ l => !l.is_empty() && l != "nobody" }), answer[3].trim().split("\n").filter({ l => !l.is_empty() }), answer[4].clone())
+            if what.contains("another Hound") && (answer[2].contains("/hound-") || !page.contains("code 0")) && !page.contains("/hound-") && kind != "full" { wrong.push("something is left, and the page doesn't say so") }
+            if !what.is_empty() { what = ", $what (${if answer[1].contains("/hound-") || !answer[1].contains("app/target/debug/deps") && has_more { "in the middle" } else if answer[1].contains("app/target/debug/deps") { "before the first move" } else { "at the end" }})" }
+            // Each one has a name and a text of its own, so that none can hide another one.
+            for one in came {
+                let n = one.split(" ")[0]
+                if !found.any({ f => f.ends_with("/mine-$n.txt:mine $n") }) { wrong.push("what landed as number $one is lost") }
+            }
+            // Either it's back where Cargo looks for it, or the page says where it is.
+            if found.any({ f => f.contains("/hound-") }) && !page.contains("/hound-") && !page.starts_with("nobody") { wrong.push("${std.text.join(found, " or ")} isn't on the page") }
+            let halves = page.lines().filter({ l => l.contains("Parts of it are gone") })
+            let names = [n.clone() for n in ["deps", "build", "incremental", ".fingerprint"] if halves.any({ l => l.contains("/$n ") })]
+            what = "${if way > 1 { "${came.len()} files landed" } else { "nothing landed" }}$what${if names.is_empty() { "" } else { ", and parts of ${std.text.join(names, " and ")} are gone" }}"
+            if mends {
+                // Once Hound has had its last look, it can't know. But what it has noticed has to live.
+                wrong.retain { w => !w.contains("/c7.c ") }
+                let is_noticed = page.lines().any({ l => l.contains("/app/target/") && l.contains("/build ") && l.contains("somebody just used it") })
+                what = if is_noticed { "a fix came in time" } else if answer[5].contains("writes over") { "a fix came after the last look" } else { "a fix came, and it lives" }
+                if is_noticed && answer[5].trim() != "fine" || !answer[5].trim().starts_with("fine") { wrong.push(answer[5].clone()) }
+            } else if answer[5].trim() != "fine" { wrong.push(answer[5].clone()) }
+        } else {
+            let said = answer[0].trim().clone()
+            let is_fine = said == "0" || said.starts_with("0 ") && (words != "run" || said == "0 21 $number")
+            // `cargo clean` doesn't wait for anybody, so somebody else can be faster.
+            if !is_fine && words == "clean" && said.contains("No such file or directory") { what = "$what, and it finds something gone already" } else if !is_fine { wrong.push("Cargo says: $said") }
+            if answer[1].contains("\nDeleted.") { what = "$what, which deleted something" }
+            wrong.append_move(changed(before, facts_in(answer[2], []), words))
+            if way != 7 && answer[2].contains("/hound-") && !answer[1].contains("/hound-") { wrong.push("something is left, and the page doesn't say so") }
+            if answer[3].trim() != "fine" { wrong.push(answer[3].clone()) }
+        }
+        let count = tally.get(what) ?? 0
+        tally.insert(what.clone(), count + 1)
+        // The lists are long, and what's wrong with them is said already.
+        let rest = [answer[i].clone() for i in 0..answer.len() if i != 2 && (way >= 6 || i != 1)]
+        if !wrong.is_empty() { faults.push("round $round, $what: ${wrong[0]}\n$script\n${std.text.join(rest, "----\n")}") }
+    }
+    let parts = ["${tally.values_view()[i]} × ${tally.keys_view()[i]}" for i in 0..tally.len()]
+    if tell("real Cargo on $kind, seed $seed, $round rounds, where Hound takes ${times[1] / 1000} ms: ${std.text.join(parts, "; ")}", faults)? { 0 } else { 3 }
+}
