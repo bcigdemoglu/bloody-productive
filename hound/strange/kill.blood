@@ -152,10 +152,35 @@ priv const BEGIN: str = "clean exec > /dev/null & p=now/home/me/shop
 /// What the next Hound says about a `build` in which a killed one was at work.
 priv const WAITS: str = "/$BUILD    changed just now, such as by a stopped \"hound clean\", needs an hour without use\n"
 
+/// Another folder for one of four that work at once. For whoever works in there, it's in the place of the one where the project was built, because
+/// elsewhere, the compiler doesn't believe what it has noted in `incremental`.
+priv fn in_hand(dir: str, hand: u64) -> str { "$dir; mount --bind hand$hand .; cd $dir" }
+
+/// Everything that kills Hound at some moment in there, or builds beside it, four of them at once. Two copies of the same btrfs can't be mounted at once.
+priv fn kill_everywhere(dir: str) -> Vec<(str, Vec<str>)> needs { std.sys.Process, std.tasks.Tasks } {
+    let told = std.tasks.par_map_dynamic([0u64, 1, 2, 3], 1) { hand =>
+        let (here, mine): (str, Vec<(str, Vec<str>)>) = (in_hand(dir, hand), [])
+        try {
+            match hand {
+                // These free so little that there's hardly ever room for a new name, not even when all packages are gone.
+                0 => { mine.push(kill_often("$dir/small", "full.img", 50, ", with small projects and no room for a new name")?); mine.push(build_meanwhile(here, 40)?) },
+                1 => mine.push(kill_often(here, "full.img", 100, ", with no room for a new name")?),
+                // Two different numbers, so that these aren't the same moments twice.
+                _ => mine.push(kill_often(here, "old.img", if hand == 2 { 99 } else { 101 }, "")?),
+            }
+        } catch { std.sys.IoError { path, kind } => mine.push(("what kills Hound", ["$path: $kind"])), std.sys.Nonzero { output } => mine.push(("what kills Hound", [output.stderr.clone()])) }
+        mine
+    }
+    let all: Vec<(str, Vec<str>)> = []
+    for mine in told { std.Vec.append_cloned(mut all, mine) }
+    all
+}
+
 /// Lets Hound finish once, and then kills it at `times` moments, spread evenly from its first change to its
-/// end. Says how often some of the folders were still there, and adds what's wrong. Every tenth time, somebody builds
+/// end. Says how often some of the folders were still there, and what's wrong. Every tenth time, somebody builds
 /// the Rust project right after that, if there's one.
-priv fn kill_often(dir: str, image: str, times: u64, mut faults: Vec<str>) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+priv fn kill_often(dir: str, image: str, times: u64, note: str) -> (str, Vec<str>) needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let faults: Vec<str> = []
     let (before, moves) = whole(dir, image)?
     let scripts = scripts_in(before)
     let is_full = image == "full.img"
@@ -188,17 +213,19 @@ priv fn kill_often(dir: str, image: str, times: u64, mut faults: Vec<str>) -> st
         wrong.append_move(what_stays(before, facts_in(answer[2], moves), may_stay))
         if !wrong.is_empty() { faults.push("killed after $at of $took microseconds: ${wrong[0]}") }
     }
-    "$times kills, $middle of them before the last folder was gone, and $builds times somebody built right after one. After $waits, what was left of a `build` had to wait${if is_full { ". $halves left half a package, and after $stays the next one left something for a person" } else { "" }}"
+    ("$times kills, $middle of them before the last folder was gone, and $builds times somebody built right after one. After $waits, what was left of a `build` had to wait${if is_full { ". $halves left half a package, and after $stays the next one left something for a person" } else { "" }}$note", faults)
 }
 
-/// Two hours pass on a copy. That's how old everything is then that has just changed in the Rust project.
-priv const LATER: str = "find now/home/me/tool -newerct '1 hour ago' -exec touch -h -d '2 hours ago' {} +; find now/home/me/tool -newerct '1 hour ago' -printf \"set_inode_field <%i> ctime $$(date -u -d '2 hours ago' +%Y%m%d%H%M%S)\\n\" > dates
+/// Two hours pass on a copy: whatever was just written or changed in the Rust project is that old then. A folder that only moved keeps its date of
+/// writing, and for what Cargo made, dates of reading don't count.
+priv const LATER: str = "find now/home/me/tool -newermt '1 hour ago' -exec touch -h -m -d '2 hours ago' {} +; find now/home/me/tool -newerct '1 hour ago' -printf \"set_inode_field <%i> ctime $$(date -u -d '2 hours ago' +%Y%m%d%H%M%S)\\n\" > dates
 umount -R now; debugfs -w -f dates now.img &> /dev/null; mount -o loop now.img now; mount --bind hound now/hound; mount -t proc proc now/proc"
 
 /// Kills Hound right after each single thing that it moves or deletes in the Rust project. Whatever is left, both kinds of
 /// Cargo have to get along with it, without the internet. And two hours later, the next Hound has to take all of it. The
 /// third time, nothing can move, as on a full disk, so everything goes where it is.
-priv fn kill_after_each(dir: str, mut faults: Vec<str>) -> str needs { std.sys.Process, std.tasks.Tasks } fails { std.sys.IoError, std.sys.Nonzero } {
+priv fn kill_after_each(dir: str) -> (str, Vec<str>) needs { std.sys.Process, std.tasks.Tasks } fails { std.sys.IoError, std.sys.Nonzero } {
+    let faults: Vec<str> = []
     let (before, moves) = whole(dir, "old.img")?
     let others = [g.0.clone() for g in goes() if !g.0.contains("/tool/")]
     let counts: Vec<str> = []
@@ -207,11 +234,8 @@ priv fn kill_after_each(dir: str, mut faults: Vec<str>) -> str needs { std.sys.P
         let clean = "words=/home/me/tool; clean taskset -c 0 strace -f -qq -o calls -e trace=renameat,unlinkat $more"
         let calls = on_a_copy(dir, "old.img", "$clean > /dev/null; grep $call calls")?[0].trim().lines().map { line => line.ends_with(" = 0") }
         let moments = [n + 1 for n in 1..calls.len() if calls[n - 1]]
-        // Four at once, each in a folder of its own. It takes the place of the one where the project was built, because
-        // elsewhere, the compiler doesn't believe what it has noted in `incremental`.
         let says = std.tasks.par_map_dynamic([0u64, 1, 2, 3], 1) { hand =>
-            let here = "$dir; mount --bind hand$hand .; cd $dir"
-            let wrong: Vec<str> = []
+            let (here, wrong): (str, Vec<str>) = (in_hand(dir, hand), [])
             for i in 0..moments.len() {
                 if i % 4 != hand { continue }
                 let kill = "$clean -e inject=$call:signal=KILL:when=${moments[i]} > /dev/null; [ $$? = 137 ] || echo it is still alive"
@@ -228,12 +252,13 @@ priv fn kill_after_each(dir: str, mut faults: Vec<str>) -> str needs { std.sys.P
         for wrong in says { faults.append_move(wrong.clone()) }
         counts.push("${moments.len()} $about")
     }
-    "a kill right after each of ${std.text.join(counts, " and ")}, and then somebody builds, or the next Hound comes"
+    ("a kill right after each of ${std.text.join(counts, " and ")}, and then somebody builds, or the next Hound comes", faults)
 }
 
 /// Builds the Rust project at `times` moments, spread evenly from Hound's start to its end, and once more after that.
 /// Both have to work, whatever Hound does with it meanwhile. Says how often it left something alone because of that.
-priv fn build_meanwhile(dir: str, times: u64, mut faults: Vec<str>) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+priv fn build_meanwhile(dir: str, times: u64) -> (str, Vec<str>) needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let faults: Vec<str> = []
     let took = on_a_copy(dir, "old.img", "s=$${EPOCHREALTIME/[.,]}; clean > /dev/null; echo $$(($${EPOCHREALTIME/[.,]} - s))")?[0].trim().parse_u64() ?? 0
     let left = 0u64
     for n in 0..times {
@@ -242,7 +267,7 @@ priv fn build_meanwhile(dir: str, times: u64, mut faults: Vec<str>) -> str needs
         if answer[0].trim() != MADE || answer[1].trim() != MADE { faults.push("built after $at of $took microseconds: ${answer[0]}${answer[1]}${answer[2]}") }
         if parts_of(answer[2]).len() == 2 { left += 1 }
     }
-    "$times builds while Hound cleans, and $left times it left something alone because of that"
+    ("$times builds while Hound cleans, and $left times it left something alone because of that", faults)
 }
 
 /// What's wrong if somebody has brought back an old file that a build script made, long after the project was copied. That
