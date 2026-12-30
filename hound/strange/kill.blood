@@ -206,11 +206,11 @@ priv fn kill_often(dir: str, image: str, times: u64, note: str) -> (str, Vec<str
         if !answer[1].ends_with("\ncode 0\n") { wrong.push("the next one says: ${answer[1]}") }
         // If packages went in their place, the next one can't know who did that. So it can leave their folder
         // alone, but it has to say so.
-        let told = parts_of(answer[1])
-        let may_stay = if is_full && told.len() == 2 { moves.filter({ m => told[1].contains(" /${m.0} ") || told[1].contains(" /${m.1} ") }).map({ m => m.1.clone() }) } else { [] }
+        let left = left_in(answer[1])
+        let may_stay = if is_full { moves.filter({ m => left.contains(" /${m.0} ") || left.contains(" /${m.1} ") }).map({ m => m.1.clone() }) } else { [] }
         if !may_stay.is_empty() { stays += 1 }
         // Nobody can know who did that to a `build`, either.
-        if told[told.len() - 1].contains(WAITS) { may_stay.push(BUILD.clone()); waits += 1 }
+        if left.contains(WAITS) { may_stay.push(BUILD.clone()); waits += 1 }
         wrong.append_move(what_stays(before, facts_in(answer[2], moves), may_stay))
         if !wrong.is_empty() { faults.push("killed after $at of $took microseconds: ${wrong[0]}") }
     }
@@ -270,7 +270,7 @@ priv fn build_meanwhile(dir: str, times: u64) -> (str, Vec<str>) needs { std.sys
         let at = took * n / times
         let answer = on_a_copy(dir, "old.img", "$RUST; s=$${EPOCHREALTIME/[.,]}; clean > page & while [ $$(($${EPOCHREALTIME/[.,]} - s)) -lt $at ]; do :; done; (cd now/home/me/tool; build; echo ----; change; build); echo ----; wait; cat page")?
         if answer[0].trim() != MADE || answer[1].trim() != MADE { faults.push("built after $at of $took microseconds: ${answer[0]}${answer[1]}${answer[2]}") }
-        if parts_of(answer[2]).len() == 2 { left += 1 }
+        if !left_in(answer[2]).is_empty() { left += 1 }
     }
     ("$times builds while Hound cleans, and $left times it left something alone because of that", faults)
 }
@@ -282,10 +282,17 @@ priv fn check_old_file(dir: str) -> Vec<str> needs { std.sys.Process } fails { s
     if page.contains("/out/seven.rs is newer than its build script's last full run\n") { [] } else { [page] }
 }
 
-/// What a page says has gone, and then what it says about the rest, if there's any.
-pub fn parts_of(page: str) -> Vec<str> {
-    let wrong = "\nSomething went wrong with these"
-    page.split(if page.contains(wrong) { wrong } else { "\nHound leaves these alone" })
+/// What a page says has gone. Everything from the first of these headings on is about the rest.
+pub fn gone_in(page: str) -> str {
+    let end = page.len()
+    for heading in ["\nSomething went wrong with these", "\nHound leaves these alone", "\nThese stay, "] { end = std.num.min(end, page.find(heading) ?? end) }
+    page[..end].clone()
+}
+
+/// What a page says about the rest. It's nothing if that only waits for its name, because every disk here has such a project.
+pub fn left_in(page: str) -> str {
+    let rest = page[gone_in(page).len()..]
+    if rest.starts_with("\nThese stay, ") { "" } else { rest.clone() }
 }
 
 /// What's wrong when Hound cleans with this in its way, and once more without it.
@@ -296,12 +303,12 @@ priv fn check_with(it: Obstacle, dir: str) -> Vec<str> needs { std.sys.Process }
     let before = facts_in(answer[0], moves)
     let wrong = compare(before, facts_in(answer[2], moves), false, mut [])
     // Whatever is still there may not stand under "Deleted".
-    let told = parts_of(answer[1])
-    if it.stays != (told.len() == 2) || !told[told.len() - 1].contains(it.says.replace("N", number)) || !answer[1].ends_with("\ncode ${it.code}\n") { wrong.push(answer[1].clone()) }
+    let left = left_in(answer[1])
+    if it.stays == left.is_empty() || !(if it.stays { left } else { gone_in(answer[1]) }).contains(it.says.replace("N", number)) || !answer[1].ends_with("\ncode ${it.code}\n") { wrong.push(answer[1].clone()) }
     if !answer[3].ends_with("\ncode 0\n") { wrong.push("the next one says: ${answer[3]}") }
-    let left = what_stays(before, facts_in(answer[4], moves), [])
-    if !left.is_empty() { left.push("first it said: ${answer[1]}\nand the next one: ${answer[3]}") }
-    wrong.append_move(left)
+    let faults = what_stays(before, facts_in(answer[4], moves), [])
+    if !faults.is_empty() { faults.push("first it said: ${answer[1]}\nand the next one: ${answer[3]}") }
+    wrong.append_move(faults)
     wrong
 }
 
