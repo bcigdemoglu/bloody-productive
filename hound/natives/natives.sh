@@ -1,6 +1,7 @@
 #!/bin/bash
 # New Rust projects, each with one package that compiles C: built, cleaned by Hound eight days later, and built again without a network. Once where
-# they were, and once after somebody has moved them. Only for a machine that gets thrown away, because it changes the clock:
+# they were, once after somebody has moved them, and if CMake ran there, once after somebody moved them right after Hound. Only for a machine that
+# gets thrown away, because it changes the clock:
 #
 #     natives.sh HOUND CARGO '[NAME=VALUE] PACKAGE [--features A,B]'...
 hound=$(realpath "$1") cargo=+$2; shift 2
@@ -36,6 +37,7 @@ sudo -n timedatectl set-ntp false 2> /dev/null
 turn_clock 8
 for at in "$made" "$top/moved"; do echo "$ hound clean $at"; "$hound" clean "$at"; echo "(ended with $?)"; done
 turn_clock -8
+mkdir -p "$top/later"; for name in "${names[@]}"; do [ -z "$(find "$made/$name/target" -name CMakeCache.txt)" ] || cp -a "$made/$name" "$top/later"; done
 
 # Tries it up to three times, because some only fail once.
 tries() {
@@ -53,14 +55,16 @@ done
 # Nobody is at the old place any more.
 mv "$made" "$top/gone"
 bad=0
-printf '\n| Package | CMakeCache.txt | target | Builds again there | Moved | Builds again |\n|---|---|---|---|---|---|\n'
+printf '\n| Package | CMakeCache.txt | target | Builds again there | Moved | Builds again | Moved after Hound |\n|---|---|---|---|---|---|---|\n'
 for i in "${!names[@]}"; do
     name=${names[$i]}; set=(${sets[$i]})
     row="${rows[$i]} | $(tries "$top/moved" "$name" moved "${set[@]}") |"
-    echo "$row"; [[ $row != *'no**'* && $row != *'at try'* ]] || bad=1
+    [[ $row != *'no**'* && $row != *'at try'* ]] || bad=1
+    [ ! -d "$top/later/$name" ] || row+=" $(tries "$top/later" "$name" later "${set[@]}") |"
+    echo "$row"
 done
 echo
-for f in "$logs"/*-here-*.txt "$logs"/*-moved-*.txt; do
+for f in "$logs"/*-here-*.txt "$logs"/*-moved-*.txt "$logs"/*-later-*.txt; do
     [ -f "$f" ] && grep -q "^error" "$f" || continue
     echo "== ${f##*/}"; grep -m6 -i "^error\|CMake Error\|different than\|Does not match\|No such file\|No rule\|cannot find\|could not find" "$f" | cut -c1-400
 done
