@@ -1,10 +1,28 @@
 /// Kills Hound while it deletes, or gets in its way, and looks at what's left.
 namespace hound.strange
 
-/// Makes `old.img`, a little disk with projects that nobody has used for two months, all with the same date
-/// down to the last digit. The packages in the folders of `goes()` may go, those of `native` may not.
-priv const PROJECTS: str = "set -e
-truncate -s 300M old.img; mkfs.ext4 -q -m 0 -N 20000 -O ^has_journal old.img; mkdir now; mount -o loop old.img now
+/// A little Rust project. Cargo keeps what its script writes in `build`, and without that, there's no program. If the
+/// compiler shared its work among several units, there would be 60 more files of the same kind.
+priv const CARGO_TOML: str = "[package]\nname = 'tool'\nedition = '2021'\n[profile.dev]\ncodegen-units = 1\n[profile.dev.build-override]\ncodegen-units = 1"
+priv const BUILD_RS: str = "fn main() { println!(\"cargo:rerun-if-changed=build.rs\"); std::fs::write(std::env::var(\"OUT_DIR\").unwrap() + \"/seven.rs\", \"const SEVEN: u8 = 7;\").unwrap() }"
+priv const MAIN_RS: str = "include!(concat!(env!(\"OUT_DIR\"), \"/seven.rs\")); fn main() { println!(\"{SEVEN}\") }"
+
+/// `build` makes it in the current folder and runs it, first the way Cargo did before version 1.100, and then the way it
+/// does since then. Only after a `change` in the code does it need everything again, and the compiler its notes about the
+/// last time. Rust belongs to whoever typed `sudo`.
+priv const RUST: str = "home=$$(eval echo ~$$SUDO_USER); export PATH=$$home/.cargo/bin:$$PATH RUSTUP_HOME=$${RUSTUP_HOME:-$$home/.rustup} CARGO_HOME=$$PWD/cargo CARGO_INCREMENTAL=1
+build() { for v in 1.99.0 1.101.0; do cargo +$$v build -q --offline 2>&1 && target/debug/tool; done; }
+change() { echo | tee -a build.rs >> src/main.rs; }"
+
+/// What `build` prints if all is well.
+priv const MADE: str = "7\n7"
+
+/// Makes `old.img`, a little disk with projects that nobody has used for two months, all with the same date down to
+/// the last digit. The folders of `goes()` may go, the packages of `native` may not. Its `hash_seed` decides in which order it lists what's in a folder: `tool.d` before
+/// `tool`, `query-cache.bin` before `dep-graph.bin`, and `work-products.bin` last. A Hound that took them in that order would
+/// leave something behind that Cargo, the compiler or the next Hound can't work with.
+priv const PROJECTS: str = "set -e; $RUST
+truncate -s 300M old.img; mkfs.ext4 -q -m 0 -N 20000 -O ^has_journal -E hash_seed=00000023-0000-4000-8000-000000000000 old.img; mkdir now; mount -o loop old.img now
 # After a commit, git tidies up in the background.
 export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=maintenance.auto GIT_CONFIG_VALUE_0=false
 export GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@b GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@b
@@ -27,7 +45,11 @@ tar -czf root/.npm/_cacache/content-v2/sha1/32/b7/8f5244dd70591c2b10e5273f7e604a
 cd home/me/shop; install 20 30; (cd web; install 5 20); save; git worktree add -q ../tree 2> /dev/null
 echo 'gitdir: /home/me/shop/.git/worktrees/tree' > ../tree/.git; echo /home/me/tree/.git > .git/worktrees/tree/gitdir
 cd ../tree; install 10 30; cd ../other; install 10 30; save; cd ../native; install 5 10; mkdir -p node_modules/p2/build/Release; save
-cd ../../..; ago='60 days ago'; find . -xdev -exec touch -h -d \"$$ago\" {} +; find . -xdev -printf \"set_inode_field <%i> ctime $$(date -u -d \"$$ago\" +%Y%m%d%H%M%S)\\nset_inode_field <%i> ctime_extra 0\\n\" > ../dates
+# Beside small projects, this one would make all the room.
+if [ -z \"$$big\" ]; then mkdir -p ../tool/src; cd ../tool; echo \"$CARGO_TOML\" > Cargo.toml; echo '$BUILD_RS' > build.rs; echo '$MAIN_RS' > src/main.rs; echo target > .gitignore; [ \"$$(build)\" = \"$MADE\" ]; save; fi
+# The Rust project looks like a copy: an hour after it was written, everything in it changed.
+cd ../../..; ago=$$(date -d '60 days ago' '+%F %T'); changed() { date -u -d \"$$ago $$1\" '+set_inode_field <%%i> ctime %Y%m%d%H%M%S\\nset_inode_field <%%i> ctime_extra 0\\n'; }
+find . -xdev -exec touch -h -d \"$$ago\" {} +; find . -xdev \\( -path './home/me/tool/*' -printf \"$$(changed '1 hour')\" -o -printf \"$$(changed)\" \\) > ../dates
 cd ..; umount now; debugfs -w -f dates old.img &> /dev/null"
 
 /// The same on a btrfs that's so full that nothing can be moved any more.
@@ -39,9 +61,29 @@ for size in 64M 32M 16M 8M 4M 2M 1M 512K 256K 128K 64K 32K 16K 8K 4K; do while f
 while sync; mv now/home/me/rest0 now/home/me/rest && mv now/home/me/rest now/home/me/rest0; do while mkdir now/home/me/rest$$((n++)); do :; done; done 2> /dev/null
 umount now"
 
-/// The folders whose packages may go, and where git keeps things for each.
+/// The folders that may go, and where each one moves before that. Cargo's `build` goes where it is.
 priv fn goes() -> Vec<(str, str)> {
-    [("home/me/shop/node_modules", "home/me/shop/.git"), ("home/me/shop/web/node_modules", "home/me/shop/.git"), ("home/me/tree/node_modules", "home/me/shop/.git/worktrees/tree"), ("home/me/other/node_modules", "home/me/other/.git")]
+    let all = [("home/me/shop/node_modules", "home/me/shop/.git"), ("home/me/shop/web/node_modules", "home/me/shop/.git"), ("home/me/tree/node_modules", "home/me/shop/.git/worktrees/tree"), ("home/me/other/node_modules", "home/me/other/.git")]
+    for name in ["deps", "incremental", ".fingerprint"] { all.push(("home/me/tool/target/debug/$name", "home/me/tool/target/debug")) }
+    all.push((BUILD.clone(), ""))
+    all
+}
+
+priv const BUILD: str = "home/me/tool/target/debug/build"
+
+/// The folders in `build` in which a script ran, the way Cargo did it before version 1.100 and since then. They stay as
+/// they are.
+priv fn scripts_in(all: Map<str, Fact>) -> Vec<str> {
+    // Such as `build/tool-0123456789abcdef/out` and `build/tool/0123456789abcdef/run`.
+    let depth = BUILD.split("/").len()
+    [std.path.parent(path) ?? "" for path in all.keys_view() if path.starts_with("$BUILD/") && path.ends_with(if path.split("/").len() == depth + 2 { "/out" } else { "/run" })]
+}
+
+/// Which folder has to go with everything in it, and so with `path`, too. A script's folder doesn't, and none around it.
+priv fn goes_with(path: str, scripts: Vec<str>) -> Option<str> {
+    if scripts.any({ s => path == s || path.starts_with("$s/") || s.starts_with("$path/") }) { return .None }
+    let .Some(i) = goes().find_index({ g => path == g.0 || path.starts_with("${g.0}/") }) else { return .None }
+    .Some(goes()[i].0.clone())
 }
 
 /// Something that gets in Hound's way, or that a stopped one has left. `N` stands for the number of the folder in
@@ -52,7 +94,7 @@ priv fn obstacles() -> Vec<Obstacle> {
     [
         Obstacle { about: "a file that nobody may delete, in what a killed Hound left behind", build: "mv now/home/me/shop/node_modules now/home/me/shop/.git/hound-N; chattr +i now/home/me/shop/.git/hound-N/p2/index.js", says: "/home/me/shop/.git/hound-N    couldn't be deleted completely: /home/me/shop/.git/hound-N/p2 (Operation not permitted)\n", code: 1, end: "chattr -i now/home/me/shop/.git/hound-N/p2/index.js" },
         // Its numbers don't tell that it's somebody's own folder, because it's on the same disk.
-        Obstacle { about: "somebody's own folder, mounted in there", build:"mv now/home/me/shop/node_modules now/home/me/shop/.git/hound-N; mount --bind now/home/me/mine now/home/me/shop/.git/hound-N/p2/lib", says: "/home/me/shop/.git/hound-N    couldn't be deleted completely: /home/me/shop/.git/hound-N/p2 (Device or resource busy)\n", code: 1, end: "umount now/home/me/shop/.git/hound-N/p2/lib" },
+        Obstacle { about: "somebody's own folder, mounted in there", build: "mv now/home/me/shop/node_modules now/home/me/shop/.git/hound-N; mount --bind now/home/me/mine now/home/me/shop/.git/hound-N/p2/lib", says: "/home/me/shop/.git/hound-N    packages of a folder in /home/me/shop, left by a stopped \"hound clean\" and maybe changed since. ", code: 0, end: "umount now/home/me/shop/.git/hound-N/p2/lib" },
         Obstacle { about: "an old folder that somebody moved in right before Hound was killed", build: "mv now/home/me/native/node_modules/p1 now/home/me/shop/node_modules/p2/lib; mv now/home/me/shop/node_modules now/home/me/shop/.git/hound-look-N", says: "/home/me/shop/.git/hound-look-N    packages of a folder in /home/me/shop, left by a stopped \"hound clean\" and maybe changed since. \"npm ci\" brings back clean ones where there's a package-lock.json, but no node_modules\n", code: 0, end: "mv now/home/me/shop/.git/hound-look-N now/home/me/shop/.git/hound-N" },
         // In the same second, the next one would leave it alone, because what changes then may change once more.
         Obstacle { about: "what a Hound was just deleting to make room when it was killed", image: "full.img", build: "find now/home/me/shop/node_modules/.cache/tool now/home/me/shop/node_modules/@types/p8 -delete; sleep 1.1", says: "  /home/me/shop/node_modules    \"npm ci\" next to it brings it back from npm's cache\n", code: 0, stays: false, end: "true" },
@@ -60,8 +102,12 @@ priv fn obstacles() -> Vec<Obstacle> {
         // The next one can't know whether that was a Hound or somebody else.
         Obstacle { about: "what a Hound had moved after it made room for that, when it was killed", image: "full.img", build: "find now/home/me/shop/node_modules/p1* now/home/me/shop/node_modules/p3 -delete; mv now/home/me/shop/node_modules now/home/me/shop/.git/hound-look-N", says: "  /home/me/shop/.git/hound-look-N    packages of a folder in /home/me/shop, left by a stopped \"hound clean\" and maybe changed since. \"npm ci\" brings back clean ones where there's a package-lock.json, but no node_modules\n", code: 0, end: "mv now/home/me/shop/.git/hound-look-N now/home/me/shop/.git/hound-N" },
         // That program names something on the drive, but the way there leads through the packages' next place. Nobody may go there.
-        Obstacle { about: "a network drive whose server is gone, and that gets in the way only after a move", build: "(exec -a \"node --folder=/tmp/way/x\" sleep 99) &> /dev/null & ln -s /home/me/shop/.git/hound-look-N/../../../../../proc/fs/nfsd now/tmp/way; exec 9<>/dev/fuse; mount -i -t fuse -o fd=9,rootmode=40000,user_id=0,group_id=0 gone now/proc/fs/nfsd", says: "  /home/me/shop/node_modules    \"npm ci\" next to it brings it back from npm's cache\n", code: 0, stays: false, end: "kill $$!; exec 9>&-; sleep 1.1" },
+        Obstacle { about: "a network drive whose server is gone, and that gets in the way only after a move", build: "(exec -a \"node --folder=/tmp/way/x\" sleep 99) &> /dev/null & ln -s /home/me/shop/.git/hound-look-N/../../../../../proc/fs/nfsd now/tmp/way; exec 9<>/dev/fuse; mount -i -t fuse -o fd=9,rootmode=40000,user_id=0,group_id=0 gone now/proc/fs/nfsd", says: "  /home/me/shop/node_modules    \"npm ci\" next to it brings it back from npm's cache\n", code: 0, stays: false, end: "kill -KILL $$!; exec 9>&-; sleep 1.1" },
         Obstacle { about: "a sandbox in which git's folder is read-only", build: "mount --bind now/home/me/shop/.git now/home/me/shop/.git; mount -o remount,bind,ro now/home/me/shop/.git", says: "/home/me/shop/node_modules    Hound isn't allowed to write into /home/me/shop/.git\n", code: 0, end: "umount now/home/me/shop/.git" },
+        Obstacle { about: "the same around what Cargo made, which doesn't need git's folder", build: "words=/home/me/tool; mount --bind now/home/me/tool/.git now/home/me/tool/.git; mount -o remount,bind,ro now/home/me/tool/.git", says: "  /home/me/tool/target/debug/build    \"cargo build\" makes it again (whoever started Hound works in there)\n", code: 0, stays: false, end: "words=; umount now/home/me/tool/.git" },
+        Obstacle { about: "a build that another project shares through a link, and somebody works in that one", build: "ln -s ../tool/target now/home/me/other; ${LATER.replace("now/home/me/tool", "now/home/me").replace("2 hours", "60 days")}
+(cd now/home/me/other; exec sleep 99) &> /dev/null & true", says: "/home/me/tool/target/debug/build    sleep (process ", code: 0, end: "kill -KILL $$!; sleep 1.1" },
+        Obstacle { about: "only Cargo's `build`, on a disk without room to move anything", image: "full.img", build: "words=/home/me/tool/target/debug/build", says: "  /home/me/tool/target/debug/build    \"cargo build\" makes it again\n", code: 0, stays: false, end: "words=" },
     ]
 }
 
@@ -85,14 +131,19 @@ priv fn facts_in(list: str, moves: Vec<(str, str)>) -> Map<str, Fact> {
 }
 
 /// What `script` prints about a fresh copy of the disk `image`, in parts. In there, `clean` runs `hound
-/// clean`, and `list` says what's on the disk. The folder `dir` has the images and Hound. Linux may still be busy with the last
-/// copy for a moment. It would write into this one then, or refuse it, because on a btrfs both are the same disk to it.
+/// clean` with these `words`, `list` says what's on the disk, and `leave` lets go of it. That can take a moment, because Hounds in other copies look into
+/// the folder of every program. The folder `dir` has the images and Hound. Linux may still be busy with the last copy for a moment. It would write into this one then, or refuse it, because on a btrfs both are the same disk to it.
 priv fn on_a_copy(dir: str, image: str, script: str) -> Vec<str> needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
-    bash("cd $dir; for n in {1..500}; do [ \"$$(losetup -j now.img 2> /dev/null)\" ] || break; sleep 0.01; done; cp --sparse=always $image now.img; mount -o loop now.img now 2> /dev/null || { sleep 1; mount -o loop now.img now; }; mount --bind hound now/hound; mount -t proc proc now/proc
-        clean() { \"$$@\" env -i HOME=/root unshare --mount --root=now --wd=/ /hound clean 2>&1; }
+    // Whatever starts with mounts of its own gets a copy of all the others. So if another copy runs at the same time, it
+    // could keep this disk in use after its end.
+    let alone = std.sys.argv_command(["unshare", "--mount", "bash", "-c", "cd $dir; $LET_GO; cp --sparse=always $image now.img; mount -o loop now.img now 2> /dev/null || { sleep 1; mount -o loop now.img now; }; mount --bind hound now/hound; mount -t proc proc now/proc
+        clean() { \"$$@\" env -i HOME=/root unshare --mount --root=now --wd=/ /hound clean $$words 2>&1; }
+        leave() { for i in {1..500}; do umount -R now 2> /dev/null && return; sleep 0.01; done; umount -R now; }
         list() { find now -xdev \\( -path now/proc -o -path now/hound \\) -prune -o -printf '%P\\t%y %i %U %m\\t%s %T@ %C@\\n'; echo ----; }
         $script
-        umount -R now")?.split("----\n")
+        leave"])
+    alone.stdout = .Capture
+    std.sys.Process.run(alone)?.stdout.split("----\n")
 }
 
 /// Starts a cleaning, and waits until it changes something. That's always in `shop` first, and `s` is
@@ -100,39 +151,149 @@ priv fn on_a_copy(dir: str, image: str, script: str) -> Vec<str> needs { std.sys
 priv const BEGIN: str = "clean exec > /dev/null & p=now/home/me/shop
     while [ -e /proc/$$! ] && [ -d $$p/node_modules ] && ! [ $$p/node_modules -nt $$p/package.json ]; do :; done; s=$${EPOCHREALTIME/[.,]}"
 
+/// What the next Hound says about a `build` in which a killed one was at work.
+priv const WAITS: str = "/$BUILD    changed just now, such as by a stopped \"hound clean\", needs an hour without use\n"
+
+/// Another folder for one of four that work at once. For whoever works in there, it's in the place of the one where the project was built, because
+/// elsewhere, the compiler doesn't believe what it has noted in `incremental`.
+priv fn in_hand(dir: str, hand: u64) -> str { "$dir; mount --bind hand$hand .; cd $dir" }
+
+/// Everything that kills Hound at some moment in there, or builds beside it, four of them at once. Two copies of the same btrfs can't be mounted at once.
+priv fn kill_everywhere(dir: str) -> Vec<(str, Vec<str>)> needs { std.sys.Process, std.tasks.Tasks } {
+    let told = std.tasks.par_map_dynamic([0u64, 1, 2, 3], 1) { hand =>
+        let (here, mine): (str, Vec<(str, Vec<str>)>) = (in_hand(dir, hand), [])
+        try {
+            match hand {
+                // These free so little that there's hardly ever room for a new name, not even when all packages are gone.
+                0 => { mine.push(kill_often("$dir/small", "full.img", 50, ", with small projects and no room for a new name")?); mine.push(build_meanwhile(here, 40)?) },
+                1 => mine.push(kill_often(here, "full.img", 100, ", with no room for a new name")?),
+                // Two different numbers, so that these aren't the same moments twice.
+                _ => mine.push(kill_often(here, "old.img", if hand == 2 { 99 } else { 101 }, "")?),
+            }
+        } catch { std.sys.IoError { path, kind } => mine.push(("what kills Hound", ["$path: $kind"])), std.sys.Nonzero { output } => mine.push(("what kills Hound", [output.stderr.clone()])) }
+        mine
+    }
+    let all: Vec<(str, Vec<str>)> = []
+    for mine in told { std.Vec.append_cloned(mut all, mine) }
+    all
+}
+
 /// Lets Hound finish once, and then kills it at `times` moments, spread evenly from its first change to its
-/// end. Says how often some of the folders were still there, and adds what's wrong.
-priv fn kill_often(dir: str, image: str, times: u64, mut faults: Vec<str>) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+/// end. Says how often some of the folders were still there, and what's wrong. Every tenth time, somebody builds
+/// the Rust project right after that, if there's one.
+priv fn kill_often(dir: str, image: str, times: u64, note: str) -> (str, Vec<str>) needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let faults: Vec<str> = []
     let (before, moves) = whole(dir, image)?
+    let scripts = scripts_in(before)
     let is_full = image == "full.img"
     let whole_run = on_a_copy(dir, image, "$BEGIN; wait; echo $$(($${EPOCHREALTIME/[.,]} - s)); echo ----; list")?
     faults.append_move(what_stays(before, facts_in(whole_run[1], moves), []))
     let took = whole_run[0].trim().parse_u64() ?? 0
-    let (middle, halves, stays) = (0u64, 0u64, 0u64)
+    let (middle, halves, stays, waits, builds) = (0u64, 0u64, 0u64, 0u64, 0u64)
     for n in 0..times {
         let at = took * n / times
-        let answer = on_a_copy(dir, image, "$BEGIN; while [ $$(($${EPOCHREALTIME/[.,]} - s)) -lt $at ]; do :; done; kill -KILL $$!; wait; list; clean; echo code $$?; echo ----; list")?
+        let kill = "$BEGIN; while [ $$(($${EPOCHREALTIME/[.,]} - s)) -lt $at ]; do :; done; kill -KILL $$!; wait"
+        if n % 10 == 5 && before.contains_str("home/me/tool") {
+            let says = on_a_copy(dir, image, "$kill; find now/home/me -maxdepth 1 -name 'rest*' -delete; $RUST; (cd now/home/me/tool; build; change; build)")?[0].trim()
+            if says != "$MADE\n$MADE" { faults.push("killed after $at of $took microseconds, and then somebody built: $says") }
+            builds += 1
+        }
+        let answer = on_a_copy(dir, image, "$kill; list; clean; echo code $$?; echo ----; list")?
         let after = facts_in(answer[0], moves)
         let half: Vec<str> = []
         let wrong = compare(before, after, is_full, mut half)
-        if goes().any({ g => after.contains_str(g.0) }) { middle += 1 }
+        if after.keys_view().any({ path => goes_with(path, scripts) is .Some(_) }) { middle += 1 }
         if !half.is_empty() { halves += 1 }
         if !answer[1].ends_with("\ncode 0\n") { wrong.push("the next one says: ${answer[1]}") }
         // If packages went in their place, the next one can't know who did that. So it can leave their folder
         // alone, but it has to say so.
-        let told = parts_of(answer[1])
-        let may_stay = if is_full && told.len() == 2 { moves.filter({ m => told[1].contains(" /${m.0} ") || told[1].contains(" /${m.1} ") }).map({ m => m.1.clone() }) } else { [] }
+        let left = left_in(answer[1])
+        let may_stay = if is_full { moves.filter({ m => left.contains(" /${m.0} ") || left.contains(" /${m.1} ") }).map({ m => m.1.clone() }) } else { [] }
         if !may_stay.is_empty() { stays += 1 }
+        // Nobody can know who did that to a `build`, either.
+        if left.contains(WAITS) { may_stay.push(BUILD.clone()); waits += 1 }
         wrong.append_move(what_stays(before, facts_in(answer[2], moves), may_stay))
         if !wrong.is_empty() { faults.push("killed after $at of $took microseconds: ${wrong[0]}") }
     }
-    "$times kills, $middle of them before the last folder was gone${if is_full { ". $halves left half a package, and after $stays the next one left something for a person" } else { "" }}"
+    ("$times kills, $middle of them before the last folder was gone, and $builds times somebody built right after one. After $waits, what was left of a `build` had to wait${if is_full { ". $halves left half a package, and after $stays the next one left something for a person" } else { "" }}$note", faults)
 }
 
-/// What a page says has gone, and then what it says about the rest, if there's any.
-pub fn parts_of(page: str) -> Vec<str> {
-    let wrong = "\nSomething went wrong with these"
-    page.split(if page.contains(wrong) { wrong } else { "\nHound leaves these alone" })
+/// Two hours pass on a copy: whatever was just written or changed in the Rust project is that old then. A folder that only moved keeps its date of
+/// writing, and for what Cargo made, dates of reading don't count.
+priv const LATER: str = "find now/home/me/tool -newermt '1 hour ago' -exec touch -h -m -d '2 hours ago' {} +; find now/home/me/tool -newerct '1 hour ago' -printf \"set_inode_field <%i> ctime $$(date -u -d '2 hours ago' +%Y%m%d%H%M%S)\\n\" > dates
+leave; $LET_GO; debugfs -w -f dates now.img &> /dev/null; mount -o loop now.img now; mount --bind hound now/hound; mount -t proc proc now/proc
+find now/home/me/tool -newerct '1 hour ago' -printf 'The test says that this is still new: %P, written %t, changed %c\n'"
+
+/// Waits until Linux has let go of the last disk.
+priv const LET_GO: str = "for n in {1..500}; do [ \"$$(losetup -j now.img 2> /dev/null)\" ] || break; sleep 0.01; done"
+
+/// Kills Hound right after each single thing that it moves or deletes in the Rust project. Whatever is left, both kinds of
+/// Cargo have to get along with it, without the internet. And two hours later, the next Hound has to take all of it. The
+/// third time, nothing can move, as on a full disk, so everything goes where it is.
+priv fn kill_after_each(dir: str) -> (str, Vec<str>) needs { std.sys.Process, std.tasks.Tasks } fails { std.sys.IoError, std.sys.Nonzero } {
+    let faults: Vec<str> = []
+    let (before, moves) = whole(dir, "old.img")?
+    let others = [g.0.clone() for g in goes() if !g.0.contains("/tool/")]
+    let counts: Vec<str> = []
+    for (about, call, more) in [("moves", "renameat", ""), ("deletions", "unlinkat", ""), ("deletions on a disk without room for a move", "unlinkat", "-e inject=renameat:error=ENOSPC")] {
+        // With a single processor, Hound does one after the other, always in the same order.
+        let clean = "words=/home/me/tool; clean taskset -c 0 strace -f -qq -o calls -e trace=renameat,unlinkat $more"
+        let calls = on_a_copy(dir, "old.img", "$clean > /dev/null; grep $call calls")?[0].trim().lines().map { line => line.ends_with(" = 0") }
+        let moments = [n + 1 for n in 1..calls.len() if calls[n - 1]]
+        let says = std.tasks.par_map_dynamic([0u64, 1, 2, 3], 1) { hand =>
+            let (here, wrong): (str, Vec<str>) = (in_hand(dir, hand), [])
+            for i in 0..moments.len() {
+                if i % 4 != hand { continue }
+                let kill = "$clean -e inject=$call:signal=KILL:when=${moments[i]} > /dev/null; [ $$? = 137 ] || echo it is still alive"
+                let fault = try {
+                    let says = on_a_copy(here, "old.img", "$kill; $RUST; (cd now/home/me/tool; build; change; build)")?[0].trim().clone()
+                    let later = on_a_copy(here, "old.img", "$kill; $LATER; clean; echo ----; list")?
+                    let stays = what_stays(before, facts_in(later[1], moves), others)
+                    if says != "$MADE\n$MADE" { "and then somebody built: $says" } else if !stays.is_empty() { "and two hours later, ${stays[0]}: ${later[0]}" } else { "" }
+                } catch { std.sys.IoError { path, kind } => "$path: $kind", std.sys.Nonzero { output } => output.stderr.clone() }
+                if !fault.is_empty() { wrong.push("killed before the ${moments[i]}th $call, $fault") }
+            }
+            wrong
+        }
+        for wrong in says { faults.append_move(wrong.clone()) }
+        counts.push("${moments.len()} $about")
+    }
+    ("a kill right after each of ${std.text.join(counts, " and ")}, and then somebody builds, or the next Hound comes", faults)
+}
+
+/// Builds the Rust project at `times` moments, spread evenly from Hound's start to its end, and once more after that.
+/// Both have to work, whatever Hound does with it meanwhile. Says how often it left something alone because of that.
+priv fn build_meanwhile(dir: str, times: u64) -> (str, Vec<str>) needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let faults: Vec<str> = []
+    let took = on_a_copy(dir, "old.img", "s=$${EPOCHREALTIME/[.,]}; clean > /dev/null; echo $$(($${EPOCHREALTIME/[.,]} - s))")?[0].trim().parse_u64() ?? 0
+    let left = 0u64
+    for n in 0..times {
+        let at = took * n / times
+        let answer = on_a_copy(dir, "old.img", "$RUST; s=$${EPOCHREALTIME/[.,]}; clean > page & while [ $$(($${EPOCHREALTIME/[.,]} - s)) -lt $at ]; do :; done; (cd now/home/me/tool; build; echo ----; change; build); echo ----; wait; cat page")?
+        if answer[0].trim() != MADE || answer[1].trim() != MADE { faults.push("built after $at of $took microseconds: ${answer[0]}${answer[1]}${answer[2]}") }
+        if !left_in(answer[2]).is_empty() { left += 1 }
+    }
+    ("$times builds while Hound cleans, and $left times it left something alone because of that", faults)
+}
+
+/// What's wrong if somebody has brought back an old file that a build script made, long after the project was copied. That
+/// file's date of writing doesn't tell.
+priv fn check_old_file(dir: str) -> Vec<str> needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let page = on_a_copy(dir, "old.img", "touch -d '70 days ago' now/home/me/tool/target/debug/build/tool-*/out/seven.rs; words=/home/me/tool; clean")?[0].clone()
+    if page.contains("/out/seven.rs is newer than its build script's last full run\n") { [] } else { [page] }
+}
+
+/// What a page says has gone. Everything from the first of these headings on is about the rest.
+pub fn gone_in(page: str) -> str {
+    let end = page.len()
+    for heading in ["\nSomething went wrong with these", "\nHound leaves these alone", "\nThese stay, "] { end = std.num.min(end, page.find(heading) ?? end) }
+    page[..end].clone()
+}
+
+/// What a page says about the rest. It's nothing if that only waits for its name, because every disk here has such a project.
+pub fn left_in(page: str) -> str {
+    let rest = page[gone_in(page).len()..]
+    if rest.starts_with("\nThese stay, ") { "" } else { rest.clone() }
 }
 
 /// What's wrong when Hound cleans with this in its way, and once more without it.
@@ -143,10 +304,12 @@ priv fn check_with(it: Obstacle, dir: str) -> Vec<str> needs { std.sys.Process }
     let before = facts_in(answer[0], moves)
     let wrong = compare(before, facts_in(answer[2], moves), false, mut [])
     // Whatever is still there may not stand under "Deleted".
-    let told = parts_of(answer[1])
-    if it.stays != (told.len() == 2) || !told[told.len() - 1].contains(it.says.replace("N", number)) || !answer[1].ends_with("\ncode ${it.code}\n") { wrong.push(answer[1].clone()) }
+    let left = left_in(answer[1])
+    if it.stays == left.is_empty() || !(if it.stays { left } else { gone_in(answer[1]) }).contains(it.says.replace("N", number)) || !answer[1].ends_with("\ncode ${it.code}\n") { wrong.push(answer[1].clone()) }
     if !answer[3].ends_with("\ncode 0\n") { wrong.push("the next one says: ${answer[3]}") }
-    wrong.append_move(what_stays(before, facts_in(answer[4], moves), []))
+    let faults = what_stays(before, facts_in(answer[4], moves), [])
+    if !faults.is_empty() { faults.push("first it said: ${answer[1]}\nand the next one: ${answer[3]}") }
+    wrong.append_move(faults)
     wrong
 }
 
@@ -160,7 +323,7 @@ priv fn whole(dir: str, image: str) -> (Map<str, Fact>, Vec<(str, str)>) needs {
 
 priv fn moves_in(all: Map<str, Fact>) -> Vec<(str, str)> {
     let moves: Vec<(str, str)> = []
-    for step in ["", "look-"] { for (folder, git) in goes() { if all.get_view(folder) is .Some(f) { moves.push(("$git/hound-$step${f.id.split(" ")[1]}", folder.clone())) } } }
+    for step in ["", "look-"] { for (folder, git) in goes() { if folder != BUILD && all.get_view(folder) is .Some(f) { moves.push(("$git/hound-$step${f.id.split(" ")[1]}", folder.clone())) } } }
     moves
 }
 
@@ -169,34 +332,48 @@ priv fn moves_in(all: Map<str, Fact>) -> Vec<(str, str)> {
 priv fn what_stays(before: Map<str, Fact>, after: Map<str, Fact>, may_stay: Vec<str>) -> Vec<str> {
     let wrong: Vec<str> = []
     for fault in compare(before, after, !may_stay.is_empty(), mut []) { wrong.push("at the end, $fault") }
-    for path in after.keys_view() { if goes().any({ g => (path == g.0 || path.starts_with("${g.0}/")) && !may_stay.contains(g.0) }) { wrong.push("$path is left at the end"); break } }
+    let scripts = scripts_in(before)
+    for i in 0..after.len() {
+        let path = after.keys_view()[i]
+        let .Some(folder) = goes_with(path, scripts) else { continue }
+        // If Hound was killed right at the end, there can be an empty folder in `build`. Then the next one sees nothing to do.
+        if may_stay.contains(folder) || path.starts_with("$BUILD/") && after.values_view()[i].id.starts_with("d") { continue }
+        wrong.push("$path is left at the end")
+        break
+    }
     wrong
 }
 
-/// What a stopped Hound may not leave behind. Every folder has to be whole in its place, or whole or in
+/// What a stopped Hound may not leave behind. Every folder but `build` has to be whole in its place, or whole or in
 /// parts where Hound moved it, and nothing else may have changed. If the disk has no room for a move,
 /// packages go one by one, and `half` gets the one that's half gone.
 priv fn compare(before: Map<str, Fact>, after: Map<str, Fact>, is_full: bool, mut half: Vec<str>) -> Vec<str> {
     let wrong: Vec<str> = []
+    let scripts = scripts_in(before)
+    let names: Map<str, u64> = Map.new()
+    for f in before.values_view() { let count = names.get_cloned(f.id) ?? 0; names.insert(f.id.clone(), count + 1) }
     for i in 0..after.len() {
         let path = after.keys_view()[i]
         let fact = after.values_view()[i]
         let .Some(was) = before.get_view(path) else { wrong.push("$path is new"); continue }
         // The dates of a folder change when something in it goes, and those of a file when its other name does.
-        let is_around = path.ends_with("/twin.js") || fact.id.starts_with("d") && goes().any({ g => path == g.0 || path.starts_with("${g.0}/") || path == g.1 || g.0 == "$path/node_modules" })
+        let is_around = (names.get_cloned(fact.id) ?? 0) > 1 || fact.id.starts_with("d") && goes().any({ g => path == g.0 || path.starts_with("${g.0}/") || path == g.1 || g.0 == "$path/node_modules" }) && !scripts.any({ s => path == s || path.starts_with("$s/") })
         if fact.id != was.id || (fact.rest != was.rest && !is_around) { wrong.push("$path has changed") }
     }
     for path in before.keys_view() {
         if after.contains_str(path) { continue }
-        let .Some(i) = goes().find_index({ g => path == g.0 || path.starts_with("${g.0}/") }) else { wrong.push("$path is gone"); continue }
-        let folder = goes()[i].0.clone()
+        let .Some(folder) = goes_with(path, scripts) else { wrong.push("$path is gone"); continue }
         // It's all gone, or Hound moved it.
         let is_going = match after.get_view(folder) { .Some(f) => f.is_moved, .None => true }
-        if is_going { continue }
+        if is_going || folder == BUILD { continue }
         let short = path[folder.len() + 1..].clone()
         let package = "$folder/${short.split("/")[0]}"
         if !is_full { wrong.push("$path is gone, but its folder hasn't moved") }
         else if after.contains_str(package) && !half.contains(package) { half.push(package) }
+        // As long as a package has this, npm believes that it's whole.
+        let at = std.path.parent(path) ?? ""
+        while at != folder && !before.contains_str("$at/package.json") { at = std.path.parent(at) ?? "" }
+        if after.contains_str("$at/package.json") { wrong.push("$path is gone, but not its package.json") }
     }
     if half.len() > 1 { wrong.push("${half[0]} and ${half[1]} are both half gone") }
     wrong

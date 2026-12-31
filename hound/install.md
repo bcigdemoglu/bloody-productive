@@ -1,6 +1,6 @@
 # Get Hound
 
-**[Hound](https://github.com/bloody-productive/bloody-productive/blob/main/Hound.md) intends to become the standard filesystem maintenance tool for autonomous agents.** So far, it shows what fills a disk, and deletes what can come back: npm’s packages. It’s for AI agents, and for people too.
+**[Hound](https://github.com/bloody-productive/bloody-productive/blob/main/Hound.md) intends to become the standard filesystem maintenance tool for autonomous agents.** So far, it shows what fills a disk, and deletes what can come back: npm’s packages, most of what Cargo builds, and what’s old in Go’s build cache. It’s for AI agents, and for people too.
 
 ## Install it and tell your agents
 
@@ -20,7 +20,7 @@ Then put this line into your `AGENTS.md` or `CLAUDE.md`. If you need `npx`, writ
 Disk full? Type `hound`. It shows what fills the disk and changes nothing. `hound clean` deletes only what this machine can make again, unless it's in use. Not installed? `npm install -g @bloody-productive/hound`. Ask before you make room any other way.
 ```
 
-With this line, your agents may type `hound clean` without asking you, and that looks at the whole machine. If they name a project, such as `hound clean ~/projects/shop`, Hound is [less strict](https://github.com/bloody-productive/bloody-productive/blob/main/Hound.md#what-goes), and also deletes packages that npm has to download again. It can then miss a change of yours in them. If you’d rather be asked, add “Ask before `hound clean`, too.” If git also takes that file to cloud machines, where nobody has to ask, add “On a Mac, ask before `hound clean`, too.” instead. In Codex’s sandbox, it deletes nothing, because Hound may not write into `.git` there. Then type it yourself.
+With this line, your agents may type `hound clean` without asking you, and that looks at the whole machine. If they name a project, such as `hound clean ~/projects/shop`, Hound is [less strict](https://github.com/bloody-productive/bloody-productive/blob/main/Hound.md#what-goes), and also deletes packages that npm has to download again. It can then miss a change of yours in them. If you’d rather be asked, add “Ask before `hound clean`, too.” If git also takes that file to cloud machines, where nobody has to ask, add “On a Mac, ask before `hound clean`, too.” instead. In Codex’s sandbox, it deletes no packages, because Hound may not write into `.git` there, and on Linux, it can’t see who uses them. Then type it yourself.
 
 For cloud agents, your line belongs into the setup of their machine, and in a Dockerfile above `USER`. Once the disk is full, there may be no room left to install anything. A Dockerfile without npm only needs this. On ARM, write `aarch64` instead of `x86_64`:
 
@@ -28,7 +28,7 @@ For cloud agents, your line belongs into the setup of their machine, and in a Do
 ADD --chmod=755 https://github.com/bloody-productive/bloody-productive/releases/latest/download/hound-Linux-x86_64 /usr/local/bin/hound
 ```
 
-Then type `hound`, without `sudo`. It changes nothing, and its last line says what to do next. What `hound clean` deletes comes back with `npm ci` in the folder where it was, usually without the internet. [What can get in the way](https://github.com/bloody-productive/bloody-productive/blob/main/hound/checks.md#what-it-cant-see) is mostly a package’s own install script.
+Then type `hound`, without `sudo`. It changes nothing, and its last line says what to do next. What `hound clean` deletes comes back with `npm ci` in the folder where it was, or in a Rust project with `cargo build`, usually without the internet. Go makes what it misses by itself. [What can get in the way](https://github.com/bloody-productive/bloody-productive/blob/main/hound/checks.md#what-it-cant-see) is mostly a package’s own install or build script.
 
 If something goes wrong, [tell us](https://github.com/bloody-productive/bloody-productive/issues). `hound feedback` shows that address, too.
 
@@ -73,12 +73,16 @@ When Hound then says `hound clean`, type the path instead, such as `/dev/shm/hou
 
 ## What’s new
 
-**0.1.1.** To get it, type the same line as above, or `brew upgrade hound`.
+**0.3.0.** To get it, type the same line as above, or `brew upgrade hound`.
 
-- `hound` says once, above its list, that a person decides. Before, nearly every line did.
-- It’s more than a tenth smaller.
-- It notices more of those who use a project’s packages from somewhere else: in a copy where a whole part of the project is only a link, from hundreds of folders down, or through a link to a single tool.
-- Files that somebody made odd on purpose can’t hold it up as long any more.
+- It also clears Go’s build cache of whatever nobody has needed for a week. On a nearly full disk, or if you name the cache, that’s an hour, or a day while Go is running.
+- It notices a few more ways in which something uses a project’s packages, such as a link to all of npm’s folder, or a submodule whose files are somewhere else.
+
+**0.2.0**
+
+- It also clears most of what Cargo builds. In 13 known Rust projects, that was 79% of `target`. Finished programs stay, and `cargo build` makes the rest again, usually without the internet.
+- It finds npm’s cache if somebody has moved it, so more packages can go.
+- It looks more closely at what a stopped `hound clean` left, before it deletes that.
 
 ## What Hound wants to be
 
@@ -96,7 +100,7 @@ GitHub builds every file in public and signs which commit it came from. Its own 
 gh attestation verify hound-Linux-x86_64 --repo bloody-productive/bloody-productive
 ```
 
-Or trust nobody and build it yourself. The same commit gives the same bytes, so get [our repo](https://github.com/bloody-productive/bloody-productive) and go to the release’s commit, such as with `git checkout hound-v0.1.0`. Then type what GitHub runs, too. It takes Ubuntu 24.04, and the second line gets the right version of [Blood](https://github.com/anomalyco/blood):
+Or trust nobody and build it yourself. The same commit gives the same bytes, so get [our repo](https://github.com/bloody-productive/bloody-productive) and go to the release’s commit, such as with `git checkout hound-v0.3.0`. Then type what GitHub runs, too. It takes Ubuntu 24.04, and the second line gets the right version of [Blood](https://github.com/anomalyco/blood):
 
 ```sh
 sudo apt-get install --update --no-install-recommends clang lld musl-dev libgcc-14-dev

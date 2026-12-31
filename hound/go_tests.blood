@@ -1,0 +1,215 @@
+namespace hound
+
+/// Makes a Go cache at `$a/go`: a result of the compiler with its note, a tool in a folder of its own, one result from a time still to come, and what isn't
+/// one of Go's. `$$z` stands for the 62 digits that all of them have behind the first two. Then does `change` in `$a`.
+priv fn make_go(a: str, change: str) needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError, std.sys.Nonzero } {
+    let _ = bash("set -e; cd '$a'; z=$$(printf %062d 0); mkdir -p go/{a1,b2,c3,fuzz/shop}; cd go
+echo 'This directory holds cached build artifacts from the Go build system.
+Run \"go clean -cache\" if the directory is getting too large.' > README; echo 1 > trim.txt
+mkdir c3/c3$$z-d; for f in a1/a1$$z-d c3/c3$$z-d/tool b2/b2$$z-d; do head -c 2097152 /dev/urandom > $$f; done; echo v1 > a1/a1$${z#0}1-a; touch -t 203001010000 b2/b2$$z-d
+for f in a1/{notes.txt,b2$$z-d,a1$$z-x,a1$${z#0}-d,a1$${z#0}F-d} fuzz/shop/a1$$z-d; do echo mine > $$f; done
+cd ..; $change")?
+}
+
+/// What's left of it, with each name's 62 digits as `~`.
+priv fn left_in(a: str) -> Vec<str> needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError, std.sys.Nonzero } { bash("cd '$a/go'; z=$$(printf %062d 0); find . ! -name . | sed \"s/$$z/~/g; s,^[.]/,,\" | LC_ALL=C sort")?.split_whitespace() }
+
+priv fn numbers(old: Old) -> str { "${old.bytes} ${old.by_name} ${old.code}" }
+
+test "in Go's cache goes what nobody has needed for a day, and nothing else" {
+    provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        let a = t.path().clone()
+        // The second tool is what a stopped Hound leaves.
+        make_go(a, "z=$$(printf %062d 0); cp -R go/c3/c3$$z-d go/c3/c31$${z#0}-a")?
+        let zeros = "0".repeat(61)
+        let stays: Vec<str> = ["README", "a1", "a1/a1$zeros-d", "a1/a1${zeros}F-d", "a1/a1~-x", "a1/b2~-d", "a1/notes.txt", "b2", "b2/b2~-d", "c3", "fuzz", "fuzz/shop", "fuzz/shop/a1~-d", "trim.txt"]
+        let go = bytes_of("$a/go")
+        // Go's dates can be an hour old.
+        for hours in [1i64, 24] { assert numbers(quiet_machine(a, hours).old_in(go, 25, true)) == "0 0 0" }
+        assert left_in(a)?.len() == stays.len() + 6
+        let m = quiet_machine(a, 26)
+        let old = m.old_in(go, 25).bytes
+        // The one result that's old enough, its note, and both tools with their folders.
+        assert old >= 3 * 2097152 && old < 3 * 2097152 + 200000 && left_in(a)?.len() == stays.len() + 6
+        // An hour more, and that's too long. Whoever names it needs less.
+        assert numbers(m.old_in(go, 27)) == "0 $old 0"
+        assert "${numbers(m.old_in(go, 25, true))} ${std.text.join(left_in(a)?, " ")}" == "$old $old 0 ${std.text.join(stays, " ")}"
+        assert numbers(m.old_in(go, 25)) == "0 0 0"
+    }
+}
+
+test "Go's cache waits for a quiet week, unless somebody names it or its disk is nearly full" {
+    provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        let a = t.path().clone()
+        let _ = bash("mkdir '$a/go'")?
+        let (go, m) = (bytes_of("$a/go"), quiet_machine(a, 1))
+        let dev = number_at(go).dev
+        let named = [Machine { named: bytes_of(name), ..m.clone() } for name in [a.clone(), "$a/go", "$a/go/a1", "$a/g"]]
+        assert m.go_hours(go, dev) == 169 && named.map({ n => n.go_hours(go, dev) }) == [2, 2, 169, 169]
+        let _ = m.full.insert(dev)
+        assert m.go_hours(go, dev) == 2 && m.go_hours(go, dev + 1) == 169
+        // What a build has found in there, it may still need after hours.
+        // Whoever has their home folder in git hasn't named everything in there.
+        let wide = Machine { is_wide: true, named: bytes_of(a), ..m.clone() }
+        assert wide.go_hours(go, dev + 1) == 169
+        for (who, hours) in [("gopls (process 5)", 2i64), ("go (process 5)", 25)] {
+            m.using.insert(FileId { dev: 0, ino: 5 }, who.clone())
+            assert m.go_hours(go, dev) == hours && m.go_hours(go, dev + 1) == 169
+        }
+    }
+}
+
+test "a result stays as long as a note that names it, although its own date is old" {
+    provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        let (a, z) = (t.path().clone(), "0".repeat(61))
+        // The first note is old, the last one new. The others are new and name nothing: one isn't called like a note, and one is too short.
+        make_go(a, "f() { printf 'v1 %s %s %20d %20d\\n' b2$$z $$1 5 6; }; cd go/b2; z=$$(printf %062d 0); f c3$$z > b2$${z#0}2-a; f c3$$z > note; echo v1 b2$$z c3$$z > b2$${z#0}4-a; f a1$$z > b2$${z#0}5-a
+            touch -t 203001010000 note b2$${z#0}4-a b2$${z#0}5-a")?
+        let go = bytes_of("$a/go")
+        assert quiet_machine(a, 26).old_in(go, 25, true).code == 0
+        let left = left_in(a)?
+        assert left.contains("a1/a1~-d") && !left.contains("c3/c3~-d") && !left.contains("a1/a1${z}1-a") && !left.contains("b2/b2${z}2-a")
+        // Without that note, the result goes. But one that Hound can't read could name anything.
+        let _ = bash("cd '$a'; mv go/b2/b2${z}5-a .; head -c 9999 /dev/zero > go/b2/b2${z}7-a; ln -s /nowhere go/b2/b2${z}6-a; touch -h -t 203001010000 go/b2/b2${z}[67]-a")?
+        assert quiet_machine(a, 26).old_in(go, 25, true).doubt == "Hound can't read all of its notes" && left_in(a)?.contains("a1/a1~-d")
+        let _ = bash("cd '$a'; mv go/b2/b2${z}6-a .")?
+        assert quiet_machine(a, 26).old_in(go, 25, true).bytes >= 2097152 && !left_in(a)?.contains("a1/a1~-d")
+    }
+}
+
+test "a program in Go's cache stays with whatever it has saved beside itself" {
+    provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
+        for (change, stays) in [("true", false), ("echo mine > c3/c3$$z-d/orders.db", true), ("mkdir c3/c3$$z-d/data", true), ("touch -t 203001010000 c3/c3$$z-d/tool", true), ("mv c3/c3$$z-d/tool ..", false)] {
+            let t = std.r#test.TempDir.with_prefix("hound")?
+            defer { std.r#test.TempDir.close_quiet(move t) }
+            let a = t.path().clone()
+            make_go(a, "cd go; z=$$(printf %062d 0); $change")?
+            assert quiet_machine(a, 26).old_in(bytes_of("$a/go"), 25, true).code == 0
+            assert "$change ${left_in(a)?.contains("c3/c3~-d")}" == "$change $stays"
+        }
+    }
+}
+
+test "what runs from Go's cache, or has it open, keeps it" {
+    provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        let a = t.path().clone()
+        make_go(a, "")?
+        let (go, z) = (bytes_of("$a/go"), "0".repeat(62))
+        let m = quiet_machine(a, 26)
+        for used in ["a1/a1$z-d", "c3/c3$z-d/tool"] { m.using.insert(id_of("$a/go/$used")?, "tool (process 5)") }
+        assert m.old_in(go, 25, true).code == 0
+        let left = left_in(a)?
+        assert left.contains("a1/a1~-d") && left.contains("c3/c3~-d/tool") && !left.contains("a1/a1${"0".repeat(61)}1-a")
+    }
+}
+
+test "whatever a build has needed right before it's its turn gets its name back" {
+    provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        let (a, z) = (t.path().clone(), "0".repeat(62))
+        make_go(a, "touch -t 202001010000 go/a1/a1$z-d go/c3/c3$z-d")?
+        let m = quiet_machine(a, 0)
+        for (name, says) in [("a1", "a1$z-a a1$z-a"), ("b2", "- b2$z-d"), ("c3", "c3$z-a c3$z-a"), ("a1", "a1$z-d a1$z-a")] {
+            let folder = open_folder("$a/go/$name")?
+            let last = match aside(folder, bytes_of("$name$z-d"), m.now - HOUR) { .Some(l) => l.into_str_lossy(), .None => "-" }
+            std.os.DirFd.close_quiet(move folder)
+            assert "$name $last ${bash("cd '$a/go/$name'; echo $name$z-[ad]")?.trim()}" == "$name $says"
+        }
+    }
+}
+
+test "Hound only touches a cache that's surely Go's, and nobody else's" {
+    provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
+        // The last one says why nothing in there may go.
+        for (at, change, why) in [
+            ("go", "", "goes"),
+            ("go", "rm go/README", ""),
+            ("go", "echo 'This directory holds my notes.' > go/README", ""),
+            ("go", "mkdir etc; touch etc/os-release", ""), ("go", "mkdir etc; touch etc/os-release; touch named", "goes"),
+            ("go", "git init -q .", "goes"),
+            ("go", "git init -q .; git add -f go/a1", "git has files in it"),
+            ("go", "git init -q .; mkdir go2; echo 1 > go2/x; git add go2", "goes"),
+            ("go", "git init -q .; echo 1 > .git/index", "Hound can't read what git has"),
+            ("overlay2/x/diff/go", "mkdir -p overlay2/x/diff; cp -R go overlay2/x/diff", "belongs to a container"),
+            ("shop/go", "mkdir shop; mv go shop; echo elsewhere > shop/.git", "Hound can't read what git has"),
+        ] {
+            let t = std.r#test.TempDir.with_prefix("hound")?
+            defer { std.r#test.TempDir.close_quiet(move t) }
+            let a = t.path().clone()
+            make_go(a, change)?
+            // A name helps against what's only a guess, such as another system around it.
+            let named = if change.ends_with("named") { bytes_of("$a/$at") } else { std.bytes.Bytes.new() }
+            let old = Machine { named, ..quiet_machine(a, 26) }.old_in(bytes_of("$a/$at"), 25)
+            assert "$change: ${if old.bytes > 0 { "goes" } else { "" }}${old.doubt}" == "$change: $why"
+        }
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        let a = t.path().clone()
+        make_go(a, "")?
+        let m = quiet_machine(a, 26)
+        m.user = 12345
+        assert "${numbers(m.old_in(bytes_of("$a/go"), 25))} ${m.old_in(bytes_of("$a/go"), 25).doubt}" == "0 0 0 belongs to somebody else"
+    }
+}
+
+test "whoever names Go's cache reads why nothing goes" {
+    provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        let a = t.path().clone()
+        make_go(a, "mkdir shop; cp -R go shop; cd shop; git init -q; git add -f go")?
+        provide { std.sys.Env.Test, std.sys.Stdio.Capture } {
+            let (new, kept) = (hound("clean $a/go")?, hound("clean $a/shop/go")?)
+            assert new.contains("\nNothing was deleted.\n") && new.contains("/go    nearly all of it is somebody else's, or somebody needed it within ")
+            assert kept.contains("\nNothing was deleted.\n") && kept.contains("/shop/go    git has files in it\n")
+            // Whoever cleans everything gets no list of what's in use.
+            assert !hound("clean $a")?.contains("/go    ")
+        }
+    }
+}
+
+test "Hound finds Go's cache wherever it is, and git's own folders don't look like one" {
+    provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        let a = t.path().clone()
+        make_go(a, "mkdir -p shop/.git/objects/a1; cp go/a1/*-d shop/.git/objects/a1; mv go shop/.cache")?
+        let found = look_in(a)?
+        let paths = [quoted(found.path(p)) for p in found.go_caches()]
+        assert paths.len() == 1 && paths[0].ends_with("/shop/.cache")
+        // Without its last part, the name says nothing. And whoever asks about one of the 256 gets no answer about the others.
+        assert look_in("$a/shop/.cache")?.go_caches().len() == 1 && look_in("$a/shop/.cache/a1")?.go_caches().is_empty()
+    }
+}
+
+test "the page says what went from Go's cache, and what somebody has needed since stays" {
+    provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        let a = t.path().clone()
+        make_go(a, "cp -R go other; echo 1 > other/ef; cp -R go new")?
+        let c = new_cleaning()
+        provide { std.sys.Env.Empty, std.sys.Stdio.Capture } {
+            for (name, hours) in [("go", 170i64), ("other", 170), ("new", 168), ("gone", 170)] { c.clear(quiet_machine(a, hours), bytes_of("$a/$name"), 169, Row { bytes: 1, what: name.clone(), note: "" }) }
+            // By now, a build is running, so an hour isn't enough any more.
+            let m = quiet_machine(a, 24)
+            m.using.insert(FileId { dev: 0, ino: 5 }, "go (process 5)")
+            c.clear(m, bytes_of("$a/new"), 2, Row { bytes: 1, what: "building", note: "" })
+            // It goes by the clock there, so nothing is that old.
+            let _ = c.run(quiet_machine(a, 170), FileId { dev: 0, ino: 0 }, [], [], [], [(bytes_of("$a/new"), 169, Row { bytes: 1, what: "run", note: "" })])
+            let page = std.sys.Stdio.CaptureControl.stdout_text()?
+            assert page.contains("MB  go\n") && page.contains("MB  other\n") && !page.contains("MB  new\n") && !page.contains("MB  building\n") && !page.contains("MB  run\n")
+        }
+        assert left_in(a)?.len() == 14
+        assert c.kept.map({ k => "${k.what} ${k.note}" }) == ["${n} $USED" for n in ["new", "gone", "building", "run"]] && c.failed.map({ k => "${k.what} ${k.note}" }) == ["other couldn't be deleted completely (${reason(std.os.ENOTDIR)})"]
+    }
+}

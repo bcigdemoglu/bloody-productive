@@ -26,9 +26,11 @@ pub struct Machine {
     pub now: i64,
     /// The disks that were nearly full at the start. There, an hour without use is enough, if dates can prove it.
     pub full: Set<u64>,
-    /// The project that somebody named, or nothing.
+    /// The project or the Go cache that somebody named, or nothing.
     pub named: std.bytes.Bytes,
-    /// Folders with links that can lead to another project, and the names of these links: those called `node_modules`, and those among packages.
+    /// Whether the home folder is in there.
+    pub is_wide: bool = false,
+    /// Folders with links that can lead to another project, and the names of these links: those called `node_modules` or `target`, and those among packages.
     pub outs: Vec<(std.bytes.Bytes, Vec<std.bytes.Bytes>)> = [],
     pub links: Links = Links {},
     /// All packages that Hound has found. Git can know other copies of their projects.
@@ -41,7 +43,7 @@ pub struct Machine {
 
 /// Where links lead that others may borrow packages through.
 pub struct Links {
-    /// The names and the numbers, for each folder among packages, and for each link called `node_modules`.
+    /// The names and the numbers, for each folder among packages, and for each link called `node_modules` or `target`.
     pub all: Vec<(std.bytes.Bytes, Set<FileId>)> = [],
     /// Folders that a link such as `node_modules/@me` leads to, for all of somebody's packages at once, and the numbers of what's in there.
     pub scopes: Vec<(std.bytes.Bytes, Set<FileId>)> = [],
@@ -61,6 +63,8 @@ priv fn Links.is_late(mut links: Links) -> bool needs { std.sys.Clock } {
 priv struct Use {
     /// When somebody changed a file in there, or read one of its packages.
     priv last: i64 = 0,
+    /// When something came into one of Cargo's folders or left it, if only that folder tells.
+    priv moved: i64 = 0,
     /// When git wrote its list of files. Just typing `git status` can do that.
     priv index: i64 = 0,
     /// A program that works in there, apart from Hound and what started it.
@@ -74,6 +78,10 @@ priv struct Use {
     priv was_read: bool = false,
     /// Everything in there. Of the packages it's only the folders, with the date of their last change.
     priv all: Map<FileId, i64> = Map.new(),
+    /// Where build scripts ran, something in there that's newer than that, and something that CMake made in another folder.
+    priv scripts: Vec<std.bytes.Bytes> = [],
+    priv newer: std.bytes.Bytes = std.bytes.Bytes.new(),
+    priv elsewhere: std.bytes.Bytes = std.bytes.Bytes.new(),
     priv saw_all: bool = true,
     /// Which folders above it Hound has read, and which parts they have: first the one above by the hash of its name, then the part by its own.
     priv above: Set<FileId> = Set.new(),
@@ -83,7 +91,7 @@ priv struct Use {
 }
 
 /// What speaks against deleting a folder.
-priv struct Case {
+pub struct Case {
     /// This does whoever asks.
     priv doubt: str,
     /// And these only as long as nobody names it.
@@ -95,10 +103,11 @@ priv struct Case {
 /// A project, its packages, and the place of each of them in the list of all.
 priv struct Project { priv path: std.bytes.Bytes, priv folders: Vec<std.bytes.Bytes> = [], priv places: Vec<u64> = [] }
 
-/// Decides about all `folders`, which are called `node_modules`. Answers in the same order. A stranger's archive can bring thousands of projects that all borrow
+/// Decides about all `folders`, which npm or Cargo made, going by their names. Answers in the same order. A stranger's archive can bring thousands of projects that all borrow
 /// from each other, or one with thousands of folders. So after `most` nanoseconds, Hound leaves the rest alone, unless somebody named a project.
 pub fn Machine.decide(mut m: Machine, folders: Vec<std.bytes.Bytes>, most: u64 = 60000000000) -> Vec<Verdict> needs { std.sys.Clock, std.os.Libc, Sys, std.tasks.Tasks } {
-    let (verdicts, limit): (Vec<Verdict>, u64) = ([], BLINK / (folders.len() + 1))
+    // Only npm's packages may have to be compared.
+    let (verdicts, limit): (Vec<Verdict>, u64) = ([], BLINK / (folders.filter({ f => is_npms(f) }).len() + 1))
     if m.named.is_empty() { m.until = std.sys.Clock.now() + most }
     let projects: Map<FileId, Project> = Map.new()
     for i in 0..folders.len() {
@@ -127,7 +136,7 @@ priv fn Machine.is_far(m: Machine, path: [u8]) -> bool { m.mounts.any({ at => at
 pub fn add_link(mut links: Links, guarded: Vec<std.bytes.Bytes>, path: [u8], steps: std.sync.Atomic<u64> = std.sync.Atomic.new(0), is_part: bool = false) needs { std.sys.Clock, std.os.Libc, Sys } {
     let _ = steps.fetch_add(1, .Relaxed)
     if links.is_late() { return }
-    let place = if name_of(path) == b"node_modules" { std.bytes.Bytes.from_vec(path.to_vec()) } else { under(around(path), std.bytes.of_str(if is_part { "node_modules" } else { "" })) }
+    let place = if name_of(path) == b"node_modules" || name_of(path) == b"target" { std.bytes.Bytes.from_vec(path.to_vec()) } else { under(around(path), std.bytes.of_str(if is_part { "node_modules" } else { "" })) }
     if links.all.is_empty() || links.all[links.all.len() - 1].0.view_of() != place.view_of() { links.all.push((place, Set.new())) }
     let (there, is_guarded) = trail(guarded, path)
     // Such as `/mnt/pool/shop` in a pool of disks. Hound knows its own folders by that name, too.
@@ -183,11 +192,11 @@ pub fn Machine.add_copies(m: Machine, mut links: Links, steps: std.sync.Atomic<u
         let is_deep = std.bytes.count_byte(its, '/') > DEEP
         // A stranger's list can also say `/`, and that isn't one.
         if its.len() == 1 { continue }
-        if code == 0 && !is_deep { let _ = ways.insert(named(small(its))); waiting.push((its, false)); continue }
-        // Nobody knows what's in there, but maybe who works there. A stranger's `.git` can name the same one thousands of times.
+        if code == 0 && !is_deep { let _ = ways.insert(named(small(its))); waiting.push((its.clone(), false)); if !m.is_guarded(under(its, b"node_modules")) { continue } }
+        // Nobody knows what's in there, or in its packages on a drive, but maybe who works there. A stranger's `.git` can name the same one thousands of times.
         let name = under(its, b"")
         name.push_bytes(shared)
-        if (is_deep || is_closed(code)) && known.insert(name.into_vec()) { links.all.push((under(its, b"node_modules"), Set.new())); let _ = links.all[links.all.len() - 1].1.insert(named(shared)) }
+        if (is_deep || code == 0 || is_closed(code)) && known.insert(name.into_vec()) { links.all.push((under(its, b"node_modules"), Set.new())); let _ = links.all[links.all.len() - 1].1.insert(named(shared)) }
     } }
     // Hundreds of copies can have hundreds of parts, and a stranger's archive thousands of both, and copies in copies. So Hound doesn't ask for each part in
     // each copy, but goes through the folders that are really there, and only once.
@@ -228,45 +237,55 @@ priv fn Machine.add_packages(m: Machine, mut links: Links, folder: [u8], steps: 
 }
 
 /// Decides about some `folders` in `project`. Also answers the numbers of everything in there, because a
-/// program that uses one of those may need the packages. The packages' own folders come with their dates. If there's
+/// program that uses one of those may need the packages. The packages' own folders come with their dates. And as long
+/// as there's nothing newer in the folders where build scripts ran, it answers with those, too. If there's
 /// more than `limit` bytes to compare with npm's archives, the answer says that this comes later.
-pub fn Machine.check(m: Machine, project: [u8], folders: Vec<std.bytes.Bytes>, limit: u64 = u64.MAX) -> (Vec<Verdict>, Map<FileId, i64>) needs { std.sys.Clock, std.os.Libc, Sys, std.tasks.Tasks } {
+pub fn Machine.check(m: Machine, project: [u8], folders: Vec<std.bytes.Bytes>, limit: u64 = u64.MAX) -> (Vec<Verdict>, Map<FileId, i64>, Vec<std.bytes.Bytes>) needs { std.sys.Clock, std.os.Libc, Sys, std.tasks.Tasks } {
     let git = git_folder(project, m.guarded) ?? std.bytes.Bytes.new()
     let names: Option<std.bytes.Bytes> = if m.is_late() || m.is_guarded(git) { .None } else { git_names(read_plain(under(git, b"index"), 1 << 28) ?? std.bytes.Bytes.new()) }
     let u = Use { last: 0 }
     // Most folders that stay do so for a reason that's quick to see.
-    let cases = folders.map { folder => Case { doubt: if m.is_late() { "" } else { m.first_doubt(project, names, folder) ?? what_blocks(git, folder) } } }
+    let cases = folders.map { folder => Case { doubt: if m.is_late() { "" } else { m.first_doubt(project, names, folder) ?? what_blocks(out_of(folder, git), folder) } } }
     if cases.any({ c => c.doubt.is_empty() }) && !m.is_late() {
-        u.look(m, project)
+        u.look(m, project, false, [folders[i].view_of() for i in 0..folders.len() if cases[i].doubt.is_empty()])
         if shared_by(project, m.guarded) is .Some(shared) {
             u.note_name(m, shared)
             // Then Hound doesn't know the other copies.
             if kind(under(shared, b"worktrees")) == LINK { u.saw_all = false }
         }
     }
-    for i in 0..folders.len() { if cases[i].doubt.is_empty() && !m.is_late() { cases[i].look(m, project, folders[i], limit, mut u) } }
+    for i in 0..folders.len() {
+        if !cases[i].doubt.is_empty() || m.is_late() { continue }
+        let folder = folders[i].clone()
+        if is_npms(folder) { cases[i].look_npm(m, project, folder, limit, mut u) } else { cases[i].look_cargo(m, project, folder, mut u) }
+        if !cases[i].doubt.is_empty() { continue }
+        if also_in(folder, m.mounts, m.guarded, { name => is_a_services(name) }) is .Some(at) { cases[i].reasons.push("${if at.is_empty() { "in /var/lib" } else { "also in $at" }}, where services keep their things") }
+        // One name in this system is enough: Toolbox shows the same home folder at `/run/host`, too, and WSL all of `/`.
+        if other_system(folder, m.guarded) is .Some(at) && also_in(folder, m.mounts, m.guarded, { name => other_system(name, m.guarded).is_none() }).is_none() { cases[i].reasons.push("in ${quoted(at)}, another system whose programs Hound might miss") }
+    }
     let reasons: Vec<str> = []
     if cases.any({ c => c.doubt.is_empty() }) {
-        // Copies for agents often share the packages of another one. And a third one can have a link to such a copy, as after
+        // Copies for agents often share the packages of another one, or its `target`. And a third one can have a link to such a copy, as after
         // `npm link`. So Hound asks again until nobody new turns up.
         if m.links.until == 0 { u.saw_all = false }
-        let (left, before, asked, users): (Vec<u64>, u64, Set<Vec<u8>>, Set<Vec<u8>>) = ([i for i in 0..m.links.all.len()], ~0, Set.new(), Set.new())
+        let (left, before, asked, users, npms): (Vec<u64>, u64, Set<Vec<u8>>, Set<Vec<u8>>, Set<FileId>) = ([i for i in 0..m.links.all.len()], ~0, Set.new(), Set.new(), Set.new())
         while left.len() < before && !m.is_late() {
             before = left.len()
             for (all, its) in m.links.scopes { if its.items_view().any({ n => u.all.contains(n) }) { let _ = u.all.insert(named(all), 0) } }
             left.retain { i =>
                 let (link, goal) = m.links.all[i]
-                let (is_user, path) = (inside(link, project).is_none() && goal.items_view().any({ n => u.all.contains(n) }), under(link, b""))
+                let (is_user, path) = (inside(link, project).is_none() && goal.items_view().any({ n => u.all.contains(n) || npms.contains(n) }), under(link, b""))
                 // If somebody works on a drive that Hound leaves out, whatever others can borrow may be needed there, too.
                 if is_user && m.using.contains(AWAY) { u.saw_all = false }
                 // Whoever these packages belong to. That can be a copy in the packages of another project, but not a folder that's only called similar, such
-                // as `node_modules_old`. And npm's folder for all projects doesn't need what `npm link` puts there.
-                if is_user { for end in 1..link.len() { if path.view_range(end, path.len()).starts_with(b"/node_modules/") {
+                // as `node_modules_old`. And npm's folder for all projects doesn't need what `npm link` puts there, only whoever has a link to all of that.
+                if is_user { for end in 1..link.len() { if path.view_range(end, path.len()).starts_with(b"/node_modules/") || path.view_range(end, path.len()) == b"/target/" {
                     let user = link.view_range(0, end)
                     // A stranger can have packages in packages, hundreds of times.
                     if !asked.insert(link.view_range(0, std.num.min(end + 14, link.len())).to_vec()) { continue }
                     if !m.is_guarded(user) {
-                        if end + 13 < link.len() && is_npms_own(under(user, b"node_modules")) { continue }
+                        let store = under(user, b"node_modules")
+                        if end + 13 < link.len() && is_npms_own(store) { let _ = npms.insert(number_at(store)); continue }
                         user = project_of(user) ?? user
                     }
                     if !users.insert(user.to_vec()) || m.is_late() { continue }
@@ -281,50 +300,79 @@ pub fn Machine.check(m: Machine, project: [u8], folders: Vec<std.bytes.Bytes>, l
         if !u.saw_all { reasons.push("Hound can't see everything that uses it") }
         if is_in_the_cloud(project) { reasons.push("the cloud would delete it on other machines, too") }
     }
-    let (age, quiet) = (m.now.saturating_sub(u.last), m.now.saturating_sub(std.num.max(u.last, u.index)))
+    let last = std.num.max(u.last, u.moved)
+    let (age, quiet) = (m.now.saturating_sub(last), m.now.saturating_sub(std.num.max(last, u.index)))
+    // A stopped Hound leaves no other trace, and before that, nobody had been there for an hour.
+    let used = if u.moved.saturating_sub(u.last) < HOUR { "used ${ago(age)}" } else { "changed ${ago(age)}, such as by a stopped \"hound clean\"" }
     let is_full = (try folder_at(project)) is .Ok((_, e)) && m.full.contains(e.id.dev)
     // After a quiet week, whoever wanted the lock is gone, too.
-    if quiet < (if is_full && !u.is_locked && !u.was_read { HOUR } else { WEEK }) { reasons.push("${if quiet < age { "git was used there" } else { "used" }} ${ago(quiet)}${if u.is_locked { ", and git has locked a copy" } else { "" }}") }
+    if quiet < (if is_full && !u.is_locked && !u.was_read { HOUR } else { WEEK }) { reasons.push("${if quiet < age { "git was used there ${ago(quiet)}" } else { used }}${if u.is_locked { ", and git has locked a copy" } else { "" }}") }
+    // Once more than `incremental` is gone, Cargo runs every build script again.
+    let at = if u.newer.is_empty() { u.elsewhere.clone() } else { u.newer.clone() }
+    let its = quoted(inside(at, project) ?? at)
+    let doubt = if at.is_empty() { "" } else if u.newer.is_empty() { "\"cargo build\" may fail: CMake made $its somewhere else" } else { "$its is newer than its build script's last full run" }
     // If any of the above has stopped early, it's late here, too.
     let (verdicts, is_late): (Vec<Verdict>, bool) = ([], m.is_late())
-    for c in cases {
+    for i in 0..cases.len() {
+        let c = cases[i]
+        let back = if is_npms(folders[i]) { "\"npm ci\" next to it brings it back" } else { "\"cargo build\" makes it again" }
         let all = c.reasons.clone()
         all.append_cloned(reasons)
         let why = std.text.join(all, ", ")
         let first = if c.is_open { ", still has to be compared with npm's files" } else { "" }
         // Whoever would wait for an hour wants to know first if that can't help.
         verdicts.push(if !c.doubt.is_empty() { .Stays(c.doubt.clone()) }
+            else if !doubt.is_empty() && !is_npms(folders[i]) && name_of(folders[i]) != b"incremental" { .Stays(doubt.clone()) }
             else if !u.program.is_empty() { .InUse("${u.program} is running in there. $DECIDES.") }
-            else if age < HOUR { .InUse("used ${ago(age)}, needs an hour without use") }
+            else if age < HOUR { .InUse("$used, needs an hour without use") }
             else if is_late { .ByName("Hound didn't get to it within a minute") }
-            else if why.is_empty() { .Goes("\"npm ci\" next to it brings it back from npm's cache$first") }
-            else if project == m.named { .Goes("\"npm ci\" next to it brings it back ($why)$first") }
+            else if why.is_empty() { .Goes("$back${if is_npms(folders[i]) { " from npm's cache" } else { "" }}$first") }
+            else if project == m.named { .Goes("$back ($why)$first") }
             else { .ByName("$why$first") })
     }
-    (verdicts, move u.all)
+    if !doubt.is_empty() { u.scripts.clear() }
+    (verdicts, move u.all, move u.scripts)
 }
 
 /// What speaks against deleting `folder`, as far as that's quick to see. `list` is what git has.
 priv fn Machine.first_doubt(m: Machine, project: [u8], list: Option<std.bytes.Bytes>, folder: [u8]) -> Option<str> needs { std.os.Libc, Sys } {
-    if !m.can_tell_use(folder) || !m.can_tell_use(project) { return .Some("on this kind of disk or in this sandbox, Hound can't tell who uses it") }
-    // A container that has the whole machine at `/host` finds its own folders in there, too, among those of all containers.
-    if also_in(folder, m.mounts, m.guarded, { name => is_in_container(name) && (name == folder || other_system(name, m.guarded).is_none()) }) is .Some(at) { return .Some(if at.is_empty() { "belongs to a container" } else { "also in $at, which belongs to a container" }) }
     // npm writes its own list last, even after the packages' own scripts. Without a recipe, they're another tool's.
-    if kind(under(folder, LIST)) != PLAIN && kind(under(around(folder), b"package-lock.json")) == PLAIN && m.using.get_view(number_at(folder)) is .Some(who) && !who.is_empty() { return .Some("$who is running in there") }
-    if m.mounts.any({ at => inside(at.path, folder).is_some() }) { return .Some("something is mounted in it") }
-    if kind(under(folder, LIST)) != PLAIN { return .Some("npm's own list isn't in it") }
-    if m.seen_at(folder) is .Some(name) { return .Some("the same as $name") }
-    let .Some(names) = list else { return .Some("Hound can't read what git has") }
-    git_doubt(names, inside(folder, project) ?? folder, ["package.json", "package-lock.json"])
+    if is_npms(folder) && kind(under(folder, LIST)) != PLAIN && kind(under(around(folder), b"package-lock.json")) == PLAIN && m.using.get_view(number_at(folder)) is .Some(who) && !who.is_empty() { return .Some("$who is running in there") }
+    if m.place_doubt(folder) is .Some(why) { return .Some(why) }
+    if !m.can_tell_use(project) { return .Some(CANT_TELL) }
+    if is_npms(folder) && kind(under(folder, LIST)) != PLAIN { return .Some("npm's own list isn't in it") }
+    let .Some(names) = list else { return .Some(CANT_READ) }
+    let path = inside(folder, project) ?? folder
+    if is_npms(folder) { return git_doubt(names, path, ["package.json", "package-lock.json"]) }
+    match target_of(project, path) { .Some(target) => git_doubt(names, target, ["Cargo.toml"]), .None => .Some("isn't in a target that Cargo made") }
 }
 
-/// Where an overlay shows the packages in `folder`, if that's in one of its layers. The end of the name and the date of npm's list are the
-/// same there, but the disk is another one. Only there, Hound sees who uses them, and whether another Hound has locked them.
+/// What speaks against deleting anything in `folder`, going by the place that it's at.
+pub fn Machine.place_doubt(m: Machine, folder: [u8]) -> Option<str> needs { std.os.Libc, Sys } {
+    if !m.can_tell_use(folder) { return .Some(CANT_TELL) }
+    // A container that has the whole machine at `/host` finds its own folders in there, too, among those of all containers.
+    if also_in(folder, m.mounts, m.guarded, { name => is_in_container(name) && (name == folder || other_system(name, m.guarded).is_none()) }) is .Some(at) { return .Some(if at.is_empty() { "belongs to a container" } else { "also in $at, which belongs to a container" }) }
+    if m.mounts.any({ at => inside(at.path, folder).is_some() }) { return .Some("something is mounted in it") }
+    m.seen_at(folder).map({ move name => "the same as $name" })
+}
+
+/// Whether npm made `folder`. If not, it's one of Cargo's.
+pub fn is_npms(folder: [u8]) -> bool { folder.ends_with(b"/node_modules") }
+
+/// Where `folder` moves before it goes: into the one that `git` keeps, or it stays beside Cargo's lock.
+pub fn out_of(folder: [u8], git: [u8]) -> [u8] from { folder, git } { if is_npms(folder) { git } else { around(folder) } }
+
+/// Where an overlay shows the packages in `folder`, or what Cargo or Go made, if that's in one of its layers. The end of the name is the same there,
+/// and so is the date of npm's list in it, of Cargo's lock beside it or of what Go wrote about it, but the disk is another one. Only there, Hound sees
+/// who uses them, and whether another Hound has locked them.
 pub fn Machine.seen_at(m: Machine, folder: [u8]) -> Option<str> needs { std.os.Libc, Sys } {
-    let .Ok(its) = (try std.os.lstat_bytes(under(folder, LIST))) else { return .None }
+    let mark = under(around(folder), b".cargo-lock")
+    if kind(mark) != PLAIN { mark = under(folder, LIST) }
+    if kind(mark) != PLAIN { mark = under(folder, README) }
+    let .Ok(its) = (try std.os.lstat_bytes(mark)) else { return .None }
     for at in m.mounts { if at.kind == "overlay" && !is_in_container(at.path) { for i in 0..folder.len { if folder[i] == '/' {
         let top = under(at.path, folder[i + 1..folder.len])
-        if way(m.guarded, top).is_some() && (try std.os.lstat_bytes(under(top, LIST))) is .Ok(s) && (std.sys.stat_ctime(s).sec, std.sys.stat_ctime(s).nsec) == (std.sys.stat_ctime(its).sec, std.sys.stat_ctime(its).nsec) && number_at(top).dev != number_at(folder).dev { return .Some(quoted(top)) }
+        if way(m.guarded, top).is_some() && (try std.os.lstat_bytes(under(at.path, mark.view_range(i + 1, mark.len())))) is .Ok(s) && (std.sys.stat_ctime(s).sec, std.sys.stat_ctime(s).nsec) == (std.sys.stat_ctime(its).sec, std.sys.stat_ctime(its).nsec) && number_at(top).dev != number_at(folder).dev { return .Some(quoted(top)) }
     } } } }
     .None
 }
@@ -346,13 +394,14 @@ pub fn what_blocks(git: [u8], folder: [u8]) -> str needs { std.os.Libc, Sys } {
 }
 
 /// Whether it's time to stop. Once it is, it stays so.
-priv fn Machine.is_late(m: Machine) -> bool needs { std.sys.Clock } { std.sys.Clock.now() >= m.until }
+pub fn Machine.is_late(m: Machine) -> bool needs { std.sys.Clock } { std.sys.Clock.now() >= m.until }
 
 /// Whether the folder at `path` is one that nobody asked about.
 priv fn Machine.is_guarded(m: Machine, path: [u8]) -> bool { is_in(m.guarded, path) }
 
-/// Goes through everything in `folder`, and notes who used it. If it only `borrows` packages, those of its own don't count, whatever made them.
-priv fn Use.look(mut u: Use, m: Machine, folder: [u8], borrows: bool = false) needs { std.sys.Clock, std.os.Libc, Sys } {
+/// Goes through everything in `folder` but what Hound looks through `later`, and notes who used it. If it only `borrows` packages, those of its own
+/// don't count, whatever made them.
+priv fn Use.look(mut u: Use, m: Machine, folder: [u8], borrows: bool = false, later: Vec<[u8]> = []) needs { std.sys.Clock, std.os.Libc, Sys } {
     if m.is_guarded(folder) { u.saw_all = false; u.note_name(m, folder); return }
     let .Ok((top, start)) = (try folder_at(folder)) else { u.saw_all = false; return }
     // In a pool, one project can lie on several disks, so no date on one of them proves that nobody uses it.
@@ -371,30 +420,31 @@ priv fn Use.look(mut u: Use, m: Machine, folder: [u8], borrows: bool = false) ne
         false
     }
     let buf = std.bytes.Bytes.new()
-    // The second one says whether it's git's.
-    let waiting: Vec<(std.bytes.Bytes, bool)> = if u.gone.insert(id_at_place(start.id, top)) { [(top, false)] } else { [] }
-    while waiting.try_pop() is .Some((here, is_git)) {
+    // The second one says whether it's git's, and the third whether Cargo made it.
+    let waiting: Vec<(std.bytes.Bytes, bool, bool)> = if u.gone.insert(id_at_place(start.id, top)) { [(top, false, false)] } else { [] }
+    while waiting.try_pop() is .Some((here, is_git, is_built)) {
         if m.is_guarded(here) { u.saw_all = false; continue }
+        if is_built && !borrows { u.note_newer(here, m.guarded) }
         let saw_all = read_at(here, mut buf, m.guarded) { name, e =>
             if is_git && name == b"locked" { u.is_locked = true }
-            if is_git && name == b"logs" { waiting.push((under(here, name), true)) }
+            if is_git && name == b"logs" { waiting.push((under(here, name), true, false)) }
             // The rest also changes when nobody works there, such as after a fetch in the background.
             if is_git && name != b"index" && name != b"HEAD" { return }
-            note_use(mut u, m, e, false, is_git && name == b"index")
+            note_use(mut u, m, e, false, is_git && name == b"index", is_built)
             // Often, a copy that an agent made in a container points to a folder that's only there.
             if name == b".git" {
                 if m.is_late() { return }
                 if git_folder(here, m.guarded) is .Some(git) { match (try folder_at(git, m.guarded)) {
                     // Hundreds of projects in there can have the same one, each by another name.
-                    .Ok((real, its)) => if u.gone.insert(id_at_place(its.id, under(real, b""))) { waiting.push((real, true)) },
+                    .Ok((real, its)) => if u.gone.insert(id_at_place(its.id, under(real, b""))) { waiting.push((real, true, false)) },
                     .Err(_) => if !is_missing(git) { u.saw_all = false },
-                } } else if git_folder(here).is_some() { u.saw_all = false }
+                } } else if git_folder(here).is_some() || kind(under(here, b".git")) == LINK { u.saw_all = false }
                 return
             }
             // Whoever works in a copy in there counts, even if it has packages of its own. Only what's in those doesn't.
-            if !e.is_folder || (name == b"node_modules" && (borrows || m.is_guarded(under(here, name)) || kind(under(under(here, name), LIST)) == PLAIN)) { return }
+            if !e.is_folder || (is_cargos(name) && later.contains(under(here, name).view_of())) || (name == b"node_modules" && (borrows || m.is_guarded(under(here, name)) || kind(under(under(here, name), LIST)) == PLAIN)) { return }
             // Another disk can be far away.
-            if e.is_elsewhere || e.id.dev != start.id.dev { u.saw_all = false } else if u.gone.insert(id_at_place(e.id, under(here, name))) { waiting.push((under(here, name), false)) }
+            if e.is_elsewhere || e.id.dev != start.id.dev { u.saw_all = false } else if u.gone.insert(id_at_place(e.id, under(here, name))) { waiting.push((under(here, name), false, is_built || name == b"target" && target_of(here, b"target/").is_some())) }
         }
         if !saw_all { u.saw_all = false }
     }
@@ -406,274 +456,79 @@ priv fn id_at_place(id: FileId, path: [u8]) -> FileId { here_only(id, named(path
 /// Notes that the folder at `path` belongs to it, going only by that name.
 priv fn Use.note_name(mut u: Use, m: Machine, path: [u8]) { note_use(mut u, m, Entry { is_folder: true, is_elsewhere: false, bytes: 0, links: 1, id: named(path), room: 0 }, false) }
 
+/// Whether anything in the folder at `path` is newer than the build script that ran there.
+pub fn has_newer(path: [u8], guarded: Vec<std.bytes.Bytes>) -> bool needs { std.os.Libc, Sys } { let u = Use { last: 0 }; u.note_newer(path, guarded); !u.newer.is_empty() }
+
 /// Notes what a file or folder says about it. Reading only counts for packages.
-priv fn note_use(mut u: Use, m: Machine, e: Entry, is_package: bool, is_index: bool = false) {
+priv fn note_use(mut u: Use, m: Machine, e: Entry, is_package: bool, is_index: bool = false, is_built: bool = false) {
     if e.is_folder || !is_package { u.all.insert(e.id, if is_package { e.changed } else { 0 }) }
     // A folder in the packages may be new, but not from this very second. What changes twice in one second has the
     // same date both times, so the last look couldn't tell.
     if !e.is_folder || is_package && e.changed >= m.now {
+        // A finished program is often the same file as one in Cargo's folders. When Hound deletes those, it changes, too.
+        let changed = if is_built && !e.is_folder { e.written } else { e.changed }
         // A date that's missing or still to come can stand for right now.
-        let last = std.num.min(m.now, if e.changed == 0 { m.now } else if is_package { std.num.max(e.changed, e.read) } else { e.changed })
-        if is_index { u.index = std.num.max(u.index, last) } else { u.last = std.num.max(u.last, last) }
+        let last = std.num.min(m.now, if e.changed == 0 { m.now } else if is_package { std.num.max(changed, e.read) } else { changed })
+        if is_index { u.index = std.num.max(u.index, last) } else if e.is_folder && is_built { u.moved = std.num.max(u.moved, last) } else { u.last = std.num.max(u.last, last) }
         // Agents fill disks with copies from the same day. For those, an hour stays enough.
         let since = m.now - 25 * HOUR
         if is_package && e.changed < since && e.read > since { u.was_read = true }
     }
+    // Names don't tell everything that isn't Cargo's. But whoever moves an old file in there renews the date of a folder.
+    else if is_package && is_built { u.moved = std.num.max(u.moved, e.written) }
     if m.using.get_view(e.id) is .Some(who) { if who.is_empty() { u.is_ours = true } else { u.program = who.to_owned() } }
 }
 
 /// Notes what speaks against it. The first reason is enough.
-priv fn Case.no(mut c: Case, why: str) { if c.doubt.is_empty() { c.doubt = why.clone() } }
+pub fn Case.no(mut c: Case, why: str) { if c.doubt.is_empty() { c.doubt = why.clone() } }
 
-/// Where something lies in a `node_modules`: between the packages, in one of them and maybe right at
-/// its top, or in what some tool keeps there under a name that starts with a dot. If the packages are
-/// in another one, it also says when their folder was written, and which one that is.
-@derive(Copy)
-priv enum Where { Between(i64, u64), In(u64, bool), Kept }
-
-/// What the dates in a package say.
-priv struct Dates {
-    priv path: std.bytes.Bytes,
-    /// When its `package.json` was written, and the newest of its other files.
-    priv recipe: i64 = 0,
-    priv others: i64 = 0,
-    /// The first change of anything in there, and the last one of a folder.
-    priv first: i64,
-    priv changed: i64,
-    /// When its own folder was written, and when npm last had a reason to do that. It never has one for
-    /// those inside, and `inner` is the newest of them.
-    priv written: i64,
-    priv npm: i64,
-    priv inner: i64 = 0,
-    /// When its own folder was made, its oldest file, its newest one, and its newest folder, in nanoseconds.
-    priv born: i64 = 0,
-    priv oldest: i64 = i64.MAX,
-    priv newest: i64 = 0,
-    priv folder: i64,
-    /// Whether a script of its own writes some of its files.
-    priv has_script: bool = false,
-    /// The last change of anything in there, in nanoseconds.
-    priv last: i64 = 0,
-    /// Which package's archive it comes from, because some bring others along.
-    priv source: u64 = 0,
-    /// Where npm keeps its own, unless `npm patch` changes that at every install.
-    priv archive: std.bytes.Bytes = std.bytes.Bytes.new(),
-    priv folders: Vec<std.bytes.Bytes> = [],
-    /// Whether Hound has to look into that archive, what it found, and in which file.
-    priv is_asked: bool = false,
-    priv packed: Packed = .Unknown,
-    priv file: std.bytes.Bytes = std.bytes.Bytes.new(),
-    priv bytes: u64 = 0,
-}
-
-/// Notes the dates of something in there. Its `package.json` is the recipe.
-priv fn note_dates(mut d: Dates, e: Entry, is_recipe: bool) {
-    d.last = std.num.max(d.last, e.touched)
-    d.bytes += e.bytes
-    if e.is_folder { d.inner = std.num.max(d.inner, e.written); d.changed = std.num.max(d.changed, e.changed); d.folder = std.num.max(d.folder, e.nanos); return }
-    // Only links have no date for reading. `chmod -R` leaves them out, so they can be older. Some
-    // copies give them a new date, but not the files.
-    if e.read != 0 { d.first = std.num.min(d.first, e.changed); d.newest = std.num.max(d.newest, e.nanos) }
-    // When Node copies something, only empty files keep their date.
-    if e.read != 0 && e.bytes != 0 { d.oldest = std.num.min(d.oldest, e.nanos) }
-    if is_recipe { d.recipe = e.written } else { d.others = std.num.max(d.others, e.written) }
-}
-
-/// Whether it was there before npm's list, but something in it is newer. npm writes that list last, and
-/// a copy renews one package after the other. Some copies only renew folders, but then every one of
-/// them, and `folders` is the oldest.
-priv fn is_newer(d: Dates, listed: i64, folders: i64) -> bool { d.oldest < listed && (listed < d.newest || (folders < listed && listed < d.folder)) }
-
-/// Whether somebody changed it after npm put it there. npm wrote its list last, and `listed` is when.
-/// Copies and `chmod -R` renew a date in every folder. So a new one only says something if others are
-/// older, and `written` and `changed` are the oldest ones.
-priv fn is_changed(d: Dates, listed: i64, written: i64, changed: i64) -> bool {
-    // Some tools unpack files with old dates, and Electron does that at its first start. So the oldest one only says
-    // something if it's newer than the package's folder, because then it came from npm.
-    let oldest = if d.has_script || d.born == 0 || d.oldest < d.born { d.first } else { std.num.min(d.first, d.oldest / 1000000000) }
-    let first = std.num.min(oldest, if d.others == 0 { d.recipe } else { std.num.min(d.recipe, d.others) })
-    d.recipe == 0 || [
-        (std.num.max(d.recipe, d.others), std.num.min(first, listed)),
-        (d.inner, std.num.max(d.recipe, written)),
-        (d.written, std.num.max(std.num.max(d.recipe, d.npm), written)),
-        (d.changed, std.num.max(listed, changed)),
-    ].any({ p => p.0.saturating_sub(p.1) > TEN_MINUTES })
-}
-
-/// Whether npm did everything in one go, because only then, dates prove who came last: its first file, the last one, right
-/// after that the first link to a program, and a few seconds later its list. If somebody deletes the links or the list, the
-/// next install makes new ones, whatever is there by then. But to get a new first file, all of them have to be new.
-priv fn in_one_go(made: i64, ready: i64, linked: i64, born: i64) -> bool {
-    linked - ready < MOMENT && born - linked < 10 * SECOND && born - made < TEN_MINUTES * SECOND
-}
-
-/// Whether the dates prove that it's what npm put there. After all packages, npm `linked` the first program, and then
-/// its list was `born`. On Linux, the first link often has the same date as the last file. npm never gives a file an old
-/// date, and whoever does can't do that with its last change. After its first link, npm still lets programs run, and it
-/// hardly ever needs a minute for one package.
-priv fn is_untouched(d: Dates, linked: i64, born: i64) -> bool {
-    linked < born && d.last < std.num.min(born, linked + MOMENT) && std.num.max(d.newest, d.folder) <= linked && d.born <= d.oldest && d.last / SECOND - d.first < 60
-}
-
-priv const SECOND: i64 = 1_000_000_000
-
-/// So long at most, npm waits after the last file, and then links all programs. To start it anew takes longer.
-priv const MOMENT: i64 = 100_000_000
-
-/// Goes through what npm put into `folder`, and also notes who used it.
-priv fn Case.look(mut c: Case, m: Machine, project: [u8], folder: [u8], limit: u64, mut u: Use) needs { std.sys.Clock, std.os.Libc, Sys, std.tasks.Tasks } {
-    let .Some(installed) = npm_list(under(folder, LIST)) else { c.no("Hound can't read npm's own list"); return }
-    let .Some(recipe) = npm_list(under(around(folder), b"package-lock.json")) else { c.no("Hound can't read its package-lock.json"); return }
-    // Where the project's own parts and libraries have their packages. A recipe can name thousands of them, and be far down on the disk, so Hound never
-    // keeps all these paths in full.
-    let (parts, work): (Vec<str>, u64) = (["${p.resolved}/node_modules" for p in recipe.packages.values_view() if p.link && !p.resolved.is_empty()], 0)
-    if parts.any({ p => !may_ask(m.guarded, under(around(folder), std.bytes.of_str(p)), mut work) }) { c.no(UNSEEN); return }
-    if npm_refusal(around(folder), recipe, m.guarded) is .Some(why) { c.no(why) }
-    let (start, owner) = try { (folder_at(folder)?.1, folder_at(project)?.1.owner) } catch { std.os.Errno { .. } => { c.no("Hound can't open it"); return } }
+/// Looks at `folder` itself, whichever tool made it, and answers with what the disk says about it. `None` if Hound can't open it.
+pub fn Case.begin(mut c: Case, m: Machine, project: [u8], folder: [u8], mut u: Use) -> Option<Entry> needs { std.os.Libc, Sys } {
+    let (start, owner) = try { (folder_at(folder)?.1, folder_at(project)?.1.owner) } catch { std.os.Errno { .. } => { u.saw_all = false; c.no("Hound can't open it"); return .None } }
     if start.owner != owner { c.no("belongs to somebody else than its project") }
     // Anybody who shares the project could move it, but only its owner and root can delete what's in it.
     if m.user != 0 && m.user != owner { c.no("belongs to somebody else") }
     if start.is_protected { c.no("is protected against changes") }
-    note_use(mut u, m, start, false)
-    let oldest = start.born
-    // In a part of a bigger project, `npm ci` works on that one instead, or refuses if npm has no recipe there. Hundreds of folders can be below the same
-    // big recipe, so Hound reads that only once.
-    for i in 0..around(folder).len {
-        if folder[i] != '/' || m.is_late() { continue }
-        let (up, id) = (folder[0..i], named(folder[0..i]).ino)
-        if u.above.insert(FileId { dev: id, ino: 0 }) && read_plain(under(up, b"package.json")) is .Some(own) && std.text.from_utf8_lossy(own).contains("\"workspaces\"") {
-            match npm_list(under(up, b"package-lock.json")) {
-                .Some(all) => for p in all.packages.values_view() { if !p.resolved.is_empty() { let _ = u.above.insert(FileId { dev: id, ino: named(under(up, std.bytes.of_str(p.resolved))).ino }) } },
-                .None => { let _ = u.above.insert(FileId { dev: id, ino: 1 }) },
-            }
-        }
-        if u.above.contains(FileId { dev: id, ino: 1 }) || u.above.contains(FileId { dev: id, ino: named(around(folder)).ino }) { c.no("\"npm ci\" in there may work on ${quoted(up)} instead") }
-    }
-    let packages: Vec<Dates> = []
-    let list = start.clone()
-    // When npm put the first file into a package, and when it made the first link to a program.
-    let (made, linked) = (i64.MAX, i64.MAX)
-    let (written, changed, folders) = (start.written, start.changed, start.nanos)
-    let (buf, was_built) = (std.bytes.Bytes.new(), false)
-    let waiting: Vec<(std.bytes.Bytes, Where)> = [(std.bytes.Bytes.from_vec(folder.to_vec()), .Between(0, u64.MAX))]
-    // `npm ci` also renews what the project's own parts and libraries have. Outside of it, only parts.
-    let has_no_parts = read_plain(under(around(folder), b"package.json")) is .Some(own) && !std.text.from_utf8_lossy(own).contains("\"workspaces\"")
-    // A stranger's recipe can have the same one thousands of times, and by many names.
-    let known: Set<FileId> = Set.new()
-    for part in parts {
-        if has_no_parts && part.starts_with("..") { continue }
-        let its = under(around(folder), std.bytes.of_str(part))
-        if kind(its) == LINK { c.no("${quoted(std.bytes.of_str(part))} is a link") }
-        let number = number_at(its)
-        if !is_missing(its) && (number.ino == 0 || known.insert(number)) { waiting.push((its, .Between(0, u64.MAX))) }
-    }
+    note_use(mut u, m, start, !is_npms(folder), false, !is_npms(folder))
+    .Some(start)
+}
+
+/// Goes through everything in `folder` and in what else is `waiting`, and notes who used it. `each` gets the path of something in there, and where the
+/// folder around it lies. It answers with what speaks against that, and with where it lies itself.
+pub fn Case.walk(mut c: Case, m: Machine, folder: [u8], start: Entry, move waiting: Vec<(std.bytes.Bytes, Where)>, mut u: Use, each: ([u8], Entry, Where) -> (Option<str>, Where) from {}) needs { std.os.Libc, Sys } {
+    let (oldest, buf, is_built) = (start.born, std.bytes.Bytes.new(), !is_npms(folder))
     while waiting.try_pop() is .Some((here, at)) {
+        if is_built { u.note_newer(here, m.guarded) }
         let saw_all = read_at(here, mut buf) { name, e =>
             let path = under(here, name)
-            // In npm's lists, names start beside the folder.
             let short = path.view_range(beside(folder).len, path.len())
-            note_use(mut u, m, e, name != LIST)
+            // Hound itself reads npm's list, and Cargo's note where CMake ran.
+            note_use(mut u, m, e, name != LIST && name != b"root-output", false, is_built)
+            let (doubt, next) = each(path, e, at)
+            // What a build script made stays anyway.
+            if is_built && next is .Kept { if e.is_folder { waiting.push((path, next)) }; return }
             // Such as an agent that was installed there. Even if it names the folder, it would break.
             if m.using.get_view(e.id) is .Some(who) && who.is_empty() { c.no("something in there is running Hound right now") }
-            if e.owner != owner { c.no("${quoted(short)} belongs to somebody else") }
-            // Only a part of the packages could go then.
+            if e.owner != start.owner { c.no("${quoted(short)} belongs to somebody else") }
+            // Only a part of it could go then.
             if e.is_protected { c.no("${quoted(short)} is protected against changes") }
             // The last look doesn't go deeper.
             if std.bytes.count_byte(short, '/') >= DEEP { c.no(UNSEEN) }
             if e.is_folder && (e.is_elsewhere || e.id.dev != start.id.dev) { c.no("${quoted(short)} isn't on this disk") }
             // Also of files: a `touch` only brings the folder itself up from below.
             oldest = std.num.min(oldest, e.born)
-            if e.is_folder && inside(here, folder).is_some() { written = std.num.min(written, e.written); folders = std.num.min(folders, e.nanos) }
             // One without files has these two instead.
             if name == b".git" || (name == b"HEAD" && kind(under(here, b"objects")) == FOLDER) { c.no("${quoted(around(short))} is a git project of its own") }
-            let next = at
-            match at {
-                .Between(since, outer) => if short == b"node_modules/.package-lock.json" { list = e.clone() }
-                    else if name[0] == '.' { next = .Kept }
-                    // A folder such as `@types` only has packages in it.
-                    else if !e.is_folder || name[0] != '@' {
-                        if npm_doubt(installed, recipe, short, kind(path)) is .Some(why) { c.no(why) }
-                        next = .In(packages.len(), true)
-                        if e.is_folder && installed.packages.get_view(std.text.from_utf8_lossy(short)) is .Some(p) {
-                            let source = if p.is_inside && outer < u64.MAX { packages[outer].source } else { packages.len() }
-                            packages.push(Dates { path: path.clone(), first: e.changed, written: e.written, changed: e.changed, npm: since, born: e.born, folder: e.nanos, has_script: p.has_script, last: e.touched, source, archive: if p.patched == .Missing { p.archive(m.npm_cache) } else { std.bytes.Bytes.new() } })
-                        } else { next = .Kept }
-                    },
-                .In(i, is_top) => {
-                    next = .In(i, false)
-                    // npm puts packages into others, and moves them when the one around them gets another version.
-                    if e.is_folder && is_top && name == b"node_modules" { next = .Between(e.written, i); packages[i].npm = std.num.max(packages[i].npm, e.written) }
-                    else { note_dates(mut packages[i], e, is_top && name == b"package.json"); made = std.num.min(made, e.born) }
-                    if name == b"Release" && under(packages[i].path, b"build").view_of() == here { was_built = true }
-                },
-                .Kept => if around(short) == b"node_modules/.bin" { linked = std.num.min(linked, e.born) },
-            }
-            if e.is_folder {
-                if next is .In(i, _) { packages[i].folders.push(path.clone()) }
-                waiting.push((path, next))
-            }
+            if doubt is .Some(why) { c.no(why) }
+            if e.is_folder { waiting.push((path, next)) }
         }
         if !saw_all { c.no(UNSEEN) }
     }
     if oldest < layer_date(folder, start.id.dev, m.mounts) { c.no("is at least partly older than this container, and that part frees nothing") }
-    // If somebody moves something old in there, everything beside it looks new, too. Hound names the first one that it
-    // finds, so what changed last comes first.
-    let last: u64 = 0
-    for i in 0..packages.len() { if packages[i].last > packages[last].last { last = i } }
-    // Without the project's parts, because a copy or a `chmod -R` may have left them out.
-    for p in packages { if inside(p.path, folder).is_some() { changed = std.num.min(changed, p.first) } }
-    // npm makes the folders of all packages before the first file. Copies go from one package to the next.
-    let early = [packages[i].born for i in 0..packages.len() if packages[i].source == i && packages[i].born < list.born]
-    let ready: i64 = 0
-    for p in packages { if p.newest <= linked { ready = std.num.max(ready, p.newest) } }
-    let is_in_order = list.nanos >= list.born && early.len() > 1 && early.all({ b => b < made }) && in_one_go(made, ready, linked, list.born)
-    for i in 0..packages.len() { if !is_in_order || !is_untouched(packages[i], linked, list.born) { let source = packages[i].source; packages[source].is_asked = true } }
-    // Comparing takes time, and nobody should wait that long for a page. And where somebody works, nothing goes.
-    let much: u64 = 0
-    for p in packages { if packages[p.source].is_asked { much += p.bytes } }
-    c.is_open = much > limit
-    let is_time = !c.is_open && u.program.is_empty() && m.now.saturating_sub(u.last) >= HOUR && c.doubt.is_empty()
-    let has_all = true
-    // Some lists also name an archive for what another package brings along, so that comes first.
-    for is_inside in [true, false] {
-        let some = [i for i in 0..packages.len() if is_time && packages[packages[i].source].is_asked && (packages[i].source != i) == is_inside]
-        let answers = std.tasks.par_map_dynamic(some, 1) { i => if m.is_late() { (Packed.Unknown, std.bytes.Bytes.new()) } else { as_packed(packages[i].archive, packages[i].path, packages[i].folders) } }
-        for k in 0..some.len() {
-            let (i, packed, source) = (some[k], answers[k].0, packages[some[k]].source)
-            if !is_inside && packed == .Unknown && !packages[i].archive.is_empty() { has_all = false }
-            if !is_inside || packed == .Same { packages[i].packed = packed; packages[i].file = answers[k].1.clone() } else { while packages[i].folders.try_pop() is .Some(path) { packages[source].folders.push(path) } }
-        }
-    }
-    // What Hound hasn't compared any more isn't changed.
-    if m.is_late() { return }
-    for k in 0..packages.len() {
-        let p = packages[(last + k) % packages.len()]
-        let its = packages[p.source]
-        if c.is_open || its.packed == .Same { continue }
-        // npm runs a package's script before it writes its list. Whoever changes npm's own files later is somebody.
-        let is_late = !is_in_order || p.last >= list.born
-        // npm always writes its list into the same file, so that was made when the first install was done. What had come
-        // until then can't have a newer file either, unless somebody changed it before the next install. A newer folder
-        // can also have another package from npm in it. And `npm rebuild` lets a package's own script write again.
-        let is_touched = !p.has_script && (is_newer(p, list.nanos, folders) || (p.born < list.born && is_newer(p, list.born, i64.MAX)))
-        let which = if (its.packed == .Other && (is_late || !its.has_script)) || (its.packed == .More && !its.has_script) { its.file.clone() }
-            else if is_touched || is_changed(p, list.written, written, changed) { p.path.clone() } else { continue }
-        c.no("${quoted(which.view_range(beside(folder).len, which.len()))} was changed after npm put it there")
-    }
-    if !c.doubt.is_empty() { return }
-    // With `sudo`, that's the cache of somebody else.
-    if !has_all || !((try folder_at(m.npm_cache)) is .Ok((_, cache)) && cache.owner == owner && is_in_npm_cache(m.npm_cache, recipe, around(folder), m.guarded)) { c.reasons.push("needs the internet to come back") }
-    if !has_all { c.reasons.push("only dates say that nobody changed it") }
-    if was_built { c.reasons.push("a package was compiled for this machine") }
-    // npm writes that file anew with every install. Whatever git doesn't have of it would be lost.
-    if !is_missing(under(around(folder), b"yarn.lock")) { c.reasons.push("\"npm ci\" would also rewrite its yarn.lock") }
-    if also_in(folder, m.mounts, m.guarded, { name => is_a_services(name) }) is .Some(at) { c.reasons.push("${if at.is_empty() { "in /var/lib" } else { "also in $at" }}, where services keep their things") }
-    // One name in this system is enough: Toolbox shows the same home folder at `/run/host`, too, and WSL all of `/`.
-    if other_system(folder, m.guarded) is .Some(at) && also_in(folder, m.mounts, m.guarded, { name => other_system(name, m.guarded).is_none() }).is_none() { c.reasons.push("in ${quoted(at)}, another system whose programs Hound might miss") }
 }
 
 /// Whether there's surely nothing at `path`. If it can't be seen, that doesn't count.
-priv fn is_missing(path: [u8]) -> bool needs { std.os.Libc } { (try std.os.exists_bytes(path)) is .Ok(false) }
+pub fn is_missing(path: [u8]) -> bool needs { std.os.Libc } { (try std.os.exists_bytes(path)) is .Ok(false) }
 
 /// Hands everything in the folder at `path` to `each`. Answers whether it could see all of it. If
 /// something vanishes meanwhile, somebody is changing things there right now. Where a `guarded` drive is in there, it asks no server.
@@ -690,6 +545,10 @@ priv fn ago(seconds: i64) -> str {
     "$n $unit${if n == 1 { "" } else { "s" }} ago"
 }
 
+/// A `build` that has nothing but build scripts' folders isn't worth a line.
+priv const NOTHING: str = "nothing in it can go"
+priv const CANT_READ: str = "Hound can't read what git has"
+priv const CANT_TELL: str = "on this kind of disk or in this sandbox, Hound can't tell who uses it"
 /// npm's own list of what it put into a `node_modules`.
 priv const LIST: [u8; 18] = b".package-lock.json"
 priv const TEN_MINUTES: i64 = 600
