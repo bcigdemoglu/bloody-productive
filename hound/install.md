@@ -75,7 +75,7 @@ When Hound then says `hound clean`, type the path instead, such as `/dev/shm/hou
 
 **0.3.1.** To get it, type the same line as above, or `brew upgrade hound`. If you use Rust, please do.
 
-- If a program outside of the folder you name uses a Cargo build in there through a link, that build now stays. With 0.2.0 and 0.3.0, [parts of it could go](https://github.com/bloody-productive/bloody-productive/issues/92), unless there was a project with npm’s packages in the folder, too. The same could happen on a nearly full disk beside another one. `cargo build` makes those parts again.
+- While a program runs in a project whose `target` is a link to a build elsewhere, that build now stays. With 0.2.0 and 0.3.0, [parts of it could go](https://github.com/bloody-productive/bloody-productive/issues/92) if you named the folder with the build, or if a nearly full disk had it and the program was on another one. `cargo build` makes those parts again.
 - If most of a big folder is one file, Hound names that file.
 
 **0.3.0**

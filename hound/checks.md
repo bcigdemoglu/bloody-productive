@@ -179,7 +179,7 @@ If more than 1 GB on a disk stays unexplained, `hound` can say so, and names suc
 
 In a Rust project, `build`, `deps`, `incremental` and `.fingerprint` can go, but only right beside a `.cargo-lock`, such as in `target/debug`. Everything else in `target` stays, above all finished programs. [Why it’s these four](ideas/cargo.md).
 
-What’s under “[Where it is, and who uses it](#where-it-is-and-who-uses-it)” holds for them, too, and a link called `target` counts like one called `node_modules`. But Hound only looks for one outside of the folder you type if there are npm’s packages in it, too. Whoever has such a link then only loses time, because `cargo build` makes it all again, and Hound still sees a program that runs from there. Instead of what comes before that, Hound checks this:
+What’s under “[Where it is, and who uses it](#where-it-is-and-who-uses-it)” holds for them, too, and a link called `target` counts like one called `node_modules`. But Hound only looks for one outside of the folder you type if there are npm’s packages in it, too. Whoever has such a link then only loses time, because `cargo build` makes it all again. And while a program works beside the link, wherever that is, the build stays. Instead of what comes before that, Hound checks this:
 
 | Check | Without it |
 |---|---|
