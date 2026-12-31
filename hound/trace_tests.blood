@@ -1,0 +1,135 @@
+/// Replay the set of files with outstanding links during a single-device walk.
+/// All inputs are synthetic. A file number is nonzero and unique on the device.
+namespace hound
+
+/// One directory of control bytes for two 32-byte runs of file numbers.
+/// The runs are separate so a probe can usually leave one of them cold.
+priv struct LinkRow {
+    tags: u64 = 0,
+    near: Vec<u64> = [],
+    far: Vec<u64> = [],
+}
+
+priv struct LinkTrace {
+    rows: Vec<LinkRow> = [],
+    spill: Set<u64> = Set.new(),
+}
+
+priv fn link_trace() -> LinkTrace {
+    let t = LinkTrace {}
+    for _ in 0..16 { t.rows.push(LinkRow {}) }
+    t
+}
+
+@derive(Copy)
+priv struct LinkProbe {
+    row: u64,
+    stamp: u64,
+    first: u64,
+}
+
+priv fn link_probe(file: u64) -> LinkProbe {
+    let mixed = file.wrapping_mul(0x9e3779b97f4a7c15)
+    LinkProbe {
+        row: mixed >> 60,
+        stamp: 1 + ((mixed >> 32) % 255),
+        first: (mixed >> 57) & 4,
+    }
+}
+
+priv fn link_candidates(tags: u64, stamp: u64) -> u64 {
+    let units = 0x0101010101010101u64
+    let diff = tags ^ (stamp * units)
+    diff.wrapping_sub(units) & ~diff & 0x8080808080808080
+}
+
+priv fn LinkRow.read_slot(r: LinkRow, slot: u64) -> u64 {
+    if slot < 4 { return r.near.get_cloned(slot) ?? 0 }
+    r.far.get_cloned(slot - 4) ?? 0
+}
+
+priv fn LinkRow.store_slot(mut r: LinkRow, slot: u64, file: u64, stamp: u64) {
+    let shift = slot * 8
+    r.tags = (r.tags & ~(255u64 << shift)) | (stamp << shift)
+    if slot < 4 {
+        if slot == r.near.len() { r.near.push(file) } else { r.near[slot] = file }
+    } else {
+        let index = slot - 4
+        if index == r.far.len() { r.far.push(file) } else { r.far[index] = file }
+    }
+}
+
+/// Search the preferred run, then its partner. Eight means neither run matched.
+priv fn LinkRow.locate(r: LinkRow, bits: u64, first: u64, file: u64) -> u64 {
+    for pass in 0..2 {
+        let base = first ^ (pass * 4)
+        let run = (bits >> (8 * base)) & 0xffffffff
+        if run == 0 { continue }
+        for offset in 0..4 {
+            if run & (128u64 << (offset * 8)) == 0 { continue }
+            let slot = base + offset
+            if file == 0 || r.read_slot(slot) == file { return slot }
+        }
+    }
+    8
+}
+
+/// Set membership to 'present'. Report whether this file was in the set before the event.
+priv fn LinkTrace.record_link(mut t: LinkTrace, file: u64, present: bool) -> bool {
+    let p = link_probe(file)
+    let bits = link_candidates(t.rows[p.row].tags, p.stamp)
+    let found = t.rows[p.row].locate(bits, p.first, file)
+    if found < 8 {
+        if !present { t.rows[p.row].store_slot(found, 0, 0) }
+        return true
+    }
+    if t.spill.contains(file) {
+        if !present { let _ = t.spill.remove(file) }
+        return true
+    }
+    if !present { return false }
+
+    // Grow each run in order before recycling slots. Keep the spill sparse.
+    let used = t.rows[p.row].near.len() + t.rows[p.row].far.len()
+    let slot = used
+    if used == 8 {
+        let free = link_candidates(t.rows[p.row].tags, 0)
+        slot = t.rows[p.row].locate(free, p.first, 0)
+    }
+    if slot == 8 {
+        let _ = t.spill.insert(file)
+    } else {
+        t.rows[p.row].store_slot(slot, file, p.stamp)
+    }
+    false
+}
+
+test "a file can leave the walk and be seen again" {
+    let trace = link_trace()
+    assert !trace.record_link(42, false)
+    assert !trace.record_link(42, true)
+    assert trace.record_link(42, true)
+    assert trace.record_link(42, false)
+    assert !trace.record_link(42, true)
+}
+
+priv fn replay_links(seed: u64, steps: u64) {
+    let trace = link_trace()
+    let model: Set<u64> = Set.new()
+    let state = seed
+    for _ in 0..steps {
+        state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+        let file = 801 + ((state >> 24) % 320)
+        let keep = state >> 63 == 1
+        let before = model.contains(file)
+        assert trace.record_link(file, keep) == before
+        if keep { let _ = model.insert(file) } else { let _ = model.remove(file) }
+    }
+    for file in 801..1121 {
+        assert trace.record_link(file, false) == model.contains(file)
+    }
+}
+
+test "mixed arrivals and departures agree with a set" {
+    replay_links(17, 16384)
+}
