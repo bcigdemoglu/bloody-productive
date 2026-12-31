@@ -48,11 +48,16 @@
 - `root-output` holds the path of the script's `out` at its last run. CMake refuses to go on elsewhere.
 - A debug build never runs the scripts under `target/release`. After `cargo build`, no program of it lives on.
 
+## When Hound says something new
+- Three kinds of tests expect its words: `hound/*_tests.blood`, `hound/strange/cases.blood` and `hound/trials`. Search all three, and run all strange machines before a push. It takes two minutes here, and a red one on GitHub costs the whole final round.
+
 ## Go (read in the source of 1.27.5, and tried)
 - `HASH-a` is a note, `HASH-d` a result named by its own checksum. Go renews a date only if it's an hour old.
 - A build marks all that it needs within milliseconds after its start, then looks at each result once more (`Stat`), and opens it much later.
 - `Put` takes a result that's there already with the right size as it is, with its old date. That's why results go before notes.
-- Go's own cleanup runs once a day while somebody uses Go, takes what's older than five days, and has no lock.
+- If Go makes a result that it still has, the file keeps its old date, and only the note is new. Up to Go 1.25, `go vet` doesn't store it when it has found something. Go 1.26 and 1.27 do, and take a missing answer as nothing found.
+- `go run` starts a program right out of `HASH-d/`, a folder with one file.
+- Up to Go 1.27, its own cleanup runs once a day while somebody uses Go, takes what's older than five days, and has no lock.
 - GitHub's Linux machines have three versions of Go, its Macs none.
 - `scripts/go/`: `together.sh` (real builds), `meet.sh` and `mark.go` (imitate Go's marking), `meet2.sh` and `again.go` (make a result again as soon as its note is gone), `adopt.sh` (real `go list -export`), `big.sh` (100,000 files).
 

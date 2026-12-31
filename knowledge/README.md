@@ -15,14 +15,12 @@ This is the memory of the session that built Hound until December 31, 2026. It n
 
 | Commit | What |
 |---|---|
-| `3379b67` | Go's build cache |
-| `5280f25` | Eight small holes with cures, from 0.1.0 |
 | `28acaa8` | Yarn 4, from before Cargo |
 | `bb34021`, `20fdf2b` | Unfinished tests, and the tool that takes out one of Hound's checks at a time (`hound/holes`) |
 | `88287ec` | The long test with real Cargo (`hound/strange/build.blood`) |
 | `f4db791` | Counts starts and looks for a hang (`hound/again`) |
 | `4927522` | Builds 62 packages with C code, moves them, cleans them, builds them again (`hound/natives`) |
-| `3a81722` | The real Go beside Hound (`hound/meet`) |
+| `6f7f78f` | The real Go beside Hound, on Linux and Macs, also what `go vet` says (`hound/meet`, `hound-meet.yml`) |
 | `ffaa3cc` | A Hound whose number of threads can be set |
 | `cc1171e` | A stopwatch (`hound/time`) |
 
@@ -59,6 +57,8 @@ This is the memory of the session that built Hound until December 31, 2026. It n
 
 **Go** (more in `hound/ideas/go.md`)
 - Results (`-d`) before notes (`-a`), the other way round than with Cargo, because Go looks whether the result is there. And each result gets another name first, then one more look at its date.
+- A cleaning reads all newer notes first, and keeps each result that they name. A look doesn't, because that takes up to a second in a big cache. So a cleaning may leave a little more than the look has said.
+- Hound doesn't close the last gap: if Go makes an old result again in the very moment of a cleaning, or Hound is killed halfway, `go vet` in Go 1.26 and 1.27 can keep quiet. Go's own cleanup has the same gap. It's on the page.
 
 **A stopped Hound**
 - `hound-look-N` is a folder before the last look, `hound-N` one after it. If anything in the second is new, the whole leftover stays, because deleting renews the folder's date.
@@ -79,11 +79,14 @@ The diary has more than a hundred, with dates. These came back again and again:
 5. **Whoever looks leaves traces.** Hound's own reading once counted as use, and it left every CMake project alone.
 6. **If something clever replaces something simple, compare both on random cases.**
 7. **Ask the registry for the version, not whether the package exists.**
-8. **Before you hand somebody a step, find the part that really needs them.**
+8. **Ask what a tool says after a cleaning, not only whether it works.** 1,803 rounds beside a real Go were green while `go vet` had lost what it had found.
+9. **Let somebody who doesn't know your work read the code before each release.** They found real faults in 0.1.0, 0.2.0 and 0.3.0, each time after everything was green.
+10. **Before you hand somebody a step, find the part that really needs them.**
 
 ## What's set up, and where
 
 - GitHub has everything: the workflows, the eval's key in the environment `evals`, and the right to publish on npm, which only holds for `hound-release.yml` in this repo. No account of an agent has a key for a release.
 - The tap `bloody-productive/homebrew-tap` looks for a new version once a day (`new-version.yml`), and by hand at once.
 - Nothing runs anywhere else: no server, no schedule, no other key.
+- 0.3.0 was merged on December 31, 2026, with everything that was ready. All else is an issue. A small test hung once on ARM, and nobody knows why (issue 76).
 - What only a person can do is in issue 72.
