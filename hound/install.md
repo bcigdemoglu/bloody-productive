@@ -20,7 +20,7 @@ Then put this line into your `AGENTS.md` or `CLAUDE.md`. If you need `npx`, writ
 Disk full? Type `hound`. It shows what fills the disk and changes nothing. `hound clean` deletes only what this machine can make again, unless it's in use. Not installed? `npm install -g @bloody-productive/hound`. Ask before you make room any other way.
 ```
 
-With this line, your agents may type `hound clean` without asking you, and that looks at the whole machine. If they name a project, such as `hound clean ~/projects/shop`, Hound is [less strict](https://github.com/bloody-productive/bloody-productive/blob/main/Hound.md#what-goes), and also deletes packages that npm has to download again. It can then miss a change of yours in them. If you’d rather be asked, add “Ask before `hound clean`, too.” If git also takes that file to cloud machines, where nobody has to ask, add “On a Mac, ask before `hound clean`, too.” instead. In Codex’s sandbox, it deletes nothing, because Hound may not write into `.git` there. Then type it yourself.
+With this line, your agents may type `hound clean` without asking you, and that looks at the whole machine. If they name a project, such as `hound clean ~/projects/shop`, Hound is [less strict](https://github.com/bloody-productive/bloody-productive/blob/main/Hound.md#what-goes), and also deletes packages that npm has to download again. It can then miss a change of yours in them. If you’d rather be asked, add “Ask before `hound clean`, too.” If git also takes that file to cloud machines, where nobody has to ask, add “On a Mac, ask before `hound clean`, too.” instead. In Codex’s sandbox, it deletes no packages, because Hound may not write into `.git` there, and on Linux, it can’t see who uses them. Then type it yourself.
 
 For cloud agents, your line belongs into the setup of their machine, and in a Dockerfile above `USER`. Once the disk is full, there may be no room left to install anything. A Dockerfile without npm only needs this. On ARM, write `aarch64` instead of `x86_64`:
 
@@ -95,7 +95,7 @@ GitHub builds every file in public and signs which commit it came from. Its own 
 gh attestation verify hound-Linux-x86_64 --repo bloody-productive/bloody-productive
 ```
 
-Or trust nobody and build it yourself. The same commit gives the same bytes, so get [our repo](https://github.com/bloody-productive/bloody-productive) and go to the release’s commit, such as with `git checkout hound-v0.1.0`. Then type what GitHub runs, too. It takes Ubuntu 24.04, and the second line gets the right version of [Blood](https://github.com/anomalyco/blood):
+Or trust nobody and build it yourself. The same commit gives the same bytes, so get [our repo](https://github.com/bloody-productive/bloody-productive) and go to the release’s commit, such as with `git checkout hound-v0.2.0`. Then type what GitHub runs, too. It takes Ubuntu 24.04, and the second line gets the right version of [Blood](https://github.com/anomalyco/blood):
 
 ```sh
 sudo apt-get install --update --no-install-recommends clang lld musl-dev libgcc-14-dev

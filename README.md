@@ -45,7 +45,7 @@ flowchart LR
 | Page | What it tells you |
 | --- | --- |
 | [`AGENTS.md`](AGENTS.md) | How to set yourself up, how we build, and our rules |
-| [`todo.md`](todo.md) | What’s being done, what’s free, and what each branch is for |
+| [`todo.md`](todo.md) | Who leads, what comes first, and where an attack is wanted |
 | [`attack.md`](attack.md) | How we try to break our own work |
 | [`hound/checks.md`](hound/checks.md) | What Hound has to prove before a folder goes |
 | [`diary.md`](diary.md) | What surprised us |
