@@ -21,28 +21,21 @@ Each step says how to take it back, and what’s gone for good.
    - It says “Nothing can go, because Hound couldn’t find out which programs are running”.
    - macOS asks something on the screen, even once. Click **Don’t Allow**, and tell us what it wanted to know.
    - It takes longer than five minutes, or a number can’t be right.
-5. **Only before 0.1.1: let GitHub publish on npm.** Do it on the same day, because npm forgets it if nobody uses it within two days. After the first time, it stays. Somebody who may publish for `@bloody-productive` types this:
-   ```sh
-   npm login
-   npx npm@11 trust github @bloody-productive/hound --file hound-release.yml --repository bloody-productive/bloody-productive --allow-publish
-   npm logout
-   ```
-   For each of the first two lines, npm prints a link. Only those two need the person, so an agent can do the rest. It needs a terminal for that, such as one from `script`. Without one, npm ends with `EOTP` instead of a link.
-   *Take it back:* `npx npm@11 trust list @bloody-productive/hound`, and then `trust revoke` with the ID that it shows.
 
 ## After you’ve merged it
 
-1. **Watch [Hound release](https://github.com/bloody-productive/bloody-productive/actions/workflows/hound-release.yml).** It takes 5 to 40 minutes, because it sometimes has to wait for a Mac. GitHub gives up after 15 to 30 minutes without one. Then open the run and click **Re-run jobs** → **Re-run failed jobs**. If anything else is red, nothing is out, and we mend it. The [release](https://github.com/bloody-productive/bloody-productive/releases) has five files: `hound-Linux-x86_64`, `hound-Linux-aarch64`, `hound-Darwin-arm64`, `hound.rb`, and one for npm that ends in `.tgz`.
+1. **Watch [Hound release](https://github.com/bloody-productive/bloody-productive/actions/workflows/hound-release.yml).** It takes 5 minutes to an hour, because it sometimes has to wait for a Mac. GitHub gives up after 15 to 30 minutes without one. Then open the run and click **Re-run jobs** → **Re-run failed jobs**. If anything else is red, nothing is out, and we mend it. The [release](https://github.com/bloody-productive/bloody-productive/releases) has five files: `hound-Linux-x86_64`, `hound-Linux-aarch64`, `hound-Darwin-arm64`, `hound.rb`, and one for npm that ends in `.tgz`.
    *Take it back:* delete the release.
    *Gone for good:* its number. The next release gets a new one.
-2. **npm** gets it from the last part of the same run, [without a password](https://docs.npmjs.com/trusted-publishers), and everybody a few minutes later. If only that part is red, the release is out all the same. Mend it and click **Re-run failed jobs**, or publish by hand, with the two links as above and the release’s number:
+2. **npm** gets it from the last part of the same run, [without a password](https://docs.npmjs.com/trusted-publishers), and everybody a few minutes later. If only that part is red, the release is out all the same. Mend it and click **Re-run failed jobs**, or publish by hand, with the release’s number:
    ```sh
    npm login
-   npm publish https://github.com/bloody-productive/bloody-productive/releases/download/hound-v0.1.0/bloody-productive-hound-0.1.0.tgz --access public
+   npm publish https://github.com/bloody-productive/bloody-productive/releases/download/hound-v0.2.0/bloody-productive-hound-0.2.0.tgz --access public
    npm logout
    ```
+   For each of the first two lines, npm prints a link. Only those two need a person, so an agent can do the rest. It needs a terminal for that, such as one from `script`. Without one, npm ends with `EOTP` instead of a link.
    Don’t leave out the address: `npm publish` alone publishes the folder you’re in.
-   *Take it back:* `npm unpublish @bloody-productive/hound@0.1.0 --force`, for 72 hours. After that, `npm deprecate @bloody-productive/hound@0.1.0 "Please don't use this one"` warns everyone who installs it.
+   *Take it back:* `npm unpublish @bloody-productive/hound@0.2.0 --force`, for 72 hours. After that, `npm deprecate @bloody-productive/hound@0.2.0 "Please don't use this one"` warns everyone who installs it.
    *Gone for good:* the number, here too. And if it was the only version, npm takes the next one only 24 hours later.
 3. **Homebrew** looks for a new version [by itself](https://github.com/bloody-productive/homebrew-tap/actions/workflows/new-version.yml), once a day, and takes it only with our workflow’s signature. **Run workflow** there gets it at once. If that repo stays quiet for 60 days, GitHub stops the daily look, so then it’s the only way.
    *Take it back:* delete `hound.rb` there, and click **Disable workflow**, or it’s back the next day.
@@ -50,13 +43,15 @@ Each step says how to take it back, and what’s gone for good.
 
 ## What’s set up
 
-All of it is free, and it’s been there since December 29, 2026.
+All of it is free.
 
 - **`bloody-productive` on GitHub,** an organization with the free plan. Some people forget the `@` in npm’s line, and older versions of npm then look here.
   *Take it back:* its **Settings** → **Delete this organization**.
   *Gone for good:* the name. 90 days later, anybody can take it, and our install lines lead to them.
 - **`bloody-productive` on npm,** an organization with the free plan, “Unlimited public packages”. Whoever publishes there needs 2FA. Keep the recovery codes, and not on the device you confirm with: if you lose that, only they bring you back in.
   *Take it back:* your picture → **Account** → the organization → **Billing** → **Delete**. Not after a release, because that would take Hound off npm.
+- **npm takes new versions from GitHub,** but only from [this workflow](https://github.com/bloody-productive/bloody-productive/actions/workflows/hound-release.yml) in this repo. npm asks GitHub where a version comes from, so nobody has to keep a password.
+  *Take it back:* on [Hound’s page there](https://www.npmjs.com/package/@bloody-productive/hound), **Settings** → **Trusted Publisher**. Or `npm login`, `npx npm@11 trust list @bloody-productive/hound`, and then `npx npm@11 trust revoke @bloody-productive/hound --id=ID` with the ID that it shows.
 - **[`homebrew-tap`](https://github.com/bloody-productive/homebrew-tap),** the place where Homebrew looks. A workflow there gets new versions, because ours can’t write into another repo without a key.
 - **Private reports.** [Settings](https://github.com/bloody-productive/bloody-productive/settings) → **Advanced Security** → “Private vulnerability reporting”. [SECURITY.md](../SECURITY.md) sends people there.
 - **Locked releases.** [Settings](https://github.com/bloody-productive/bloody-productive/settings) → down to “Releases” → “Enable release immutability”. Nobody can swap a released file, not even an admin.
@@ -64,7 +59,7 @@ All of it is free, and it’s been there since December 29, 2026.
 
 ## If this repo moves again
 
-It came from `bcigdemoglu` on December 29, 2026, before the first release. Never make another repo under an old address, not even a fork, and keep the names: anybody could take them, and the address with it. Every released Hound sends people there, and GitHub only leads them on while nothing else is there.
+It came from `bcigdemoglu` on December 29, 2026, before the first release. Never make another repo under an old address, not even a fork, and keep the names: anybody could take them, and the address with it. Every released Hound sends people there, and GitHub only leads them on while nothing else is there. npm only takes new versions from the address that it knows, so give it the new one under **Trusted Publisher**, and use it within two days, or npm forgets it.
 
 ## If something dangerous is out
 

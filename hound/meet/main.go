@@ -303,11 +303,8 @@ func missing(names []string) int {
 func (o one) restore() {
 	must(os.RemoveAll(o.cache))
 	turn(72 * time.Hour)
-	how := "-R"
-	if runtime.GOOS == "darwin" {
-		how = "-cR"
-	}
-	out, err := command(o, o.home, "cp", how, o.was, o.cache).CombinedOutput()
+	// On a Mac, no clones (-c): deleting those frees nothing, so Hound rightly leaves them alone.
+	out, err := command(o, o.home, "cp", "-R", o.was, o.cache).CombinedOutput()
 	turn(0)
 	if err != nil {
 		must(fmt.Errorf("cp: %v %s", err, out))

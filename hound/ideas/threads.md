@@ -27,7 +27,7 @@ The agent has a point, though. With 16 threads instead of one, macOS itself work
 
 ## If you have a Mac with more than four processors
 
-These lines only look, and delete nothing. They get a Hound whose number of threads you can set, made on [`claude/hound-threads-try`](https://github.com/bloody-productive/bloody-productive/tree/claude/hound-threads-try). Take a folder with many files instead of `~/projects`:
+These lines only look, and delete nothing. They get a Hound whose number of threads you can set, made from [`ffaa3cc`](https://github.com/bloody-productive/bloody-productive/tree/ffaa3cc6764fad13608f5f6560abd6c30925aa96). Take a folder with many files instead of `~/projects`:
 
 ```sh
 gh run download 52713761057 --repo bloody-productive/bloody-productive --name hound-threads-mac

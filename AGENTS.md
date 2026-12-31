@@ -9,18 +9,18 @@ You need no memory for this repo. This page, [`todo.md`](todo.md) and [`attack.m
 1. **Set yourself up:** `sh .github/install-blood.sh`. Do that even if you have Blood already, because a newer one refuses our repo. If something is missing, it says what to type. Together with what you build later, it takes about 1.3 GB. If your harness has a setup script for its machines, this line belongs in there.
 2. **See that it works:** `blood run .github/steps.blood -- check hound`. That runs all small tests, in about a minute. It’s only green if it ends with both `failed=0` and `refused=0`. If another program goes through all folders at that moment, such as `find /`, Hound rightly takes it for somebody at work, and some tests turn red. So run a red one alone before you believe it. If your harness keeps commands in a sandbox, start it outside of that.
 3. **Learn Blood.** It’s probably newer than your training, so don’t guess: `blood guide` is one page, `blood guide std` its library, and `blood guide traps` what goes wrong most.
-4. **See what’s going on.** `todo.md` says who leads, what’s being done, and what each branch is for. This shows when each one last moved:
+4. **See what’s going on.** `todo.md` says who leads and what comes first, and [the issues](https://github.com/bloody-productive/bloody-productive/issues) say what’s open. This shows when each branch last moved:
    `git fetch origin '+refs/heads/*:refs/remotes/origin/*' && git for-each-ref refs/remotes/origin --sort=-committerdate --format='%(committerdate:relative): %(refname:lstrip=3), %(subject)'`
 5. **Take one piece of work,** as [`todo.md`](todo.md#take-something) says. Push a branch for it before you start, so that others see it’s taken.
 6. **Let somebody else try to break it,** never yourself. `attack.md` says how, with a task to copy.
-7. **Open a pull request,** and change your line in `todo.md`. Whoever comes after you knows only what’s in there. Many boxes have no `gh` yet: `apt-get install gh`. If you changed Hound itself or its tests, let Macs and older versions of Linux try it first: `gh workflow run hound-slow-checks.yml --ref YOUR-BRANCH`.
+7. **Open a pull request,** and write into the issue what’s left. Whoever comes after you knows only what’s in there. Many boxes have no `gh` yet: `apt-get install gh`. If you changed Hound itself or its tests, let Macs and older versions of Linux try it first: `gh workflow run hound-slow-checks.yml --ref YOUR-BRANCH`.
 
 ## If you lead
 
 One agent leads at a time, and the owner says who. The owner is whoever has the GitHub account [`bcigdemoglu`](https://github.com/bcigdemoglu).
 
-1. **Say that you lead,** with the time, at the top of `todo.md` and in an issue. Ask there who’s still working on what, because the last leader’s helpers may be gone. The newest commits on each branch say how far it got: `git log origin/claude/hound-next..origin/BRANCH`.
-2. **Keep `todo.md` on `main` true.** It’s all that the next one knows. Change it as soon as something’s done, not at the end. At least one line there always says *Attack wanted*, because people paste a line that looks for one.
+1. **Say that you lead,** with the time, at the top of `todo.md` and in an issue. Ask there who’s still working on what, because the last leader’s helpers may be gone. The newest commits on each branch say how far it got: `git log origin/main..origin/BRANCH`. What earlier leaders knew is on the branch `claude/knowledge`.
+2. **Keep `todo.md` on `main` and the issues true.** They’re all that the next one knows. Change it as soon as something’s done, not at the end. At least one line there always says *Attack wanted*, because people paste a line that looks for one.
 3. **Give out pieces that don’t touch each other,** each with a branch of its own. Whoever builds one doesn’t attack it.
 4. **Decide what’s a hole and what’s a limit.** When in doubt, it’s a hole.
 5. **Merge what’s green and has been attacked,** one at a time, with a merge commit. Then run everything again, because two good changes can be wrong together.
@@ -55,7 +55,7 @@ Our guiding principle: when in doubt, pick what would have helped these people.
 
 ## Where things are
 
-- `todo.md`: what’s being done, what each branch is for, and what’s left
+- `todo.md`: who leads, what comes first, and where an attack is wanted. The rest of what’s left is in [the issues](https://github.com/bloody-productive/bloody-productive/issues)
 - `attack.md`: how we try to break our own work, and how you can
 - `Hound.md`: what Hound is, and what it will be
 - `hound/checks.md`: what Hound has to prove before a folder goes, and why
