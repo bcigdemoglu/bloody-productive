@@ -49,6 +49,9 @@ func TestWord(t *testing.T) {
 }
 `
 
+// badGo has a mistake that `go vet` finds. Whatever changes in it, vet says the same, so Go has that answer already, with an old date.
+const badGo = "package bad\n\nimport \"fmt\"\n\nfunc Bad() { fmt.Printf(\"%d\\n\", \"x\") }\n"
+
 var began = time.Now()
 
 // right is the time that it really is, whatever the clock says.
@@ -76,7 +79,7 @@ type one struct{ goes, version, home, app, was, cache string }
 
 // tally is what came of one kind of round.
 type tally struct {
-	rounds, saved, red, twice, named, gone, old int
+	rounds, saved, red, twice, named, gone, old, quiet int
 	// How many old files were needed in time, for each round and version.
 	needed map[string][]int
 }
@@ -163,8 +166,10 @@ func (o one) do(kind string) ([]string, error) {
 		}
 		return nil, err
 	case "vet":
-		_, err := o.run("vet", ".")
-		return nil, err
+		if _, err := o.run("vet", "."); err != nil {
+			return nil, err
+		}
+		return nil, o.finds()
 	case "run":
 		out, err := o.run("run", ".")
 		if err == nil && out != "\"fine\"\n" {
@@ -311,6 +316,14 @@ func (o one) restore() {
 	}
 }
 
+// finds says whether `go vet` finds the mistake.
+func (o one) finds() error {
+	if _, err := o.run("vet", "./bad"); err == nil || !strings.Contains(err.Error(), "Printf") {
+		return fmt.Errorf("go vet doesn't find the mistake: %v", err)
+	}
+	return nil
+}
+
 func main() {
 	hound, _ := filepath.Abs(os.Args[1])
 	minutes, err := strconv.ParseFloat(os.Args[2], 64)
@@ -339,7 +352,8 @@ func main() {
 		}
 		must(os.MkdirAll(o.app, 0o755))
 		must(os.MkdirAll(filepath.Dir(o.cache), 0o755))
-		for name, text := range map[string]string{"go.mod": goMod, "main.go": mainGo, "main_test.go": testGo} {
+		must(os.MkdirAll(o.app+"/bad", 0o755))
+		for name, text := range map[string]string{"go.mod": goMod, "main.go": mainGo, "main_test.go": testGo, "bad/bad.go": badGo} {
 			must(os.WriteFile(o.app+"/"+name, []byte(text), 0o644))
 		}
 		must(filepath.Walk(top, func(path string, _ os.FileInfo, err error) error {
@@ -396,10 +410,13 @@ func main() {
 		t := tallies[kind]
 		o.restore()
 		before := files(o.cache)
-		f, err := os.OpenFile(o.app+"/main.go", os.O_APPEND|os.O_WRONLY, 0)
-		must(err)
-		fmt.Fprintf(f, "// %d\n", n)
-		f.Close()
+		for _, name := range []string{"/main.go", "/bad/bad.go"} {
+			f, err := os.OpenFile(o.app+name, os.O_APPEND|os.O_WRONLY, 0)
+			must(err)
+			fmt.Fprintf(f, "// %d\n", n)
+			f.Close()
+		}
+		var err error
 		notes := map[string]string{}
 		if kind == "again" {
 			for name := range before {
@@ -467,6 +484,13 @@ func main() {
 		if later := missing(named); later > gone {
 			gone = later
 		}
+		// What vet has just found, it has to find again.
+		if kind == "vet" {
+			if err := o.finds(); err != nil {
+				t.quiet++
+				say("round %d, %s, %v after hound: afterwards, %v\n", n, o.version, late, err)
+			}
+		}
 		if gone > 0 {
 			t.gone++
 			say("round %d, %s, %s, %v after hound: %d of %d files are gone\n", n, o.version, kind, late, gone, len(named))
@@ -474,13 +498,23 @@ func main() {
 		t.rounds++
 		t.named += len(named)
 		saved, old := 0, 0
+		// What a new note names stays, although its own date is old.
+		keeps := map[string]bool{}
+		for name := range files(o.cache) {
+			if info, err := os.Lstat(name); err == nil && strings.HasSuffix(name, "-a") && right().Sub(info.ModTime()) < 24*time.Hour {
+				text, _ := os.ReadFile(name)
+				if parts := strings.Fields(string(text)); len(parts) == 5 {
+					keeps[filepath.Join(o.cache, parts[2][:2], parts[2]+"-d")] = true
+				}
+			}
+		}
 		for name, ino := range before {
 			if info, err := os.Lstat(name); err == nil {
 				s := info.Sys().(*syscall.Stat_t)
 				if s.Ino == ino {
 					saved++
 				}
-				if right().Sub(info.ModTime()) > 24*time.Hour && os.Getenv("NO_CLOCK") == "" {
+				if right().Sub(info.ModTime()) > 24*time.Hour && os.Getenv("NO_CLOCK") == "" && !keeps[name] {
 					old++
 				}
 			}
@@ -496,13 +530,13 @@ func main() {
 			say("round %d, %s, %s: somebody's own test is gone\n", n, o.version, kind)
 		}
 	}
-	fmt.Printf("\n%-6s %7s %18s %11s %7s %11s %12s %10s %10s\n", "", "rounds", "in the middle", "files saved", "failed", "and again", "files named", "some gone", "old left")
+	fmt.Printf("\n%-6s %7s %18s %11s %7s %11s %12s %10s %10s %10s\n", "", "rounds", "in the middle", "files saved", "failed", "and again", "files named", "some gone", "old left", "vet quiet")
 	names := append([]string{}, kinds...)
 	sort.Strings(names)
 	for _, kind := range names {
 		t := tallies[kind]
-		bad += t.red + t.twice + t.gone + t.old
-		fmt.Printf("%-6s %7d %18d %11d %7d %11d %12d %10d %10d\n", kind, t.rounds, t.middle(), t.saved, t.red, t.twice, t.named, t.gone, t.old)
+		bad += t.red + t.twice + t.gone + t.old + t.quiet
+		fmt.Printf("%-6s %7d %18d %11d %7d %11d %12d %10d %10d %10d\n", kind, t.rounds, t.middle(), t.saved, t.red, t.twice, t.named, t.gone, t.old, t.quiet)
 	}
 	if bad > 0 {
 		os.Exit(1)
