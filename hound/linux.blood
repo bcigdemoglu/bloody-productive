@@ -85,8 +85,9 @@ pub struct Mount {
     pub is_far: bool = false,
 }
 
-/// Whether it shows folders of this machine once more, such as those of several disks as one. In there, files have other numbers.
-pub fn Mount.is_pool(m: Mount) -> bool { m.kind is "fuse.mergerfs" | "fuse.shfs" | "fuse.unionfs" | "fuse.unionfs-fuse" | "fuse.mhddfs" | "fuse.bindfs" }
+/// Whether it shows folders of this machine once more, such as those of several disks as one. In there, files have other numbers. With `aufs`, very old
+/// Dockers also make the `/` of a container, and that shows nothing twice.
+pub fn Mount.is_pool(m: Mount) -> bool { m.kind is "fuse.mergerfs" | "fuse.shfs" | "fuse.unionfs" | "fuse.unionfs-fuse" | "fuse.mhddfs" | "fuse.bindfs" || (m.kind == "aufs" && m.path != b"/") }
 
 /// Makes sense of a list with lines such as `36 35 98:0 /folder /place rw,noatime shared:1 - ext4 /dev/sda1 rw`.
 pub fn mounts_in(list: str) -> Vec<Mount> {
@@ -108,7 +109,7 @@ pub fn mounts_in(list: str) -> Vec<Mount> {
         } } }
         // With virtiofs, all of Windows' drives share one number, and one more mount has them all. So this is only for 9p. That's also how WSL gets
         // some of its own folders, and it always answers.
-        all.push(Mount { id: words[0].clone(), on: words[1].clone(), disk: words[2].clone(), kind: kind.clone(), source: more[1].clone(), upper: if upper.len() > 1 { unescape(upper[1].split("/,")[0].split(",")[0]) } else { std.bytes.Bytes.new() }, part, path, can_write: words[5].starts_with("rw") && more[2].starts_with("rw"), is_windows: line.contains("aname=drvfs"), is_far: is_far && !line.contains("aname=dr") })
+        all.push(Mount { id: words[0].clone(), on: words[1].clone(), disk: words[2].clone(), kind: kind.clone(), source: more[1].clone(), upper: if upper.len() > 1 { unescape(upper[1].split("/,")[0].split(",")[0]) } else { std.bytes.Bytes.new() }, part, path, can_write: words[5].starts_with("rw") && more[2].starts_with("rw"), is_windows: line.contains("aname=drvfs"), is_far: is_far && !line.contains("aname=drvfs") && !line.contains("aname=drivers;") })
     }
     let hidden: Vec<str> = []
     for i in 0..all.len() { if all[i].is_far {
@@ -258,7 +259,8 @@ pub fn links_out(store: [u8], closed: Vec<std.bytes.Bytes>, root: str = "", driv
         let .Some(here) = way(closed, next, root, drives) else { continue }
         let deep = depth
         if deep == 1 && unlisted(here) is .Some(real) {
-            if real.view_of().ends_with(NPMS_OWN) { continue }
+            // But whoever has a link to all of that uses it.
+            if real.view_of().ends_with(NPMS_OWN) && link_in(closed, next, root, mut target, drives).is_none() { continue }
             // pnpm and Bun keep each package beside links to what it needs, such as in `node_modules/.pnpm/a@1/node_modules`.
             let dot = std.bytes.find(real, 0, real.len(), b"/node_modules/.")
             if dot < real.len() { deep += 1 + std.bytes.count_byte(real.view_range(dot + 14, real.len()), '/') }

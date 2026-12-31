@@ -40,6 +40,14 @@ priv const FLY: str = "$LAYER; mkdir root/{.fly-upper-layer,data}; mount --move 
 /// Some from the image have a link to new ones among them, as after `npm link`.
 priv const IMAGE: str = "$MAKE; disk 60G ../host; cp -r . ../host/low; cd ../host; make low/home/me/old; make low/home/me/touched; fallocate -l 4G low/home/me/touched/node_modules/a/x; make low/home/me/web; ln -s ../../linked low/home/me/web/node_modules; sleep 0.1; mkdir top work; mount -t overlay overlay -o lowerdir=low,upperdir=top,workdir=work ../root; cd ../root; touch home/me/touched/node_modules{,/a}; make home/me/new; make home/me/linked; for p in old new; do mkdir home/me/$$p/node_modules/.cache; fallocate -l 1G home/me/$$p/node_modules/.cache/x; done";
 
+/// The old projects on a bigger disk, and a Go cache in which nobody has needed anything for two months, or since `$$old`: a result, one that somebody has needed just now, a tool that Go
+/// has made, and somebody's own tests.
+priv const GO: str = "$BIG; C=disk/home/me/.cache/go-build; z=$$(printf %062d 0); mkdir -p $$C/{a1,b2,fuzz/shop} $$C/c3/c3$$z-d; echo 'This directory holds cached build artifacts from the Go build system.' > $$C/README
+    for f in a1/a1$$z-d b2/b2$$z-d fuzz/shop/a1$$z-d; do fallocate -l 3M $$C/$$f; done; cp /proc/$$PPID/exe $$C/c3/c3$$z-d/tool; old=$$(date -u -d \"$${old:-60 days ago}\" +%Y%m%d%H%M%S)
+    find $$C -printf \"set_inode_field <%i> mtime $$old\\nset_inode_field <%i> ctime $$old\\n\" > dates; while ! umount disk; do sleep 0.05; done; debugfs -w -f dates old.img &> /dev/null; mount -o loop old.img disk; touch $$C/b2/b2$$z-d; mkdir root/home";
+/// What's left of it, after Hound was there.
+priv const LEFT: str = "clean; cd home/me/.cache/go-build; echo; echo fuzz/*/* */*-[ad] | sed s/00*//g";
+
 /// A machine with a network drive whose server is gone. Nobody answers what programs ask this one, so everything that waits for it hangs.
 priv const GONE: str = "mkdir nas; (exec 9<>/dev/fuse; mount -i -t fuse -o fd=9,rootmode=40000,user_id=0,group_id=0,allow_other gone nas; exec sleep 99) &> /dev/null & sleep 0.3; timeout -s KILL 1 stat nas && { echo 'its server answers' >&2; exit 1; }; fallocate -l 1G home/me/mine";
 
@@ -457,6 +465,26 @@ mkdir -p $$top/left/.git $$top/work; cd $$top/left/.git; touch HEAD; mkdir hound
             limit: "inside /home/me/shop;", looks: "", shows: ["  /tmp/top/shop/node_modules    the same as /home/me/shop/node_modules\n"], hides: ["\nDeleted. "], words: "clean",
         },
         Case {
+            about: "a Go cache with a tool that still runs, and a result that somebody has needed just now",
+            build: "$GO; mount --bind disk/home root/home", limit: "as=/home/me/.cache/go-build/c3/c3$$(printf %062d 0)-d/tool inside /;",
+            looks: "", shows: ["\nDeleted. ", "  /home/me/.cache/go-build    nobody needed this part for a week. \"go build\" makes it again\n", "\nfuzz/shop/a1-d b2/b2-d c3/c3-d\n"], words: LEFT,
+        },
+        Case {
+            about: "a Go cache in which nobody has needed anything for a day, while Go is running",
+            build: "old='20 hours ago'; $GO; mount --bind disk/home root/home; cp /proc/$$PPID/exe root/go", limit: "as=/go inside /;",
+            looks: "", shows: ["\nNothing was deleted.\n", "  /home/me/.cache/go-build    nearly all of it is somebody else's, or somebody needed it within a day, and Go is running\n", "\nfuzz/shop/a1-d a1/a1-d b2/b2-d c3/c3-d\n"], words: LEFT.replace("clean", "clean /home/me/.cache/go-build"),
+        },
+        Case {
+            about: "a sandbox that puts a layer for its changes on top of a home folder, where /tmp shows that, too, with a Go cache",
+            build: "$GO; mv disk/home/me disk/top; mkdir disk/work; cp -a disk/root root; mkdir root/home/me; mount --bind disk root/tmp; mount -t overlay overlay -o lowerdir=root/home/me,upperdir=disk/top,workdir=disk/work root/home/me",
+            looks: "", shows: ["\nfuzz/shop/a1-d a1/a1-d b2/b2-d c3/c3-d\n"], hides: ["go build", "/go-build  "], words: LEFT,
+        },
+        Case {
+            about: "a container with a Go cache from its image",
+            build: "$GO; mkdir disk/data disk/top disk/work; mv disk/home disk/root disk/data; mount -t overlay overlay -o lowerdir=disk/data:root,upperdir=disk/top,workdir=disk/work root",
+            looks: "", shows: ["\nfuzz/shop/a1-d a1/a1-d b2/b2-d c3/c3-d\n"], hides: ["go build", "/go-build  "], words: LEFT,
+        },
+        Case {
             about: "a sandbox that has all of / at /sandbox, with a layer for its changes, where a program is in an old project, and what a stopped Hound left in another",
             build: "cd ..; cp --sparse=always ../old.img .; mount -o loop old.img root; mkdir root/sandbox top work; cd root/home/me/other; mv node_modules .git/hound-$$(stat -c %i node_modules); cd ../../../..; mount -t overlay overlay -o lowerdir=root,upperdir=top,workdir=work root/sandbox",
             limit: "inside /sandbox/home/me/shop;", looks: "", shows: ["  /home/me/shop/node_modules    the same as /sandbox/home/me/shop/node_modules\n", " left by a stopped \"hound clean\" and maybe changed since. "], hides: ["\nDeleted. "], words: "clean",
@@ -512,6 +540,21 @@ mkdir -p $$top/left/.git $$top/work; cd $$top/left/.git; touch HEAD; mkdir hound
             build: "$MAKE; mkdir -p usr/local/lib/node_modules; for p in 1 2 3 4 5 6; do make home/me/p$$p; ln -s ../../../../home/me/p$$p usr/local/lib/node_modules; done; set -- 3 6 1 5 2 4; while [ $$# != 1 ]; do ln -s ../../../../usr/local/lib/node_modules/p$$2 home/me/p$$1/node_modules; shift; done",
             limit: "inside /home/me/p3;",
             looks: "", shows: ["  /home/me/p4/node_modules    sleep (process 2) is running in there. A person decides.\n"], words: "/home/me",
+        },
+        Case {
+            about: "a tool in npm's folder for all projects, and a project has its place there, too, after `npm link`",
+            build: "$BIG; cp -a disk/root root; mount --bind disk/home root/home; cd root; mkdir -p home/me/whole usr/local/lib/node_modules/tool; ln -s ../../../../home/me/shop usr/local/lib/node_modules", limit: "inside /usr/local/lib/node_modules/tool;",
+            looks: "", shows: ["\nDeleted. ", "  /home/me/shop/node_modules    \"npm ci\" next to it brings it back from npm's cache\n"], words: "clean",
+        },
+        Case {
+            about: "the same with a program whose own packages are a link to that whole folder, while somebody cleans only the project",
+            build: "$BIG; cp -a disk/root root; mount --bind disk/home root/home; cd root; mkdir -p home/me/whole usr/local/lib/node_modules/tool; ln -s ../../../../home/me/shop usr/local/lib/node_modules; ln -s /usr/local/lib/node_modules home/me/whole", limit: "inside /home/me/whole;",
+            looks: "", shows: ["  /home/me/shop/node_modules    sleep (process 2) is running in there. A person decides.\n"], hides: ["\nDeleted. "], words: "clean /home/me/shop",
+        },
+        Case {
+            about: "the same, but nothing runs, that link is new, and nobody names the project",
+            build: "$BIG; cp -a disk/root root; mount --bind disk/home root/home; cd root; mkdir -p home/me/whole usr/local/lib/node_modules/tool; ln -s ../../../../home/me/shop usr/local/lib/node_modules; ln -s /usr/local/lib/node_modules home/me/whole",
+            looks: "", shows: ["  /home/me/shop/node_modules    used just now, needs an hour without use\n"], words: "clean",
         },
         Case {
             about: "a program in a project that borrows another one, as after `npm link`, while somebody cleans only that one",
