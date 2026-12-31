@@ -71,7 +71,7 @@ test "a folder goes if nothing speaks against it, and one thing is enough to kee
             ("git init -q node_modules/ms", "node_modules/ms is a git project of its own"), ("git init -q node_modules/.cache/tool", "node_modules/.cache/tool is a git project of its own"),
             ("git init -q --bare node_modules/.cache/bare", "node_modules/.cache/bare is a git project of its own"),
             // What npm put there.
-            ("rm node_modules/.package-lock.json", "npm's own list isn't in it"), ("echo > node_modules/.package-lock.json", "Hound can't read npm's own list"), ("echo > package-lock.json", "Hound can't read its package-lock.json"),
+            ("rm node_modules/.package-lock.json", "nothing in it says that npm made it"), ("echo > node_modules/.package-lock.json", "Hound can't read npm's own list"), ("echo > package-lock.json", "Hound can't read its package-lock.json"),
             ("mkdir node_modules/mine", "npm didn't put node_modules/mine there"), ("echo > node_modules/notes", "npm didn't put node_modules/notes there"), ("echo > node_modules/@types/notes", "npm didn't put node_modules/@types/notes there"), ("echo > node_modules/@notes", "npm didn't put node_modules/@notes there"),
             ("mkdir node_modules/ms/node_modules/mine", "npm didn't put node_modules/ms/node_modules/mine there"), ("mkdir $$'node_modules/a\\nb'", "npm didn't put $$'node_modules/a\\012b' there"),
             ("rm -r node_modules/ms; ln -s ../src node_modules/ms", "node_modules/ms is a link"), ("rm node_modules/part; mkdir node_modules/part", "something else than npm put node_modules/part there"),
@@ -353,7 +353,7 @@ test "while npm works, the page says so, and not that its list isn't there yet" 
         // It can also run a package's own script. And if pnpm or Yarn put the packages there, it doesn't help to wait for anybody.
         for (who, change, answer) in [
             ("npm (process 4711)", "", "npm (process 4711) is running in there"), ("node (process 4712)", "", "node (process 4712) is running in there"),
-            ("", "", "npm's own list isn't in it"), ("npm (process 4711)", "rm package-lock.json", "npm's own list isn't in it"),
+            ("", "", "nothing in it says that npm made it"), ("npm (process 4711)", "rm package-lock.json", "nothing in it says that npm made it"),
         ] {
             let _ = bash("cd '$a/shop'; $change")?
             let _ = m.using.insert(id_of("$a/shop/node_modules")?, who.clone())
@@ -364,6 +364,33 @@ test "while npm works, the page says so, and not that its list isn't there yet" 
         make_shop("$a/done", "")?
         let _ = m.using.insert(id_of("$a/done/shop/node_modules")?, "node (process 4712)")
         assert m.check(bytes_of("$a/done/shop"), [bytes_of("$a/done/shop/node_modules")]).0[0] is .InUse(_)
+    }
+}
+
+test "if npm's own list isn't there, the page says who probably made the packages, and they stay" {
+    provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
+        // As pnpm 10.28.0 and 12.31.0, Yarn 1.22.22 and 4 and Bun 1.4.5 leave it.
+        for (change, answer) in [
+            ("mkdir node_modules/.pnpm; echo > node_modules/.modules.yaml", "probably made by pnpm instead of npm"), ("echo > node_modules/.yarn-integrity", "probably made by Yarn instead of npm"),
+            ("echo > node_modules/.yarn-state.yml", "probably made by Yarn instead of npm"), ("mkdir node_modules/.bun", "probably made by Bun instead of npm"),
+            // One of Bun's two ways, or somebody stopped npm.
+            ("true", "nothing in it says that npm made it"),
+        ] {
+            let t = std.r#test.TempDir.with_prefix("hound")?
+            defer { std.r#test.TempDir.close_quiet(move t) }
+            let a = t.path().clone()
+            make_shop(a, "rm node_modules/.package-lock.json; $change")?
+            // A name doesn't help either.
+            for named in ["", "$a/shop"] {
+                let m = Machine { named: bytes_of(named), ..quiet_machine(a, 200) }
+                assert "$change: ${m.says(a, "shop")}" == "$change: $answer. A person decides."
+            }
+        }
+        // With npm's own list, these names change nothing.
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        make_shop(t.path(), "mkdir node_modules/.pnpm")?
+        assert quiet_machine(t.path(), 200).says(t.path(), "shop") == "goes"
     }
 }
 
