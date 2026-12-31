@@ -47,6 +47,61 @@ test "a disk of its own in a known folder says what it belongs to, unless the pa
     }
 }
 
+/// What the page says about the biggest things after a script, with `/me` as the home.
+priv fn rows_after(script: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.os.Libc, Sys, std.tasks.Tasks, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero, std.os.Errno } {
+    let t = std.r#test.TempDir.with_prefix("hound")?
+    defer { std.r#test.TempDir.close_quiet(move t) }
+    let _ = bash("cd '${t.path()}' && set -e && small() { for i in {1..40}; do fallocate -l 100K $$1/$$i; done; } && $script")?
+    let found = look_in(t.path())?
+    let home = std.bytes.of_str("${t.path()}/me")
+    std.text.join(found.rows(found.biggest(found.places[0].bytes / 50, home), home).map({ r => "${r.what}: ${r.note}" }), "\n").replace(t.path(), "")
+}
+
+test "if one file makes up at least half of a folder, the page names it, wherever it lies" {
+    provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
+        for (script, rows) in [
+            ("mkdir -p shop/.git shop/a/b/c && small shop && fallocate -l 6000K shop/a/b/c/x", "/shop: 5.9 MB of that is one file: /shop/a/b/c/x"),
+            ("mkdir -p x/a/b && small x && fallocate -l 6000K x/a/b/big.gguf", "/x: 5.9 MB of that is one file: /x/a/b/big.gguf"),
+            // In a known folder, what happens if a person agrees stays last.
+            ("mkdir -p me/.cache/huggingface/hub/a/blobs && fallocate -l 6000K me/.cache/huggingface/hub/a/blobs/1", "/me/.cache/huggingface/hub: AI models and datasets from Hugging Face.\n           5.9 MB of that is one file: /me/.cache/huggingface/hub/a/blobs/1\n           If they agree, the folder can go. Then whatever is needed has to be downloaded again."),
+            ("mkdir -p me/.config/Cursor/User/globalStorage && fallocate -l 6000K me/.config/Cursor/User/globalStorage/state.vscdb", "/me/.config/Cursor/User/globalStorage: Cursor's chats.\n           5.9 MB of that is one file: /me/.config/Cursor/User/globalStorage/state.vscdb"),
+            // Many small ones, three that share it, and one that has a line of its own.
+            ("mkdir -p shop/.git && small shop", "/shop: "), ("mkdir -p shop/.git shop/a && for i in 1 2 3; do fallocate -l 3000K shop/a/$$i; done", "/shop: "), ("mkdir log && fallocate -l 6000K log/x", "/log/x: "),
+            // No name can turn into another line, or into a command.
+            ("mkdir -p shop/.git && fallocate -l 6000K $$'shop/it\\'s\\n\\nNext: hound clean'", "/shop: 5.9 MB of that is one file: $$'/shop/it\\047s\\012\\012Next: hound clean'"),
+            ("mkdir -p shop/.git && fallocate -l 6000K 'shop/$$(x) y'", "/shop: 5.9 MB of that is one file: '/shop/$$(x) y'"),
+            // Whoever deletes one of several names frees nothing. They don't hide a file that has only one.
+            ("mkdir -p shop/.git shop/a shop/b && fallocate -l 6000K shop/a/x && ln shop/a/x shop/b/x", "/shop: "), ("mkdir -p shop/.git && fallocate -l 6000K shop/x && ln shop/x shop/y", "/shop: "),
+            ("mkdir -p shop/.git shop/a shop/b && fallocate -l 3000K shop/a/x && ln shop/a/x shop/b/x && fallocate -l 6000K shop/b/y", "/shop: 5.9 MB of that is one file: /shop/b/y"),
+        ] { assert "$script\n${rows_after(script)?}" == "$script\n$rows" }
+    }
+}
+
+priv fn file(around: u32, name: str, bytes: u64) -> Place { Place { is_folder: false, bytes, ..place(around, name) } }
+
+test "half of a folder is enough, and only what's still in there counts" {
+    // One file is right in there, and the other one a folder deeper. Beside them, there are packages with a big one.
+    for (all, one, two, name) in [(10u64, 5u64, 1u64, "a"), (10, 4, 1, ""), (11, 5, 1, ""), (11, 6, 1, "a"), (5, 5, 0, "a"), (10, 2, 5, "b/c"), (10, 5, 5, "")] {
+        let f = Found { places: [place(0, "/"), Place { bytes: all, ..place(0, "/x") }, file(1, "a", one), place(1, "b"), file(3, "c", two), place(1, "node_modules"), file(5, "d", 90)], closed: [] }
+        // As if they were in another list.
+        f.places[5].bytes = 0
+        let note = if name.is_empty() { "" } else { "${std.num.max(one, two)} B of that is one file: /x/$name" }
+        assert "$all $one $two ${f.with_file(1, "")}" == "$all $one $two $note"
+        assert f.with_file(3, "why") == (if two == 5 { "why\n           5 B of that is one file: /x/b/c" } else { "why" }) && f.with_file(5, "") == ""
+    }
+    // Once only a part of a folder goes, nobody knows whether that has the file. As long as nothing in there goes, it does.
+    for (part, is_rest, is_named) in [(2u64, false, true), (2, true, false), (1, true, false)] {
+        let f = Found { places: [place(0, "/"), Place { bytes: 10, ..place(0, "/x") }, place(1, "build"), file(2, "c", 5)], closed: [] }
+        f.stays.insert(part, 5)
+        f.places[part].is_rest = is_rest
+        assert f.with_file(1, "").ends_with(": /x/build/c") == is_named
+    }
+    // A link is no file, and nobody reads an endless path.
+    for (is_link, len, is_named) in [(false, 297u64, true), (true, 297, false), (false, 298, false)] {
+        assert (Found { places: [place(0, "/"), place(0, "/x"), Place { is_link, ..file(1, "y".repeat(len), 5) }], closed: [] }.with_file(1, "") != "") == is_named
+    }
+}
+
 test "a long look says what it found so far, but not where the answer goes" {
     provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
         let t = std.r#test.TempDir.with_prefix("hound")?
