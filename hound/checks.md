@@ -221,16 +221,18 @@ We also let Hound and real Cargo 1.99 and 1.101 work side by side, in 55,647 rou
 
 ## What’s different with Go’s build cache
 
-It’s a single folder for everything somebody builds, and no lock protects it. Go’s own cleanup deletes from it while others build. Hound does the same, only sooner and more carefully: no folder goes, only single files. [Why it’s these](ideas/go.md).
+It’s a single folder for everything somebody builds, and no lock protects it. Go’s own cleanup deletes from it while others build. Hound does the same, only sooner and more carefully: the cache stays, and only what’s old in it goes. That’s single files, and programs that `go run` and `go tool` have left, each in a folder of its own. [Why it’s these](ideas/go.md).
 
 | Check | Without it |
 |---|---|
 | The `README` in the folder starts with Go’s own sentence, “This directory holds cached build artifacts from the Go build system.” | With `GOCACHE`, the cache can be anywhere, and a folder called `go-build` can be anything. |
 | The file is called like one of Go’s: 64 digits and `-d` for a result, or `-a` for a note about one. And it’s in the folder that’s called like the first two digits. | What fuzzing has found is in `fuzz`, and exists nowhere else. |
 | Nobody has needed it for a week. If the disk was nearly full at the start, or you name the cache, it’s an hour, or a day while Go is running. | A build that has found a result may open it much later. Go gives what it needs a new date, but only if the old one is at least an hour old, so Hound always waits an hour longer. |
+| No newer note names it. Before Hound deletes anything, it reads all notes that stay, and if it can’t read one, nothing goes. | If Go makes a result that it still has, only the note gets a new date. When we deleted that old result, `go vet` kept quiet about a mistake that it had just reported (Go 1.26 and 1.27). |
 | It hasn’t changed or moved in that time either. | An old cache that somebody has just unpacked would be gone right away. |
 | It belongs to whoever the cache belongs to. If Hound doesn’t run as root, that’s you. | Go can’t give a new date to somebody else’s file, so its date would tell nothing. |
 | No program runs from it or has it open. | `go run` and `go tool` start programs right out of the cache. |
+| A program is alone in its folder. | Some save something right beside themselves, and that exists nowhere else. |
 | Git has no files in it. | Some sandboxes only let Go write into the project, so the cache is in there, and somebody may have committed it. |
 | It isn’t in a container’s data or in another system’s folders, and it didn’t come with the container’s image. | Somebody else may need it, or deleting it frees nothing. |
 
@@ -240,9 +242,14 @@ They go in this way:
 - **All results go before the first note.** If a note is gone and its result isn’t yet, Go makes the result again, finds the old one, and leaves that as it is, with its old date. In an imitation of Go, that lost 269 of 14,105 results. In this order, none got lost.
 - **After a kill, the rest is still an ordinary cache,** and the next Hound goes on. Our tests kill it right before each single change, and also let it work with no room for a new name.
 
+We also let Hound and a real Go work side by side for 25 minutes on each of four machines, two Macs among them, with Go 1.25, 1.26 and 1.27 ([measured](https://github.com/bloody-productive/bloody-productive/actions/runs/52882978930)). In 1,803 rounds of `go build`, `go vet`, `go run`, `go test`, `go list -export` and two imitations of Go, no command failed, and none of the 21,167 files that Go had just found was gone. In about 700 of them, Hound was in the middle of its work. In 3 of 629 rounds on the Macs, up to three old files stayed until the next Hound, probably because Go had them open. So the two Macs are red there: our test wanted all of them gone.
+
+That round didn’t compare what `go vet` says. After it, somebody who knew only the pages and the code did, and found the two rows above about newer notes and about programs that aren’t alone. Our tests now also ask a real `go vet` before and after a cleaning.
+
 **What Hound can’t see there:**
 - Whoever shares the cache with other users can’t see what they need, because only its owner’s builds give a file a new date. Go’s own cleanup has the same trouble.
-- That somebody builds with this cache in a virtual machine, such as Docker Desktop’s. There, Hound doesn’t see Go running, so on a nearly full disk an hour is enough. A single build that takes longer than that can fail, if it found something at its start and opens it at its end. The next one works. (Read in Go’s source, not tried.)
+- That somebody builds with this cache in a virtual machine, such as Docker Desktop’s, or in another container, if Hound runs in one itself. There, Hound doesn’t see Go running, so on a nearly full disk an hour is enough. A single build that takes longer than that can fail, if it found something at its start and opens it at its end. The next one works. (Read in Go’s source, not tried.)
+- That somebody comes back to old code while Hound is at work, or after it was stopped halfway. If one half of an old answer is still there and the other isn’t, `go vet` in Go 1.26 and 1.27 takes that as “nothing found”. The next `hound clean` takes the rest, and `go vet -a` looks anew. Go’s own cleanup has the same gap. (Read in Go’s source, not tried.)
 - That the C compiler or the source is gone by now. If the old result was still there, a program with C code might have built without the compiler.
 - That a test took long. Go also keeps in there that a test has passed. Without that, `go test` runs it again.
 

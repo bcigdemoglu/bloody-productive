@@ -102,3 +102,24 @@ priv fn need_meanwhile(dir: str, times: u64) -> (str, Vec<str>) needs { std.sys.
     if met == 0 { faults.push("Hound was never at work while somebody needed something") }
     ("$times times somebody needs results from Go's build cache while Hound clears it, and $met times some were gone by then, and others not yet", faults)
 }
+
+/// Whether `go vet` still finds after a cleaning what it has just found, with each version of the real Go on this machine. In the morning, it finds something.
+/// Ten hours later, somebody changes another file, and it finds the same. Go already has that answer, so its file keeps the old date. Another project
+/// has left something old and big, so that Hound has something to do.
+priv fn vet_again(dir: str) -> (str, Vec<str>) needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let (faults, all): (Vec<str>, Vec<str>) = ([], [])
+    for go in bash("ls -d /usr/local/go/bin/go /opt/hostedtoolcache/go/*/*/bin/go 2> /dev/null || true")?.split_whitespace() {
+        let said = bash("set -e; cd $dir; mkdir -p now; truncate -s 0 vet.img; truncate -s 900M vet.img; mkfs.ext4 -q -O ^has_journal vet.img; mount -o loop vet.img now
+            export HOME=$dir/now/home TMPDIR=$dir/now/tmp GOPROXY=off GOTOOLCHAIN=local GOFLAGS=-mod=mod GOTELEMETRY=off; mkdir -p now/tmp now/home/app now/home/old; cd now/home
+            vet() { ( cd $$HOME/app; $go vet . 2>&1 | grep -c Printf || true ); }
+            printf 'module app\\n\\ngo 1.21\\n' | tee old/go.mod > app/go.mod; printf 'package main\\n\\nimport \"text/template\"\\n\\nfunc main() { template.New(\"x\") }\\n' > old/main.go; ( cd old; $go build -o old . )
+            printf 'package main\\n\\nimport \"fmt\"\\n\\nfunc main() { fmt.Printf(\"%%d\", \"x\"); other() }\\n' > app/main.go; printf 'package main\\n\\nfunc other() {}\\n' > app/other.go; vet
+            cd $dir; find now -xdev -exec touch -h -d '10 hours ago' {} +; find now -xdev -printf \"set_inode_field <%i> ctime $$(date -u -d '10 hours ago' +%Y%m%d%H%M%S)\\n\" > dates
+            umount now; debugfs -w -f dates vet.img &> /dev/null; mount -o loop vet.img now; printf 'package main\\n\\nimport \"os\"\\n\\nfunc other() { _ = os.Args }\\n' > now/home/app/other.go; vet
+            cd /; env -i HOME=$$HOME $dir/hound clean $$HOME/.cache/go-build | grep -c 'makes it again' || true; vet; vet; $go env GOVERSION; umount $dir/now")?.split_whitespace()
+        let version = said.pop() ?? ""
+        if said != ["1", "1", "1", "1", "1"] { faults.push("$version: what vet found in the morning and later, what Hound cleared, and what vet found twice after that: ${std.text.join(said, " ")}") }
+        all.push(version)
+    }
+    ("what `go vet` finds after Hound, with ${if all.is_empty() { "no Go on this machine" } else { std.text.join(all, ", ") }}", faults)
+}

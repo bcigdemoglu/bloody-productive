@@ -38,9 +38,9 @@ The command that built it makes it again, such as `cargo build --release`. It ne
 
 ### In Go’s build cache
 
-Go keeps every result it has ever built in one folder, `~/.cache/go-build`, or on a Mac `~/Library/Caches/go-build`. It had [350 GB](https://golang.org/issue/61484) in one case. Go’s own cleanup only runs when somebody uses Go, and leaves everything from the last five days.
+Go keeps what it has compiled in one folder, `~/.cache/go-build`, or on a Mac `~/Library/Caches/go-build`. It had [350 GB](https://golang.org/issue/61484) in one case. Up to Go 1.27, its own cleanup only runs when somebody uses Go, and leaves everything from the last five days.
 
-Hound deletes single results there, and only those that nobody has needed for a week. If the disk was nearly full at the start, or you name the cache, such as `hound clean ~/.cache/go-build`, an hour is enough, or a day while Go is running. Go itself notes in there when it has needed something. Whatever it misses later, it makes again, and needs the internet for that only if it would have needed it anyway. What fuzzing has found stays, because it exists nowhere else.
+Hound deletes single results there, and programs that `go run` and `go tool` have left, but only what nobody has needed for a week. If the disk was nearly full at the start, or you name the cache, such as `hound clean ~/.cache/go-build`, an hour is enough, or a day while Go is running. Go itself notes in there when it has needed something. Whatever it misses later, it makes again, and needs the internet for that only if it would have needed it anyway. What fuzzing has found stays, because it exists nowhere else.
 
 [Every check, and what went wrong without it](hound/checks.md). Another kind of folder joins once a test has deleted a real one and brought it back.
 
