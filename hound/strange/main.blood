@@ -88,8 +88,9 @@ priv fn bash(script: str) -> str needs { std.sys.Process } fails { std.sys.IoErr
     std.sys.Process.run(c)?.stdout
 }
 
-/// Tries all machines, or only those with these `words`. If that's `kills`, it kills Hound instead.
+/// Tries all machines, or only those with these `words`. If that's `kills`, it kills Hound instead, and if it's `go`, only in Go's build cache.
 priv fn try_all(hound: str, dir: str, words: str) -> u8 needs { std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError, std.sys.Nonzero, Broken } {
+    if words == "go" { return go_tests(hound, dir)? }
     let is_old = !bash("case $$(uname -r) in 4.*|5.[0-7].*) echo old ;; esac")?.is_empty()
     let (machines, others, kills) = (cases(is_old).filter({ c => c.about.contains(words) }), obstacles().filter({ it => it.about.contains(words) }), words == "kills")
     if machines.is_empty() && others.is_empty() && !kills { fail Broken { what: "no machine has these words: $words" } }
@@ -119,6 +120,13 @@ priv fn try_all(hound: str, dir: str, words: str) -> u8 needs { std.sys.Process,
     for (about, faults) in kill_everywhere(dir) { if !tell(about, faults)? { bad = 1 } }
     let (about, faults) = kill_after_each(dir)?
     if !tell(about, faults)? { bad = 1 }
+    std.num.max(bad, go_tests(hound, "$dir/go")?)
+}
+
+priv fn go_tests(hound: str, dir: str) -> u8 needs { std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero } {
+    let _ = bash("mkdir -p $dir; mount -t tmpfs tmpfs $dir; cd $dir; touch hound; mount --bind $hound hound; $CACHES")?
+    let bad: u8 = 0
+    for (about, faults) in [stop_everywhere(dir)?, need_meanwhile(dir, 40)?] { if !tell(about, faults)? { bad = 1 } }
     bad
 }
 
