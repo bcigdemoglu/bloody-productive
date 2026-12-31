@@ -1,0 +1,68 @@
+Subject: btrfs: block group item says "used 0" although a file is in it
+
+btrfs sometimes writes the item of a new block group with "used 0" although a
+file is in it. I saw nothing go wrong until the next mount. From then on, the
+block group counts as empty, and the file can get lost. btrfs check says:
+
+  block group [298844160 268435456] used 0 but extent items used 268435456
+
+One fallocate and an unmount are enough. As root, in a throwaway VM with 4 CPUs,
+two runs of this found 4 and 11 of 4000, in about 30 seconds each (Linux 6.18.44,
+btrfs-progs 6.6.3):
+
+  unshare -m bash -c '
+    mount -t tmpfs none /mnt && cd /mnt || exit
+    for l in 1 2 3 4 5 6 7 8; do (
+      mkdir m$l
+      for n in $(seq 500); do
+        truncate -s 2560M $l.img; mkfs.btrfs -qf $l.img
+        mount -o loop $l.img m$l || continue
+        fallocate -l 256M m$l/file
+        umount m$l
+        btrfs check $l.img 2>&1 | grep "used 0 but" && echo "lane $l, disk $n"
+      done
+    ) & done; wait'
+
+After the next mount (6.18.44, with real data written into the file before):
+- nodiscard: 75 seconds later, without any write, the file was unreadable:
+  "unable to find chunk map for logical 567279616 length 131072".
+- discard=async: still there after 75 seconds. By reading, that's only because
+  the block group can't be queued that early in the mount. "btrfs: mark empty
+  block groups unused when mount-time queueing fails" (on the list since 18
+  December) would change that.
+- --mixed, also on 6.6.0 and 6.12.0: writers get the same space again. Then it
+  turns read-only ("missing free space info for 131072000", error -2), or files
+  that nobody touched fail their checksums (not seen on 6.6.0).
+- clear_cache made it worse: 166 of 168 --mixed copies didn't mount any more.
+- btrfs check --repair, unmounted, fixed all 328 --mixed copies.
+
+How often else, with fallocate:
+- 6.18.44, 3 GB, three files of 256 MB: 18 of 8000. Filled to the last byte
+  instead: 0 of 8000, because later changes in a block group correct its item.
+- 6.18.44, 20 GB, block groups of 1 GB, filled by 4 tasks at once: 1 of 1800.
+- Mainline builds, 150 MB, --mixed, filled, eight at once: 6.1.0 0 of 6680,
+  6.6.0 6 of 2504, 6.12.0 6 of 312, 6.18.0 3 of 512.
+@COPIES@
+
+Where I suspect it (only read, not traced):
+1. Task A creates block group X. insert_block_group_item() copies used (0), sets
+   last_used to 0 (commit_used before 7.0), drops the lock, and inserts the item.
+2. Before the item is in, task B allocates from X. used grows, X gets dirty.
+3. A commit calls btrfs_start_dirty_block_groups(). update_block_group_item()
+   sets last_used = used, finds no item yet, and returns -ENOENT. Since
+   2d6cd791e63e ("btrfs: fix race between finishing block group creation and its
+   item update", 6.6), last_used then keeps the new value.
+4. Task A's item goes in, with used 0.
+5. btrfs_write_dirty_block_groups() tries again, but last_used == used: skipped.
+Before 2d6cd791e63e, step 3 put last_used back, and step 5 wrote the item. 6.1
+doesn't have the field. After -ENOENT, a value that used never has, such as
+U64_MAX, might cover both races. 7.4 and for-next have the same code.
+
+Maybe the same: https://github.com/kdave/btrfs-progs/issues/1182, "used 0 but
+extent items used 1073741824" on 6.12. It was put down to a flipped bit, but the
+size of a full block group is a power of two, so both would look the same.
+
+Not tried: a kernel with a change or a delay there, 7.4 itself, real disks (only
+loop devices on a tmpfs), RAID, compression, zoned.
+
+An AI agent found this while testing another program, and wrote this text.
