@@ -40,7 +40,7 @@ With Cargo it's the other way round. It believes its notes without looking, so t
 
 - A cache with 3,245 files (216 MB), three days old, in which somebody had just built and tested once: 106 MB went. After that, `go build` had nothing to build again, `go test` said "(cached)", and nothing needed a network.
 - On GitHub, 141 rounds with a real Go beside a real Hound, on x64 and ARM, with five versions from 1.25.14 to 1.27.5: no command failed, and no file was missing.
-- [Later](https://github.com/bloody-productive/bloody-productive/actions/runs/52882978930), 1,803 rounds on two Macs, x64 and ARM: the same. What we saw is on [the page with the checks](../checks.md#whats-different-with-gos-build-cache).
+- [Later](https://github.com/bloody-productive/bloody-productive/actions/runs/52882978930), and [again](https://github.com/bloody-productive/bloody-productive/actions/runs/52890572565) with the cures for 3 and 4, 3,811 rounds on two Macs, x64 and ARM: the same. What we saw is on [the page with the checks](../checks.md#whats-different-with-gos-build-cache).
 - 100,000 files (7 GB): looking takes about 60 ms longer than without this, and cleaning a second. `rm -rf` takes about as long.
 - Reading 20,000 newer notes first: about 0.2 seconds from a cold disk, and only when Hound cleans.
 - Hound gets 21 KB bigger.

@@ -242,9 +242,11 @@ They go in this way:
 - **All results go before the first note.** If a note is gone and its result isn’t yet, Go makes the result again, finds the old one, and leaves that as it is, with its old date. In an imitation of Go, that lost 269 of 14,105 results. In this order, none got lost.
 - **After a kill, the rest is still an ordinary cache,** and the next Hound goes on. Our tests kill it right before each single change, and also let it work with no room for a new name.
 
-We also let Hound and a real Go work side by side for 25 minutes on each of four machines, two Macs among them, with Go 1.25, 1.26 and 1.27 ([measured](https://github.com/bloody-productive/bloody-productive/actions/runs/52882978930)). In 1,803 rounds of `go build`, `go vet`, `go run`, `go test`, `go list -export` and two imitations of Go, no command failed, and none of the 21,167 files that Go had just found was gone. In about 700 of them, Hound was in the middle of its work. In 3 of 629 rounds on the Macs, up to three old files stayed until the next Hound, probably because Go had them open. So the two Macs are red there: our test wanted all of them gone.
+We also let Hound and a real Go work side by side, twice for 25 minutes on each of four machines, two Macs among them, with Go 1.25, 1.26 and 1.27 ([first](https://github.com/bloody-productive/bloody-productive/actions/runs/52882978930), [second](https://github.com/bloody-productive/bloody-productive/actions/runs/52890572565)). In 3,811 rounds of `go build`, `go vet`, `go run`, `go test`, `go list -export` and two imitations of Go, no command failed, and none of the 44,502 files that Go had just found was gone. In about 1,450 of them, Hound was in the middle of its work.
 
-That round didn’t compare what `go vet` says. After it, somebody who knew only the pages and the code did, and found the two rows above about newer notes and about programs that aren’t alone. Our tests now also ask a real `go vet` before and after a cleaning.
+The first time, we didn’t compare what `go vet` says. After it, somebody who knew only the pages and the code did, and found the two rows above about newer notes and about programs that aren’t alone. The second time, `go vet` found its mistake again in all 289 of its rounds.
+
+In 5 of 1,293 rounds on the Macs, up to six old files stayed until the next Hound. That does no harm, and we don’t know why. It can’t only be Go that has them open, because in one of these rounds, no Go was running. Our test wants all of them gone, so three of the four runs on Macs are red there.
 
 **What Hound can’t see there:**
 - Whoever shares the cache with other users can’t see what they need, because only its owner’s builds give a file a new date. Go’s own cleanup has the same trouble.
