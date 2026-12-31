@@ -84,7 +84,7 @@ $ hound clean
 ```
 
 - **First, the state:** the space that programs can still use on each disk, and whether space or the [number of files](hound/research/cloud-agents.md#13-two-million-small-files-and-most-of-the-disk-empty) ran out.
-- **Then the folders:** what can go, with the command that brings it back. What goes only by name, and why. What’s in use. What stays, biggest first.
+- **Then the folders:** what can go, with the command that brings it back. What goes only by name, and why. What’s in use. What stays, biggest first. Under a project, there’s also what takes the most in there and isn’t in git’s list of files. That was built or downloaded, or it’s the only copy, and Hound can’t tell which.
 - **Last, what to do next.**
 - `hound clean` says what goes as it goes, and measures how much room really came back, because [that isn’t always the size on the screen](hound/research/people-and-ai-clutter.md#14-the-size-on-screen-isnt-what-comes-back).
 - Names are quoted, so that a strange one can’t turn into a command.

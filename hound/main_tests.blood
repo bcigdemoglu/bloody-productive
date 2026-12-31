@@ -104,6 +104,23 @@ test "the closer somebody looks, the warning stays" {
     }
 }
 
+test "nobody has to look closer at a project if the page says what most of it is" {
+    provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        let a = t.path().clone()
+        let _ = bash("cd '$a' && mkdir -p shop/build data && for i in {1..60}; do fallocate -l 100K shop/build/$$i; fallocate -l 50K data/$$i; done && git init -q shop && fallocate -l 1000K shop/a && git -C shop add a")?
+        provide { std.sys.Env.Test, std.sys.Stdio.Capture } {
+            for (change, closer) in [("", "Look closer: hound $a/data"), ("fallocate -l 9000K shop/b && git -C shop add b", "Look closer: hound $a/shop"), ("mv shop/b b && mv data/* shop/build", "Look everywhere: hound")] {
+                let _ = bash("cd '$a'; $change")?
+                let page = hound(a)?
+                assert page.contains("  $a/shop\n           Not in git, so built, downloaded, or the only copy: build (") || page.contains(" of that is one file: $a/shop/b\n           Not in git, so built, downloaded, or the only copy: build (5.9 MB)\n")
+                assert page.contains("\n$closer\nNext: ask a person which of these can go.\n0")
+            }
+        }
+    }
+}
+
 test "every list has its reason, and the numbers add up" {
     provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
         let t = std.r#test.TempDir.with_prefix("hound")?
@@ -124,7 +141,7 @@ test "every list has its reason, and the numbers add up" {
             assert page.contains("\n\nIn use, so not now, 30 MB:\n    30 MB  $a/3/shop/node_modules    used just now, needs an hour without use\n\n")
             // Those three don't count twice. Folders only take room on some disks, so `du` knows what it comes to.
             let rest = du(a)? - du("$a/1/shop/node_modules")? - du("$a/2/shop/node_modules")? - du("$a/3/shop/node_modules")?
-            assert page.contains("\n\nHound leaves the rest of $a alone, ${size(rest)}. A person decides what goes. Biggest first:\n    21 MB  the rest of $a/4/shop    21 MB of that is one file: $a/4/shop/src/big\n   9.4 MB  $a/4/shop/node_modules    npm didn't put node_modules/mine there\n")
+            assert page.contains("\n\nHound leaves the rest of $a alone, ${size(rest)}. A person decides what goes. Biggest first:\n    21 MB  the rest of $a/4/shop\n           Not in git, so built, downloaded, or the only copy: src/big (21 MB)\n   9.4 MB  $a/4/shop/node_modules    npm didn't put node_modules/mine there\n")
             assert page.ends_with("\n\nNext: hound clean $a\n0")
             // Now these count as projects, too, and what's on the rest of this machine doesn't matter.
             for folder in ["$a", "$a/2"] { put("$folder/.git/x", 1)? }

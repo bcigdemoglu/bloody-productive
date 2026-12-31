@@ -33,7 +33,7 @@ pub fn total(rows: Vec<Row>) -> u64 {
 
 priv fn line(r: Row) -> str {
     let amount = size(r.bytes)
-    "${"         "[amount.len()..]}$amount  ${r.what}${if r.note.is_empty() { "" } else { "    ${r.note}" }}\n"
+    "${"         "[amount.len()..]}$amount  ${r.what}${if r.note.is_empty() || r.note.starts_with("\n") { "" } else { "    " }}${r.note}\n"
 }
 
 /// Puts first what comes `before` others. Blood's own sorting makes Hound 10 KB bigger each time. This one compares what's far apart first, because
@@ -106,7 +106,28 @@ pub fn Found.with_file(f: Found, folder: u32, note: str) -> str {
     if path.is_empty() || path.len() > 300 || is_in_container(path) { return note.clone() }
     // What happens if a person agrees is about the whole folder, so it stays last.
     let end = note.find("\n") ?? note.len()
-    "${note[..end]}${if note.is_empty() { "" } else { "\n           " }}${size(f.places[file].bytes)} of that is one file: ${quoted(path)}${note[end..]}"
+    "${note[..end]}${if note.is_empty() { "" } else { "\n           " }}${f.as_one_file(file.to_u32())}${note[end..]}"
+}
+
+priv fn Found.as_one_file(f: Found, file: u32) -> str { "${size(f.places[file.to_u64()].bytes)} of that is one file: ${quoted(f.path(file))}" }
+
+/// Adds to the `row` of the project `place` that git has nothing of these `others`, and answers whether that's most of it. Once the rest of them comes to less
+/// than a fiftieth of the project, it isn't worth a word. No file is named twice.
+pub fn Found.add_others(f: Found, place: u32, mut row: Row, others: Vec<u32>) -> bool {
+    let (left, told, start) = (0u64, 0u64, "\n           Not in git, so built, downloaded, or the only copy: ")
+    for o in others { left += f.places[o.to_u64()].bytes }
+    for i in 0..others.len() {
+        if left < row.bytes / 50 { break }
+        let one = f.as_one_file(others[i])
+        if row.note.ends_with(one) { row.note = row.note[..row.note.len() - one.len()].trim().clone() }
+        let bytes = if i == 5 { left } else { f.places[others[i].to_u64()].bytes }
+        let what = if i == 5 { "and ${others.len() - 5} more" } else { quoted(inside(f.path(others[i]), f.path(place)) ?? b"") }
+        for part in [start, what, " (", size(bytes), ")"] { row.note.push(part) }
+        start = ", "
+        left -= bytes
+        if i < 5 { told += bytes }
+    }
+    told >= row.bytes - row.bytes / 2
 }
 
 /// Takes a folder out of everything around it, for a line in another list.
