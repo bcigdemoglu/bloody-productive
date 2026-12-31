@@ -1,83 +1,55 @@
 # Cargo’s part of `target`
 
-**Rust’s build folders come right after Hound’s first release. Until then, it leaves them alone.** This is what we found out with scripts on 25 and 26 December 2026, on Linux with Cargo 1.97 and 1.101, and how we’d build it.
+**Hound deletes most of four folders that Cargo makes. This is why it’s these four, and what we found out on the way.** What it checks before that is [on another page](../checks.md#whats-different-with-cargo). We tried all this in the last week of December 2026 with Cargo 1.97, 1.99 and 1.101, on Linux and the last two on macOS 15.
 
-The first part of the code is in commit [62e2f3c](https://github.com/bloody-productive/bloody-productive/blob/62e2f3c/hound/cargo.blood). `hound/cargo.blood` finds the folders, checks the names in there and takes Cargo’s lock. Its tests [passed](https://github.com/bloody-productive/bloody-productive/actions/runs/51851271556) on Linux and on a Mac. We took it out because nothing used it yet.
+## Why these four
 
-## What can go
-
-Four folders, and only right beside a `.cargo-lock`, such as in `target/debug` or `target/<system>/release`:
+They lie right beside a `.cargo-lock`, such as in `target/debug` or `target/<system>/release`:
 
 | | Cargo up to 1.99 | Since 1.100 |
 |---|---|---|
 | Compiled packages | `deps/` | `build/<package>/<code>/out/` |
-| Build scripts and what they make | `build/<package>-<code>/` | the same, and `run/` |
+| Build scripts, compiled | `build/<package>-<code>/` | the same |
+| What such a script writes when it runs. **This stays.** | `build/<package>-<code>/out/` | `build/<package>/<code>/out/`, with a `run/` beside it |
 | Cargo’s notes | `.fingerprint/` | `build/<package>/<code>/fingerprint/` |
 | The compiler’s notes about your own code | `incremental/` | `incremental/` |
 
 After an update to 1.100, the old ones stay there, and nobody uses them. One project grew from 125 to 248 MB that way.
 
-- **They’re 82% of `target`** in 12 known projects: 10.2 of 12.5 GB, from 71% (Starship) to 91% (fd). 26 worktrees of one project took [105 GB](https://github.com/rust-lang/cargo/issues/16804).
-- **All 12 projects came back without the internet**, in 10 seconds (ripgrep) to 4 minutes (gitui) on four busy cores. We built each one, deleted these folders, cut off the network and built again. 10 programs were the same to the last byte, and the other two contain the time of their build. The tests of five projects ended as before.
-- **Each folder can go, stay or come back alone.** We tried every mix of missing ones.
-- **But never leave half of one.** With only a few files gone from `build`, Cargo believed its own notes that all was there. `cargo build` failed, and trying again didn’t help.
-- **Some always stay:** in the old layout, `deps` of a project that makes a C library, because `liball.so` has no code in its name. With `build.build-dir`, or a `target` that several projects share, all of them.
+- **They’re most of `target`.** Hound took 79% of it in 13 known projects, 21.5 of 27.3 GB, from 60% (fd) to 91% (zoxide, hyperfine). 26 worktrees of one project took [105 GB](https://github.com/rust-lang/cargo/issues/16804).
+- **All 13 came back without the internet,** as quickly as the first time: in 11 seconds (ripgrep) to 10 minutes (mise). So did two new Tauri projects ([measured](https://github.com/bloody-productive/bloody-productive/actions/runs/52782132454) on x64; on ARM, all but mise did, whose first build took longer than the test allows).
+- **Each folder can go, stay or come back alone,** and so can any part of them. We tried every mix of missing folders, and 3,035 random mixes of missing files.
+- **But not what a build script wrote.** With only a few of those files gone, Cargo believed its own notes that all was there. `cargo build` failed, and trying again didn’t help. So they stay, all of them. That’s 1% of `target` in those projects, but a third in fd, whose script compiles a library written in C.
+- **A build script runs again after Hound, in a folder that’s already full.** Nearly all can do that: 62 packages with code in C or C++ came back in the same place, at the first try. But CMake only goes on where it started. So after somebody had moved the project, 20 of 24 packages that use it failed ([measured](https://github.com/bloody-productive/bloody-productive/actions/runs/52767204373)). Now Hound leaves them alone there.
+- **And not in any order.** If `query-cache.bin` is gone from `incremental` and `dep-graph.bin` is still there, the compiler itself crashes at every build until somebody deletes that folder.
 
-## What Hound has to check
+**Hound doesn’t look into Cargo’s cache.** Cargo needs its packages there even with a full `target`, so it needs no others after Hound. In 600 cases of random damage, such a check said no 130 times and never prevented a loss. It would mostly keep the oldest projects, because Cargo deletes packages that nobody used for three months.
 
-| Check | Without it |
-|---|---|
-| Git has the `Cargo.toml` beside `target` and nothing inside it, and `target/CACHEDIR.TAG` says that Cargo made it. `Cargo.lock` may be missing. | A folder called `target` can be anything, and git can have a build. |
-| Nothing but those four goes. | `cargo clean` also takes finished programs and the benchmark history in `target/criterion`. Another cleaner [could take a Solana program’s key](https://github.com/appandflow/stim/issues/6043) out of `target/deploy`, and a new build makes a different one. |
-| Hound has that `.cargo-lock` for itself alone. | It would pull files away from a running build. The lock is free while tests or programs run, but those show up as programs. |
-| Reading counts as use in there, too. | `cargo run` and `cargo test` write nothing when there’s nothing to build. A project that’s used every day would look untouched. |
-| Every name in there is one that Cargo gives. | A file that somebody put in there by hand would be lost. |
+**Names are the best sign that a file is Cargo’s.** We built one project in every way we could think of, and killed 73 of 260 builds halfway. In the end, Hound knew the names of all but two of 6,951 files, and those two were from a test.
 
-**It doesn’t look into Cargo’s cache.** Cargo needs its packages there even with a full `target`, so what could be built before can be built after. In 600 cases of random damage, such a check said no 130 times and never prevented a loss. It would mostly keep the oldest projects, because Cargo deletes packages that nobody used for three months.
+**Cargo only shares its lock,** so Hound has to ask for it alone (`LOCK_EX`). It belongs to the opened file, not to the program. If Hound opened it twice, it would lock itself out. Since version 1.96, there’s a second one, `.cargo-build-lock`. With `target-dir = "dist"` and `build-dir = "target"`, Cargo builds in `target` and only asks for that one there, though the first may still lie beside it.
 
-**What it can’t see:**
-
-- What a build needs from outside, such as a download, a database or a C compiler. We took each of them away, and what had still worked with a full `target` failed. Of 1,618 packages in command-line tools, none downloads anything. Of 94 bigger projects, up to 13 have one that can.
-- A file missing in a package that Cargo has unpacked, 7 of the 600 cases. Whoever deletes everything called `target` gets there, because the package `cc` has a folder with that name.
-- A finished program that loads something from these folders. It stops until the next `cargo build`.
-- What a test wrote beside its own program, since 1.100.
-
-## How it goes
-
-[Like npm’s](../checks.md#how-a-folder-goes), except for this:
-
-- **Hound takes the lock with the check, and keeps it until the last look is over.** Cargo only shares it, so Hound has to ask for it alone (`LOCK_EX`), without waiting. A new `cargo build` then waits, for minutes if it has to. It has the lock’s file open, so Hound sees it, wherever it was started, and puts everything back. If Hound let go right after the move, a build would make new folders, and the old ones couldn’t go back.
-- **The four share one lock.** It belongs to the opened file, not to the program. If Hound opens `.cargo-lock` twice, it locks itself out. A copy of the handle works (`F_DUPFD_CLOEXEC`).
-- **For files in `target`, go by the date of writing,** not of change. `deps` and `build` share files with `incremental` and with the finished programs. When one name goes, the other gets a new date of change, and the project looks used because of Hound itself. The walk through the project also mustn’t overwrite the dates that the look at these folders has noted.
-- **We’d move them aside in `target/debug`,** not into `.git`. Cargo didn’t mind a strange folder there, and `cargo clean` takes it along. It also works where a sandbox protects `.git`, as Codex’s does on a Mac.
-- **On a completely full disk,** where nothing can move, npm’s packages go one by one. Here, Cargo’s notes have to go first, `.fingerprint` and every `fingerprint` in `build`. After that, Cargo made whatever was missing again, 18 of 18 times in a tiny project.
-- **On the screen,** each one says `"cargo build" makes it again`. Below the list, it says once: `Finished Rust programs stay. "cargo build" needs the internet only if it did before.` We tested the words on nine AI agents who knew nothing about Hound.
-
-`hound/trials/` already has a dozen Rust projects for this. Once Hound can do it, the trials fail until `Cargo` is off the list `NOT_THERE_YET`.
+**We tested the words on the screen** on nine AI agents who knew nothing about Hound: `"cargo build" makes it again`, and once below the list, `Finished Rust programs stay. "cargo build" needs the internet only if it did before.`
 
 ## A seam for more tools
 
-About 70% of `check.blood` holds for every kind of folder: who uses it, whose it is, where it lies, what git has, and the quiet week. So does a new rule: in a project that somebody named, git’s `index` doesn’t count as use, because just typing `git status` rewrites it. The rest is npm’s. Each tool has to answer this:
+Most checks hold for every kind of folder: who uses it, whose it is, where it lies, what git has, and the quiet week. They’re in `check.blood`. What only one tool knows is in `npm.blood` and `cargo.blood`, and each new tool has to answer this:
 
 | | npm | Cargo | Yarn 1 |
 |---|---|---|---|
 | Its mark | `.package-lock.json` inside | `.cargo-lock` beside it | `.yarn-integrity` inside |
 | What git must have | `package.json`, `package-lock.json` | `Cargo.toml` | `package.json`, `yarn.lock` |
-| What isn’t its own | what its list doesn’t name | names without a code | its list has no places, so each `package.json` has to say what it is |
-| What somebody changed | shows in the dates | doesn’t show | shows in the dates, but compiled packages can look changed, too |
+| What isn’t its own | what its list doesn’t name | names without a code, and what a build script wrote | its list has no places, so each `package.json` has to say what it is |
+| What somebody changed | shows in the dates | shows only where a build script wrote | shows in the dates, but compiled packages can look changed, too |
 | Offline? | look into its cache | don’t look | look into its cache |
-| What else its command changes | the project’s parts, `yarn.lock` | nothing | the project’s parts |
-| Its lock | none | `.cargo-lock` | none |
+| What else its command changes | the project’s parts, `yarn.lock` | what build scripts wrote | the project’s parts |
+| Its locks | none | `.cargo-lock`, `.cargo-build-lock` | none |
+| Where it goes | from `.git` | from beside its locks, and `build` from its place | from `.git` |
 
-**The smallest seam is one function:** the walk through a folder. It checks what holds for everybody, and hands each thing it finds to a block that knows the tool. npm’s block moves to `npm.blood`, and Cargo’s is one line. We tried it in a throwaway copy, and all tests of the check still passed.
-
-**It’s more code, not less.** The seam takes 17 lines, and Cargo’s check 13 more. Without a seam it’s only 9, but the check then asks in eight places whether npm made the folder. We’d still take the seam, because one of those questions is quickly forgotten. When we left it out of just [one of npm’s checks](https://github.com/bloody-productive/bloody-productive/commit/5b05662), Rust folders stayed in a project whose web part uses Yarn, because `npm ci` wouldn’t work there.
-
-`clean.blood` needs less: a name for each folder instead of the constant, the lock, and other words where it says `npm ci`.
-
-**Yarn 1 fits.** It would share npm’s block for `node_modules`, and bring a list, a recipe and a cache of its own. But find out first what it’s worth. On XFS and btrfs, its packages share their room with its cache: deleting 440 MB gave back 21 and 58 MB. Nobody has measured it on a Mac.
+The seam itself is one function. `Case.walk` goes through a folder, checks what holds for everybody, and hands each thing it finds to a block that knows the tool.
 
 ## What’s still open
 
-- **Real cleaning.** So far, scripts deleted the folders. `hound clean` has to do it to real projects, with both layouts, on Linux and on Macs, stopped between any two steps. Then build, test and compare.
-- **Never tried:** Windows, Tauri, a `target` used from inside a container, and network drives. By its code, Cargo takes no lock on NFS.
+- **Never tried:** Windows, a `target` that’s used from inside a container, and network drives. By its code, Cargo takes no lock on NFS, and Hound leaves a `target` alone if it can’t have the lock.
+- **One of the four by itself.** If somebody types `hound clean target/debug/deps` and stops it right after the move, the same line doesn’t find the rest any more. `hound clean target` does.
+- **One hang that we can’t explain.** In [a large round with real Cargo](https://github.com/bloody-productive/bloody-productive/actions/runs/52739742107), one of 16 little disks never got to its end, on an ARM machine and with btrfs. Since then, the test says by itself who waits for what, and it hasn’t had to: not in [the next one](https://github.com/bloody-productive/bloody-productive/actions/runs/52753649189) with the same start, not in [31,608 more rounds on 20 such disks](https://github.com/bloody-productive/bloody-productive/actions/runs/52764943787), and not in [1.5 million starts of Hound 0.1.1](https://github.com/bloody-productive/bloody-productive/actions/runs/52764785747) on Linux and Macs.
