@@ -1,6 +1,6 @@
 # Go's build cache
 
-**December 30, 2026:** Built and working on the branch `claude/hound-go`, on top of `claude/hound-cargo`. It's in no release yet, and nobody is working on it right now. What's left is at the end.
+**December 31, 2026:** Built, and new in Hound 0.3.0. What Hound checks there is on [its page](../checks.md#whats-different-with-gos-build-cache). This one says how we got there.
 
 ## Why
 
@@ -38,15 +38,10 @@ With Cargo it's the other way round. It believes its notes without looking, so t
 - 100,000 files (7 GB): looking takes about 60 ms longer than without this, and cleaning a second. `rm -rf` takes about as long.
 - Hound gets 11 KB bigger.
 
-Not yet: Macs, thousands of rounds, kills, a completely full disk.
+## Tests that stay
 
-## What's left
+`out/strange out/hound go` kills Hound right before each single change in a little cache, lets it work with no room for a new name, and needs results from another cache at 40 moments of a cleaning. We saw them fail with a Hound that deletes notes before results, and with one that doesn't look at the date again. `hound/trials` has a cache in which nothing may go, and a folder that only looks like one.
 
-1. **The big test with the real Go.** It's on `claude/hound-go-try`, in `hound/meet`, and every push there starts it. On Macs, it has to copy the cache with `cp -R` instead of `cp -cR`, because clones take no room of their own, so Hound rightly has nothing to do. Bring this branch in, try the Macs for two minutes, then let all four kinds of machines run for 40.
-2. **Tests that stay, in Blood.** Kill Hound while it clears a cache: whatever isn't old has to be untouched, and the next Hound has to finish. And let something need files the way Go does, in the milliseconds in which Hound deletes them, so that both cures above stay cured. `hound/strange/stop.blood` has a Hound with a quick clock, which also runs on Macs.
-3. **Traps in `hound/trials`:** `fuzz`, a tool that's running, what a build has just needed, a folder that only looks like Go's cache, somebody's file in it, and an old cache that has to go.
-4. **A completely full disk.**
-5. **Pages:** `checks.md`, `Hound.md`, `README.md`, and `research/known-folders.md`.
-6. Then everything once more on seven Linux versions and three Macs (`hound-slow-checks.yml`).
+## Later
 
-Left for later: the caches of golangci-lint and staticcheck, which work the same way. A cache that several users share stays as risky as with Go's own cleanup, because one user's needs don't show in another one's files.
+[The caches of golangci-lint and staticcheck](https://github.com/bloody-productive/bloody-productive/issues/69) work the same way. A cache that several users share stays as risky as with Go's own cleanup, because one user's needs don't show in another one's files.

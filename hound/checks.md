@@ -2,7 +2,7 @@
 
 **Before a folder goes, Hound makes all of these checks, right then.** Every one is here because something went wrong without it, or would have. If one can’t be made, the folder stays. If you name the project, the second table doesn’t count, and a few others are less strict, as they say. What no check can see is [further down](#what-it-cant-see).
 
-This page belongs to [Hound](../Hound.md), which clears npm’s `node_modules` and four folders that Cargo makes. Most of it is about npm, and [what’s different with Cargo](#whats-different-with-cargo) comes near the end. We tried npm by hand first, with throwaway scripts: we installed 13 public projects with npm or Yarn, among them React, webpack and TypeScript, built and tested them, deleted `node_modules` and brought it back. Of 465,701 files, folders and links, 465,699 came back identical. The other two were npm’s own lists. For six of them, we cut off the internet first, and all six came back.
+This page belongs to [Hound](../Hound.md), which clears npm’s `node_modules`, four folders that Cargo makes, and what’s old in Go’s build cache. Most of it is about npm. [What’s different with Cargo](#whats-different-with-cargo) and [with Go](#whats-different-with-gos-build-cache) comes near the end. We tried npm by hand first, with throwaway scripts: we installed 13 public projects with npm or Yarn, among them React, webpack and TypeScript, built and tested them, deleted `node_modules` and brought it back. Of 465,701 files, folders and links, 465,699 came back identical. The other two were npm’s own lists. For six of them, we cut off the internet first, and all six came back.
 
 ## What’s in it, and whether it comes back
 
@@ -218,6 +218,35 @@ We also let Hound and real Cargo 1.99 and 1.101 work side by side, in 55,647 rou
 - That projects share a `target` through `CARGO_TARGET_DIR`. If the tests of another one start in the middle of a cleaning, they can fail once.
 
 **What it keeps, although nothing in it is yours:** what build scripts wrote, 1% of `target` in 13 known projects together, but a third in `fd`. All but `incremental`, if a test or a macro writes into such a folder, or if a project with CMake has moved since its last build. Folders with programs for Windows, or with a Mac’s `.dSYM`. And everything if the folder isn’t called `target`, has no `Cargo.toml` beside it or no `.cargo-lock` in it, such as with `CARGO_TARGET_DIR` or `build.build-dir`.
+
+## What’s different with Go’s build cache
+
+It’s a single folder for everything somebody builds, and no lock protects it. Go’s own cleanup deletes from it while others build. Hound does the same, only sooner and more carefully: no folder goes, only single files. [Why it’s these](ideas/go.md).
+
+| Check | Without it |
+|---|---|
+| The `README` in the folder starts with Go’s own sentence, “This directory holds cached build artifacts from the Go build system.” | With `GOCACHE`, the cache can be anywhere, and a folder called `go-build` can be anything. |
+| The file is called like one of Go’s: 64 digits and `-d` for a result, or `-a` for a note about one. And it’s in the folder that’s called like the first two digits. | What fuzzing has found is in `fuzz`, and exists nowhere else. |
+| Nobody has needed it for a week. If the disk was nearly full at the start, or you name the cache, it’s an hour, or a day while Go is running. | A build that has found a result may open it much later. Go gives what it needs a new date, but only if the old one is at least an hour old, so Hound always waits an hour longer. |
+| It hasn’t changed or moved in that time either. | An old cache that somebody has just unpacked would be gone right away. |
+| It belongs to whoever the cache belongs to. If Hound doesn’t run as root, that’s you. | Go can’t give a new date to somebody else’s file, so its date would tell nothing. |
+| No program runs from it or has it open. | `go run` and `go tool` start programs right out of the cache. |
+| Git has no files in it. | Some sandboxes only let Go write into the project, so the cache is in there, and somebody may have committed it. |
+| It isn’t in a container’s data or in another system’s folders, and it didn’t come with the container’s image. | Somebody else may need it, or deleting it frees nothing. |
+
+They go in this way:
+
+- **First, each result gets a name that nobody asks for.** Then Hound looks at its date again, and gives the name back if somebody has needed it meanwhile. Without that, 13 of 374 results got lost that a build needed at that very moment. With it, none of 384 did.
+- **All results go before the first note.** If a note is gone and its result isn’t yet, Go makes the result again, finds the old one, and leaves that as it is, with its old date. In an imitation of Go, that lost 269 of 14,105 results. In this order, none got lost.
+- **After a kill, the rest is still an ordinary cache,** and the next Hound goes on. Our tests kill it right before each single change, and also let it work with no room for a new name.
+
+**What Hound can’t see there:**
+- Whoever shares the cache with other users can’t see what they need, because only its owner’s builds give a file a new date. Go’s own cleanup has the same trouble.
+- That somebody builds with this cache in a virtual machine, such as Docker Desktop’s. There, Hound doesn’t see Go running, so on a nearly full disk an hour is enough. A single build that takes longer than that can fail, if it found something at its start and opens it at its end. The next one works. (Read in Go’s source, not tried.)
+- That the C compiler or the source is gone by now. If the old result was still there, a program with C code might have built without the compiler.
+- That a test took long. Go also keeps in there that a test has passed. Without that, `go test` runs it again.
+
+The caches of golangci-lint and staticcheck look the same inside, but Hound [doesn’t clear them yet](https://github.com/bloody-productive/bloody-productive/issues/69).
 
 ## What nobody has tried yet
 

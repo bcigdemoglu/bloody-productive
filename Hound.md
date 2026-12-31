@@ -1,6 +1,6 @@
 # Hound
 
-**Shows what fills a disk, and deletes what can come back: npm’s packages and most of what Cargo builds, so far.** A tiny, free command-line tool, for AI agents first and people second, on [Linux cloud machines](hound/research/where-agents-run.md) and on Macs with an Apple chip. All in [Blood](https://github.com/anomalyco/blood), one file under 1 MB for each system. npm’s package has all three, 1.3 MB to download, and even that fits on a floppy disk.
+**Shows what fills a disk, and deletes what can come back: npm’s packages, most of what Cargo builds, and what’s old in Go’s build cache, so far.** A tiny, free command-line tool, for AI agents first and people second, on [Linux cloud machines](hound/research/where-agents-run.md) and on Macs with an Apple chip. All in [Blood](https://github.com/anomalyco/blood), one file under 1 MB for each system. npm’s package has all three, 1.3 MB to download, and even that fits on a floppy disk.
 
 [Bloody Productive](README.md) · [Get Hound](hound/install.md) · Everything on this page works, except for what’s under “Later”. We’ve tried `hound clean` on cloud machines and on GitHub’s Macs. We don’t know of anybody who has on a Mac of their own.
 
@@ -20,7 +20,7 @@ There’s nothing else to learn, because **a word that Hound doesn’t know can�
 
 ## What goes
 
-Two kinds of folders so far: npm’s `node_modules`, and four that Cargo makes. Each has to pass three checks. If Hound can’t make one of them, the folder stays. The first two are about npm here, and [Rust projects](#in-a-rust-project) come below. A few things no check can see, and [we’ve listed them](hound/checks.md#what-it-cant-see).
+Three kinds so far: npm’s `node_modules`, four folders that Cargo makes, and what’s old in Go’s build cache. Each folder has to pass three checks. If Hound can’t make one of them, it stays. The first two are about npm here, and [Rust projects](#in-a-rust-project) and [Go](#in-gos-build-cache) come below. A few things no check can see, and [we’ve listed them](hound/checks.md#what-it-cant-see).
 
 1. **This machine can make it again.** Git tracks the recipe, `package-lock.json`, and npm still has every package from it in its own cache. So `npm ci` usually brings the folder back without the internet. What can get in the way, such as a package’s own install script, is on that list, too.
 2. **Nothing in it looks like your work.** Every package in there comes from the recipe, git tracks nothing in there, and nobody has changed a file after the install. Where the dates don’t prove that, Hound compares every file with npm’s own archives, if npm’s cache still has them. But what starts with a dot right in `node_modules`, such as `.env`, doesn’t stop Hound, and goes, too.
@@ -35,6 +35,12 @@ On a Mac, projects in iCloud or Dropbox also need their name, because the packag
 Four folders go from places such as `target/debug`: `deps`, `incremental`, `.fingerprint`, and `build` without what build scripts wrote in there. Git has to track the `Cargo.toml` beside `target`, and every file needs a name that Cargo or the compiler gives. Finished programs stay, but not those of `cargo test` and `cargo bench`, because they lie in `deps`. In 13 known projects, 79% of `target` went, and all 13 came back without the internet ([measured](https://github.com/bloody-productive/bloody-productive/actions/runs/52782132454)).
 
 The command that built it makes it again, such as `cargo build --release`. It needs the internet if it did before, or if a build script downloads something each time. Hound only goes by names there. So it doesn’t look whether Cargo and its packages are on this machine, and if you changed one of Cargo’s own files by hand, that goes, too, after the quiet week or hour.
+
+### In Go’s build cache
+
+Go keeps every result it has ever built in one folder, `~/.cache/go-build`, or on a Mac `~/Library/Caches/go-build`. It had [350 GB](https://golang.org/issue/61484) in one case. Go’s own cleanup only runs when somebody uses Go, and leaves everything from the last five days.
+
+Hound deletes single results there, and only those that nobody has needed for a week. If the disk was nearly full at the start, or you name the cache, such as `hound clean ~/.cache/go-build`, an hour is enough, or a day while Go is running. Go itself notes in there when it has needed something. Whatever it misses later, it makes again, and needs the internet for that only if it would have needed it anyway. What fuzzing has found stays, because it exists nowhere else.
 
 [Every check, and what went wrong without it](hound/checks.md). Another kind of folder joins once a test has deleted a real one and brought it back.
 
