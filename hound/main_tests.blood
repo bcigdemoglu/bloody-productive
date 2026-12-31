@@ -104,6 +104,26 @@ test "the closer somebody looks, the warning stays" {
     }
 }
 
+test "whoever asks for a project itself also learns what git doesn't have of it, and only once" {
+    provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        let a = t.path().clone()
+        let _ = bash("cd '$a' && mkdir -p shop/{build,data,src} && for i in {1..30}; do fallocate -l 100K shop/build/$$i; fallocate -l 100K shop/build/x$$i; fallocate -l 100K shop/data/$$i; fallocate -l 100K shop/src/$$i; done && git init -q shop && git -C shop add src")?
+        provide { std.sys.Env.Test, std.sys.Stdio.Capture } {
+            for (change, folder, says) in [
+                ("", "shop", "build (5.9 MB), data (3.0 MB)"), ("", "shop/build", ""), ("git -C shop add data", "shop", "build (5.9 MB)"),
+                // Here, the project has a line of its own.
+                ("rm -r shop/{data,src}; mv shop/build/{1,2} shop", "shop", "build (5.7 MB)"), ("git -C shop add .", "shop", ""),
+            ] {
+                let _ = bash("cd '$a'; $change")?
+                let parts = hound("$a/$folder")?.split("Not in git, so built, downloaded, or the only copy: ")
+                assert "$change: ${if parts.len() == 1 { "" } else { "${parts.len() - 1} ${parts[1].split("\n")[0]}" }}" == "$change: ${if says.is_empty() { "" } else { "1 $says" }}"
+            }
+        }
+    }
+}
+
 test "nobody has to look closer at a project if the page says what most of it is" {
     provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
         let t = std.r#test.TempDir.with_prefix("hound")?
