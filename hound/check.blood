@@ -190,11 +190,11 @@ pub fn Machine.add_copies(m: Machine, mut links: Links, steps: std.sync.Atomic<u
         let is_deep = std.bytes.count_byte(its, '/') > DEEP
         // A stranger's list can also say `/`, and that isn't one.
         if its.len() == 1 { continue }
-        if code == 0 && !is_deep { let _ = ways.insert(named(small(its))); waiting.push((its, false)); continue }
-        // Nobody knows what's in there, but maybe who works there. A stranger's `.git` can name the same one thousands of times.
+        if code == 0 && !is_deep { let _ = ways.insert(named(small(its))); waiting.push((its.clone(), false)); if !m.is_guarded(under(its, b"node_modules")) { continue } }
+        // Nobody knows what's in there, or in its packages on a drive, but maybe who works there. A stranger's `.git` can name the same one thousands of times.
         let name = under(its, b"")
         name.push_bytes(shared)
-        if (is_deep || is_closed(code)) && known.insert(name.into_vec()) { links.all.push((under(its, b"node_modules"), Set.new())); let _ = links.all[links.all.len() - 1].1.insert(named(shared)) }
+        if (is_deep || code == 0 || is_closed(code)) && known.insert(name.into_vec()) { links.all.push((under(its, b"node_modules"), Set.new())); let _ = links.all[links.all.len() - 1].1.insert(named(shared)) }
     } }
     // Hundreds of copies can have hundreds of parts, and a stranger's archive thousands of both, and copies in copies. So Hound doesn't ask for each part in
     // each copy, but goes through the folders that are really there, and only once.
@@ -266,23 +266,24 @@ pub fn Machine.check(m: Machine, project: [u8], folders: Vec<std.bytes.Bytes>, l
         // Copies for agents often share the packages of another one, or its `target`. And a third one can have a link to such a copy, as after
         // `npm link`. So Hound asks again until nobody new turns up.
         if m.links.until == 0 { u.saw_all = false }
-        let (left, before, asked, users): (Vec<u64>, u64, Set<Vec<u8>>, Set<Vec<u8>>) = ([i for i in 0..m.links.all.len()], ~0, Set.new(), Set.new())
+        let (left, before, asked, users, npms): (Vec<u64>, u64, Set<Vec<u8>>, Set<Vec<u8>>, Set<FileId>) = ([i for i in 0..m.links.all.len()], ~0, Set.new(), Set.new(), Set.new())
         while left.len() < before && !m.is_late() {
             before = left.len()
             for (all, its) in m.links.scopes { if its.items_view().any({ n => u.all.contains(n) }) { let _ = u.all.insert(named(all), 0) } }
             left.retain { i =>
                 let (link, goal) = m.links.all[i]
-                let (is_user, path) = (inside(link, project).is_none() && goal.items_view().any({ n => u.all.contains(n) }), under(link, b""))
+                let (is_user, path) = (inside(link, project).is_none() && goal.items_view().any({ n => u.all.contains(n) || npms.contains(n) }), under(link, b""))
                 // If somebody works on a drive that Hound leaves out, whatever others can borrow may be needed there, too.
                 if is_user && m.using.contains(AWAY) { u.saw_all = false }
                 // Whoever these packages belong to. That can be a copy in the packages of another project, but not a folder that's only called similar, such
-                // as `node_modules_old`. And npm's folder for all projects doesn't need what `npm link` puts there.
+                // as `node_modules_old`. And npm's folder for all projects doesn't need what `npm link` puts there, only whoever has a link to all of that.
                 if is_user { for end in 1..link.len() { if path.view_range(end, path.len()).starts_with(b"/node_modules/") || path.view_range(end, path.len()) == b"/target/" {
                     let user = link.view_range(0, end)
                     // A stranger can have packages in packages, hundreds of times.
                     if !asked.insert(link.view_range(0, std.num.min(end + 14, link.len())).to_vec()) { continue }
                     if !m.is_guarded(user) {
-                        if end + 13 < link.len() && is_npms_own(under(user, b"node_modules")) { continue }
+                        let store = under(user, b"node_modules")
+                        if end + 13 < link.len() && is_npms_own(store) { let _ = npms.insert(number_at(store)); continue }
                         user = project_of(user) ?? user
                     }
                     if !users.insert(user.to_vec()) || m.is_late() { continue }
@@ -435,7 +436,7 @@ priv fn Use.look(mut u: Use, m: Machine, folder: [u8], borrows: bool = false, la
                     // Hundreds of projects in there can have the same one, each by another name.
                     .Ok((real, its)) => if u.gone.insert(id_at_place(its.id, under(real, b""))) { waiting.push((real, true, false)) },
                     .Err(_) => if !is_missing(git) { u.saw_all = false },
-                } } else if git_folder(here).is_some() { u.saw_all = false }
+                } } else if git_folder(here).is_some() || kind(under(here, b".git")) == LINK { u.saw_all = false }
                 return
             }
             // Whoever works in a copy in there counts, even if it has packages of its own. Only what's in those doesn't.
