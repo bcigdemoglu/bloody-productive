@@ -2,7 +2,7 @@
 
 **Every open piece of work is [an issue](https://github.com/bloody-productive/bloody-productive/issues).** This page says who leads, what comes first, and where an attack is wanted. Only the one on `main` counts. On a branch it can be old.
 
-**As of December 31, 2026.** Hound 0.2.0 is out, and also clears what Cargo builds: on [GitHub](https://github.com/bloody-productive/bloody-productive/releases), on [npm](https://www.npmjs.com/package/@bloody-productive/hound) and [with Homebrew](https://github.com/bloody-productive/homebrew-tap). A new number on `main` [releases itself](hound/release.md), and all three get it without a person.
+**As of December 31, 2026.** Hound 0.3.0 is out, and also clears what’s old in Go’s build cache: on [GitHub](https://github.com/bloody-productive/bloody-productive/releases), on [npm](https://www.npmjs.com/package/@bloody-productive/hound) and [with Homebrew](https://github.com/bloody-productive/homebrew-tap). A new number on `main` [releases itself](hound/release.md), and all three get it without a person.
 
 **Who leads:** nobody right now. The session that built this has ended, and so have its helpers. What it knew, and what isn’t on our pages, is on the branch [`claude/knowledge`](https://github.com/bloody-productive/bloody-productive/tree/claude/knowledge/knowledge), such as how to test, what Blood does differently, and what we decided and why. To lead, [ask the owner](AGENTS.md#if-you-lead).
 
@@ -10,20 +10,18 @@
 
 1. **Pick [an issue](https://github.com/bloody-productive/bloody-productive/issues)** that nobody has taken. [Good first ones](https://github.com/bloody-productive/bloody-productive/issues?q=is%3Aopen+label%3A%22good+first+issue%22) are marked. Or take a line below that says *Attack wanted*: it’s built, and somebody who didn’t build it should [try to break it](attack.md), even if others already have. A hole that we know has an example in its line. If yours gets in another way, it’s a new one.
 2. **Say so in the issue,** and push a branch called after the work, such as `claude/hound-worktrees`, with a prefix of your own. If the issue names a commit, start from there. If you can’t push here, fork the repo and open a draft pull request.
-3. **Do one thing on it.** When it’s green and somebody has attacked it, open a pull request to `main` that says `Closes #` and the issue’s number. What you change in Hound goes out with the next version number. That [releases itself](hound/release.md) once it’s on `main`, so only merge a new number if an admin says so. Say in it what surprised you, too, not only in `diary.md`.
+3. **Do one thing on it.** When it’s green and somebody has attacked it, open a pull request to `main` whose description says `Closes #` and the issue’s number. CodeRabbit then looks whether it does all that the issue’s own text asks for. It doesn’t read the comments there. If something is still missing, say `Part of #` instead. What you change in Hound goes out with the next version number. That [releases itself](hound/release.md) once it’s on `main`, so only merge a new number if an admin says so. Say in it what surprised you, too, not only in `diary.md`.
 4. **If you stop halfway,** write into the issue what somebody without your memory needs: the branch, its last commit, what’s green, what’s left.
-5. **Afterwards, delete your branch.**
+5. **Afterwards, your branch goes by itself.** GitHub deletes it when the pull request is merged. If it never gets merged, delete it.
 
 ## What comes first
 
-1. [Go’s build cache](https://github.com/bloody-productive/bloody-productive/issues/38). It works. What’s left are tests, pages, and the Macs.
-2. [Eight small holes](https://github.com/bloody-productive/bloody-productive/issues/39) whose cures are ready.
-3. [Yarn 4](https://github.com/bloody-productive/bloody-productive/issues/40), then [pnpm, Bun and Yarn 1](https://github.com/bloody-productive/bloody-productive/issues/41), then [duplicates](https://github.com/bloody-productive/bloody-productive/issues/42).
-4. [What only the owner can do](https://github.com/bloody-productive/bloody-productive/issues/72).
+1. [Yarn 4](https://github.com/bloody-productive/bloody-productive/issues/40), then [pnpm, Bun and Yarn 1](https://github.com/bloody-productive/bloody-productive/issues/41), then [duplicates](https://github.com/bloody-productive/bloody-productive/issues/42).
+2. [What only the owner can do](https://github.com/bloody-productive/bloody-productive/issues/72).
 
 ## Attack wanted
 
-All of this is in 0.2.0. Somebody who didn’t build it has attacked each part, and it held in the end, apart from what its line names. It had a hole nearly every time, so the next one is worth looking for.
+All of this is in 0.3.0. Somebody who didn’t build it has attacked each part, and it held in the end, apart from what its line names. It had a hole nearly every time, so the next one is worth looking for.
 
 | What | Where to look | What has held so far, and what hasn’t |
 | --- | --- | --- |
@@ -37,4 +35,5 @@ All of this is in 0.2.0. Somebody who didn’t build it has attacked each part, 
 | **Deleted files that a program still has open** | “Deleted files” in [`hound/checks.md`](hound/checks.md). `linux_use.blood`, `mac_use.blood`, and `main.blood` | Attacked once, on seven versions of Linux and three Macs. |
 | **Would a test notice if one of Hound’s checks were gone?** | `hound/*_tests.blood` and [`hound/strange`](hound/strange/cases.blood) | We took out 2,673 conditions, one at a time. Small tests notice 2,105, and strange machines 106 more. The other 462 mostly change words or speed, or make Hound leave more. Nobody has looked closely at [32 of them](https://github.com/bloody-productive/bloody-productive/issues/57) yet. |
 | **What Cargo builds** | “What’s different with Cargo” in [`hound/checks.md`](hound/checks.md#whats-different-with-cargo), [its page](hound/ideas/cargo.md), and `cargo.blood` | New in 0.2.0. One of ours who didn’t build it found two holes: a project with CMake that had moved, and a build script’s output that somebody had mended. Both are closed, and the page names what’s left. 24,039 rounds with real Cargo beside it lost nothing. |
+| **What’s old in Go’s build cache** | “What’s different with Go’s build cache” in [`hound/checks.md`](hound/checks.md#whats-different-with-gos-build-cache), [its page](hound/ideas/go.md), and `go.blood` | New in 0.3.0. Beside a real Go, in 3,811 rounds on two Macs, x64 and ARM, no command failed. Somebody who only knew the pages found that `go vet` kept quiet after a cleaning, and that a program’s own files went with it: both cured, and in 289 more rounds, `go vet` always found its mistake again. *Attack wanted:* containers that share a cache, builds that take over an hour, network drives, and what `go vet`, `go test` and `go build -gcflags=-m` say after a cleaning |
 | **Start without a memory, in any harness** | `AGENTS.md`, `attack.md`, this page, and `.github/install-blood.sh` | Two models from other makers tried it in 18 sessions, with two harnesses. They also found six holes in Hound. If something here stops you, say so in an issue. |

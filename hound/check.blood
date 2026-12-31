@@ -26,8 +26,10 @@ pub struct Machine {
     pub now: i64,
     /// The disks that were nearly full at the start. There, an hour without use is enough, if dates can prove it.
     pub full: Set<u64>,
-    /// The project that somebody named, or nothing.
+    /// The project or the Go cache that somebody named, or nothing.
     pub named: std.bytes.Bytes,
+    /// Whether the home folder is in there.
+    pub is_wide: bool = false,
     /// Folders with links that can lead to another project, and the names of these links: those called `node_modules` or `target`, and those among packages.
     pub outs: Vec<(std.bytes.Bytes, Vec<std.bytes.Bytes>)> = [],
     pub links: Links = Links {},
@@ -190,11 +192,11 @@ pub fn Machine.add_copies(m: Machine, mut links: Links, steps: std.sync.Atomic<u
         let is_deep = std.bytes.count_byte(its, '/') > DEEP
         // A stranger's list can also say `/`, and that isn't one.
         if its.len() == 1 { continue }
-        if code == 0 && !is_deep { let _ = ways.insert(named(small(its))); waiting.push((its, false)); continue }
-        // Nobody knows what's in there, but maybe who works there. A stranger's `.git` can name the same one thousands of times.
+        if code == 0 && !is_deep { let _ = ways.insert(named(small(its))); waiting.push((its.clone(), false)); if !m.is_guarded(under(its, b"node_modules")) { continue } }
+        // Nobody knows what's in there, or in its packages on a drive, but maybe who works there. A stranger's `.git` can name the same one thousands of times.
         let name = under(its, b"")
         name.push_bytes(shared)
-        if (is_deep || is_closed(code)) && known.insert(name.into_vec()) { links.all.push((under(its, b"node_modules"), Set.new())); let _ = links.all[links.all.len() - 1].1.insert(named(shared)) }
+        if (is_deep || code == 0 || is_closed(code)) && known.insert(name.into_vec()) { links.all.push((under(its, b"node_modules"), Set.new())); let _ = links.all[links.all.len() - 1].1.insert(named(shared)) }
     } }
     // Hundreds of copies can have hundreds of parts, and a stranger's archive thousands of both, and copies in copies. So Hound doesn't ask for each part in
     // each copy, but goes through the folders that are really there, and only once.
@@ -266,23 +268,24 @@ pub fn Machine.check(m: Machine, project: [u8], folders: Vec<std.bytes.Bytes>, l
         // Copies for agents often share the packages of another one, or its `target`. And a third one can have a link to such a copy, as after
         // `npm link`. So Hound asks again until nobody new turns up.
         if m.links.until == 0 { u.saw_all = false }
-        let (left, before, asked, users): (Vec<u64>, u64, Set<Vec<u8>>, Set<Vec<u8>>) = ([i for i in 0..m.links.all.len()], ~0, Set.new(), Set.new())
+        let (left, before, asked, users, npms): (Vec<u64>, u64, Set<Vec<u8>>, Set<Vec<u8>>, Set<FileId>) = ([i for i in 0..m.links.all.len()], ~0, Set.new(), Set.new(), Set.new())
         while left.len() < before && !m.is_late() {
             before = left.len()
             for (all, its) in m.links.scopes { if its.items_view().any({ n => u.all.contains(n) }) { let _ = u.all.insert(named(all), 0) } }
             left.retain { i =>
                 let (link, goal) = m.links.all[i]
-                let (is_user, path) = (inside(link, project).is_none() && goal.items_view().any({ n => u.all.contains(n) }), under(link, b""))
+                let (is_user, path) = (inside(link, project).is_none() && goal.items_view().any({ n => u.all.contains(n) || npms.contains(n) }), under(link, b""))
                 // If somebody works on a drive that Hound leaves out, whatever others can borrow may be needed there, too.
                 if is_user && m.using.contains(AWAY) { u.saw_all = false }
                 // Whoever these packages belong to. That can be a copy in the packages of another project, but not a folder that's only called similar, such
-                // as `node_modules_old`. And npm's folder for all projects doesn't need what `npm link` puts there.
+                // as `node_modules_old`. And npm's folder for all projects doesn't need what `npm link` puts there, only whoever has a link to all of that.
                 if is_user { for end in 1..link.len() { if path.view_range(end, path.len()).starts_with(b"/node_modules/") || path.view_range(end, path.len()) == b"/target/" {
                     let user = link.view_range(0, end)
                     // A stranger can have packages in packages, hundreds of times.
                     if !asked.insert(link.view_range(0, std.num.min(end + 14, link.len())).to_vec()) { continue }
                     if !m.is_guarded(user) {
-                        if end + 13 < link.len() && is_npms_own(under(user, b"node_modules")) { continue }
+                        let store = under(user, b"node_modules")
+                        if end + 13 < link.len() && is_npms_own(store) { let _ = npms.insert(number_at(store)); continue }
                         user = project_of(user) ?? user
                     }
                     if !users.insert(user.to_vec()) || m.is_late() { continue }
@@ -312,7 +315,7 @@ pub fn Machine.check(m: Machine, project: [u8], folders: Vec<std.bytes.Bytes>, l
     let (verdicts, is_late): (Vec<Verdict>, bool) = ([], m.is_late())
     for i in 0..cases.len() {
         let c = cases[i]
-        let back = if is_npms(folders[i]) { "\"npm ci\" next to it brings it back" } else { "repeat the original Cargo command" }
+        let back = if is_npms(folders[i]) { "\"npm ci\" next to it brings it back" } else { cargo_again(folders[i]) }
         let all = c.reasons.clone()
         all.append_cloned(reasons)
         let why = std.text.join(all, ", ")
@@ -333,18 +336,24 @@ pub fn Machine.check(m: Machine, project: [u8], folders: Vec<std.bytes.Bytes>, l
 
 /// What speaks against deleting `folder`, as far as that's quick to see. `list` is what git has.
 priv fn Machine.first_doubt(m: Machine, project: [u8], list: Option<std.bytes.Bytes>, folder: [u8]) -> Option<str> needs { std.os.Libc, Sys } {
-    if !m.can_tell_use(folder) || !m.can_tell_use(project) { return .Some("on this kind of disk or in this sandbox, Hound can't tell who uses it") }
-    // A container that has the whole machine at `/host` finds its own folders in there, too, among those of all containers.
-    if also_in(folder, m.mounts, m.guarded, { name => is_in_container(name) && (name == folder || other_system(name, m.guarded).is_none()) }) is .Some(at) { return .Some(if at.is_empty() { "belongs to a container" } else { "also in $at, which belongs to a container" }) }
     // npm writes its own list last, even after the packages' own scripts. Without a recipe, they're another tool's.
     if is_npms(folder) && kind(under(folder, LIST)) != PLAIN && kind(under(around(folder), b"package-lock.json")) == PLAIN && m.using.get_view(number_at(folder)) is .Some(who) && !who.is_empty() { return .Some("$who is running in there") }
-    if m.mounts.any({ at => inside(at.path, folder).is_some() }) { return .Some("something is mounted in it") }
+    if m.place_doubt(folder) is .Some(why) { return .Some(why) }
+    if !m.can_tell_use(project) { return .Some(CANT_TELL) }
     if is_npms(folder) && kind(under(folder, LIST)) != PLAIN { return .Some("npm's own list isn't in it") }
-    if m.seen_at(folder) is .Some(name) { return .Some("the same as $name") }
-    let .Some(names) = list else { return .Some("Hound can't read what git has") }
+    let .Some(names) = list else { return .Some(CANT_READ) }
     let path = inside(folder, project) ?? folder
     if is_npms(folder) { return git_doubt(names, path, ["package.json", "package-lock.json"]) }
     match target_of(project, path) { .Some(target) => git_doubt(names, target, ["Cargo.toml"]), .None => .Some("isn't in a target that Cargo made") }
+}
+
+/// What speaks against deleting anything in `folder`, going by the place that it's at.
+pub fn Machine.place_doubt(m: Machine, folder: [u8]) -> Option<str> needs { std.os.Libc, Sys } {
+    if !m.can_tell_use(folder) { return .Some(CANT_TELL) }
+    // A container that has the whole machine at `/host` finds its own folders in there, too, among those of all containers.
+    if also_in(folder, m.mounts, m.guarded, { name => is_in_container(name) && (name == folder || other_system(name, m.guarded).is_none()) }) is .Some(at) { return .Some(if at.is_empty() { "belongs to a container" } else { "also in $at, which belongs to a container" }) }
+    if m.mounts.any({ at => inside(at.path, folder).is_some() }) { return .Some("something is mounted in it") }
+    m.seen_at(folder).map({ move name => "the same as $name" })
 }
 
 /// Whether npm made `folder`. If not, it's one of Cargo's.
@@ -353,12 +362,13 @@ pub fn is_npms(folder: [u8]) -> bool { folder.ends_with(b"/node_modules") }
 /// Where `folder` moves before it goes: into the one that `git` keeps, or it stays beside Cargo's lock.
 pub fn out_of(folder: [u8], git: [u8]) -> [u8] from { folder, git } { if is_npms(folder) { git } else { around(folder) } }
 
-/// Where an overlay shows the packages in `folder`, or what Cargo made, if that's in one of its layers. The end of the name is the same there, and
-/// so is the date of npm's list in it or of Cargo's lock beside it, but the disk is another one. Only there, Hound sees who uses them, and whether
-/// another Hound has locked them.
+/// Where an overlay shows the packages in `folder`, or what Cargo or Go made, if that's in one of its layers. The end of the name is the same there,
+/// and so is the date of npm's list in it, of Cargo's lock beside it or of what Go wrote about it, but the disk is another one. Only there, Hound sees
+/// who uses them, and whether another Hound has locked them.
 pub fn Machine.seen_at(m: Machine, folder: [u8]) -> Option<str> needs { std.os.Libc, Sys } {
     let mark = under(around(folder), b".cargo-lock")
     if kind(mark) != PLAIN { mark = under(folder, LIST) }
+    if kind(mark) != PLAIN { mark = under(folder, README) }
     let .Ok(its) = (try std.os.lstat_bytes(mark)) else { return .None }
     for at in m.mounts { if at.kind == "overlay" && !is_in_container(at.path) { for i in 0..folder.len { if folder[i] == '/' {
         let top = under(at.path, folder[i + 1..folder.len])
@@ -428,7 +438,7 @@ priv fn Use.look(mut u: Use, m: Machine, folder: [u8], borrows: bool = false, la
                     // Hundreds of projects in there can have the same one, each by another name.
                     .Ok((real, its)) => if u.gone.insert(id_at_place(its.id, under(real, b""))) { waiting.push((real, true, false)) },
                     .Err(_) => if !is_missing(git) { u.saw_all = false },
-                } } else if git_folder(here).is_some() { u.saw_all = false }
+                } } else if git_folder(here).is_some() || kind(under(here, b".git")) == LINK { u.saw_all = false }
                 return
             }
             // Whoever works in a copy in there counts, even if it has packages of its own. Only what's in those doesn't.
@@ -537,6 +547,8 @@ priv fn ago(seconds: i64) -> str {
 
 /// A `build` that has nothing but build scripts' folders isn't worth a line.
 priv const NOTHING: str = "nothing in it can go"
+priv const CANT_READ: str = "Hound can't read what git has"
+priv const CANT_TELL: str = "on this kind of disk or in this sandbox, Hound can't tell who uses it"
 /// npm's own list of what it put into a `node_modules`.
 priv const LIST: [u8; 18] = b".package-lock.json"
 priv const TEN_MINUTES: i64 = 600

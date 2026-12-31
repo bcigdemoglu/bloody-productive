@@ -1,6 +1,6 @@
 # Get Hound
 
-**[Hound](https://github.com/bloody-productive/bloody-productive/blob/main/Hound.md) intends to become the standard filesystem maintenance tool for autonomous agents.** So far, it shows what fills a disk, and deletes what can come back: npm’s packages and most of what Cargo builds. It’s for AI agents, and for people too.
+**[Hound](https://github.com/bloody-productive/bloody-productive/blob/main/Hound.md) intends to become the standard filesystem maintenance tool for autonomous agents.** So far, it shows what fills a disk, and deletes what can come back: npm’s packages, most of what Cargo builds, and what’s old in Go’s build cache. It’s for AI agents, and for people too.
 
 ## Install it and tell your agents
 
@@ -28,7 +28,7 @@ For cloud agents, your line belongs into the setup of their machine, and in a Do
 ADD --chmod=755 https://github.com/bloody-productive/bloody-productive/releases/latest/download/hound-Linux-x86_64 /usr/local/bin/hound
 ```
 
-Then type `hound`, without `sudo`. It changes nothing, and its last line says what to do next. What `hound clean` deletes comes back with `npm ci` in the folder where it was, or in a Rust project with `cargo build`, usually without the internet. [What can get in the way](https://github.com/bloody-productive/bloody-productive/blob/main/hound/checks.md#what-it-cant-see) is mostly a package’s own install or build script.
+Then type `hound`, without `sudo`. It changes nothing, and its last line says what to do next. What `hound clean` deletes comes back with `npm ci` in the folder where it was, or in a Rust project with `cargo build`, usually without the internet. Go makes what it misses by itself. [What can get in the way](https://github.com/bloody-productive/bloody-productive/blob/main/hound/checks.md#what-it-cant-see) is mostly a package’s own install or build script.
 
 If something goes wrong, [tell us](https://github.com/bloody-productive/bloody-productive/issues). `hound feedback` shows that address, too.
 
@@ -73,7 +73,12 @@ When Hound then says `hound clean`, type the path instead, such as `/dev/shm/hou
 
 ## What’s new
 
-**0.2.0.** To get it, type the same line as above, or `brew upgrade hound`.
+**0.3.0.** To get it, type the same line as above, or `brew upgrade hound`.
+
+- It also clears Go’s build cache of whatever nobody has needed for a week. On a nearly full disk, or if you name the cache, that’s an hour, or a day while Go is running.
+- It notices a few more ways in which something uses a project’s packages, such as a link to all of npm’s folder, or a submodule whose files are somewhere else.
+
+**0.2.0**
 
 - It also clears most of what Cargo builds. In 13 known Rust projects, that was 79% of `target`. Finished programs stay, and `cargo build` makes the rest again, usually without the internet.
 - It finds npm’s cache if somebody has moved it, so more packages can go.
@@ -95,7 +100,7 @@ GitHub builds every file in public and signs which commit it came from. Its own 
 gh attestation verify hound-Linux-x86_64 --repo bloody-productive/bloody-productive
 ```
 
-Or trust nobody and build it yourself. The same commit gives the same bytes, so get [our repo](https://github.com/bloody-productive/bloody-productive) and go to the release’s commit, such as with `git checkout hound-v0.2.0`. Then type what GitHub runs, too. It takes Ubuntu 24.04, and the second line gets the right version of [Blood](https://github.com/anomalyco/blood):
+Or trust nobody and build it yourself. The same commit gives the same bytes, so get [our repo](https://github.com/bloody-productive/bloody-productive) and go to the release’s commit, such as with `git checkout hound-v0.3.0`. Then type what GitHub runs, too. It takes Ubuntu 24.04, and the second line gets the right version of [Blood](https://github.com/anomalyco/blood):
 
 ```sh
 sudo apt-get install --update --no-install-recommends clang lld musl-dev libgcc-14-dev

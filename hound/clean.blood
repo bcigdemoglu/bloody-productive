@@ -66,9 +66,9 @@ priv linear struct Held {
     priv row: Row,
 }
 
-/// Deletes the `leftovers` and what may go, the biggest folder first. Answers with the exit code. `known` is
+/// Deletes the `leftovers`, what nobody has needed in Go's `caches` for so many hours, and what may go, the biggest folder first. Answers with the exit code. `known` is
 /// what Hound knew when it decided, and `asked` is the folder on its command line.
-pub fn Cleaning.run(mut c: Cleaning, known: Machine, asked: FileId, leftovers: Vec<(std.bytes.Bytes, Row)>, move goes: Vec<(std.bytes.Bytes, Row)>, disks: Vec<Disk>) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Process, std.os.Libc, Sys, std.tasks.Tasks } {
+pub fn Cleaning.run(mut c: Cleaning, known: Machine, asked: FileId, leftovers: Vec<(std.bytes.Bytes, Row)>, move goes: Vec<(std.bytes.Bytes, Row)>, disks: Vec<Disk>, caches: Vec<(std.bytes.Bytes, i64, Row)> = []) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Process, std.os.Libc, Sys, std.tasks.Tasks } {
     c.seen.push(Map.new())
     arrange(mut goes, { a, b => turn_of(a.0) < turn_of(b.0) || turn_of(a.0) == turn_of(b.0) && a.1.bytes > b.1.bytes })
     // A check walks through the whole project. So its folders get checked together, as many as Hound can hold.
@@ -77,7 +77,7 @@ pub fn Cleaning.run(mut c: Cleaning, known: Machine, asked: FileId, leftovers: V
         let project = (project_of(around(g.0)) ?? b"").to_vec()
         if jobs.find_index({ j => j.0 == project && j.1.len() < AT_ONCE }) is .Some(i) { jobs[i].1.push(g) } else { jobs.push((project, [g])) }
     }
-    let (m, n, code, held, is_first) = (known.clone(), 0u64, 0u8, Vec.new_linear<Held>(), !leftovers.is_empty())
+    let (m, n, code, held, is_first) = (known.clone(), 0u64, 0u8, Vec.new_linear<Held>(), !leftovers.is_empty() || !caches.is_empty())
     while code == 0 && (is_first || n < jobs.len() || !held.is_empty()) {
         // Without an answer, everything goes back, and that's the end.
         code = with_programs(known, [], asked) { now, _ =>
@@ -88,7 +88,9 @@ pub fn Cleaning.run(mut c: Cleaning, known: Machine, asked: FileId, leftovers: V
                     // Another Hound can have found the same ones, and only one of them should say that they're gone.
                     .Err(e) => c.keep(row.clone(), if e.code == std.os.EAGAIN { BUSY } else if e.code == std.os.ENOENT { GONE } else if c.can_tell { USED } else { UNKNOWN }),
                 }
-            } }
+            }
+            // Files can go on the fullest disk, and then there's room for moving the rest.
+            if c.can_tell { for (path, hours, row) in caches { c.clear(m, path, hours, row) } } }
             is_first = false
             let start = std.sys.Clock.now()
             held = c.go_on(m, move held)
@@ -207,7 +209,7 @@ pub fn Cleaning.go_on(mut c: Cleaning, m: Machine, move held: Vec<Held>, first: 
         if doubt.is_empty() && !has_moved {
             let code = if first != 0 { first } else if it.before == b"build" { 0 } else { rename(it.from, it.before, it.git, name_of(it.path)) }
             if is_out_of_room(code) { code = m.make_room(mut it, c.seen[it.project], mut doubt) }
-            if code == ALL_GONE { c.went(it); close(move it); continue }
+            if code == ALL_GONE { c.went(it.id.dev, it.row, it.is_cargos); close(move it); continue }
             if code == 0 { it.has_moved = true } else if doubt.is_empty() { let no = why_it_stays(code, around(it.path)); doubt = no.0.clone(); is_error = no.1 }
         }
         c.pass(move it, doubt, is_error, mut quiet)
@@ -375,7 +377,7 @@ pub fn Cleaning.delete(mut c: Cleaning, m: Machine, move it: Held) needs { std.s
     let left = [(under(it.path, it.all[i].0), codes[i]) for i in 0..codes.len() if codes[i] != 0 && codes[i] != KEPT]
     if left.is_empty() {
         let code = if codes.contains(KEPT) { 0 } else { remove(it.git, name_of(it.path), std.os.AT_REMOVEDIR) }
-        if code == 0 { c.went(it); return }
+        if code == 0 { c.went(it.id.dev, it.row, it.is_cargos); return }
         left.push((it.path.clone(), code))
     }
     if it.has_moved && left.any({ l => l.1 == NEW }) {
@@ -395,12 +397,19 @@ priv fn Machine.erase(m: Machine, it: Held, name: [u8], is_folder: bool, seen: M
     if is_folder { m.look_into(it, it.packages, name, seen, 1, true, mut std.bytes.Bytes.new()) } else { remove(it.packages, name) }
 }
 
-/// Says at once that a folder is gone.
-priv fn Cleaning.went(mut c: Cleaning, it: Held) needs { std.sys.Stdio } {
-    c.gone.insert(it.id.dev, it.row.bytes + (c.gone.get_cloned(it.id.dev) ?? 0))
-    c.out.say("${c.heading}${line(it.row)}")
+/// Deletes what nobody has needed for so many `hours` in the Go cache at `path`, and says so. Somebody can have started Go in the meantime.
+pub fn Cleaning.clear(mut c: Cleaning, m: Machine, path: [u8], hours: i64, row: Row) needs { std.sys.Stdio, std.os.Libc, Sys, std.tasks.Tasks } {
+    let Old { bytes, code, doubt, .. } = m.old_in(path, std.num.max(hours, m.go_hour()), true)
+    if bytes > 0 { c.went(number_at(path).dev, Row { bytes, ..row.clone() }, false) }
+    if code != 0 { c.keep(Row { needs_line: true, ..row.clone() }, "couldn't be deleted completely (${reason(code)})", true) } else if bytes == 0 { c.keep(row.clone(), if doubt.is_empty() { USED } else { doubt }) }
+}
+
+/// Says at once that something on the disk with this number is gone.
+priv fn Cleaning.went(mut c: Cleaning, dev: u64, row: Row, is_cargos: bool) needs { std.sys.Stdio } {
+    c.gone.insert(dev, row.bytes + (c.gone.get_cloned(dev) ?? 0))
+    c.out.say("${c.heading}${line(row)}")
     c.heading = ""
-    if it.is_cargos { c.ending = FINISHED.clone() }
+    if is_cargos { c.ending = FINISHED.clone() }
 }
 
 /// Says how much room there is now, and what stays. Answers with the exit code.
