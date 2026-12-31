@@ -30,7 +30,7 @@ ADD --chmod=755 https://github.com/bloody-productive/bloody-productive/releases/
 
 Then type `hound`, without `sudo`. It changes nothing, and its last line says what to do next. What `hound clean` deletes comes back with `npm ci` in the folder where it was, or in a Rust project with `cargo build`, usually without the internet. Go makes what it misses by itself. [What can get in the way](https://github.com/bloody-productive/bloody-productive/blob/main/hound/checks.md#what-it-cant-see) is mostly a package’s own install or build script.
 
-If something goes wrong, [tell us](https://github.com/bloody-productive/bloody-productive/issues). `hound feedback` shows that address, too.
+If something goes wrong, [tell us](https://github.com/bloody-productive/bloody-productive/issues). `hound feedback` shows that address, too. And if it made room, [tell everybody](https://github.com/bloody-productive/bloody-productive/discussions/categories/show-and-tell).
 
 What AI models did on the same messy machine, with Hound and without it, is in [our race](https://github.com/bloody-productive/bloody-productive/blob/main/hound/race/README.md), with the lines they typed.
 
