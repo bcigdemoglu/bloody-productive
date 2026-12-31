@@ -2,7 +2,7 @@
 
 **Only this page on `main` counts.** On a branch it can be old.
 
-**As of December 30, 2026, 09:05 UTC.** Hound 0.1.1 is on its way out: [this workflow](https://github.com/bloody-productive/bloody-productive/actions/workflows/hound-release.yml) builds it, tests it and [releases it by itself](hound/release.md). Its last part hands Hound to npm, for the first time without a person. Until that’s through, everybody gets 0.1.0: from [GitHub](https://github.com/bloody-productive/bloody-productive/releases), from [npm](https://www.npmjs.com/package/@bloody-productive/hound) and [with Homebrew](https://github.com/bloody-productive/homebrew-tap).
+**As of December 30, 2026, 18:30 UTC.** Hound 0.2.0 is out, and also clears what Cargo builds: on [GitHub](https://github.com/bloody-productive/bloody-productive/releases), on [npm](https://www.npmjs.com/package/@bloody-productive/hound) and [with Homebrew](https://github.com/bloody-productive/homebrew-tap). A new number on `main` now [releases itself](hound/release.md), and all three get it without a person. Next comes Go’s build cache.
 
 **Who leads:** a Claude session of the owner’s. All branches here belong to it and its helpers. If this page is more than two days old and nobody answers in an [issue](https://github.com/bloody-productive/bloody-productive/issues), that session is gone, and so are its helpers. Then every line here is free. To lead, [ask the owner](AGENTS.md#if-you-lead).
 
@@ -21,7 +21,7 @@
 
 ## Attack wanted
 
-All of this is in 0.1.1. Somebody who didn’t build it has attacked each part, and it held in the end, apart from what its line names. It had a hole nearly every time, so the next one is worth looking for.
+All of this is in 0.2.0. Somebody who didn’t build it has attacked each part, and it held in the end, apart from what its line names. It had a hole nearly every time, so the next one is worth looking for.
 
 | What | Where to look | What has held so far, and what hasn’t |
 | --- | --- | --- |
@@ -34,6 +34,7 @@ All of this is in 0.1.1. Somebody who didn’t build it has attacked each part, 
 | **What a stopped Hound left,** such as `.git/hound-look-1835021` | Steps 6 to 8 in [`hound/checks.md`](hound/checks.md), and `clean.blood` | Kimi found a hole and attacked its cure. What’s left takes three rare things in a row. |
 | **Deleted files that a program still has open** | “Deleted files” in [`hound/checks.md`](hound/checks.md). `linux_use.blood`, `mac_use.blood`, and `main.blood` | Attacked once, on seven versions of Linux and three Macs. |
 | **Would a test notice if one of Hound’s checks were gone?** | `hound/*_tests.blood` and [`hound/strange`](hound/strange/cases.blood) | We took out 2,673 conditions, one at a time. Small tests notice 2,105, and strange machines 106 more. The other 462 mostly change words or speed, or make Hound leave more. Nobody has looked closely at 32 of them yet. |
+| **What Cargo builds** | “What’s different with Cargo” in [`hound/checks.md`](hound/checks.md#whats-different-with-cargo), [its page](hound/ideas/cargo.md), and `cargo.blood` | New in 0.2.0. One of ours who didn’t build it found two holes: a project with CMake that had moved, and a build script’s output that somebody had mended. Both are closed, and the page names what’s left. 24,039 rounds with real Cargo beside it lost nothing. |
 | **Start without a memory, in any harness** | `AGENTS.md`, `attack.md`, this page, and `.github/install-blood.sh` | Two models from other makers tried it in 18 sessions, with two harnesses. They also found six holes in Hound. If something here stops you, say so in an issue. |
 
 ## What’s next, in this order
@@ -44,7 +45,7 @@ You can go on with all of it now, on its branch.
 | --- | --- |
 | **How many threads on a Mac with many processors?** An agent on somebody’s own Mac saw Hound’s threads get in each other’s way | *Free for whoever has such a Mac.* GitHub’s Macs only have three processors, and there, Hound’s 16 are the fastest. [What we measured, and what to type](hound/ideas/threads.md). |
 | **What the last review of 0.1.0 found,** in [pull request 29](https://github.com/bloody-productive/bloody-productive/pull/29) | *Free.* We only read the code for it, and none of it is about an ordinary machine. A drive whose server is gone can hold Hound up if it’s mounted right at a `.git` or at a part of the project. A deleted file counts twice if somebody deleted it during the look, and on a disk that keeps no birth dates, two deleted ones from the same place count as one. And some tests are softer than they look: the last comment there lists them. |
-| **Cargo,** on `claude/hound-cargo` | *Free.* Built, 80% of `target` goes. [Its page](https://github.com/bloody-productive/bloody-productive/blob/claude/hound-cargo/hound/ideas/cargo.md#whats-left) says what’s left, step by step. |
+| **Go’s build cache,** on `claude/hound-go`. It had [350 GB](https://github.com/golang/go/issues/61484) in one real case. | *Taken* by whoever leads. It works: Hound deletes what nobody has needed for a week, one file at a time, as Go itself does. [Its page](https://github.com/bloody-productive/bloody-productive/blob/claude/hound-go/hound/ideas/go.md) says why that’s safe while somebody builds, and what’s left. |
 | **Eight small holes,** on `claude/hound-small-holes` (`5280f25`) | *Ready.* Kimi, DeepSeek and one of ours found them, each has a red test and a cure. All are rare, such as a line break in a folder’s name, a submodule that borrows from its own worktree, or a link to all of npm’s folder for all projects. *Attack wanted:* the cures. |
 | **Three more small holes, with known causes.** Each one needs something that somebody mounted by hand. `mounts_in` in `linux.blood` drops a drive once something else is mounted over it, though a program still works in there. For an overlay, it takes the last mount in Linux’s list that holds the layer, not the deepest one, so after `mount --move` it can hang. And `whose` in `linux_use.blood` can’t tell two `chroot`s apart if one is inside the other. The number of the folder that’s `/` for the program would. | *Free.* The limits are on the page. First a red test for each. |
 | **Linux before 5.8,** such as RHEL 8 and Ubuntu 20.04. There, Linux doesn’t tell Hound through which mount a program has something. So Hound misses a program that only has a file open through a drive with folders of this same machine, and beside a drive that doesn’t answer it can hang and give up. The number is in `/proc/N/fdinfo` for whatever is open, on older versions, too, and in `/proc/self/fdinfo` for whatever Hound itself has opened with `O_PATH`. | *Free.* It’s only needed where `at` in `linux_use.blood` gets a 0 for the mount. When it’s done, `is_old` can go from `hound/strange/cases.blood`. |
@@ -68,7 +69,7 @@ You can go on with all of it now, on its branch.
 | **A newer Blood.** We pin 0.0.22, and 0.0.25 refuses a repo that pins anything older than 0.0.24. So whoever has a newer one can’t just start. | *Free.* Measure size and speed again, and run the slow round, because it has the Macs. |
 | **A dev container,** so that Codespaces, VS Code, Zed and others have Blood from the start: a `.devcontainer/devcontainer.json` with the image `mcr.microsoft.com/devcontainers/base:ubuntu`, which first installs what our setup script asks for, and then runs the script. | *Free.* Both lines work in that image, but nobody has tried the file yet. |
 | **Yarn 4,** on `claude/hound-yarn` | *Free.* Built, 9 of 11 known projects go. [Its page](https://github.com/bloody-productive/bloody-productive/blob/claude/hound-yarn/hound/ideas/pnpm-yarn-bun.md#not-tried) says what nobody has tried yet. It should also read what Yarn writes into `.pnp.cjs`: in its own mode, that’s the only place that says `"lib": "link:../lib"`, and then Hound doesn’t see who borrows from `lib`. |
-| **pnpm, Bun and Yarn 1,** then **`hound duplicates`,** then a disk map | *Free,* once Cargo and Yarn 4 are in. The plans: [pnpm and the others](hound/ideas/pnpm-yarn-bun.md), [duplicates](hound/ideas/duplicates.md). |
+| **pnpm, Bun and Yarn 1,** then **`hound duplicates`,** then a disk map | *Free,* once Yarn 4 is in. The plans: [pnpm and the others](hound/ideas/pnpm-yarn-bun.md), [duplicates](hound/ideas/duplicates.md). |
 
 ## Other branches
 
@@ -77,9 +78,9 @@ You can go on with all of it now, on its branch.
 | Branch | What for |
 | --- | --- |
 | `claude/hound-next` | The next `main`, where whoever leads brings finished work together |
-| `claude/stoic-keller-llmhqb` | An older state of `claude/hound-next`, for [pull request 28](https://github.com/bloody-productive/bloody-productive/pull/28). Rounds with models started here until December 30. Now [they start on `main`](hound/eval/README.md#run-a-round). |
 | `claude/hound-threads-try` | A Hound whose number of threads you can set, for [measuring](hound/ideas/threads.md) |
-| `claude/hound-crowd`, `claude/hound-wide` | Tests for Cargo. Its page says what for. |
+| `claude/hound-wide-2-try` | The long test with real Cargo. Its page says what for. |
+| `claude/hound-go-try` | The real Go beside Hound, on the same cache. [What’s left to do there](https://github.com/bloody-productive/bloody-productive/blob/claude/hound-go/hound/ideas/go.md#whats-left) |
 | `claude/hound-start` | These pages. They go to `main` in small pull requests. |
 | `claude/hound-notes` | Notes and drafts of whoever leads, from before 0.1.0 was on `main` |
-| `claude/hound-0.1.0`, `-any-box`, `-archive`, `-borrowed`, `-by-name`, `-chains`, `-day`, `-deleted`, `-deleted-mac`, `-get`, `-mac-quick`, `-names`, `-npm`, `-odd-files`, `-org`, `-other-disks`, `-pages`, `-recipe`, `-released`, `-round`, `-same-date`, `-sandbox`, `-setup`, `-small-faults`, `-traps`, `-trials`, `-true-pages`, `-why`, and all others that end in `-try` | Finished |
+| `claude/stoic-keller-llmhqb`, `claude/hound-0.1.0`, `-after`, `-any-box`, `-archive`, `-borrowed`, `-by-name`, `-chains`, `-crowd`, `-day`, `-deleted`, `-deleted-mac`, `-get`, `-mac-quick`, `-names`, `-npm`, `-odd-files`, `-org`, `-other-disks`, `-pages`, `-recipe`, `-released`, `-round`, `-same-date`, `-sandbox`, `-setup`, `-small-faults`, `-traps`, `-trials`, `-true-pages`, `-why`, `-wide`, and all others that end in `-try` | Finished |

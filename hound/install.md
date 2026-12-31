@@ -73,12 +73,11 @@ When Hound then says `hound clean`, type the path instead, such as `/dev/shm/hou
 
 ## What’s new
 
-**0.1.1.** To get it, type the same line as above, or `brew upgrade hound`.
+**0.2.0.** To get it, type the same line as above, or `brew upgrade hound`.
 
-- `hound` says once, above its list, that a person decides. Before, nearly every line did.
-- It’s more than a tenth smaller.
-- It notices more of those who use a project’s packages from somewhere else: in a copy where a whole part of the project is only a link, from hundreds of folders down, or through a link to a single tool.
-- Files that somebody made odd on purpose can’t hold it up as long any more.
+- It also clears most of what Cargo builds. In 13 known Rust projects, that was 79% of `target`. Finished programs stay, and `cargo build` makes the rest again, usually without the internet.
+- It finds npm’s cache if somebody has moved it, so more packages can go.
+- It looks more closely at what a stopped `hound clean` left, before it deletes that.
 
 ## What Hound wants to be
 
