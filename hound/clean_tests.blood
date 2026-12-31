@@ -520,6 +520,10 @@ priv fn leave_behind(a: str) -> Vec<str> needs { std.sys.Process, std.sys.Fs } f
 for i in $$(seq 80); do mkdir -p new/{1,2,3,4,5,6,7,8}/lib; touch -t 202001010000 new/{1,2,3,4,5,6,7,8}/lib/{a,b,c}; set -- $$(ls -di new); mv new shop/.git/hound-$$1; echo hound-$$1; done")?.trim().split("\n")
 }
 
+/// On a Mac, `play_hound` can't change what the tests beside this one are called. So if one of them looks into a folder right when Hound asks who's at
+/// work, Hound leaves that folder for the next time.
+priv const MORE_GOES: u64 = if std.os.target() is .MacOs { 3 } else { 0 }
+
 /// Deletes them.
 priv fn delete_all(a: str, names: Vec<str>) -> u8 needs { std.sys.Process, std.sys.Clock, std.os.Libc, Sys, std.tasks.Tasks } {
     let c = new_cleaning()
@@ -538,6 +542,7 @@ test "two that delete the same don't mind each other" {
             assert delete_all(a, names) == 0
             assert std.tasks.Task.join_ok(move other) == 0
         }
+        for _n in 0..MORE_GOES { assert delete_all(a, names) == 0 }
         let git = open_folder("$a/shop/.git")?
         defer std.os.DirFd.close_quiet(move git)
         assert names_in(a, "shop/.git")? == "HEAD " && remove(git, bytes_of(names[0])) == 0
@@ -562,8 +567,9 @@ test "if two find the same, only one of them says that it's gone" {
         let names = leave_behind(a)?
         scope {
             let other = fork { count_gone(a, names) }
-            let mine = count_gone(a, names)
-            assert mine + std.tasks.Task.join_ok(move other) == names.len()
+            let gone = count_gone(a, names) + std.tasks.Task.join_ok(move other)
+            for _n in 0..MORE_GOES { gone += count_gone(a, names) }
+            assert gone == names.len()
         }
     }
 }

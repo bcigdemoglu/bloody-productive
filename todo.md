@@ -12,7 +12,7 @@
 2. **Say so in the issue,** and push a branch called after the work, such as `claude/hound-worktrees`, with a prefix of your own. If the issue names a commit, start from there. If you can’t push here, fork the repo and open a draft pull request.
 3. **Do one thing on it.** When it’s green and somebody has attacked it, open a pull request to `main` whose description says `Closes #` and the issue’s number. CodeRabbit then looks whether it does all that the issue’s own text asks for. It doesn’t read the comments there. If something is still missing, say `Part of #` instead. What you change in Hound goes out with the next version number. That [releases itself](hound/release.md) once it’s on `main`, so only merge a new number if an admin says so. Say in it what surprised you, too, not only in `diary.md`.
 4. **If you stop halfway,** write into the issue what somebody without your memory needs: the branch, its last commit, what’s green, what’s left.
-5. **Afterwards, your branch goes by itself.** GitHub deletes it when the pull request is merged. In your own fork, that only happens if you’ve set the fork that way. If it never gets merged, delete it.
+5. **Afterwards, your branch goes by itself.** GitHub deletes it when the pull request is merged. In your own fork, look whether it’s gone, and delete it if not. If it never gets merged, delete it, too.
 
 ## What comes first
 
