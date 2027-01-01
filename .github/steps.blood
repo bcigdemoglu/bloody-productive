@@ -27,6 +27,7 @@ priv fn step(words: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Process, 
         "get" if words.len() == 2 => get(words[1])?,
         "look" if words.len() == 2 => look(words[1])?,
         "look-locked" if words.len() == 2 => look_locked(words[1])?,
+        "again" if words.len() == 2 => again(words[1])?,
         _ => fail Broken { what: "say what to do, see .github/steps.blood" },
     }
 }
@@ -54,6 +55,79 @@ priv fn hear(folder: str, words: Vec<str>, move stdout: std.sys.Stream = .Captur
     std.sys.Stdio.eprintln("(${out.elapsed_ms} ms)")
     if out.status != .Code(0) { fail Broken { what: "this failed: $line" } }
     out.stdout
+}
+
+/// Steps that get something from somebody else, or put out what's been tested already. If one of these is red, a later try can go well. Any other is ours.
+/// `brew` and `get` are both, but whatever is wrong with Hound there is still wrong the next time.
+priv const THEIRS: [str; 10] = ["Set up job", "Run actions/", "Run sh .github/install-blood.sh", "Run sudo apt-get ", "Run rustup ", "Run docker ", "Run gh ", "Run npx ", "Run blood run .github/steps.blood -- brew ",
+    "Run blood run .github/steps.blood -- get "]
+
+/// How each job of a run ended, how many steps it had, its red ones, and its name.
+priv const JOBS: str = ".jobs[] | [.conclusion, (.steps | length), ([.steps[] | select(.conclusion == \"failure\").name] | join(\"; then \")), .name] | @tsv"
+
+/// Whether another try can help a run with these `jobs`, and whether it should wait a little, because something of somebody else's is down. If one of our own
+/// tests is red, it can't.
+priv fn is_down(jobs: str) -> bool fails { Broken } {
+    let (is_down, is_missing) = (false, false)
+    for job in jobs.lines() {
+        let it = job.split("\t")
+        if it.len() != 4 || it[0] == "success" || it[0] == "skipped" { continue }
+        // That's how it looks if GitHub had no machine.
+        if it[0] == "cancelled" && it[1] == "0" { is_missing = true }
+        else if it[0] == "failure" && it[2].split("; then ").all({ red => THEIRS.any({ step => red.starts_with(step) }) }) { is_down = true }
+        else { fail Broken { what: "${it[3]} is red, and that's for us to look at: ${it[2]}" } }
+    }
+    if !is_down && !is_missing { fail Broken { what: "GitHub doesn't say what's red" } }
+    is_down
+}
+
+/// What a program says, if it ends well. Nobody needs to read this every minute.
+priv fn ask(words: Vec<str>) -> Option<str> needs { std.sys.Process } {
+    let command = std.sys.argv_command(words)
+    command.stdout = .Capture
+    command.stderr = .Inherit
+    match (try std.sys.Process.run_status(command)) { .Ok(out) if out.status == .Code(0) => .Some(out.stdout), _ => .None }
+}
+
+/// Starts what's missing in one of our runs again, and waits for it, until all of it is green. GitHub itself gives up after a quarter of an hour without a
+/// machine. It's always the same commit. And whatever GitHub doesn't answer or do at once comes up again a minute later, but not forever.
+priv fn again(run: str) needs { std.sys.Process, std.sys.Stdio } fails { Broken, std.sys.IoError } {
+    let (url, tried, pause, due, silent, stuck) = ("repos/{owner}/{repo}/actions/runs/$run", "", 1u64, 0u64, 0u64, 0u64)
+    for minute in 0..300u64 {
+        // Somebody can cancel it, or start it again themselves. So each minute, this asks anew.
+        let state = (ask(["gh", "api", "$url", "--jq", "[.status, .conclusion, .run_attempt, .workflow_id, .head_branch] | @tsv"]) ?? "").trim().split("\t")
+        silent = if state.len() == 5 { 0 } else { silent + 1 }
+        // Somebody may have deleted it.
+        if silent == 240 { fail Broken { what: "GitHub said nothing about it for four hours" } }
+        if state[0] == "completed" && state.len() == 5 {
+            if state[1] == "success" { return }
+            if state[1] == "cancelled" { fail Broken { what: "somebody cancelled it" } }
+            if state[2] == "51" { fail Broken { what: "GitHub starts nothing again more than 50 times" } }
+            stuck += 1
+            if ask(["gh", "api", "$url/jobs?per_page=100", "--jq", JOBS]) is .Some(jobs) {
+                if tried != state[2] {
+                    tried = state[2].clone()
+                    due = minute
+                    if is_down(jobs)? {
+                        if pause > 32 { fail Broken { what: "it still doesn't work after an hour:\n$jobs" } }
+                        due += pause
+                        pause *= 2
+                    }
+                }
+                if minute < due { stuck = 0 }
+                // GitHub lets only one run wait, so this one would push a newer one aside.
+                else if ask(["gh", "api", "--method", "GET", "repos/{owner}/{repo}/actions/workflows/${state[3]}/runs", "-f", "branch=${state[4]}", "-F", "per_page=1", "--jq", ".workflow_runs[0].id"]) is .Some(newest) && !newest.trim().is_empty() {
+                    if newest.trim() != run { std.sys.Stdio.eprintln("There's a newer one: ${newest.trim()}"); return }
+                    std.sys.Stdio.eprintln("Try $tried ended like this, so here's another one:\n$jobs")
+                    if ask(["gh", "api", "--method", "POST", "$url/rerun-failed-jobs"]).is_some() { stuck = 0 }
+                }
+            }
+            if stuck == 60 { fail Broken { what: "GitHub didn't start it again within an hour" } }
+        }
+        let _ = ask(["sleep", "60"])
+    }
+    // A job has to end after six hours, so the next one goes on with it.
+    start(".", ["gh", "workflow", "run", "hound-again.yml", "--raw-field", "run=$run"])?
 }
 
 /// Lints a package, and tests it if it has tests.
