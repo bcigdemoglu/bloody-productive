@@ -73,7 +73,13 @@ When Hound then says `hound clean`, type the path instead, such as `/dev/shm/hou
 
 ## What’s new
 
-**0.3.0.** To get it, type the same line as above, or `brew upgrade hound`.
+**0.3.1.** To get it, type the same line as above, or `brew upgrade hound`. If you use Rust, please do.
+
+- While a program runs in a project whose `target` is a link to a build elsewhere, that build now stays. With 0.2.0 and 0.3.0, [parts of it could go](https://github.com/bloody-productive/bloody-productive/issues/92) if you named the folder with the build, or if a nearly full disk had it and the program was on another one. `cargo build` makes those parts again.
+- On a completely full disk with btrfs, `hound clean` [sometimes stopped](https://github.com/bloody-productive/bloody-productive/issues/89) halfway through a project’s packages. Now it deletes one thing at a time there.
+- If most of a big folder is one file, Hound names that file.
+
+**0.3.0**
 
 - It also clears Go’s build cache of whatever nobody has needed for a week. On a nearly full disk, or if you name the cache, that’s an hour, or a day while Go is running.
 - It notices a few more ways in which something uses a project’s packages, such as a link to all of npm’s folder, or a submodule whose files are somewhere else.
@@ -100,7 +106,7 @@ GitHub builds every file in public and signs which commit it came from. Its own 
 gh attestation verify hound-Linux-x86_64 --repo bloody-productive/bloody-productive
 ```
 
-Or trust nobody and build it yourself. The same commit gives the same bytes, so get [our repo](https://github.com/bloody-productive/bloody-productive) and go to the release’s commit, such as with `git checkout hound-v0.3.0`. Then type what GitHub runs, too. It takes Ubuntu 24.04, and the second line gets the right version of [Blood](https://github.com/anomalyco/blood):
+Or trust nobody and build it yourself. The same commit gives the same bytes, so get [our repo](https://github.com/bloody-productive/bloody-productive) and go to the release’s commit, such as with `git checkout hound-v0.3.1`. Then type what GitHub runs, too. It takes Ubuntu 24.04, and the second line gets the right version of [Blood](https://github.com/anomalyco/blood):
 
 ```sh
 sudo apt-get install --update --no-install-recommends clang lld musl-dev libgcc-14-dev
