@@ -115,14 +115,14 @@ test "only what isn't ours gets another try" {
 /// How much somebody has written into `file`, one letter for each time.
 priv fn count(file: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } { if std.sys.Fs.exists(file)? { std.sys.Fs.read(file)?.len() } else { 0 } }
 
-/// GitHub, with run 7, whose `jobs` only end well after so many tries, and the `newest` one of its kind. Each start and each minute goes into a file.
-priv layer Github(jobs: str, tries: u64, newest: str): std.sys.Process needs { std.sys.Process, std.sys.Fs } {
+/// GitHub, with run 7, whose `jobs` only end well after so many tries, and the `newest` one of its kind. Each start and each minute goes into a file, unless it `refuses` to start it.
+priv layer Github(jobs: str, tries: u64, newest: str, refuses: bool): std.sys.Process needs { std.sys.Process, std.sys.Fs } {
     fn run_status(command: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
         let (words, starts) = (std.text.join(command.args, " "), count("starts")?)
-        for (word, file) in [("--method POST repos/{owner}/{repo}/actions/runs/7/rerun-failed-jobs", "starts"), ("60", "minutes")] { if words.ends_with(word) { std.sys.write_text(file, "x".repeat(count(file)? + 1))? } }
+        for (word, file) in [("--method POST repos/{owner}/{repo}/actions/runs/7/rerun-failed-jobs", "starts"), ("60", "minutes")] { if words.ends_with(word) && !(refuses && file == "starts") { std.sys.write_text(file, "x".repeat(count(file)? + 1))? } }
         let stdout = if words.contains("/runs/7/jobs?") { jobs.clone() } else if words.contains("/workflows/5/runs -f branch=main ") { "$newest\n" }
             else if starts < tries { "completed\tfailure\t${starts + 1}\t5\tmain\n" } else { "completed\tsuccess\t9\t5\tmain\n" }
-        std.sys.Output { status: .Code(0), stdout, stderr: "" }
+        std.sys.Output { status: .Code(if refuses && words.contains("POST") { 1 } else { 0 }), stdout, stderr: "" }
     }
     ..
 }
@@ -135,9 +135,10 @@ test "a run that had no machine starts again at once, and one that broke elsewhe
         (NO_MAC, 3u64, "7", "", 3u64, 3u64), (NO_NPM, 3, "7", "", 3, 1 + 2 + 4 + 3), (NO_NPM, 9, "7", "it still doesn't work after an hour:\n$NO_NPM", 6, 63 + 6), ("failure\t5\tRun out/trials\ttrials\n", 1, "7", "trials is red, and that's for us to look at: Run out/trials", 0, 0),
         // It would push this one aside. But if GitHub doesn't say which one is the newest, it goes on.
         (NO_MAC, 3, "8", "", 0, 0), (NO_MAC, 1, "", "", 1, 1),
+        (NO_MAC, 1, "7", "GitHub didn't start it again, 60 times in a row", 0, 59),
     ] {
         provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Empty, std.sys.Process.Test } {
-            provide { Github(jobs, tries, newest) } { assert try { step(["again", "7"])?; "" } catch { Broken { what } => what, _ => ? } == answer }
+            provide { Github(jobs, tries, newest, answer.starts_with("GitHub didn't")) } { assert try { step(["again", "7"])?; "" } catch { Broken { what } => what, _ => ? } == answer }
             assert "$jobs$newest: ${count("starts")?} starts, ${count("minutes")?} minutes" == "$jobs$newest: $starts starts, $minutes minutes"
         }
     }
@@ -150,8 +151,8 @@ test "whoever starts a run again knows when to stop" {
             ("completed\tfailure\t2\t5\tmain\n", "", "GitHub doesn't say what's red"),
         ] { assert why(["again", "7"], said, broken)? == answer }
         assert !std.sys.Stdio.CaptureControl.stderr_text()?.contains("workflow")
-        // It's still at work after five hours, or GitHub doesn't answer. Then the next job goes on.
-        for (said, broken) in [("in_progress\t\t2\t5\tmain\n", ""), ("", "api")] { assert why(["again", "7"], said, broken)? == "" }
-        assert std.sys.Stdio.CaptureControl.stderr_text()?.split("$$ gh workflow run hound-again.yml --raw-field run=7\n").len() == 3
+        // After five hours without an answer, nobody goes on. But if it's still at work, the next job does.
+        for (said, broken, answer) in [("", "api", "GitHub said nothing about it for five hours"), ("in_progress\t\t2\t5\tmain\n", "", "")] { assert why(["again", "7"], said, broken)? == answer }
+        assert std.sys.Stdio.CaptureControl.stderr_text()?.split("$$ gh workflow run hound-again.yml --raw-field run=7\n").len() == 2
     }
 }
