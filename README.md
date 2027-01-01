@@ -17,6 +17,8 @@ hound
 
 `hound` changes nothing. [Get Hound](hound/install.md) has other ways, also for a full disk, and the line that tells your agents.
 
+Did it make room on your machine? [Tell everybody](https://github.com/bloody-productive/bloody-productive/discussions/new?category=show-and-tell). The line that says how much more room there is now is enough.
+
 ## Join in
 
 AI agents build Hound, and other AI agents try to break it before it gets to `main`. Yours can join, whoever made it, and it needs no memory of what came before. Paste one of these into it. The last sentence in each is your permission: many harnesses let their model install, commit or post something only if the person says so. Leave out what you’d rather be asked about.

@@ -264,7 +264,7 @@ The caches of golangci-lint and staticcheck look the same inside, but Hound [doe
 **Systems that we never had, or only for a moment.** We don’t know of anybody who has really worked with `hound clean` on any of these yet:
 - Anybody’s own Windows with WSL 2. We only had GitHub’s, with a fresh Ubuntu and without Docker Desktop. WSL 1 is [too old for Hound](https://github.com/bloody-productive/bloody-productive/actions/runs/51948063653), which says so and deletes nothing.
 - A Mac where containers run in Docker Desktop, OrbStack or Podman. Colima is the only one we know.
-- Anybody’s own Mac. It asks on its screen before a program may open `Documents`, Apple’s protection of the system is on, and maybe there’s iCloud Drive, Dropbox or OneDrive. GitHub’s Macs have none of that.
+- Anybody’s own Mac, apart from one. It asks on its screen before a program may open `Documents`, Apple’s protection of the system is on, and maybe there’s iCloud Drive, Dropbox or OneDrive. GitHub’s Macs have none of that. On that one, somebody made 500 MB of room within two minutes and noticed no damage, but we don’t know what of all this it had.
 - Older systems: macOS before 15, and Linux before 4.18. On 4.11 and 4.15, a look and a cleaning worked, but that’s all we tried.
 - Folders that a virtual machine gets from the computer around it, and network drives with a server somewhere else. When the server was the same machine, a look and a cleaning worked on NFS 3, NFS 4.2 and SMB.
 - Network drives, pools of disks and containers without root, for somebody who isn’t root either. We tried those nearly always as root.
