@@ -73,11 +73,11 @@ When Hound then says `hound clean`, type the path instead, such as `/dev/shm/hou
 
 ## What’s new
 
-**0.4.0.** To get it, type the same line as above, or `brew upgrade hound`. `hound` now says more about what it finds, and `hound clean` deletes nothing that it left alone before.
+**0.4.0.** To get it, type the same line as above, or `brew upgrade hound`. `hound` now says more about what it finds, and `hound clean` still goes by the same rules.
 
 - For each big project, `hound` says what’s in there and not in git, biggest first. That’s what somebody built or downloaded, or the only copy.
 - It says what nine more folders are, such as Gradle’s downloads, Xcode’s build files, and backups of iPhones.
-- If the disk you’re on is nearly full and `/` isn’t, it shows what fills yours.
+- If the disk you’re on is nearly full, both leave out disks that have room, such as `/`.
 - It [could take gigabytes of memory](https://github.com/bloody-productive/bloody-productive/issues/96) while a program ran in a folder with hundreds of very long links. Where it took more than 8 GB in our test, it’s 36 MB now.
 
 **0.3.1.** If you use Rust, please don’t stay on an older one.
