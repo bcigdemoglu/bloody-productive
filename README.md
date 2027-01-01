@@ -17,7 +17,7 @@ hound
 
 `hound` changes nothing. [Get Hound](hound/install.md) has other ways, also for a full disk, and the line that tells your agents.
 
-Did it make room on your machine? [Tell everybody](https://github.com/bloody-productive/bloody-productive/discussions/new?category=show-and-tell). The last line of `hound clean` is enough.
+Did it make room on your machine? [Tell everybody](https://github.com/bloody-productive/bloody-productive/discussions/new?category=show-and-tell). The line that says how much more room there is now is enough.
 
 ## Join in
 
