@@ -285,11 +285,20 @@ priv fn check_old_file(dir: str) -> Vec<str> needs { std.sys.Process } fails { s
     if page.contains("/out/seven.rs is newer than its build script's last full run\n") { [] } else { [page] }
 }
 
-/// What's wrong if two threads of Hound delete at once although there was no room for the second name. Then a full btrfs refuses one
-/// of them every now and then. That takes luck to see, so this counts the threads.
+/// What's wrong if two threads of Hound delete at once although the disk didn't have room for a new name just now. Then a full btrfs refuses
+/// one of them every now and then. That takes luck to see, so this counts the threads.
 priv fn check_alone(dir: str) -> Vec<str> needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
-    let told = on_a_copy(dir, "old.img", "words=/home/me/other; clean strace -f -qq -o calls -e trace=renameat,unlinkat -e inject=renameat:error=ENOSPC:when=2+; echo code $$?; echo ----; grep unlinkat calls | cut -d' ' -f1 | sort -u | wc -l")?
-    if gone_in(told[0]).contains("  /home/me/other/node_modules    ") && told[0].ends_with("\ncode 0\n") && told[1] == "1\n" { [] } else { ["${told[1].trim()} threads deleted: ${told[0]}"] }
+    let faults: Vec<str> = []
+    let clean = "clean strace -f -qq -o calls -e trace=renameat,unlinkat"
+    for (about, folder, script) in [
+        ("no room for the second name", "other", "$clean -e inject=renameat:error=ENOSPC:when=2+"),
+        ("no room for any name, and a `build`, which never gets one", "tool", "$clean -e inject=renameat:error=ENOSPC"),
+        ("a stopped Hound has given it its second name", "other", "$clean -e inject=unlinkat:signal=KILL > /dev/null; $clean"),
+    ] {
+        let told = on_a_copy(dir, "old.img", "words=/home/me/$folder; $script; echo code $$?; echo ----; grep unlinkat calls | cut -d' ' -f1 | sort -u | wc -l")?
+        if !(gone_in(told[0]).contains("  /home/me/$folder/") && told[0].ends_with("\ncode 0\n") && told[1] == "1\n") { faults.push("$about: ${told[1].trim()} threads deleted: ${told[0]}") }
+    }
+    faults
 }
 
 /// What a page says has gone. Everything from the first of these headings on is about the rest.
