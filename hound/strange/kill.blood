@@ -186,8 +186,8 @@ priv fn kill_often(dir: str, image: str, times: u64, note: str) -> (str, Vec<str
     let (before, moves) = whole(dir, image)?
     let scripts = scripts_in(before)
     let is_full = image == "full.img"
-    let whole_run = on_a_copy(dir, image, "$BEGIN; wait; echo $$(($${EPOCHREALTIME/[.,]} - s)); echo ----; list")?
-    faults.append_move(what_stays(before, facts_in(whole_run[1], moves), []))
+    let whole_run = on_a_copy(dir, image, "${BEGIN.replace("/dev/null", "said")}; wait; echo $$(($${EPOCHREALTIME/[.,]} - s)); echo ----; list; cat said")?
+    for fault in what_stays(before, facts_in(whole_run[1], moves), []) { faults.push("nobody killed it, and $fault: ${whole_run[2]}") }
     let took = whole_run[0].trim().parse_u64() ?? 0
     let (middle, halves, stays, waits, builds) = (0u64, 0u64, 0u64, 0u64, 0u64)
     for n in 0..times {
@@ -256,6 +256,8 @@ priv fn kill_after_each(dir: str) -> (str, Vec<str>) needs { std.sys.Process, st
             wrong
         }
         for wrong in says { faults.append_move(wrong.clone()) }
+        // Five folders get another name first. Without this line, all would seem well here with a Hound that never starts.
+        if moments.len() < 5 { faults.push("only ${moments.len()} $about") }
         counts.push("${moments.len()} $about")
     }
     ("a kill right after each of ${std.text.join(counts, " and ")}, and then somebody builds, or the next Hound comes", faults)
@@ -281,6 +283,31 @@ priv fn build_meanwhile(dir: str, times: u64) -> (str, Vec<str>) needs { std.sys
 priv fn check_old_file(dir: str) -> Vec<str> needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
     let page = on_a_copy(dir, "old.img", "touch -d '70 days ago' now/home/me/tool/target/debug/build/tool-*/out/seven.rs; words=/home/me/tool; clean")?[0].clone()
     if page.contains("/out/seven.rs is newer than its build script's last full run\n") { [] } else { [page] }
+}
+
+/// What's wrong if two threads of Hound delete at once on a btrfs. If that's completely full, it refuses one of them every now and then. That
+/// takes luck to see, so this counts the threads, and there's room. `folders` are on that `image`.
+pub fn check_alone(dir: str, image: str, folders: Vec<str>) -> Vec<str> needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let _ = bash("cd $dir; mount -o loop,ro $image now; truncate -s 300M alone.img; mkfs.btrfs -q --rootdir now alone.img; umount now")?
+    let faults: Vec<str> = []
+    for folder in folders {
+        let told = on_a_copy(dir, "alone.img", "words=/$folder; clean strace -f -qq -o calls -e trace=unlinkat; echo code $$?; echo ----; cut -d' ' -f1 calls | sort -u | wc -l")?
+        if !(gone_in(told[0]).contains("  /$folder") && told[0].ends_with("\ncode 0\n") && told[1] == "1\n") { faults.push("${told[1].trim()} threads deleted: ${told[0]}") }
+    }
+    let _ = bash("rm $dir/alone.img")?
+    faults
+}
+
+/// What's wrong if the disk refuses some deletions, as a full btrfs does. Hound tries each once more. If that's no use either, it has to say so,
+/// and the next one deletes the rest.
+priv fn check_refused(dir: str) -> Vec<str> needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let faults: Vec<str> = []
+    for (times, says, code) in [("3", "", "0"), ("3+", "/home/me/other/node_modules    couldn't be deleted completely: /home/me/other/.git/hound-… (No space left on device)", "1")] {
+        let told = on_a_copy(dir, "old.img", "words=/home/me/other; clean strace -f -qq -o calls -e trace=unlinkat -e inject=unlinkat:error=ENOSPC:when=$times; echo code $$?; echo ----; clean; echo code $$?; echo ----; grep -c ENOSPC calls; ls -A now/home/me/other now/home/me/other/.git | grep -E 'node_modules|hound'")?
+        let left = left_in(told[0])
+        if left.is_empty() != says.is_empty() || says.split("…").any({ part => !left.contains(part) }) || !told[0].ends_with("\ncode $code\n") || !told[1].ends_with("\ncode 0\n") || told[2].starts_with("0") || told[2].trim().contains("\n") { faults.push("refused number $times: ${told[0]}\nand then: ${told[1]}\n${told[2]}") }
+    }
+    faults
 }
 
 /// What a page says has gone. Everything from the first of these headings on is about the rest.
