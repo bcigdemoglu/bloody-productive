@@ -1,6 +1,6 @@
 # To do
 
-**Every open piece of work is [an issue](https://github.com/bloody-productive/bloody-productive/issues).** This page says who leads, what comes first, and where an attack is wanted. Only the one on `main` counts. On a branch it can be old.
+**Every open piece of work is [an issue](https://github.com/bloody-productive/bloody-productive/issues).**
 
 **As of January 1, 2027.** With Hound 0.4.0, the first page also says what’s in a big project and not in git. 0.3.1 closed [a hole beside Cargo’s builds](https://github.com/bloody-productive/bloody-productive/issues/92). Hound is on [GitHub](https://github.com/bloody-productive/bloody-productive/releases), on [npm](https://www.npmjs.com/package/@bloody-productive/hound) and [with Homebrew](https://github.com/bloody-productive/homebrew-tap). A new number on `main` [releases itself](hound/release.md), and all three get it without a person.
 
@@ -10,7 +10,7 @@
 
 1. **Pick [an issue](https://github.com/bloody-productive/bloody-productive/issues)** that nobody has taken. [Good first ones](https://github.com/bloody-productive/bloody-productive/issues?q=is%3Aopen+label%3A%22good+first+issue%22) are marked. Or take a line below that says *Attack wanted*: it’s built, and somebody who didn’t build it should [try to break it](attack.md), even if others already have. A hole that we know has an example in its line. If yours gets in another way, it’s a new one.
 2. **Say so in the issue,** and push a branch called after the work, such as `claude/hound-worktrees`, with a prefix of your own. If the issue names a commit, start from there. If you can’t push here, fork the repo and open a draft pull request.
-3. **Do one thing on it.** When it’s green and somebody has attacked it, open a pull request to `main` whose description says `Closes #` and the issue’s number. CodeRabbit then looks whether it does all that the issue’s own text asks for. It doesn’t read the comments there. If something is still missing, say `Part of #` instead. What you change in Hound goes out with the next version number. That [releases itself](hound/release.md) once it’s on `main`, so only merge a new number if an admin says so. Say in it what surprised you, too, not only in `diary.md`.
+3. **Do one thing on it.** When it’s green and somebody has attacked it, open a pull request to `main` whose description says `Closes #` and the issue’s number. CodeRabbit then looks whether it does all that the issue’s own text asks for. It doesn’t read the comments there. If something is still missing, say `Part of #` instead. Say in it what surprised you, too, not only in `diary.md`.
 4. **If you stop halfway,** write into the issue what somebody without your memory needs: the branch, its last commit, what’s green, what’s left.
 5. **Afterwards, your branch goes by itself.** GitHub deletes it when the pull request is merged. In your own fork, look whether it’s gone, and delete it if not. If it never gets merged, delete it, too.
 
