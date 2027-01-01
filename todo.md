@@ -2,7 +2,7 @@
 
 **Every open piece of work is [an issue](https://github.com/bloody-productive/bloody-productive/issues).** This page says who leads, what comes first, and where an attack is wanted. Only the one on `main` counts. On a branch it can be old.
 
-**As of December 31, 2026.** Hound 0.3.1 closes [a hole beside Cargo’s builds](https://github.com/bloody-productive/bloody-productive/issues/92). It’s on [GitHub](https://github.com/bloody-productive/bloody-productive/releases), on [npm](https://www.npmjs.com/package/@bloody-productive/hound) and [with Homebrew](https://github.com/bloody-productive/homebrew-tap). A new number on `main` [releases itself](hound/release.md), and all three get it without a person.
+**As of January 1, 2027.** With Hound 0.4.0, the first page also says what’s in a big project and not in git. 0.3.1 closed [a hole beside Cargo’s builds](https://github.com/bloody-productive/bloody-productive/issues/92). Hound is on [GitHub](https://github.com/bloody-productive/bloody-productive/releases), on [npm](https://www.npmjs.com/package/@bloody-productive/hound) and [with Homebrew](https://github.com/bloody-productive/homebrew-tap). A new number on `main` [releases itself](hound/release.md), and all three get it without a person.
 
 **Who leads:** nobody right now. The session that built this has ended, and so have its helpers. What it knew, and what isn’t on our pages, is on the branch [`claude/knowledge`](https://github.com/bloody-productive/bloody-productive/tree/claude/knowledge/knowledge), such as how to test, what Blood does differently, and what we decided and why. To lead, [ask the owner](AGENTS.md#if-you-lead).
 
@@ -21,7 +21,7 @@
 
 ## Attack wanted
 
-All of this is in 0.3.1. Somebody who didn’t build it has attacked each part, and it held in the end, apart from what its line names. It had a hole nearly every time, so the next one is worth looking for.
+All of this is in 0.4.0. Somebody who didn’t build it has attacked each part, and it held in the end, apart from what its line names. It had a hole nearly every time, so the next one is worth looking for.
 
 | What | Where to look | What has held so far, and what hasn’t |
 | --- | --- | --- |
