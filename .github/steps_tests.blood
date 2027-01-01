@@ -98,3 +98,71 @@ test "a step turns red when it should" {
         assert why(["look-locked", "out/hound"], page)? == "Hound doesn't say that / is read-only"
     }
 }
+
+test "only what isn't ours gets another try" {
+    let ours = "is red, and that's for us to look at:"
+    for (jobs, answer) in [
+        // As GitHub said it on January 1, 2027.
+        ("cancelled\t0\t\tBuild and try (macos-15)\nsuccess\t16\t\tBuild and try (ubuntu-24.04)\nskipped\t0\t\tPack\n", "at once"),
+        ("success\t8\t\tPack\nfailure\t5\tRun gh release create \"hound-v$$VERSION\" *hound*\tRelease\nskipped\t0\t\tnpm\n", "later"),
+        ("cancelled\t0\t\tmac (macos-26)\nfailure\t15\tRun sh .github/install-blood.sh\tlinux (v6.6, strange)\n", "later"), ("failure\t15\tRun gh api; then Run gh release create\tRelease\n", "later"),
+        // What went wrong before doesn't hide a red test.
+        ("failure\t15\tRun docker create; then Run $$BOOT env kills\tlinux\n", "linux $ours Run docker create; then Run $$BOOT env kills"),
+        // A red test, one that took too long, and a run that GitHub couldn't even read.
+        ("cancelled\t0\t\tmac\nfailure\t9\tRun blood run .github/steps.blood -- check hound\tcheck\n", "check $ours Run blood run .github/steps.blood -- check hound"),
+        ("failure\t16\tRun blood run .github/steps.blood -- get out\tBuild and try (ubuntu-24.04)\n", "later"), ("cancelled\t16\t\tmac\n", "mac $ours "), ("success\t16\t\tmac\n", "GitHub doesn't say what's red"), ("", "GitHub doesn't say what's red"),
+    ] { assert try { if is_down(jobs)? { "later" } else { "at once" } } catch { Broken { what } => what } == answer }
+}
+
+/// How much somebody has written into `file`, one letter for each time.
+priv fn count(file: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } { if std.sys.Fs.exists(file)? { std.sys.Fs.read(file)?.len() } else { 0 } }
+
+/// GitHub, with run 7, whose `jobs` only end well after so many tries, and the `newest` one of its kind. Each start and each minute goes into a file. It never answers a
+/// line with the word in `down`.
+priv layer Github(jobs: str, tries: u64, newest: str, down: str): std.sys.Process needs { std.sys.Process, std.sys.Fs } {
+    fn run_status(command: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
+        let (words, starts) = (std.text.join(command.args, " "), count("starts")?)
+        for (word, file) in [("--method POST repos/{owner}/{repo}/actions/runs/7/rerun-failed-jobs", "starts"), ("60", "minutes")] { if words.ends_with(word) && !words.contains(down) { std.sys.write_text(file, "x".repeat(count(file)? + 1))? } }
+        let stdout = if words.contains("/runs/7/jobs?") { jobs.clone() } else if words.contains("/workflows/5/runs -f branch=main ") { "$newest\n" }
+            else if starts < tries { "completed\tfailure\t${starts + 1}\t5\tmain\n" } else { "completed\tsuccess\t9\t5\tmain\n" }
+        std.sys.Output { status: .Code(if words.contains(down) { 1 } else { 0 }), stdout, stderr: "" }
+    }
+    ..
+}
+
+priv const NO_MAC: str = "cancelled\t0\t\tmac\n"
+priv const NO_NPM: str = "failure\t5\tRun npx --yes npm\tnpm\n"
+
+test "a run that had no machine starts again at once, and one that broke elsewhere after a while" {
+    for (jobs, tries, newest, answer, starts, minutes) in [
+        (NO_MAC, 3u64, "7", "", 3u64, 3u64), (NO_NPM, 3, "7", "", 3, 1 + 2 + 4 + 3), (NO_NPM, 9, "7", "it still doesn't work after an hour:\n$NO_NPM", 6, 63 + 6), ("failure\t5\tRun out/trials\ttrials\n", 1, "7", "trials is red, and that's for us to look at: Run out/trials", 0, 0),
+        // This one would push the newer one aside.
+        (NO_MAC, 3, "8", "", 0, 0),
+    ] {
+        provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Empty, std.sys.Process.Test } {
+            provide { Github(jobs, tries, newest, "no such word") } { assert try { step(["again", "7"])?; "" } catch { Broken { what } => what, _ => ? } == answer }
+            assert "$jobs$newest: ${count("starts")?} starts, ${count("minutes")?} minutes" == "$jobs$newest: $starts starts, $minutes minutes"
+        }
+    }
+    // Whatever GitHub doesn't answer any more, this ends. The last one is a run that somebody has deleted.
+    for (newest, down, answer, minutes) in [("7", "POST", "GitHub didn't start it again within an hour", 59u64), ("7", "/jobs?", "GitHub didn't start it again within an hour", 59), ("7", "/workflows/", "GitHub didn't start it again within an hour", 59),
+        ("", "no such word", "GitHub didn't start it again within an hour", 59), ("7", "/runs/7", "GitHub said nothing about it for four hours", 239)] {
+        provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Empty, std.sys.Process.Test } {
+            provide { Github(NO_MAC, 1, newest, down) } { assert "$down: ${try { step(["again", "7"])?; "" } catch { Broken { what } => what, _ => ? }}" == "$down: $answer" }
+            assert "$down: ${count("starts")?} starts, ${count("minutes")?} minutes" == "$down: 0 starts, $minutes minutes"
+        }
+    }
+}
+
+test "whoever starts a run again knows when to stop" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Empty, std.sys.Process.Test } {
+        for (said, broken, answer) in [
+            ("completed\tsuccess\t3\t5\tmain\n", "", ""), ("completed\tcancelled\t1\t5\tmain\n", "", "somebody cancelled it"), ("completed\tfailure\t51\t5\tmain\n", "", "GitHub starts nothing again more than 50 times"),
+            ("completed\tfailure\t2\t5\tmain\n", "", "GitHub doesn't say what's red"),
+        ] { assert why(["again", "7"], said, broken)? == answer }
+        assert !std.sys.Stdio.CaptureControl.stderr_text()?.contains("workflow")
+        // If it's still at work after five hours, the next job goes on.
+        assert why(["again", "7"], "in_progress\t\t2\t5\tmain\n")? == ""
+        assert std.sys.Stdio.CaptureControl.stderr_text()?.split("$$ gh workflow run hound-again.yml --raw-field run=7\n").len() == 2
+    }
+}

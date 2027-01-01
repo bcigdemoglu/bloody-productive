@@ -12,7 +12,7 @@ hound clean       deletes what this machine can make again, unless it's in use
 hound feedback    says where to report a problem with Hound
 ```
 
-**The first two look at the whole machine,** or only in the folder behind them, such as `hound ~/projects`. They leave out [network drives](hound/checks.md#where-it-is-and-who-uses-it), unless you name one. While `/` is nearly full, they also leave out other disks that have room. `hound` names both. `hound clean` checks everything again and then deletes at once, without a question. With `hound clean ~/projects`, it deletes only in there, but still looks through the whole machine, because somebody out there may use npm’s packages from in there. On GitHub’s Macs, with two million files, that takes about half a minute. `hound feedback` sends nothing by itself.
+**The first two look at the whole machine,** or only in the folder behind them, such as `hound ~/projects`. They leave out [network drives](hound/checks.md#where-it-is-and-who-uses-it), unless you name one. While `/` or the disk you’re on is nearly full, they also leave out other disks that have room. `hound` names both. If only the disk you’re on is full, `hound /` shows them all. If you’re on a disk in memory, one under 2 GB or a Windows drive, only `/` counts. `hound clean` checks everything again and then deletes at once, without a question. With `hound clean ~/projects`, it deletes only in there, but still looks through the whole machine, because somebody out there may use npm’s packages from in there. On GitHub’s Macs, with two million files, that takes about half a minute. `hound feedback` sends nothing by itself.
 
 Type them without `sudo`. With it, you could delete other people’s packages, too. And on Linux, Hound then looks into root’s npm cache instead of yours, so in a project that you name, it could miss a change of yours.
 
@@ -69,6 +69,7 @@ In use, so not now, 619 MB:
 
 Hound leaves the rest alone, 5.5 GB. A person decides what goes. Biggest first:
    2.3 GB  /home/ada/.cache/huggingface/hub    AI models and datasets from Hugging Face.
+           2.3 GB of that is one file: /home/ada/.cache/huggingface/hub/models--Qwen--Qwen3-4B-GGUF/blobs/6a1d3f0c
            If they agree, the folder can go. Then whatever is needed has to be downloaded again.
    …
    201 MB  /home/ada/code/axios/node_modules    node_modules/follow-redirects/index.js was changed after npm put it there
@@ -83,7 +84,7 @@ $ hound clean
 ```
 
 - **First, the state:** the space that programs can still use on each disk, and whether space or the [number of files](hound/research/cloud-agents.md#13-two-million-small-files-and-most-of-the-disk-empty) ran out.
-- **Then the folders:** what can go, with the command that brings it back. What goes only by name, and why. What’s in use. What stays, biggest first.
+- **Then the folders:** what can go, with the command that brings it back. What goes only by name, and why. What’s in use. What stays, biggest first. Under a project, there’s also what takes the most in there and isn’t in git’s list of files. That was built or downloaded, or it’s the only copy, and Hound can’t tell which.
 - **Last, what to do next.**
 - `hound clean` says what goes as it goes, and measures how much room really came back, because [that isn’t always the size on the screen](hound/research/people-and-ai-clutter.md#14-the-size-on-screen-isnt-what-comes-back).
 - Names are quoted, so that a strange one can’t turn into a command.

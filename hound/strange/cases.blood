@@ -48,6 +48,9 @@ priv const GO: str = "$BIG; C=disk/home/me/.cache/go-build; z=$$(printf %062d 0)
 /// What's left of it, after Hound was there.
 priv const LEFT: str = "clean; cd home/me/.cache/go-build; echo; echo fuzz/*/* */*-[ad] | sed s/00*//g";
 
+/// A Rust project, and another one elsewhere that borrows its build through a link.
+priv const SHARED: str = "$BIG; rm -r disk/home/me/{shop,tree,other,native}; mkdir -p root/home root/srv/app; mount --bind disk/home root/home; cd root/srv/app; git init -q; ln -s /home/me/tool/target";
+
 /// A machine with a network drive whose server is gone. Nobody answers what programs ask this one, so everything that waits for it hangs.
 priv const GONE: str = "mkdir nas; (exec 9<>/dev/fuse; mount -i -t fuse -o fd=9,rootmode=40000,user_id=0,group_id=0,allow_other gone nas; exec sleep 99) &> /dev/null & sleep 0.3; timeout -s KILL 1 stat nas && { echo 'its server answers' >&2; exit 1; }; fallocate -l 1G home/me/mine";
 
@@ -68,6 +71,16 @@ pub fn cases(is_old: bool) -> Vec<Case> {
             about: "a full disk, beside a big one with lots of room",
             build: "disk 500G data; fallocate -l 180G data/weights; mkdir -p var/log; fallocate -l 14G var/log/agent.log; fallocate -l 15G home/me/rest",
             looks: "/", shows: ["Nearly full.", "/var/log/agent.log", "Hound shows what's in there only when asked: hound /data"], hides: ["/data/weights"],
+        },
+        Case {
+            about: "a full disk that somebody works on, beside a / with lots of room",
+            build: "disk 20G workspace; fallocate -l 19G workspace/weights; fallocate -l 9G home/me/rest", at: "/workspace",
+            looks: "/workspace", shows: ["Nearly full.", "/workspace/weights", "Hound shows what's in there only when asked: hound /\n"], hides: ["/home/me/rest"],
+        },
+        Case {
+            about: "the same, and somebody asks for /",
+            build: "disk 20G workspace; fallocate -l 19G workspace/weights; fallocate -l 9G home/me/rest", at: "/workspace",
+            looks: "/ /workspace", shows: ["Nearly full.", "/workspace/weights", "/home/me/rest"], hides: ["only when asked"], words: "/",
         },
         Case {
             about: "WSL, once C: is nearly full",
@@ -181,6 +194,35 @@ pub fn cases(is_old: bool) -> Vec<Case> {
             looks: "", shows: ["  /home/me/other/node_modules    \"npm ci\" next to it brings it back from npm's cache\n", "  /home/me/shop/node_modules    used just now, needs an hour without use\n"], words: "clean",
         },
         Case {
+            about: "one repository with Python, Gradle, Maven, Terraform and pnpm, where what they made is git-ignored, and takes half the disk",
+            build: "mkdir -p workspace/app; cd workspace/app; git init -q; fill() { mkdir -p $$2; for i in {1..20}; do fallocate -l $$1 $$2/$$i; done; }
+                fill 100M .venv/lib; fill 200M api/build/libs; fill 20M api/.gradle/8.9; fill 150M jobs/target/classes; fill 250M infra/.terraform/providers; fill 50M web/node_modules/.pnpm; fill 1M docs
+                echo '{}' > web/package.json; touch pyproject.toml uv.lock api/build.gradle jobs/pom.xml infra/{main.tf,.terraform.lock.hcl} web/pnpm-lock.yaml; printf '%s\\n' .venv build .gradle target .terraform node_modules > .gitignore; git add .; git -c user.name=a -c user.email=a@b commit -qm one; sleep 0.1; cat .git/index > /dev/null",
+            looks: "/", shows: ["  the rest of /workspace/app\n           Not in git, so built, downloaded, or the only copy: infra/.terraform (4.9 GB), api/build (4.0 GB), jobs/target (3.0 GB), .venv (2.0 GB), api/.gradle (401 MB)\n", "  /workspace/app/web/node_modules    "], hides: ["Look closer", "docs"],
+        },
+        Case {
+            about: "somebody who names a Rust project, while a program runs in another one elsewhere that borrows its build through a link",
+            build: SHARED,
+            limit: "inside /srv/app server.js;",
+            looks: "", shows: ["\nNothing was deleted.\n", "/home/me/tool/target/debug/deps    sleep (process 2) is running in there. A person decides.\n"], words: "clean /home/me/tool",
+        },
+        Case {
+            about: "the same, but somebody stands in the project that has the build, and names it",
+            build: SHARED, at: "/home/me/tool",
+            looks: "", shows: ["\nDeleted. ", "/home/me/tool/target/debug/deps    \"cargo build\" makes it again\n"], words: "clean /home/me/tool",
+        },
+        Case {
+            about: "the same program, while somebody works on the full disk with the build, beside a / with lots of room",
+            build: "$SHARED; fallocate -l $$(($$(stat -f -c '%a * %S' ../../../disk) - 150000000)) ../../../disk/full", at: "/home/me",
+            limit: "inside /srv/app server.js;",
+            looks: "", shows: ["Hound shows what's in there only when asked: hound /\n", "\nNothing was deleted.\n", "/home/me/tool/target/debug/deps    sleep (process 2) is running in there. A person decides.\n"], words: "clean",
+        },
+        Case {
+            about: "the same full disk, but nothing runs in the project on / that borrows the build, and somebody has just made that one",
+            build: "$SHARED; fallocate -l $$(($$(stat -f -c '%a * %S' ../../../disk) - 150000000)) ../../../disk/full", at: "/home/me",
+            looks: "", shows: ["Hound shows what's in there only when asked: hound /\n", "\nNothing was deleted.\n", "/home/me/tool/target/debug/deps    used just now, needs an hour without use\n"], words: "clean",
+        },
+        Case {
             about: "a disk of this machine mounted inside of a network drive, and a project's server stands there when that of the drive is gone",
             build: "$BIG; cp -a disk/root root; mount --bind disk/home root/home; cd root; mkdir nas; /proc/$$PPID/exe drive nas ../quiet 20 &> /dev/null & sleep 0.3; mount --bind home nas/local",
             limit: "inside /nas/local/me/shop server.js 3000; touch ../quiet;",
@@ -279,6 +321,11 @@ pub fn cases(is_old: bool) -> Vec<Case> {
 mkdir -p shop/node_modules; cd shop; echo '{\"packages\":{}}' | tee package.json > node_modules/.package-lock.json; { echo '{\"packages\":{\"\":{}'; seq 150000 | sed 's/.*/,\"&\":{\"resolved\":\"&\",\"link\":true}/'; echo '}}'; } > package-lock.json; git init -q; git add package.json package-lock.json",
             // Reading a link leaves a date on it, and Linux has no way around that.
             looks: "", shows: ["/home/me/mine"], hides: ["couldn't"], limit: "ulimit -v 1000000;",
+        },
+        Case {
+            about: "a dead network drive, a program in a project with 400 links that lead 1,500 folders down where nothing is, and 1 GB of memory",
+            build: "$GONE; mkdir -p home/me/app/node_modules; for i in {1..400}; do ln -s ../../gone$$i$$(printf '/1%.0s' {1..1500}) home/me/app/node_modules/$$i; done",
+            looks: "", shows: ["/home/me/mine"], hides: ["couldn't"], limit: "inside /home/me/app; ulimit -v 1000000;",
         },
         Case {
             about: "a stranger's archive: packages in packages and folders in folders that all borrow from one project, 1,900 folders in each other, and 3,000 projects with one git folder that has 20,000",
