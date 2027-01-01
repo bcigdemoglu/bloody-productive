@@ -325,7 +325,7 @@ pub fn note(mut all: Map<FileId, str>, mut seen: Set<Vec<u8>>, guarded: Vec<std.
     // Paths are also in `--config=/a/b`, in `-v /a:/b` and in `node -e 'require("/a/b")'`. A name can have any
     // of that in it, so there are several ways to cut. And a line such as `ls /a/b; hound` is done with `/a`.
     let ways: Vec<[u8]> = [b"\0", b"\0=:,", b"\0 ", b"\0'\"`", b"\0=:, \t\n'\"`()[]{}<>;|&"]
-    let (tried, target, last): (Set<Vec<u8>>, [u8; 4096], str) = (Set.new(), [0u8; 4096], roots[roots.len() - 1].clone())
+    let (tried, target, last): (Set<u64>, [u8; 4096], str) = (Set.new(), [0u8; 4096], roots[roots.len() - 1].clone())
     for cuts in ways[..if is_ours { 2 } else { ways.len() }] {
         let start: u64 = 0
         for i in 0..len {
@@ -336,7 +336,7 @@ pub fn note(mut all: Map<FileId, str>, mut seen: Set<Vec<u8>>, guarded: Vec<std.
             // But not the one it stands in, or a shell that's only open would count after all. And `cli.js` can be a link to `/a/cli.js`.
             for root in roots { let path = words[from..i]; while path.len > 0 && path.len < 4096 {
                 let place = under(here, path, root)
-                if !tried.insert(under(b"", place, root).into_vec()) { break }
+                if !tried.insert(std.hash.wyhash(under(b"", place, root), 0)) { break }
                 let (id, far) = look(place, mut used)
                 // Node first follows links, such as `/usr/local/bin/tool`, and looks for packages from there upwards, too. After 40, Linux
                 // stops, and so does this, because links can lead in a circle. Java can name hundreds of files, and none of them is a script.
@@ -345,7 +345,7 @@ pub fn note(mut all: Map<FileId, str>, mut seen: Set<Vec<u8>>, guarded: Vec<std.
                 if id != stands { used.push(id) }
                 if id.ino != 0 && !is_open { used.append_move(names_of(under(folder, path))) }
                 if far == INSIDE && !is_open { used.push(AWAY) }
-                if id.ino != 0 && !is_open && tried.len() < 100 * roots.len() { for i in root.len()..place.len() + 1 { if i == place.len() || place.byte(i) == '/' { let list = under(place.view_range(0, i), b"node_modules").into_vec(); if tried.insert(list.clone()) { let id = look(list, mut used).0; used.push(id) } } }; places.push(std.bytes.Bytes.from_vec(around(place).to_vec())); places.push(place) }
+                if id.ino != 0 && !is_open && tried.len() < 100 * roots.len() { for i in root.len()..place.len() + 1 { if i == place.len() || place.byte(i) == '/' { let list = under(place.view_range(0, i), b"node_modules"); if tried.insert(std.hash.wyhash(list, 0)) { let id = look(list, mut used).0; used.push(id) } } }; places.push(std.bytes.Bytes.from_vec(around(place).to_vec())); places.push(place) }
                 path = if is_ours || id.ino != 0 || far == INSIDE { b"" } else { around(path) }
             } }
         }
@@ -353,12 +353,13 @@ pub fn note(mut all: Map<FileId, str>, mut seen: Set<Vec<u8>>, guarded: Vec<std.
     // From these places upwards, Node looks for packages. A link in there leads to another project, and that one needs its own. So Hound goes on
     // from there in the same way. Each program walks for itself, because the same folder can be at several places, but links are read only once
     // for all that mean the same with `/`.
-    let (next, dead, went, asked, scopes): (u64, u64, Set<FileId>, Set<Vec<u8>>, Set<FileId>) = (0, 0, Set.new(), Set.new(), Set.new())
+    let (next, dead, went, asked, scopes): (u64, u64, Set<FileId>, Set<u64>, Set<FileId>) = (0, 0, Set.new(), Set.new(), Set.new())
     while next < places.len() {
-        let place = places[next].clone()
+        // A stranger's links can be long, and there can be hundreds. All steps from there upwards would take gigabytes, so only their hashes stay.
+        let place = std.mem.take(mut places[next])
         next += 1
         // Hundreds of links can lead into one folder that isn't there, as in a container that only has the app.
-        if !asked.insert(place.clone().into_vec()) { continue }
+        if !asked.insert(std.hash.wyhash(place, 0)) { continue }
         let (id, mount) = look(place, mut used)
         if mount >= ITS_PLACE { used.push(AWAY) }
         // If Hound has just moved some packages away, a link to them leads nowhere. But what was around them still tells whose they are.
