@@ -361,17 +361,15 @@ priv fn Held.is_new(it: Held, seen: Map<FileId, i64>, name: [u8], e: Entry, dept
 pub fn Cleaning.delete(mut c: Cleaning, m: Machine, move it: Held) needs { std.sys.Stdio, std.os.Libc, Sys, std.tasks.Tasks } {
     defer close(move it)
     let (first, second) = (it.path.clone(), name_for("", it.id.ino))
-    // Two at once are good for every kind of disk. More are quicker on ext4, but slower on btrfs. But if it's full, it may only have enough
-    // left for one, and would refuse the other. So there are only two where there was room for a new name just now.
-    let at_once = 1u64
-    if it.before != b"build" && name_of(first) != second.view_of() && rename(it.git, name_of(first), it.git, second) == 0 { it.path = under(around(first), second); at_once = 2 }
+    if it.before != b"build" && rename(it.git, name_of(first), it.git, second) == 0 { it.path = under(around(first), second) }
     // When it's the last one's turn, its last look can be a minute ago. Whoever took it back meanwhile keeps it,
     // even if that was right before it got this name.
     let there = try facts_of(it.git, name_of(it.path))
     if there is .Err(e) && e.code != std.os.ENOENT { c.stay(mut it, UNSEEN, false); return }
     if !(there is .Ok(e) && e.id == it.id) { c.keep(it.row.clone(), GONE); return }
     let has_new = std.sync.Atomic<bool>.new(false)
-    let codes = std.tasks.for_n_bounded(it.all.len(), at_once) { i =>
+    // Two at once are good for every kind of disk. More are quicker on ext4, but slower on btrfs.
+    let codes = std.tasks.for_n_bounded(it.all.len(), 2) { i =>
         let code = if has_new.load(.Relaxed) { NEW } else { m.erase(it, it.all[i].0, it.all[i].1, c.seen[it.project]) }
         if code == NEW && it.has_moved { has_new.store(true, .Relaxed) }
         code
