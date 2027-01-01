@@ -107,6 +107,26 @@ test "guarded folders are left out until somebody names them" {
     }
 }
 
+// This one needs nothing that only a Mac has.
+test "a guarded folder says that Docker's data may be in there, if somebody has Docker Desktop or OrbStack" {
+    provide { std.sys.Host, std.os.Libc, Sys } {
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        let a = folder_at(std.bytes.of_str(t.path()))?.0.into_str_lossy()
+        let _ = bash("cd '$a'; mkdir -p none/.docker docker/.docker/run orbstack/.orbstack linked/Documents/run gone; echo > none/.docker/config.json; ln -s Documents linked/.docker; ln -s nowhere gone/.docker")?
+        for (home, place, app, has) in [
+            ("docker", "Library/Containers", "Docker", true), ("docker", "Library/Group Containers", "OrbStack", false), ("orbstack", "Library/Group Containers", "OrbStack", true), ("orbstack", "Library/Containers", "Docker", false),
+            // Other tools for Docker have the folder `.docker`, too. A link can lead nowhere, or into what's guarded, and there Hound never goes.
+            ("none", "Library/Containers", "Docker", false), ("gone", "Library/Containers", "Docker", false), ("linked", "Library/Containers", "Docker", false),
+            ("docker", "Documents", "", false), ("docker", "Library/Containers/x", "", false), ("docker", "My Library/Containers", "", false),
+        ] {
+            // Whoever runs this can have one of these apps.
+            let says = if has || (!app.is_empty() && kind(std.bytes.of_str("/Applications/$app.app")) != 0) { " (may hold $app's images, containers and data)" } else { "" }
+            assert "$home/$place${docker_in([bytes_of("$a/linked/Documents")], std.bytes.of_str("$a/$home/$place"))}" == "$home/$place$says"
+        }
+    }
+}
+
 @target(os: "macos")
 test "copies that share their room count once" {
     provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {

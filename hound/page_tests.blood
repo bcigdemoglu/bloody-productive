@@ -104,6 +104,28 @@ test "half of a folder is enough, and only what's still in there counts" {
     }
 }
 
+test "of all folders that Hound couldn't see, one that it knows comes first and says what it is" {
+    let docker = "/var/lib/docker (Docker's images, containers and data, maybe databases)"
+    for (closed, says) in [
+        ("/root", "/root"), ("/root /lost+found /etc/x", "/root, and 2 more"), ("/root /lost+found /etc/x /var/lib/docker /srv", "$docker, and 4 more"), ("/var/lib/docker", "$docker"),
+        // A part of one, too, and the shortest of two. Whichever worker was quicker doesn't matter.
+        ("/a /var/lib/containerd/io.containerd.x", "/var/lib/containerd/io.containerd.x (Docker's images, containers and data, maybe databases), and 1 more"),
+        ("/home/me/.npm/_cacache /a /var/lib/docker", "$docker, and 2 more"), ("/var/lib/docker /home/me/.npm/_cacache /a", "$docker, and 2 more"),
+        // A sentence is enough, and nobody else's home is this one.
+        ("/x /home/me/.npm", "/home/me/.npm (npm's downloaded packages), and 1 more"), ("/x /you/.npm", "/x, and 1 more"),
+        ("/x /home/me/Library/Application_Support /home/me/.m2/repository", "/home/me/.m2/repository (Maven's packages, maybe your own too), and 2 more"),
+    ] {
+        let paths = closed.split(" ")
+        let f = Found { places: [place(0, "/")], closed: [] }
+        for i in 0..paths.len() { f.places.push(place(0, paths[i])); f.closed.push(i.to_u32() + 1) }
+        assert "$closed: ${f.unseen(b"/home/me")}" == "$closed: Hound couldn't see everything in $says.\n"
+    }
+    // A stranger's archive can have so many that nobody waits for an answer about each.
+    let many = Found { places: [place(0, "/"), place(0, "/var/lib/docker")], closed: [1] }
+    for i in 0..1000u32 { many.places.push(place(0, "/x/$i")); many.closed.push(i + 2) }
+    assert many.unseen(b"/home/me") == "Hound couldn't see everything in /x/0, and 1000 more.\n" && (Found { places: [], closed: [] }).unseen(b"") == ""
+}
+
 test "a long look says what it found so far, but not where the answer goes" {
     provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
         let t = std.r#test.TempDir.with_prefix("hound")?
