@@ -1,8 +1,38 @@
 /// What Cargo can make again.
 namespace hound
 
+/// Only show a command when the folder names are safe to paste into a shell.
+priv fn cargo_again(path: [u8]) -> str needs { std.os.Libc } {
+    let folder = around(path)
+    let profile = name_of(folder)
+    let parent = around(folder)
+    let system = if name_of(parent) == b"target" { b"" } else { name_of(parent) }
+    if name_of(parent) != b"target" && name_of(around(parent)) != b"target" { return "The original Cargo command rebuilds it, but Hound can't tell which one" }
+    // A custom target-dir such as target/cache can sit below an old target.
+    // Both layouts get CACHEDIR.TAG, but Cargo caches rustc info at the build root.
+    if system.len > 0 {
+        let name = std.text.from_utf8_lossy(system)
+        let parts = name.split("-")
+        let short = name is "avr-none" | "wasm32-wasip1" | "wasm32-wasip2" | "wasm32-wasip3" | "wasm32v1-none"
+        if (parts.len() < 3 && !short) || parts.any({ part => part.is_empty() }) || !is_missing(under(parent, b".rustc_info.json")) {
+            return "The original Cargo command rebuilds it, but Hound can't tell which one"
+        }
+    }
+    for part in [profile, system] {
+        for c in part {
+            if !(c >= 48 && c <= 57 || c >= 65 && c <= 90 || c >= 97 && c <= 122 || c == 45 || c == 95 || c == 46) {
+                return "The original Cargo command rebuilds it, but Hound can't tell which one"
+            }
+        }
+    }
+    let mode = if profile == b"debug" { "" } else if profile == b"release" { " --release" } else { " --profile ${std.text.from_utf8_lossy(profile)}" }
+    let target = if system.len == 0 { "" } else { " --target ${std.text.from_utf8_lossy(system)}" }
+    "\"cargo build$mode$target\" makes it again"
+}
+
+
 /// What everybody wants to know who reads that some of Cargo's folders go.
-priv const FINISHED: str = "Finished Rust programs stay. \"cargo build\" needs the internet only if it did before.\n"
+priv const FINISHED: str = "Finished Rust programs stay, except those made by \"cargo test\" and \"cargo bench\". Run those commands to rebuild them. Most rebuilds work offline unless dependencies are missing or a build script downloads files.\n"
 
 /// Whether Cargo calls a folder like this that it keeps for itself. Since version 1.100, it only uses `build` and
 /// `incremental`.
