@@ -31,8 +31,7 @@ pub fn Found.add_links(f: Found, mut outs: Vec<(std.bytes.Bytes, Vec<std.bytes.B
 pub fn Found.biggest(f: Found, small: u64, home: [u8]) -> Vec<u32> {
     let big: Vec<u32> = []
     for i in 1..f.places.len() { if f.places[i].bytes > small { big.push(i.to_u32()) } }
-    // Always in the same order, whichever worker came first. And a folder before its parts.
-    arrange(mut big, { a, b => f.places[a.to_u64()].bytes > f.places[b.to_u64()].bytes || (f.places[a.to_u64()].bytes == f.places[b.to_u64()].bytes && std.bytes.cmp(f.path(a), f.path(b)) == .Less) })
+    f.arrange_by_size(mut big)
     let wanted = f.parts(0, big, home)
     let explained: u64 = 0
     let few: Vec<u32> = []
@@ -47,6 +46,58 @@ pub fn Found.biggest(f: Found, small: u64, home: [u8]) -> Vec<u32> {
         wanted.append_copy(parts)
     }
     few
+}
+
+/// Always in the same order, whichever worker came first. And a folder before its parts.
+priv fn Found.arrange_by_size(f: Found, mut all: Vec<u32>) {
+    arrange(mut all, { a, b => f.places[a.to_u64()].bytes > f.places[b.to_u64()].bytes || (f.places[a.to_u64()].bytes == f.places[b.to_u64()].bytes && std.bytes.cmp(f.path(a), f.path(b)) == .Less) })
+}
+
+/// What git has nothing of in the project at `place`: the topmost folders, and the big files beside what it has. The biggest comes first. It's empty if
+/// Hound can't read git's list of files or doesn't understand it, and in an image, because whoever deletes something in there breaks it.
+pub fn Found.not_in_git(f: Found, place: u32, guarded: Vec<std.bytes.Bytes>) -> Vec<u32> needs { std.os.Libc, Sys } {
+    let path = f.path(place)
+    // If it's no project for the look, although there's a `.git`, that's on another disk, maybe on a drive whose server is gone.
+    if !f.places[place.to_u64()].is_project || is_in_container(path) { return [] }
+    let .Some(git) = git_folder(path, guarded) else { return [] }
+    // Enough for about 500,000 files. In a stranger's archive, ten projects can have the same huge list, and four times as much took 12 seconds.
+    match git_list(git, 1 << 26) { .Some(names) => f.others(place, names), .None => [] }
+}
+
+/// The same, going by the `names` that `git_names` found. There can be 100,000, so Hound goes through them only once. For that, each path becomes a number,
+/// made of its name and the number of the folder around it. If two ever got the same one, Hound would only say less. So it does where a `build` lies beside a `Build` that git has, because
+/// the `names` come in small letters.
+priv fn Found.others(f: Found, place: u32, names: [u8]) -> Vec<u32> {
+    let top = place.to_u64()
+    let (sums, wanted, has): (Vec<u64>, Set<u64>, Set<u64>) = ([0u64 for _i in 0..f.places.len()], Set.new(), Set.new())
+    // Another project in here has a list of its own. So a folder around it, which gets a 1 for now, never counts as a whole.
+    for i in top + 1..sums.len() {
+        let i = sums.len() + top - i
+        if f.places[i].is_project || sums[i] == 1 { sums[f.places[i].around.to_u64()] = 1 }
+    }
+    sums[top] = 1
+    let _ = has.insert(1)
+    for i in top + 1..sums.len() {
+        let it = f.places[i]
+        let has_project = sums[i] == 1
+        let around = if it.around < place { 0 } else { sums[it.around.to_u64()] }
+        // What's in another list takes nothing here any more. And a Mac's disk can write an "ü" in another way than git.
+        let is_out = around == 0 || it.bytes < SMALL || it.name.is_empty() || it.is_project || it.name == b".git" || (std.os.target() is .MacOs && it.name.view_of().any({ b => b > '~' }))
+        sums[i] = if is_out { 0 } else { std.hash.wyhash(small(it.name), around) }
+        let _ = if has_project { has.insert(sums[i]) } else { wanted.insert(sums[i]) }
+    }
+    let (start, sum) = (1u64, 1u64)
+    for i in 1..names.len {
+        if names[i] != '/' && names[i] != 0 { continue }
+        sum = std.hash.wyhash(names[start..i], sum)
+        if wanted.contains(sum) { let _ = has.insert(sum) }
+        start = i + 1
+        if names[i] == 0 { sum = 1 }
+    }
+    let all: Vec<u32> = []
+    for i in top + 1..sums.len() { if sums[i] != 0 && !has.contains(sums[i]) && has.contains(sums[f.places[i].around.to_u64()]) && f.path(i.to_u32()).len() <= 300 { all.push(i.to_u32()) } }
+    f.arrange_by_size(mut all)
+    all
 }
 
 /// What says more than `place` itself, if anything does. A folder gives way to its parts when three
