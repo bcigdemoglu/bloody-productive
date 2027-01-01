@@ -98,3 +98,29 @@ test "a step turns red when it should" {
         assert why(["look-locked", "out/hound"], page)? == "Hound doesn't say that / is read-only"
     }
 }
+
+test "only what isn't ours gets another try" {
+    let ours = "is red, and that's for us to look at:"
+    for (jobs, answer) in [
+        // As GitHub said it on January 1, 2027.
+        ("cancelled\t0\t\tBuild and try (macos-15)\nsuccess\t16\t\tBuild and try (ubuntu-24.04)\nskipped\t0\t\tPack\n", "at once"),
+        ("success\t8\t\tPack\nfailure\t5\tRun gh release create \"hound-v$$VERSION\" *hound*\tRelease\nskipped\t0\t\tnpm\n", "later"),
+        ("cancelled\t0\t\tmac (macos-26)\nfailure\t15\tRun sh .github/install-blood.sh\tlinux (v6.6, strange)\n", "later"),
+        // A red test, one that took too long, and a run that GitHub couldn't even read.
+        ("cancelled\t0\t\tmac\nfailure\t9\tRun blood run .github/steps.blood -- check hound\tcheck\n", "check $ours Run blood run .github/steps.blood -- check hound"),
+        ("cancelled\t16\t\tmac\n", "mac $ours "), ("success\t16\t\tmac\n", "GitHub doesn't say what's red"), ("", "GitHub doesn't say what's red"),
+    ] { assert try { if is_down(jobs)? { "later" } else { "at once" } } catch { Broken { what } => what } == answer }
+}
+
+test "whoever starts a run again knows when to stop" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Env.Empty, std.sys.Process.Test } {
+        for (said, broken, answer) in [
+            ("completed\tsuccess\t3\n", "", ""), ("completed\tcancelled\t1\n", "", "somebody cancelled it"), ("completed\tfailure\t51\n", "", "GitHub starts nothing again more than 50 times"),
+            ("completed\tfailure\t2\n", "", "GitHub doesn't say what's red"),
+        ] { assert why(["again", "7"], said, broken)? == answer }
+        assert !std.sys.Stdio.CaptureControl.stderr_text()?.contains("workflow")
+        // It's still at work after five and a half hours, or GitHub doesn't answer. Then the next job goes on.
+        for (said, broken) in [("in_progress\t\t2\n", ""), ("", "api")] { assert why(["again", "7"], said, broken)? == "" }
+        assert std.sys.Stdio.CaptureControl.stderr_text()?.split("$$ gh workflow run hound-again.yml --raw-field run=7\n").len() == 3
+    }
+}

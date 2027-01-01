@@ -70,10 +70,15 @@ trap 'exit 1' HUP INT TERM
 if ! is_there && ! [ -x "$place/blood" ]; then
   file=blood-$version-$build.tar.gz
   echo "Downloading Blood $version, 130 MB."
-  curl -fsSL --connect-timeout 10 --retry 3 -o "$new/$file" \
-    "https://github.com/anomalyco/blood/releases/download/v$version/$file" ||
-    stop "That didn't work. Blood comes from github.com, which sends us on to release-assets.githubusercontent.com.
+  # By itself, curl doesn't try again if the connection breaks off.
+  pause=5
+  until curl -fsSL --connect-timeout 10 --retry 3 -o "$new/$file" \
+    "https://github.com/anomalyco/blood/releases/download/v$version/$file"; do
+    [ "$pause" -lt 20 ] || stop "That didn't work. Blood comes from github.com, which sends us on to release-assets.githubusercontent.com.
 If your harness cuts off the internet once it's set up, then this script belongs into its setup."
+    sleep "$pause"
+    pause=$((pause * 2))
+  done
   # Macs have the second one.
   sum=$( (sha256sum || shasum -a 256) <"$new/$file" 2>/dev/null | cut -d ' ' -f 1)
   [ "$sum" = "$hash" ] || stop "That isn't the Blood we know, so it stays packed. Its SHA-256 is $sum, and it should be $hash."
