@@ -1,5 +1,33 @@
 namespace hound
 
+test "Cargo recovery names the profile and target without copying shell syntax" {
+    provide { std.os.Libc } {
+        assert cargo_again(b"/app/target/debug/deps") == "\"cargo build\" makes it again"
+        assert cargo_again(b"target/release/build") == "\"cargo build --release\" makes it again"
+        assert cargo_again(b"target/fast-test/incremental") == "\"cargo build --profile fast-test\" makes it again"
+        assert cargo_again(b"target/aarch64-apple-darwin/release/.fingerprint") == "\"cargo build --release --target aarch64-apple-darwin\" makes it again"
+        assert cargo_again(b"target/bad;name/debug/deps") == "The original Cargo command rebuilds it, but Hound can't tell which one"
+        assert cargo_again(b"custom/debug/deps") == "The original Cargo command rebuilds it, but Hound can't tell which one"
+        for system in ["avr-none", "wasm32-wasip1", "wasm32-wasip2", "wasm32-wasip3", "wasm32v1-none"] {
+            assert cargo_again(std.bytes.of_str("target/$system/release/deps")) == "\"cargo build --release --target $system\" makes it again"
+        }
+        assert cargo_again(b"target/my-cache/debug/deps") == "The original Cargo command rebuilds it, but Hound can't tell which one"
+        assert cargo_again(b"target/cache/debug/deps") == "The original Cargo command rebuilds it, but Hound can't tell which one"
+        assert cargo_again(b"target/--cache/debug/deps") == "The original Cargo command rebuilds it, but Hound can't tell which one"
+    }
+}
+
+
+test "a nested Cargo build root can have a name like a target triple" {
+    provide { std.sys.Host, std.os.Libc, Sys } {
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        let a = t.path()
+        let _ = bash("cd '$a'; mkdir -p target/my-local-cache/debug/deps; touch target/my-local-cache/.rustc_info.json")?
+        assert cargo_again(std.bytes.of_str("$a/target/my-local-cache/debug/deps")) == "The original Cargo command rebuilds it, but Hound can't tell which one"
+    }
+}
+
 /// Whether Hound gets the lock in `folder`.
 priv fn is_free(folder: str) -> bool needs { std.os.Libc } {
     let c = new_cleaning()
@@ -565,7 +593,7 @@ one '' '$a/2/tool/target/debug' incremental; one look- '$a/2/tool/target/debug' 
                 assert page.split("\n")[page.lines().find_index({ l => l.contains("/1/tool/target/debug/build ") }) ?? 0] == "   3.0 MB  $a/1/tool/target/debug/build    \"cargo build\" makes it again"
                 for i in 0..2 { assert page.contains("  ${left[i]}    a part of a build, left by a stopped \"hound clean\"${if i == 0 { " that had checked it" } else { "" }}. \"cargo build\" makes it again\n") }
                 assert page.contains("  ${left[2]}    a part of a build, left by a stopped \"hound clean\" and maybe changed since. \"cargo build\" makes it again\n")
-                assert page.contains("\nFinished Rust programs stay. \"cargo build\" needs the internet only if it did before.\n") && page.ends_with("\n0")
+                assert page.contains("\nFinished Rust programs stay, except those made by \"cargo test\" and \"cargo bench\". Run those commands to rebuild them. Most rebuilds work offline unless dependencies are missing or a build script downloads files.\n") && page.ends_with("\n0")
                 // Cargo believes its notes. So they go before what they're about, although there's more room in that. And on a full disk, something has to go
                 // before anything else can move. That's what nobody misses much.
                 if line != a { assert parts_on(page, "$a/1/tool") == "incremental .fingerprint build deps" }
