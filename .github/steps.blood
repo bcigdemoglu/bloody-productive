@@ -92,27 +92,34 @@ priv fn ask(words: Vec<str>) -> Option<str> needs { std.sys.Process } {
 /// Starts what's missing in one of our runs again, and waits for it, until all of it is green. GitHub itself gives up after a quarter of an hour without a
 /// machine. It's always the same commit. And if GitHub doesn't answer, that isn't the end either.
 priv fn again(run: str) needs { std.sys.Process, std.sys.Stdio } fails { Broken, std.sys.IoError } {
-    let (url, minutes, pause) = ("repos/{owner}/{repo}/actions/runs/$run", 0u64, 1u64)
-    while minutes < 330 {
-        let wait: u64 = 1
-        let state = (ask(["gh", "api", "$url", "--jq", "[.status, .conclusion, .run_attempt] | @tsv"]) ?? "").trim().split("\t")
-        if state[0] == "completed" && state.len() == 3 {
+    let (url, tried, pause, due) = ("repos/{owner}/{repo}/actions/runs/$run", "", 1u64, 0u64)
+    for minute in 0..300u64 {
+        // Somebody can cancel it, or start it again themselves. So each minute, this asks anew.
+        let state = (ask(["gh", "api", "$url", "--jq", "[.status, .conclusion, .run_attempt, .workflow_id, .head_branch] | @tsv"]) ?? "").trim().split("\t")
+        if state[0] == "completed" && state.len() == 5 {
             if state[1] == "success" { return }
             if state[1] == "cancelled" { fail Broken { what: "somebody cancelled it" } }
             if state[2] == "51" { fail Broken { what: "GitHub starts nothing again more than 50 times" } }
             if ask(["gh", "api", "$url/jobs?per_page=100", "--jq", JOBS]) is .Some(jobs) {
-                if is_down(jobs)? {
-                    if pause > 32 { fail Broken { what: "it still doesn't work after an hour:\n$jobs" } }
-                    wait = pause
-                    pause *= 2
-                    let _ = ask(["sleep", "${wait * 60}"])
+                if tried != state[2] {
+                    tried = state[2].clone()
+                    due = minute
+                    if is_down(jobs)? {
+                        if pause > 32 { fail Broken { what: "it still doesn't work after an hour:\n$jobs" } }
+                        due += pause
+                        pause *= 2
+                    }
                 }
-                std.sys.Stdio.eprintln("Try ${state[2]} ended like this, so here's another one:\n$jobs")
-                let _ = ask(["gh", "api", "--method", "POST", "$url/rerun-failed-jobs"])
+                // GitHub lets only one run wait, so this one would push a newer one aside.
+                let newest = ask(["gh", "api", "--method", "GET", "repos/{owner}/{repo}/actions/workflows/${state[3]}/runs", "-f", "branch=${state[4]}", "-F", "per_page=1", "--jq", ".workflow_runs[0].id"]) ?? ""
+                if !newest.trim().is_empty() && newest.trim() != run { std.sys.Stdio.eprintln("There's a newer one: ${newest.trim()}"); return }
+                if minute >= due {
+                    std.sys.Stdio.eprintln("Try $tried ended like this, so here's another one:\n$jobs")
+                    let _ = ask(["gh", "api", "--method", "POST", "$url/rerun-failed-jobs"])
+                }
             }
         }
         let _ = ask(["sleep", "60"])
-        minutes += wait
     }
     // A job has to end after six hours, so the next one goes on with it.
     start(".", ["gh", "workflow", "run", "hound-again.yml", "--raw-field", "run=$run"])?
