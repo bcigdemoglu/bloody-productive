@@ -155,6 +155,20 @@ test "the same folder can be at two places, and other packages are around it the
     }
 }
 
+test "a Rust project that borrows another one's build uses it, and whoever starts Hound only hears about it there" {
+    provide { std.sys.Host, std.os.Libc, Sys } {
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        let a = t.path().clone()
+        let _ = bash("cd '$a'; mkdir -p tool/target other/src; ln -s ../tool/target other")?
+        for (folder, is_ours, says) in [("tool", false, "sleep (process 7)"), ("other/src", false, "sleep (process 7)"), ("tool", true, "-"), ("other/src", true, "")] {
+            let (all, seen): (Map<FileId, str>, Set<Vec<u8>>) = (Map.new(), Set.new())
+            note(mut all, mut seen, [], [], "sleep", "7", is_ours, b"sleep", std.bytes.of_str("$a/$folder"), std.bytes.of_str("$a/$folder"), []) { path, _ => (number_at(path), 0) }
+            assert "$folder $is_ours: ${all.get_view(number_at(std.bytes.of_str("$a/tool/target"))) ?? "-"}" == "$folder $is_ours: $says"
+        }
+    }
+}
+
 test "where a project is mounted a second time, its links can lead elsewhere" {
     provide { std.sys.Host, std.os.Libc, Sys } {
         let t = std.r#test.TempDir.with_prefix("hound")?
@@ -342,6 +356,39 @@ test "however long a path is that a program names, Hound counts each look, so no
         }
         // Somebody else can have thousands of files open meanwhile, and each of them counts, too.
         assert counts[1] > std.num.min(counts[0], counts[2]) + 6000
+    }
+}
+
+test "if a program uses so much that Hound puts it away on the way, nothing gets lost, and everything still says whose it is" {
+    provide { std.sys.Host, std.os.Libc, Sys } {
+        for (is_ours, whose) in [(false, "node (process 7)"), (true, "")] {
+            let (all, looks): (Map<FileId, str>, u64) = (Map.new(), 0)
+            all.insert(FileId { dev: 5, ino: 5 }, "another")
+            note(mut all, mut Set.new(), [], [], "node", "7", is_ours, b"", b"/a/b/c/d/e", b"/a/b/c/d/e", [FileId { dev: 5, ino: 5 }]) { _, mut names =>
+                looks += 1
+                for i in 0..60000 { names.push(FileId { dev: 8, ino: i }) }
+                names.push(FileId { dev: 9, ino: looks })
+                (FileId { dev: 0, ino: 0 }, 0)
+            }
+            assert looks > 4
+            for id in [FileId { dev: 9, ino: 2 }, FileId { dev: 9, ino: looks - 1 }, FileId { dev: 8, ino: 59999 }] { assert all.get(id)? == whose }
+            assert all.get(FileId { dev: 5, ino: 5 })? == if is_ours { "another" } else { whose }
+        }
+    }
+}
+
+// With all 1,500 of them, Hound noted every name above again at each step up. On GitHub's ARM, forty such paths held up another test for 68 to 135 seconds.
+@target(os: "linux")
+test "however deep a path is that a program names, beside a network drive Hound only notes what a project can be in" {
+    provide { std.sys.Host, std.os.Libc, Sys } {
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        let a = folder_at(std.bytes.of_str(t.path()))?.0.into_str_lossy()
+        let number = bash("cd '$a'; mkfifo pipe; (exec bash -c 'read -t 20 <> pipe' x '$a${"/1".repeat(1500)}') > /dev/null 2>&1 < /dev/null & until tr '\\0' ' ' < /proc/$$!/cmdline | grep -q '^bash -c read'; do nap; done; echo $$!")?.trim().clone()
+        defer { let _: Option<str> = try bash("kill -9 $number") }
+        let all = in_use("self", mut [], [], std.sync.Atomic.new(0), [bytes_of("$a/nas")]) ?? Map.new()
+        let noted = [all.contains(named(std.bytes.of_str("$a${"/1".repeat(deep)}"))) for deep in [1u64, 100, DEEP + 1]]
+        assert noted == [true, true, false]
     }
 }
 

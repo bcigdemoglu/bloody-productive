@@ -24,18 +24,18 @@ Each step says how to take it back, and what’s gone for good.
 
 ## After you’ve merged it
 
-1. **Watch [Hound release](https://github.com/bloody-productive/bloody-productive/actions/workflows/hound-release.yml).** It takes 5 minutes to an hour, because it sometimes has to wait for a Mac. GitHub gives up after 15 to 30 minutes without one. Then open the run and click **Re-run jobs** → **Re-run failed jobs**. If anything else is red, nothing is out, and we mend it. The [release](https://github.com/bloody-productive/bloody-productive/releases) has five files: `hound-Linux-x86_64`, `hound-Linux-aarch64`, `hound-Darwin-arm64`, `hound.rb`, and one for npm that ends in `.tgz`.
-   *Take it back:* delete the release.
+1. **Watch [Hound release](https://github.com/bloody-productive/bloody-productive/actions/workflows/hound-release.yml).** It takes 5 minutes to an hour, or longer if GitHub has no Mac. GitHub gives up after 15 to 30 minutes then. But [Hound again](https://github.com/bloody-productive/bloody-productive/actions/workflows/hound-again.yml) starts only what’s missing again, up to 50 times, also if a download broke off. So only look closer if that one is red, too. It says why: one of our tests is red, a job took too long, or something has been down for more than an hour. What somebody cancelled stays cancelled, and once there’s a newer run, the older one gets no more tries. Until the release is out, merge nothing else, or that comes along without the slow checks. The [release](https://github.com/bloody-productive/bloody-productive/releases) has five files: `hound-Linux-x86_64`, `hound-Linux-aarch64`, `hound-Darwin-arm64`, `hound.rb`, and one for npm that ends in `.tgz`.
+   *Take it back:* stop this run and [Hound again](https://github.com/bloody-productive/bloody-productive/actions/workflows/hound-again.yml) if they’re still at work, or npm gets it later. Then delete the release.
    *Gone for good:* its number. The next release gets a new one.
 2. **npm** gets it from the last part of the same run, [without a password](https://docs.npmjs.com/trusted-publishers), and everybody a few minutes later. If only that part is red, the release is out all the same. Mend it and click **Re-run failed jobs**, or publish by hand, with the release’s number:
    ```sh
    npm login
-   npm publish https://github.com/bloody-productive/bloody-productive/releases/download/hound-v0.3.0/bloody-productive-hound-0.3.0.tgz --access public
+   npm publish https://github.com/bloody-productive/bloody-productive/releases/download/hound-v0.4.0/bloody-productive-hound-0.4.0.tgz --access public
    npm logout
    ```
    For each of the first two lines, npm prints a link. Only those two need a person, so an agent can do the rest. It needs a terminal for that, such as one from `script`. Without one, npm ends with `EOTP` instead of a link.
    Don’t leave out the address: `npm publish` alone publishes the folder you’re in.
-   *Take it back:* `npm unpublish @bloody-productive/hound@0.3.0 --force`, for 72 hours. After that, `npm deprecate @bloody-productive/hound@0.3.0 "Please don't use this one"` warns everyone who installs it.
+   *Take it back:* `npm unpublish @bloody-productive/hound@0.4.0 --force`, for 72 hours. After that, `npm deprecate @bloody-productive/hound@0.4.0 "Please don't use this one"` warns everyone who installs it.
    *Gone for good:* the number, here too. And if it was the only version, npm takes the next one only 24 hours later.
 3. **Homebrew** looks for a new version [by itself](https://github.com/bloody-productive/homebrew-tap/actions/workflows/new-version.yml), once a day, and takes it only with our workflow’s signature. **Run workflow** there gets it at once. If that repo stays quiet for 60 days, GitHub stops the daily look, so then it’s the only way.
    *Take it back:* delete `hound.rb` there, and click **Disable workflow**, or it’s back the next day.
@@ -63,4 +63,4 @@ It came from `bcigdemoglu` on December 29, 2026, before the first release. Never
 
 ## If something dangerous is out
 
-Do the “take it back” of npm, Homebrew and the release, in that order. Hound never goes online, so machines that already have it keep it. Warn them with [an advisory](https://github.com/bloody-productive/bloody-productive/security/advisories/new), then release a fixed one.
+First stop [Hound release](https://github.com/bloody-productive/bloody-productive/actions/workflows/hound-release.yml) and [Hound again](https://github.com/bloody-productive/bloody-productive/actions/workflows/hound-again.yml) if they’re still at work, or npm can get it later. Then do the “take it back” of npm, Homebrew and the release, in that order. Hound never goes online, so machines that already have it keep it. Warn them with [an advisory](https://github.com/bloody-productive/bloody-productive/security/advisories/new), then release a fixed one.

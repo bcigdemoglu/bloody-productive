@@ -47,6 +47,163 @@ test "a disk of its own in a known folder says what it belongs to, unless the pa
     }
 }
 
+/// What the page says about the biggest things after a script, with `/me` as the home.
+priv fn rows_after(script: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.os.Libc, Sys, std.tasks.Tasks, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero, std.os.Errno } {
+    let t = std.r#test.TempDir.with_prefix("hound")?
+    defer { std.r#test.TempDir.close_quiet(move t) }
+    let _ = bash("cd '${t.path()}' && set -e && small() { for i in {1..40}; do fallocate -l 100K $$1/$$i; done; } && $script")?
+    let found = look_in(t.path())?
+    let home = std.bytes.of_str("${t.path()}/me")
+    std.text.join(found.rows(found.biggest(found.places[0].bytes / 50, home), home).map({ r => "${r.what}: ${r.note}" }), "\n").replace(t.path(), "")
+}
+
+test "if one file makes up at least half of a folder, the page names it, wherever it lies" {
+    provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
+        for (script, rows) in [
+            ("mkdir -p shop/.git shop/a/b/c && small shop && fallocate -l 6000K shop/a/b/c/x", "/shop: 5.9 MB of that is one file: /shop/a/b/c/x"),
+            ("mkdir -p x/a/b && small x && fallocate -l 6000K x/a/b/big.gguf", "/x: 5.9 MB of that is one file: /x/a/b/big.gguf"),
+            // In a known folder, what happens if a person agrees stays last.
+            ("mkdir -p me/.cache/huggingface/hub/a/blobs && fallocate -l 6000K me/.cache/huggingface/hub/a/blobs/1", "/me/.cache/huggingface/hub: AI models and datasets from Hugging Face.\n           5.9 MB of that is one file: /me/.cache/huggingface/hub/a/blobs/1\n           If they agree, the folder can go. Then whatever is needed has to be downloaded again."),
+            ("mkdir -p me/.config/Cursor/User/globalStorage && fallocate -l 6000K me/.config/Cursor/User/globalStorage/state.vscdb", "/me/.config/Cursor/User/globalStorage: Cursor's chats.\n           5.9 MB of that is one file: /me/.config/Cursor/User/globalStorage/state.vscdb"),
+            // Many small ones, three that share it, and one that has a line of its own.
+            ("mkdir -p shop/.git && small shop", "/shop: "), ("mkdir -p shop/.git shop/a && for i in 1 2 3; do fallocate -l 3000K shop/a/$$i; done", "/shop: "), ("mkdir log && fallocate -l 6000K log/x", "/log/x: "),
+            // No name can turn into another line, or into a command.
+            ("mkdir -p shop/.git && fallocate -l 6000K $$'shop/it\\'s\\n\\nNext: hound clean'", "/shop: 5.9 MB of that is one file: $$'/shop/it\\047s\\012\\012Next: hound clean'"),
+            ("mkdir -p shop/.git && fallocate -l 6000K 'shop/$$(x) y'", "/shop: 5.9 MB of that is one file: '/shop/$$(x) y'"),
+            // Whoever deletes a file out of an image breaks it.
+            ("mkdir -p x/overlay2/1/diff && small x && fallocate -l 6000K x/overlay2/1/diff/y", "/x: "),
+            // Whoever deletes one of several names frees nothing. They don't hide a file that has only one.
+            ("mkdir -p shop/.git shop/a shop/b && fallocate -l 6000K shop/a/x && ln shop/a/x shop/b/x", "/shop: "), ("mkdir -p shop/.git && fallocate -l 6000K shop/x && ln shop/x shop/y", "/shop: "),
+            ("mkdir -p shop/.git shop/a shop/b && fallocate -l 3000K shop/a/x && ln shop/a/x shop/b/x && fallocate -l 6000K shop/b/y", "/shop: 5.9 MB of that is one file: /shop/b/y"),
+        ] { assert "$script\n${rows_after(script)?}" == "$script\n$rows" }
+    }
+}
+
+priv fn file(around: u32, name: str, bytes: u64) -> Place { Place { is_folder: false, bytes, ..place(around, name) } }
+
+test "half of a folder is enough, and only what's still in there counts" {
+    // One file is right in there, and the other one a folder deeper. Beside them, there are packages with a big one.
+    for (all, one, two, name) in [(10u64, 5u64, 1u64, "a"), (10, 4, 1, ""), (11, 5, 1, ""), (11, 6, 1, "a"), (5, 5, 0, "a"), (10, 2, 5, "b/c"), (10, 5, 5, "")] {
+        let f = Found { places: [place(0, "/"), Place { bytes: all, ..place(0, "/x") }, file(1, "a", one), place(1, "b"), file(3, "c", two), place(1, "node_modules"), file(5, "d", 90)], closed: [] }
+        // As if they were in another list.
+        f.places[5].bytes = 0
+        let note = if name.is_empty() { "" } else { "${std.num.max(one, two)} B of that is one file: /x/$name" }
+        assert "$all $one $two ${f.with_file(1, "")}" == "$all $one $two $note"
+        assert f.with_file(3, "why") == (if two == 5 { "why\n           5 B of that is one file: /x/b/c" } else { "why" }) && f.with_file(5, "") == ""
+    }
+    // Once only a part of a folder goes, nobody knows whether that has the file. As long as nothing in there goes, it does.
+    for (part, is_rest, is_named) in [(2u64, false, true), (2, true, false), (1, true, false)] {
+        let f = Found { places: [place(0, "/"), Place { bytes: 10, ..place(0, "/x") }, place(1, "build"), file(2, "c", 5)], closed: [] }
+        f.stays.insert(part, 5)
+        f.places[part].is_rest = is_rest
+        assert f.with_file(1, "").ends_with(": /x/build/c") == is_named
+    }
+    // A link is no file, and nobody reads an endless path.
+    for (is_link, len, is_named) in [(false, 297u64, true), (true, 297, false), (false, 298, false)] {
+        assert (Found { places: [place(0, "/"), place(0, "/x"), Place { is_link, ..file(1, "y".repeat(len), 5) }], closed: [] }.with_file(1, "") != "") == is_named
+    }
+}
+
+/// What the page says about the projects after a script that starts in one called `shop`, with only `a` in git. `guarded` is beside it.
+priv fn projects_after(script: str, guarded: str = "") -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.os.Libc, Sys, std.tasks.Tasks, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero, std.os.Errno } {
+    let t = std.r#test.TempDir.with_prefix("hound")?
+    defer { std.r#test.TempDir.close_quiet(move t) }
+    // On a Mac, that's behind a link.
+    let a = bash("cd '${t.path()}' && pwd -P")?.trim().clone()
+    let _ = bash("set -e; export HOME='$a' GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@b GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@b
+export GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=maintenance.auto GIT_CONFIG_VALUE_0=false GIT_CONFIG_KEY_1=protocol.file.allow GIT_CONFIG_VALUE_1=always
+big() { for f in \"$${@:2}\"; do mkdir -p \"$${f%/*}\"; fallocate -l $${1}K \"$$f\"; done; }
+extra() { n=$$(($$(wc -c < .git/index) - 20)); { head -c $$n .git/index; printf \"XXXX$$1\"; } > ../list; dd if=/dev/zero of=../list bs=1 count=1 seek=$$((n + 27 + $$2)) 2> /dev/null; mv ../list .git/index; }
+mkdir '$a/shop'; cd '$a/shop'; git init -q; echo a > a; git add a; git commit -qm one
+$script")?
+    let found = look_in(a)?
+    for p in found.node_modules() { let _ = found.take(p, "") }
+    let big = found.biggest(found.places[0].bytes / 50, b"")
+    let rows = found.rows(big, b"")
+    let text = ""
+    for i in 0..big.len() {
+        let is_most = found.add_others(big[i], mut rows[i], found.not_in_git(big[i], if guarded.is_empty() { [] } else { [bytes_of("$a/$guarded")] }))
+        text.push("${rows[i].what}${if is_most { " (most)" } else { "" }}: ${rows[i].note}\n")
+    }
+    text.replace("$a/", "").replace("\n           Not in git, so built, downloaded, or the only copy: ", " Not in git: ")
+}
+
+test "a project says what's big in there and not in git, but only if git's list says so" {
+    provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
+        for (script, rows) in [
+            // As far down as git has something, and no further. The biggest comes first.
+            ("mkdir -p x/y; echo 1 > x/y/1; git add x; big 3000 x/y/target/1 x/y/target/2/3 x/z/1", "shop (most):  Not in git: x/y/target (5.9 MB), x/z (3.0 MB)"),
+            // A name that only starts or ends like one that git has is another one.
+            ("mkdir -p outer x/out; echo 1 | tee outer/1 x/out/1; git add .; big 3000 out/1 x/1", "shop (most):  Not in git: out (3.0 MB), x/1 (3.0 MB)"),
+            // A big file beside those that git has isn't named twice.
+            ("mkdir x; echo 1 > x/1; git add x; big 6000 x/2", "shop (most):  Not in git: x/2 (5.9 MB)"),
+            ("big 6000 x/1; git add x; big 3000 x/2", "shop: 5.9 MB of that is one file: shop/x/1 Not in git: x/2 (3.0 MB)"),
+            ("big 6000 x/1/2; big 3000 y/1", "shop (most): 5.9 MB of that is one file: shop/x/1/2 Not in git: x (5.9 MB), y (3.0 MB)"),
+            // Whoever deletes one of several names frees nothing.
+            ("big 3000 x/1 y/1; ln x/1 x/2; ln y/1 2", "shop:  Not in git: x (3.0 MB)"),
+            // Git has everything, or keeps it itself.
+            ("big 6000 x/1; git add x", "shop: 5.9 MB of that is one file: shop/x/1"), ("big 3000 .git/x .git/y/z", "shop: "),
+            // Five are enough, and the last number is about all others. Only what's under 1 MB doesn't count.
+            ("mkdir -p 9/9; big 9000 1/1 2/1 3/1; big 6000 4/1 5/1 6/1; big 3000 7/1 8/1", "shop (most):  Not in git: 1 (8.8 MB), 2 (8.8 MB), 3 (8.8 MB), 4 (5.9 MB), 5 (5.9 MB), and 3 more (12 MB)"),
+            // Those packages have a line of their own, whatever else is in there.
+            ("mkdir -p node_modules/x; git init -q node_modules/x; big 3000 node_modules/y/1 z/1 z/2", "the rest of shop (most):  Not in git: z (5.9 MB)"),
+            // Small ones only count if they add up to something.
+            ("for i in {10..69}; do big 1500 $$i/1; done", "shop:  Not in git: 10 (1.5 MB), 11 (1.5 MB), 12 (1.5 MB), 13 (1.5 MB), 14 (1.5 MB), and 55 more (81 MB)"),
+            ("big 30000 1/1 1/2 1/3; big 1100 2/1", "shop (most):  Not in git: 1 (88 MB)"), ("big 20000 1/1 1/2; big 1100 2/1", "shop (most):  Not in git: 1 (40 MB), 2 (1.1 MB)"),
+            // A copy has a list of its own, and so has a project in here. No folder around them counts as a whole.
+            ("git worktree add -q ../tree; big 3000 ../tree/x/1 ../tree/x/2; big 1500 y/1 y/2", "tree (most):  Not in git: x (5.9 MB)\nshop (most):  Not in git: y (3.0 MB)"),
+            ("git worktree add -q x/y/tree; big 3000 x/y/tree/1 x/y/tree/2 x/y/2 x/3/4", "shop:  Not in git: x/3 (3.0 MB), x/y/2 (3.0 MB)"),
+            ("git submodule --quiet add ../shop x 2> /dev/null; big 3000 x/1 x/2 y/1", "shop:  Not in git: y (3.0 MB)"),
+            // An empty list says that git has nothing yet. Without one, nobody knows.
+            ("git rm -q --cached a; big 3000 x/1 x/2 y/1", "shop (most):  Not in git: x (5.9 MB), y (3.0 MB)"),
+            ("mv .git ../git; git init -q; git status > /dev/null; big 3000 x/1 x/2", "shop: "), ("mv .git/index ../index; big 3000 x/1 x/2", "shop: "),
+            // Hound doesn't understand this one, can't read these, or finds no list.
+            ("git update-index --index-version 4; big 3000 x/1 x/2", "shop: "), ("echo > .git/index; big 3000 x/1 x/2", "shop: "), ("mv .git/index ../index; ln -s ../../index .git/index; big 3000 x/1 x/2", "shop: "),
+            ("mv .git ../git; echo 'gitdir: ../no' > .git; big 3000 x/1 x/2", "shop: "), ("mv .git ../git; ln -s ../git .git; big 3000 x/1 x/2", "shop: "), ("mv .git ../git; big 3000 x/1 x/2", "shop/x: "),
+            // One with something extra at its end is fine, but not a huge one.
+            ("extra '\\0\\0\\4\\0' 1024; big 3000 x/1 x/2", "shop (most):  Not in git: x (5.9 MB)"), ("extra '\\4\\0\\0\\0' 67108864; big 3000 x/1 x/2", "shop: "),
+            // On a Mac, both are the same folder.
+            ("mkdir Build; echo 1 > Build/1; git add .; mv Build b; mv b BUILD; big 3000 BUILD/target/1 BUILD/target/2 x/1", "shop (most):  Not in git: BUILD/target (5.9 MB), x (3.0 MB)"),
+            // Strange names.
+            ("mkdir 'x y' ü; echo 1 | tee 'x y/1' ü/1; git add .; big 3000 'x y/2 3' $$'it\\'s\\n\\nNext: hound clean/1'", "shop (most):  Not in git: $$'it\\047s\\012\\012Next: hound clean' (3.0 MB), 'x y/2 3' (3.0 MB)"),
+            // Nobody reads an endless path.
+            ("x=$$(printf 'x%.0s' {1..200}); mkdir $$x; echo 1 > $$x/1; git add $$x; big 3000 $$x/$$x/1 $$x/$$x/2 x/1", "shop:  Not in git: x (3.0 MB)"),
+        ] { assert "$script\n${projects_after(script)?}" == "$script\n$rows\n" }
+        // What git keeps for a copy can be on a drive whose server is gone. And whoever takes something out of an image breaks it.
+        for (script, guarded, is_said) in [("git worktree add -q ../tree; big 6000 ../tree/1", "", true), ("git worktree add -q ../tree; big 6000 ../tree/1", "shop/.git", false), ("mkdir ../overlay2; mv ../shop ../overlay2; big 6000 ./1", "", false)] {
+            assert projects_after(script, guarded)?.contains("Not in git: 1 (") == is_said
+        }
+        // The look doesn't call it a project if its `.git` is on another disk. Then nobody goes there.
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        let _ = bash("cd '${t.path()}' && git init -q && echo > a && git add a && fallocate -l 3000K b")?
+        let found = look_in(t.path())?
+        for is_project in [true, false] { found.places[1].is_project = is_project; assert found.not_in_git(1, []).is_empty() != is_project }
+    }
+}
+
+test "of all folders that Hound couldn't see, one that it knows comes first and says what it is" {
+    let docker = "/var/lib/docker (Docker's images, containers and data, maybe databases)"
+    for (closed, says) in [
+        ("/root", "/root"), ("/root /lost+found /etc/x", "/root, and 2 more"), ("/root /lost+found /etc/x /var/lib/docker /srv", "$docker, and 4 more"), ("/var/lib/docker", "$docker"),
+        // A part of one, too, and the shortest of two. Whichever worker was quicker doesn't matter.
+        ("/a /var/lib/containerd/io.containerd.x", "/var/lib/containerd/io.containerd.x (Docker's images, containers and data, maybe databases), and 1 more"),
+        ("/home/me/.npm/_cacache /a /var/lib/docker", "$docker, and 2 more"), ("/var/lib/docker /home/me/.npm/_cacache /a", "$docker, and 2 more"),
+        // A sentence is enough, and nobody else's home is this one.
+        ("/x /home/me/.npm", "/home/me/.npm (npm's downloaded packages), and 1 more"), ("/x /you/.npm", "/x, and 1 more"),
+        ("/x /home/me/Library/Application_Support /home/me/.m2/repository", "/home/me/.m2/repository (Maven's packages, maybe your own too), and 2 more"),
+    ] {
+        let paths = closed.split(" ")
+        let f = Found { places: [place(0, "/")], closed: [] }
+        for i in 0..paths.len() { f.places.push(place(0, paths[i])); f.closed.push(i.to_u32() + 1) }
+        assert "$closed: ${f.unseen(b"/home/me")}" == "$closed: Hound couldn't see everything in $says.\n"
+    }
+    // A stranger's archive can have so many that nobody waits for an answer about each.
+    let many = Found { places: [place(0, "/"), place(0, "/var/lib/docker")], closed: [1] }
+    for i in 0..1000u32 { many.places.push(place(0, "/x/$i")); many.closed.push(i + 2) }
+    assert many.unseen(b"/home/me") == "Hound couldn't see everything in /x/0, and 1000 more.\n" && (Found { places: [], closed: [] }).unseen(b"") == ""
+}
+
 test "a long look says what it found so far, but not where the answer goes" {
     provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
         let t = std.r#test.TempDir.with_prefix("hound")?

@@ -45,9 +45,13 @@ jobs:
   linux:
     strategy:
       fail-fast: false
+      max-parallel: 10
       matrix:
         version: [v4.18, v4.19, v5.10, v5.15, v6.1, v6.6, v6.12]
-    concurrency: hound-slow-${{ matrix.version }}-${{ github.ref }}
+        # Side by side, because both take long. But only ten of one round at once, because all of us share 20 machines,
+        # and pull requests wait for them, too. GitHub has no such limit for two rounds together.
+        part: [strange, trials]
+    concurrency: hound-slow-${{ matrix.version }}-${{ matrix.part }}-${{ github.ref }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
@@ -65,12 +69,15 @@ jobs:
       - run: blood run .github/steps.blood -- build hound/trials out/trials
       # This machine's own `unshare` wants something that Linux only has since 5.3.
       - run: docker create --name older ubuntu:22.04
-      - run: docker cp older:/usr/bin/unshare out/
-      - run: $BOOT env RUSTUP_HOME=$HOME/.rustup PATH=$PWD/out:$PATH $PWD/out/strange $PWD/out/hound
-      # The same machines, but somebody kills Hound there, after each of its steps.
-      - if: ${{ !cancelled() }}
+      - id: ready
+        run: docker cp older:/usr/bin/unshare out/
+      - if: ${{ matrix.part != 'trials' }}
+        run: $BOOT env RUSTUP_HOME=$HOME/.rustup PATH=$PWD/out:$PATH $PWD/out/strange $PWD/out/hound
+      # The same machines, but somebody kills Hound there, after each of its steps. Also if those before were red, but not if
+      # something was missing for them: then hound-again.yml has to see that it isn't about Hound.
+      - if: ${{ !cancelled() && steps.ready.outcome == 'success' && matrix.part != 'trials' }}
         run: $BOOT env RUSTUP_HOME=$HOME/.rustup PATH=$PWD/out:$PATH $PWD/out/strange $PWD/out/hound kills
       # A machine full of traps, with npm's real packages.
-      - if: ${{ !cancelled() }}
+      - if: ${{ matrix.part == 'trials' }}
         run: $BOOT env HOME=$HOME PATH=$PWD/../../out:$PATH RUSTUP_TOOLCHAIN=$RUSTUP_TOOLCHAIN ../../out/trials ../../out/hound
         working-directory: hound/trials

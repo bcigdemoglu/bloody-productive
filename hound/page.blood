@@ -33,7 +33,7 @@ pub fn total(rows: Vec<Row>) -> u64 {
 
 priv fn line(r: Row) -> str {
     let amount = size(r.bytes)
-    "${"         "[amount.len()..]}$amount  ${r.what}${if r.note.is_empty() { "" } else { "    ${r.note}" }}\n"
+    "${"         "[amount.len()..]}$amount  ${r.what}${if r.note.is_empty() || r.note.starts_with("\n") { "" } else { "    " }}${r.note}\n"
 }
 
 /// Puts first what comes `before` others. Blood's own sorting makes Hound 10 KB bigger each time. This one compares what's far apart first, because
@@ -81,9 +81,53 @@ pub fn Found.rows(f: Found, big: Vec<u32>, home: [u8]) -> Vec<Row> {
         let what = if !it.name.is_empty() { "${if it.is_rest { "the rest of " } else { "" }}${quoted(path)}" }
             else { "files with several names${if it.around == 0 { "" } else { " in ${quoted(f.path(it.around))}" }} ($SHARED). Deleting only one of them frees nothing." }
         // A part of a known folder only gets here if it's on a disk of its own, such as Docker's volumes.
-        rows.push(Row { bytes: it.bytes, what, note: if !is_said && warning(path, home) is .Some((_, note)) { note } else { "" } })
+        rows.push(Row { bytes: it.bytes, what, note: f.with_file(p, if !is_said && warning(path, home) is .Some((_, note)) { note } else { "" }) })
     }
     rows
+}
+
+/// `note`, and which file makes up at least half of that `folder`, if one does. It can't be one from another list. Where only a part went there,
+/// nobody knows whether that has it. Without one of its files, an image is broken. And nobody reads an endless path.
+pub fn Found.with_file(f: Found, folder: u32, note: str) -> str {
+    let (all, file) = (f.places[folder.to_u64()].bytes, 0u64)
+    for i in folder.to_u64() + 1..f.places.len() {
+        let it = f.places[i]
+        if it.is_folder || it.is_link || it.name.is_empty() || it.bytes < all - all / 2 { continue }
+        let at = i.to_u32()
+        while at > folder {
+            at = f.places[at.to_u64()].around
+            let around = f.places[at.to_u64()]
+            if around.bytes < it.bytes || (around.is_rest && f.stays.contains(at.to_u64())) { at = 0 }
+        }
+        // Two can have exactly half each. Then it isn't one file.
+        if at == folder { file = if file == 0 { i } else { 0 } }
+    }
+    let path = f.path(file.to_u32())
+    if path.is_empty() || path.len() > 300 || is_in_container(path) { return note.clone() }
+    // What happens if a person agrees is about the whole folder, so it stays last.
+    let end = note.find("\n") ?? note.len()
+    "${note[..end]}${if note.is_empty() { "" } else { "\n           " }}${f.as_one_file(file.to_u32())}${note[end..]}"
+}
+
+priv fn Found.as_one_file(f: Found, file: u32) -> str { "${size(f.places[file.to_u64()].bytes)} of that is one file: ${quoted(f.path(file))}" }
+
+/// Adds to the `row` of the project `place` that git has nothing of these `others`, and answers whether those that it names are most of it. If not, a closer look shows more. Once the rest of them comes to less
+/// than a fiftieth of the project, it isn't worth a word. No file is named twice.
+pub fn Found.add_others(f: Found, place: u32, mut row: Row, others: Vec<u32>) -> bool {
+    let (left, told, start) = (0u64, 0u64, "\n           Not in git, so built, downloaded, or the only copy: ")
+    for o in others { left += f.places[o.to_u64()].bytes }
+    for i in 0..others.len() {
+        if left < row.bytes / 50 { break }
+        let one = f.as_one_file(others[i])
+        if row.note.ends_with(one) { row.note = row.note[..row.note.len() - one.len()].trim().clone() }
+        let bytes = if i == 5 { left } else { f.places[others[i].to_u64()].bytes }
+        let what = if i == 5 { "and ${others.len() - 5} more" } else { quoted(inside(f.path(others[i]), f.path(place)) ?? b"") }
+        for part in [start, what, " (", size(bytes), ")"] { row.note.push(part) }
+        start = ", "
+        left -= bytes
+        if i < 5 { told += bytes }
+    }
+    told >= row.bytes - row.bytes / 2
 }
 
 /// Takes a folder out of everything around it, for a line in another list.
@@ -105,15 +149,18 @@ pub fn Found.lose(mut f: Found, place: u32, bytes: u64) {
 }
 
 /// Which folders Hound couldn't see, if there are any.
-pub fn Found.unseen(f: Found) -> str {
-    if f.closed.is_empty() { "" } else { "Hound couldn't see everything in ${one_of(f.closed.map({ p => f.path(p) }))}.\n" }
+pub fn Found.unseen(f: Found, home: [u8]) -> str {
+    if f.closed.is_empty() { "" } else { "Hound couldn't see everything in ${one_of(f.closed.map({ p => f.path(p) }), home)}.\n" }
 }
 
-/// One of `paths`, and how many more there are. It's always the same one, whichever worker was quicker.
-pub fn one_of(paths: Vec<std.bytes.Bytes>) -> str {
+/// One of `paths`, and how many more there are. It's always the same one, whichever worker was quicker: the shortest in a known folder, with what
+/// that is, because gigabytes can be missing on the page then. If there's none, it's the shortest of all.
+pub fn one_of(paths: Vec<std.bytes.Bytes>, home: [u8]) -> str {
     let it: u64 = 0
-    for i in 0..paths.len() { if paths[i].len() < paths[it].len() || (paths[i].len() == paths[it].len() && std.bytes.cmp(paths[i], paths[it]) == .Less) { it = i } }
-    "${quoted(paths[it])}${if paths.len() > 1 { ", and ${paths.len() - 1} more" } else { "" }}"
+    // The first sentence is enough. A Mac has more than 200 closed folders, but a stranger's archive can have 200,000, and nobody waits for that.
+    let notes = paths.map({ p => if paths.len() < 1000 && warning(p, home) is .Some((_, note)) { " (${note.split(".")[0]})" } else { "" } })
+    for i in 0..paths.len() { if if notes[i].is_empty() == notes[it].is_empty() { paths[i].len() < paths[it].len() || (paths[i].len() == paths[it].len() && std.bytes.cmp(paths[i], paths[it]) == .Less) } else { notes[it].is_empty() } { it = i } }
+    "${quoted(paths[it])}${notes[it]}${if paths.len() > 1 { ", and ${paths.len() - 1} more" } else { "" }}"
 }
 
 /// Says what Hound has found by now. It goes to standard error, so that the answer itself is always
