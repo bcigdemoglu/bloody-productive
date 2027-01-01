@@ -315,7 +315,7 @@ pub fn note(mut all: Map<FileId, str>, mut seen: Set<Vec<u8>>, guarded: Vec<std.
     // in the packages, also where Hound moves them for its last look, somebody may be writing in there.
     let place = std.text.from_utf8_lossy(folder)
     let is_open = name is "sh" | "bash" | "zsh" | "fish" && swap(swap(line, "--rcfile\0", "-"), "--init-file\0", "-").split("\0")[1..].all({ w => w.is_empty() || w.starts_with("-") }) && !["/node_modules", "/target/", "/hound-look-"].any({ part => place.contains(part) })
-    let stands = look(here, mut []).0
+    let (stands, who) = (look(here, mut []).0, if is_ours { "" } else { called(name, line, number) })
     if is_ours || !(is_open || is_holder) {
         used.append_move(names_of(folder))
         places.push(std.bytes.Bytes.from_vec(here.to_vec()))
@@ -337,6 +337,7 @@ pub fn note(mut all: Map<FileId, str>, mut seen: Set<Vec<u8>>, guarded: Vec<std.
             for root in roots { let path = words[from..i]; while path.len > 0 && path.len < 4096 {
                 let place = under(here, path, root)
                 if !tried.insert(std.hash.wyhash(under(b"", place, root), 0)) { break }
+                if used.len() > MANY { keep(mut all, mut used, who, is_ours) }
                 let (id, far) = look(place, mut used)
                 // Node first follows links, such as `/usr/local/bin/tool`, and looks for packages from there upwards, too. After 40, Linux
                 // stops, and so does this, because links can lead in a circle. Java can name hundreds of files, and none of them is a script.
@@ -360,6 +361,7 @@ pub fn note(mut all: Map<FileId, str>, mut seen: Set<Vec<u8>>, guarded: Vec<std.
         next += 1
         // Hundreds of links can lead into one folder that isn't there, as in a container that only has the app.
         if !asked.insert(std.hash.wyhash(place, 0)) { continue }
+        if used.len() > MANY { keep(mut all, mut used, who, is_ours) }
         let (id, mount) = look(place, mut used)
         if mount >= ITS_PLACE { used.push(AWAY) }
         // If Hound has just moved some packages away, a link to them leads nowhere. But what was around them still tells whose they are.
@@ -392,10 +394,16 @@ pub fn note(mut all: Map<FileId, str>, mut seen: Set<Vec<u8>>, guarded: Vec<std.
     }
     // If it has ended meanwhile, Hound may have missed something. So only now, others that mean the same are spared what this one has shown.
     if !is_ours && stands.ino != 0 && look(here, mut []).0 == stands { for n in move news { let _ = seen.insert(n) } }
-    let who = if is_ours { "" } else { called(name, line, number) }
-    for id in used { if !(is_ours && (id.dev == NAMED || all.contains(id))) { all.insert(id, who.clone()) } }
+    keep(mut all, mut used, who, is_ours)
     // If somebody else runs Go, Hound may not know a single file of theirs.
     if who.starts_with("go (") { all.insert(FileId { dev: 0, ino: number.parse_u64() ?? 1 }, who) }
+}
+
+/// Beside a network drive, each step up notes the same names again. So from this many on, `note` puts them where each is only once.
+priv const MANY: u64 = 100000
+
+priv fn keep(mut all: Map<FileId, str>, mut used: Vec<FileId>, who: str, is_ours: bool) {
+    for id in std.mem.take(mut used) { if !(is_ours && (id.dev == NAMED || all.contains(id))) { all.insert(id, who.clone()) } }
 }
 
 /// A number for a folder that's another one at each place where the same folder is mounted.
