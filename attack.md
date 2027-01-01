@@ -54,7 +54,7 @@ Finding nothing is a good result, too, if you say what you’ve tried.
 
 ## With what
 
-First [set yourself up](AGENTS.md#start-here). Then type these in the main folder of the copy that you attack, not in a clone of `main`. On every push to a pull request, GitHub runs all but the last three by itself.
+First [set yourself up](AGENTS.md#start-here). Then type these in the main folder of the copy that you attack, not in a clone of `main`. Once there’s a pull request, GitHub runs all but the last three by itself, on every push that changes code.
 
 | What it tries | Command | Needs | Takes |
 | --- | --- | --- | --- |
