@@ -6,9 +6,10 @@ pub const NAMELESS: u64 = 17;
 
 /// Where they are on Linux and on Macs, what's in there, their maker's own command, and what happens if a
 /// person agrees. All of it comes from `research/known-folders.md`. Agents ask for exactly the command that
-/// they read here. So there's none for Hugging Face and pnpm, because theirs often free nothing, or for Yarn, because
-/// another Yarn can answer. `HERE` is the folder on the page: a variable or a setting often names another one.
-priv const KNOWN: [(str, str, str, str); 34] = [
+/// they read here. So there's none for Hugging Face and pnpm, because theirs often free nothing, for Yarn, because
+/// another Yarn can answer, or for Playwright, because a program of the project can answer, or else it has to be downloaded first.
+/// `HERE` is the folder on the page, because a variable or a setting often names another one. `BESIDE` is the `bin` beside it.
+priv const KNOWN: [(str, str, str, str); 35] = [
     ("~/.npm", "npm's downloaded packages. \"npm ci\" brings packages back from here.", "cd / && npm cache clean --force --logs-max=0 --cache HERE", "deletes them, then npm needs the internet."),
     ("~/.cache/yarn|/usr/local/share/.cache/yarn|~/Library/Caches/Yarn", "Yarn's downloaded packages.", "", "the folder can go, then Yarn needs the internet."),
     ("~/.yarn/berry/cache", "Yarn's downloaded packages. Projects run right out of this folder.", "", "the folder can go, and those projects stand still until the next \"yarn install\"."),
@@ -16,8 +17,8 @@ priv const KNOWN: [(str, str, str, str); 34] = [
     ("~/.bun/install/cache", "Bun's downloaded packages.", "BUN_INSTALL_CACHE_DIR=HERE bun pm cache rm", "deletes them, then Bun needs the internet."),
     ("~/.cache/uv", "uv's downloaded Python packages.", "cd / && uv cache clean --cache-dir HERE", "deletes them, then uv needs the internet."),
     ("~/.cache/pip|~/Library/Caches/pip", "pip's downloaded Python packages.", "pip cache purge --cache-dir HERE", "deletes them, then pip needs the internet."),
-    ("~/miniconda3/pkgs|~/miniforge3/pkgs|~/anaconda3/pkgs|/opt/conda/pkgs", "conda's downloaded packages.", "CONDA_PKGS_DIRS=HERE HERE/bin/conda clean --packages --tarballs --index-cache --logfiles --yes", "deletes those that no environment uses, then conda needs the internet."),
-    ("~/.cache/go-build|~/Library/Caches/go-build", "Go's build cache.", "cd / && GOCACHE=HERE go clean -cache", "deletes it, and the next build makes it again."),
+    ("~/miniconda3/pkgs|~/miniforge3/pkgs|~/anaconda3/pkgs|/opt/conda/pkgs", "conda's downloaded packages.", "CONDA_PKGS_DIRS=HERE BESIDE/conda clean --packages --tarballs --index-cache --logfiles --yes", "deletes those that no environment uses, then conda needs the internet."),
+    ("~/.cache/go-build|~/Library/Caches/go-build", "Go's build cache. No build makes the test inputs from fuzzing in \"fuzz\" again.", "cd / && GOCACHE=HERE go clean -cache", "deletes what the next build makes again, but not \"fuzz\"."),
     ("~/.local/share/opencode/snapshot", "OpenCode's undo copies, even of files that git doesn't have.", "", ""),
     ("~/.claude/debug|~/Library/Caches/claude-cli-nodejs", "Claude Code's logs.", "", ""),
     ("~/Library/Application Support/Codex/Crashpad|~/Library/Application Support/com.openai.codex/web/Crashpad", "Codex's crash reports.", "", ""),
@@ -28,7 +29,8 @@ priv const KNOWN: [(str, str, str, str); 34] = [
     ("~/.gradle/caches", "Gradle's downloaded packages and build cache.", "", ""),
     ("/var/lib/docker|/var/lib/containerd|~/Library/Containers/com.docker.docker|~/Library/Group Containers/HUAQ24HBR6.dev.orbstack", "Docker's images, containers and data, maybe databases.", "docker builder prune -f", "deletes only leftovers of builds."),
     ("~/go/pkg/mod|/go/pkg/mod", "Go's downloaded packages.", "cd / && GOMODCACHE=HERE go clean -modcache", "deletes them, then Go needs the internet."),
-    ("~/.cache/ms-playwright|/ms-playwright|/opt/ms-playwright|/opt/pw-browsers|~/Library/Caches/ms-playwright", "Playwright's browsers.", "PLAYWRIGHT_BROWSERS_PATH=HERE npx --yes --logs-max=0 playwright uninstall --all", "deletes them, and \"npx playwright install\" in each project downloads them again."),
+    ("~/.cache/go-build/fuzz|~/Library/Caches/go-build/fuzz", "Test inputs that Go's fuzzing found. No build makes them again.", "", ""),
+    ("~/.cache/ms-playwright|/ms-playwright|/opt/ms-playwright|/opt/pw-browsers|~/Library/Caches/ms-playwright", "Playwright's browsers, maybe also logins.", "", "the browsers can go, then \"npx playwright install\" in each project downloads them again."),
     ("~/.cache/huggingface/hub", "AI models and datasets from Hugging Face.", "", "the folder can go. Then whatever is needed has to be downloaded again."),
     ("~/.cache/huggingface/lerobot", "Recordings made with LeRobot, maybe the only copy.", "", ""),
     ("~/.cargo/registry|~/.cargo/git|/usr/local/cargo/registry|/usr/local/cargo/git", "Cargo's downloaded packages.", "", ""),
@@ -45,25 +47,36 @@ priv const KNOWN: [(str, str, str, str); 34] = [
     ("~/Library/Developer/CoreSimulator|~/.android/avd", "Simulated phones and the data on them.", "", ""),
 ]
 
+/// Where somebody has their own things. A path is empty if there's no such folder.
+pub struct Home {
+    pub path: std.bytes.Bytes = std.bytes.Bytes.new(),
+    /// What `XDG_CACHE_HOME` names. Many programs keep there what's in `~/.cache` otherwise.
+    pub cache: std.bytes.Bytes = std.bytes.Bytes.new(),
+}
+
 /// What a folder is, if Hound knows it. The heading above it says that a person decides. A command alone looks like permission, and an agent that cleared
 /// npm's cache took away what the packages come back from. With "If they agree", one model asked in 10 of 10
 /// sessions, and without that line in 5 of 10.
-pub fn about(path: [u8], home: [u8], rows: u64 = 34) -> Option<str> {
-    let (place, is_theirs) = if home.len > 1 && inside(path, home) is .Some(rest) { ("~/${std.text.from_utf8_lossy(rest)}", false) }
-        // With `sudo`, it's in the home of somebody else. There, the command would clear another folder than this one.
+pub fn about(path: [u8], home: Home, rows: u64 = 35) -> Option<str> {
+    let (place, is_theirs) = if home.path.len() > 1 && inside(path, home.path) is .Some(rest) { ("~/${std.text.from_utf8_lossy(rest)}", false) }
+        // With `sudo`, it's in the home of somebody else, and the command would run as the wrong user.
         else if inside(path, std.bytes.of_str(HOMES)) is .Some(rest) { ("~${std.text.from_utf8_lossy(rest[std.bytes.find_byte(rest, 0, rest.len, '/')..rest.len])}", true) }
         else { (std.text.from_utf8_lossy(path), false) }
+    let cached = if !home.cache.is_empty() && inside(path, home.cache) is .Some(rest) { "~/.cache/${std.text.from_utf8_lossy(rest)}" } else { "" }
     for (places, what, command, does) in KNOWN[..rows] {
-        // With two condas, only the one beside `pkgs` clears that.
-        let how = if command.is_empty() { "" } else { "\"${swap(swap(command, "HERE", place), "pkgs/bin", "bin")}\" " }
-        if places.split("|").contains(place) { return .Some("$what${if does.is_empty() || (is_theirs && !how.is_empty()) { "" } else { "\n           If they agree, $how$does" }}") }
+        let is_cached = places.split("|").contains(cached)
+        if !is_cached && !places.split("|").contains(place) { continue }
+        // Never with `~`, because whoever types it can have another home. And of two condas, only the one beside `pkgs` clears that.
+        let parts = command.split("BESIDE").map { part => swap(part, "HERE", quoted(path)) }
+        let how = if command.is_empty() { "" } else { "\"${std.text.join(parts, quoted(under(around(path), b"bin")))}\" " }
+        return .Some("$what${if does.is_empty() || (is_theirs && !is_cached && !how.is_empty()) { "" } else { "\n           If they agree, $how$does" }}")
     }
     .None
 }
 
 /// The same for a part of it, and which folder it is. The closer somebody looks, the less the names on the list
 /// say. The command is for all of it, so a part comes without.
-pub fn warning(path: [u8], home: [u8], rows: u64 = 34) -> Option<(str, str)> {
+pub fn warning(path: [u8], home: Home, rows: u64 = 35) -> Option<(str, str)> {
     let folder = path
     while !folder.is_empty() {
         if about(folder, home, rows) is .Some(note) { return .Some((quoted(folder), if folder == path { note } else { note.split("\n")[0].clone() })) }

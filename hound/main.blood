@@ -74,12 +74,15 @@ priv fn answer(words: Vec<std.bytes.Bytes>) -> u8 needs { std.sys.Stdio, std.sys
     }
 
     let so_far = if is_all { " of ${size(used)}" } else { "" }
-    let found = look(disks, so_far, home.0, start.0, !typed.wants_clean || typed.unknown.is_some())
+    // By its own rules, only a full path counts in there.
+    let cache = try { folder_at(std.os.env_bytes("XDG_CACHE_HOME").filter({ path => path.view_of().starts_with(b"/") }) ?? std.bytes.Bytes.new(), guarded)?.0 } catch { std.os.Errno { .. } => std.bytes.Bytes.new() }
+    let mine = Home { path: home.0.clone(), cache: move cache }
+    let found = look(disks, so_far, mine, start.0, !typed.wants_clean || typed.unknown.is_some())
     // Whoever needs packages from here can be on any disk, such as an agent with a copy of its own in `/tmp`. But without a project, none can go. Who needs
     // a Cargo build only loses time without it, so for that one, Hound doesn't look through a whole machine if somebody named a folder.
     let (outs, stores): (Vec<(std.bytes.Bytes, Vec<std.bytes.Bytes>)>, Vec<std.bytes.Bytes>) = ([], [found.path(p) for p in found.node_modules()])
     found.add_links(mut outs)
-    if !aside.is_empty() && (stores.any({ s => project_of(around(s)).is_some() }) || (is_all && found.has_cargos())) { look(aside, found.so_far(so_far, home.0)).add_links(mut outs) }
+    if !aside.is_empty() && (stores.any({ s => project_of(around(s)).is_some() }) || (is_all && found.has_cargos())) { look(aside, found.so_far(so_far, mine)).add_links(mut outs) }
     // Whatever another Hound moves after the question who's running, this one can't judge. So it may only know
     // what was there before.
     let elsewhere = found.leftovers_elsewhere(start.0, guarded)
@@ -87,7 +90,7 @@ priv fn answer(words: Vec<std.bytes.Bytes>) -> u8 needs { std.sys.Stdio, std.sys
     let npm_cache = std.os.env_bytes("npm_config_cache") ?? std.os.env_bytes("NPM_CONFIG_CACHE") ?? npm_cache_in(home.0, settings, guarded)
     let npm_cache = if way(guarded, under(npm_cache, b"_cacache/content-v2")).is_some() { move npm_cache } else { std.bytes.Bytes.new() }
     let m = Machine { using: Map.new(), mounts: [], guarded, npm_cache, now: 0, full: Set.new(), named, is_wide, outs, stores, user: std.os.current_euid() ?? ~0 }
-    with_programs(m, if typed.wants_clean && typed.unknown.is_none() { [] } else { disks }, start.1.id) { now, gone => finish(mut found, elsewhere, m, now, gone, typed, start, disks, home.0, if is_all { seen } else { [] }, mut out) }
+    with_programs(m, if typed.wants_clean && typed.unknown.is_none() { [] } else { disks }, start.1.id) { now, gone => finish(mut found, elsewhere, m, now, gone, typed, start, disks, mine, if is_all { seen } else { [] }, mut out) }
 }
 
 /// Finds out how the machine `m` is now, and which deleted files on `disks` programs have open. Hands both to `then`. The first is `None` if the
@@ -136,7 +139,7 @@ priv const WHERE: str = "where there's a package-lock.json, but no node_modules"
 
 /// Decides about what was found, and about the leftovers `elsewhere`. Then it shows that, or deletes what may
 /// go. `rooms` are those of the disks, or none if nobody asked about all of them. Answers with the exit code.
-priv fn finish(mut found: Found, elsewhere: Vec<(std.bytes.Bytes, Row)>, known: Machine, now: Option<Machine>, gone: Vec<Gone>, typed: Typed, start: (std.bytes.Bytes, Entry), disks: Vec<Disk>, home: [u8], rooms: Vec<Room>, mut out: Out) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Process, std.os.Libc, Sys, std.tasks.Tasks } {
+priv fn finish(mut found: Found, elsewhere: Vec<(std.bytes.Bytes, Row)>, known: Machine, now: Option<Machine>, gone: Vec<Gone>, typed: Typed, start: (std.bytes.Bytes, Entry), disks: Vec<Disk>, home: Home, rooms: Vec<Room>, mut out: Out) -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Process, std.os.Libc, Sys, std.tasks.Tasks } {
     if found.has_image { out.say("What came with the image isn't listed. Deleting it frees nothing.\n") }
     let deleted = 0u64
     for g in gone { deleted += g.bytes }
@@ -248,7 +251,7 @@ priv fn finish(mut found: Found, elsewhere: Vec<(std.bytes.Bytes, Row)>, known: 
     let can_go = !goes.is_empty()
     let is_rest = can_go || !by_name.is_empty() || !busy.is_empty()
     // A look only at this folder is quick, and stays so.
-    let rest = if start.0 != b"/" && inside(home, m.named).is_some() { ", also who uses these from elsewhere, and then deletes them" } else { " and then deletes these" }
+    let rest = if start.0 != b"/" && inside(home.path, m.named).is_some() { ", also who uses these from elsewhere, and then deletes them" } else { " and then deletes these" }
     page.push(section(goes.map({ g => g.1.clone() }), 0, "\"$command\" checks again$rest without asking", ". Hound found nothing changed by hand in them,\nno program running in these projects, and no change there for at least an hour:"))
     if goes.any({ g => is_cargos(name_of(g.0)) }) { page.push(FINISHED) }
     page.push(section(move by_name, 0, "These stay", UNLESS))
