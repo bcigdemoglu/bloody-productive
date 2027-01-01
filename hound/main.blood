@@ -59,7 +59,7 @@ priv fn answer(words: Vec<std.bytes.Bytes>) -> u8 needs { std.sys.Stdio, std.sys
     if !typed.folders.is_empty() { if is_gos(start.0) { named.push_bytes(start.0) } else if project_of(start.0) is .Some(p) { named.push_bytes(p) } }
     // Whoever names a folder that isn't a project expects no more than without a name. Some keep their settings in git, right in their home folder.
     let is_wide = !is_all && inside(home.0, named).is_some()
-    let (disks, aside) = disks_for(start, here, move all, is_wide && typed.wants_clean)
+    let (disks, aside) = disks_for(start, here, move all, is_wide && typed.wants_clean, !typed.folders.is_empty())
     if is_apart { disks.push(Disk { path: home.0.clone(), room: room_at(home.0), is_minor: false, folders: [] }) }
     let used: u64 = 0
     // A container and the folders it shares are often on the same disk, which then counts once.
@@ -75,10 +75,11 @@ priv fn answer(words: Vec<std.bytes.Bytes>) -> u8 needs { std.sys.Stdio, std.sys
 
     let so_far = if is_all { " of ${size(used)}" } else { "" }
     let found = look(disks, so_far, home.0, start.0, !typed.wants_clean || typed.unknown.is_some())
-    // Whoever needs packages from here can be on any disk, such as an agent with a copy of its own in `/tmp`. But without a project, none can go.
+    // Whoever needs packages from here can be on any disk, such as an agent with a copy of its own in `/tmp`. But without a project, none can go. Who needs
+    // a Cargo build only loses time without it, so for that one, Hound doesn't look through a whole machine if somebody named a folder.
     let (outs, stores): (Vec<(std.bytes.Bytes, Vec<std.bytes.Bytes>)>, Vec<std.bytes.Bytes>) = ([], [found.path(p) for p in found.node_modules()])
     found.add_links(mut outs)
-    if !aside.is_empty() && stores.any({ s => project_of(around(s)).is_some() }) { look(aside, found.so_far(so_far, home.0)).add_links(mut outs) }
+    if !aside.is_empty() && (stores.any({ s => project_of(around(s)).is_some() }) || (is_all && found.has_cargos())) { look(aside, found.so_far(so_far, home.0)).add_links(mut outs) }
     // Whatever another Hound moves after the question who's running, this one can't judge. So it may only know
     // what was there before.
     let elsewhere = found.leftovers_elsewhere(start.0, guarded)
@@ -283,11 +284,12 @@ priv fn is_on(room: Room, path: [u8], disks: Vec<Disk>) -> bool {
 
 /// Which of all disks to look at to see all of the folder `start`, with only their folders in
 /// there. The one with the folder `here` is always one of them. On the others that it also answers, Hound only looks who needs packages from
-/// somewhere else. If it `is_wide`, that's everything around `start`.
-priv fn disks_for(start: (std.bytes.Bytes, Entry), here: (std.bytes.Bytes, Entry), move all: Vec<Disk>, is_wide: bool = false) -> (Vec<Disk>, Vec<Disk>) needs { Sys } {
+/// somewhere else. If it `is_wide`, that's everything around `start`. If somebody `has_named` that, it's what they get.
+priv fn disks_for(start: (std.bytes.Bytes, Entry), here: (std.bytes.Bytes, Entry), move all: Vec<Disk>, is_wide: bool = false, has_named: bool = false) -> (Vec<Disk>, Vec<Disk>) needs { Sys } {
     let is_all = start.0 == b"/"
-    // Once `/` is full, the big things on disks with lots of room would only hide what fills it.
-    let is_full = is_all && all.any { d => d.room.is_tight() && d.folders.any({ f => f.1.id.dev == start.1.id.dev }) }
+    // Once `/` or the disk that somebody works on is full, the big things on disks with lots of room would only hide what fills it. Any other one
+    // doesn't count, because an archive can be full for years.
+    let is_full = is_all && all.any { d => d.room.is_tight() && d.folders.any({ f => f.1.id.dev == start.1.id.dev || (f.1.id.dev == here.1.id.dev && !d.is_minor && !d.is_windows && !has_named) }) }
     let (found, aside, has_here): (Vec<Disk>, Vec<Disk>, bool) = ([], [], false)
     for d in move all {
         let is_here = d.folders.any { f => f.1.id.dev == here.1.id.dev }

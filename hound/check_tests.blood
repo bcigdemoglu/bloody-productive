@@ -598,6 +598,17 @@ for copy in one two; do for i in {1..150}; do mkdir -p same/.git/worktrees/$$cop
             m.using.insert(if path == "idle" { id_of("$a/idle")? } else { named(std.bytes.of_str("$a/$path")) }, "node (process 4711)")
             assert "$path, $is_asked: ${m.says(a, "shop")}" == "$path, $is_asked: $answer"
         }
+        // However deep such a drive is, whoever works there counts. Hound notes their names only as far down as it looks for projects.
+        for (deep, by) in [(10u64, "name"), (10, "link"), (DEEP + 20, "name"), (DEEP + 20, "link")] {
+            let (m, far) = (quiet_machine(a, 200), "$a/far${"/d".repeat(deep)}")
+            let _ = bash("mkdir -p '$far' '$a/borrower'; ln -sfn '$far/shop/node_modules' '$a/borrower/node_modules'")?
+            m.guarded.push(bytes_of(far))
+            m.mounts.push(Mount { path: bytes_of(far), is_far: true })
+            add_link(mut m.links, m.guarded, std.bytes.of_str("$a/borrower/node_modules"))
+            let who: Vec<FileId> = if by == "link" { [id_of("$a/borrower")?] } else { names_of(std.bytes.of_str("$far/shop/src"), DEEP) }
+            for id in who { m.using.insert(id, "node (process 4711)") }
+            assert "$deep, $by: ${m.says(a, "shop")}" == "$deep, $by: $STRANGER"
+        }
         // A drive whose server is this machine itself can show only the project, or a part of it. Only its source tells, and which folder of that it is.
         let _ = bash("cp -R '$a/shop' '$a/my shop'")?
         for (project, source, part, answer) in [
@@ -674,6 +685,8 @@ test "git knows every copy of a project, wherever it is and however it borrows t
             ("mv node_modules ../out; ln -s ../out/node_modules .; mv .git ../sub; git config -f ../sub/config core.worktree ../shop; echo gitdir: ../sub > .git; echo gitdir: ../sub/worktrees/out > ../out/.git", "out", "shop", "", STRANGER),
             // This one is on a drive that nobody asked about.
             ("", "shop", "", "out", UNSURE), ("", "shop", "out", "out", STRANGER),
+            // So is this one, and what git keeps for both of them is 170 folders down. Only what's this copy's own is still here.
+            ("deep=$$PWD/../sub$$(printf '/d%.0s' {1..170}); mkdir -p $$deep; mv .git $$deep/git; mkdir .git; cp $$deep/git/{HEAD,index} .git; echo $$deep/git > .git/commondir; echo gitdir: $$deep/git/worktrees/out > ../out/.git; git status > /dev/null", "shop", "", "out", UNSURE),
             // Or only its packages are, such as links to these.
             ("mkdir ../out/node_modules; ln -s ../../shop/node_modules/ms ../out/node_modules", "shop", "out", "out/node_modules", STRANGER), ("mkdir ../out/node_modules; ln -s ../../shop/node_modules/ms ../out/node_modules", "shop", "", "out/node_modules", "goes"),
             // Or git's folder for something in the project is.
@@ -978,15 +991,15 @@ test "whoever borrows from more than 150 folders down can be anybody" {
         defer { std.r#test.TempDir.close_quiet(move t) }
         let a = t.path().clone()
         make_shop(a, "")?
-        for (deep, answer) in [(100u64, STRANGER), (DEEP, UNSURE)] {
+        for (deep, other) in [(100u64, STRANGER), (DEEP, UNSURE)] {
             let far = "$a/far$deep${"/d".repeat(deep)}"
             let _ = bash("mkdir -p '$far/node_modules/foo' '$a/third$deep/node_modules'; git init -q '$a/far$deep'; ln -s '$a/shop' '$far/node_modules'; ln -s '$far/node_modules/foo' '$a/third$deep/node_modules'")?
             // Somebody works in the project that this folder belongs to, or in one that borrows from there.
-            for user in ["$a/far$deep", "$a/third$deep"] {
+            for (user, answer) in [("$a/far$deep", other.clone()), ("$a/third$deep", STRANGER)] {
                 let m = quiet_machine(a, 200)
                 for link in ["$far/node_modules/shop", "$a/third$deep/node_modules/foo"] { add_link(mut m.links, m.guarded, std.bytes.of_str(link)) }
                 m.using.insert(id_of(user)?, "node (process 4711)")
-                assert "$deep: ${m.says(a, "shop")}" == "$deep: $answer"
+                assert "$user: ${m.says(a, "shop")}" == "$user: $answer"
             }
         }
     }
