@@ -63,4 +63,4 @@ It came from `bcigdemoglu` on December 29, 2026, before the first release. Never
 
 ## If something dangerous is out
 
-Do the “take it back” of npm, Homebrew and the release, in that order. Hound never goes online, so machines that already have it keep it. Warn them with [an advisory](https://github.com/bloody-productive/bloody-productive/security/advisories/new), then release a fixed one.
+First stop [Hound release](https://github.com/bloody-productive/bloody-productive/actions/workflows/hound-release.yml) and [Hound again](https://github.com/bloody-productive/bloody-productive/actions/workflows/hound-again.yml) if they’re still at work, or npm can get it later. Then do the “take it back” of npm, Homebrew and the release, in that order. Hound never goes online, so machines that already have it keep it. Warn them with [an advisory](https://github.com/bloody-productive/bloody-productive/security/advisories/new), then release a fixed one.
