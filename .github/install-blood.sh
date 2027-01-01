@@ -70,9 +70,9 @@ trap 'exit 1' HUP INT TERM
 if ! is_there && ! [ -x "$place/blood" ]; then
   file=blood-$version-$build.tar.gz
   echo "Downloading Blood $version, 130 MB."
-  # By itself, curl doesn't try again if the connection breaks off.
+  # Curl's own `--retry` doesn't help if the connection breaks off.
   pause=5
-  until curl -fsSL --connect-timeout 10 --retry 3 -o "$new/$file" \
+  until curl -fsSL --connect-timeout 10 -o "$new/$file" \
     "https://github.com/anomalyco/blood/releases/download/v$version/$file"; do
     [ "$pause" -lt 20 ] || stop "That didn't work. Blood comes from github.com, which sends us on to release-assets.githubusercontent.com.
 If your harness cuts off the internet once it's set up, then this script belongs into its setup."
