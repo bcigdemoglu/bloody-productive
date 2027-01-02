@@ -31,7 +31,7 @@ test "every guess is a look, and only a look" {
         provide { std.sys.Env.Test, std.sys.Stdio.Capture } {
             let page = hound(a)?
             // The first line can change any time, and says more if the disk here is nearly full.
-            let list = "\n\nHound leaves all of $a alone, 94 MB. A person decides what goes. Biggest first:\n    88 MB  $a/shop/node_modules    isn't in a git project\n   3.9 MB  $a/shop/src/x\n   1.5 MB  everything else\n\n"
+            let list = "\n\nHound leaves all of $a alone, 94 MB. A person decides what goes. Biggest first:\n    88 MB  $a/shop/node_modules    isn't in a git project\n   3.9 MB  $a/shop/src/x\n   1.5 MB  $a/file\n\n"
             let closer = "Look everywhere: hound\nNext: ask a person which of these can go.\n"
             assert page.contains(" usable on ") && page.ends_with("$list${closer}0")
             for look in ["scan", "explain", "inspect", "--dry-run"] {
@@ -96,6 +96,20 @@ test "after npx, every page with a command ends with what to type instead of hou
     }
 }
 
+test "a rest that's only one thing has its name, but not if other lines are missing" {
+    provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        let a = t.path().clone()
+        let _ = bash("cd '$a' && mkdir -p {1..10}/node_modules && for i in {1..10}; do fallocate -l 20000K $$i/node_modules/x; done && fallocate -l 2510K x")?
+        provide { std.sys.Env.Test, std.sys.Stdio.Capture } {
+            assert hound(a)?.contains("/node_modules    isn't in a git project\n   2.5 MB  $a/x\n\n")
+            let _ = bash("cd '$a' && mkdir -p 11/node_modules && fallocate -l 20000K 11/node_modules/x")?
+            assert hound(a)?.contains("/node_modules    isn't in a git project\n    22 MB  everything else\n\n")
+        }
+    }
+}
+
 test "the closer somebody looks, the warning stays" {
     provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
         let t = std.r#test.TempDir.with_prefix("hound")?
@@ -106,7 +120,7 @@ test "the closer somebody looks, the warning stays" {
             std.sys.Env.TestControl.set("HOME", a)
             let models = "AI models and datasets from Hugging Face.\n"
             let agree = "           If they agree, the folder can go. Then whatever is needed has to be downloaded again.\n"
-            assert hound(a)?.contains("  $a/.cache/huggingface/hub    $models           4.9 MB of that is one file: $a/.cache/huggingface/hub/models--a/x\n$agree")
+            assert hound(a)?.contains("  $a/.cache/huggingface/hub    $models           4.9 MB of that is one file: models--a/x\n$agree")
             for (folder, known, what) in [
                 (".cache/huggingface/hub", ".cache/huggingface/hub", "$models${agree.replace("they agree", "a person agrees")}"), (".cache/huggingface/hub/models--a", ".cache/huggingface/hub", models),
                 // All its parts are small, so the list has only the folder itself.
@@ -122,6 +136,11 @@ test "the closer somebody looks, the warning stays" {
             // No name in there says anything, so whoever looks for something to clear finds more in the next one.
             let _ = bash("cd '$a/.npm' && mkdir -p _cacache/index-v5 && fallocate -l 9000K _cacache/x && for i in $$(seq 60); do fallocate -l 100K _cacache/index-v5/$$i; done")?
             assert hound(a)?.contains("\nLook closer: hound $a/.codex/sessions\n") && hound("$a/.npm")?.contains("\nLook everywhere: hound\n")
+            // Here, the page has the name of the only file in `hub`, and npm's cache is too small for a line of its own.
+            let _ = bash("cd '$a' && mkdir -p two/.npm two/.cache/huggingface/hub/a && fallocate -l 100000K two/x && fallocate -l 5000K two/.cache/huggingface/hub/a/x && for i in $$(seq 60); do fallocate -l 100K two/.npm/$$i; done")?
+            std.sys.Env.TestControl.set("HOME", "$a/two")
+            assert hound("$a/two")?.ends_with("\n    98 MB  $a/two/x\n    11 MB  everything else\n           Also in there, and hound FOLDER shows what a person can clear: $a/two/.npm (5.9 MB)\n\nLook everywhere: hound\nNext: ask a person which of these can go.\n0")
+            assert hound("$a/two/.cache")?.contains("\nLook everywhere: hound\n")
         }
     }
 }
@@ -173,10 +192,10 @@ test "nobody has to look closer at a project if the page says what most of it is
         let a = t.path().clone()
         let _ = bash("cd '$a' && mkdir -p shop/build data && for i in {1..60}; do fallocate -l 100K shop/build/$$i; fallocate -l 50K data/$$i; done && git init -q shop && fallocate -l 1000K shop/a && git -C shop add a")?
         provide { std.sys.Env.Test, std.sys.Stdio.Capture } {
-            for (change, closer) in [("", "Look closer: hound $a/data"), ("fallocate -l 9000K shop/b && git -C shop add b", "Look closer: hound $a/shop"), ("mv shop/b b && mv data/* shop/build", "Look everywhere: hound")] {
+            for (change, closer) in [("", "Look closer: hound $a/data"), ("fallocate -l 9000K shop/b && git -C shop add b", "Look closer: hound $a/data"), ("fallocate -l 900K shop/c && fallocate -l 900K shop/d && git -C shop add c d", "Look closer: hound $a/shop"), ("mv shop/b b && mv data/* shop/build", "Look everywhere: hound")] {
                 let _ = bash("cd '$a'; $change")?
                 let page = hound(a)?
-                assert page.contains("  $a/shop\n           Not in git, so built, downloaded, or the only copy: build (") || page.contains(" of that is one file: $a/shop/b\n           Not in git, so built, downloaded, or the only copy: build (5.9 MB)\n")
+                assert page.contains("  $a/shop\n           Not in git, so built, downloaded, or the only copy: build (") || page.contains(" of that is one file: b\n           Not in git, so built, downloaded, or the only copy: build (5.9 MB)\n")
                 assert page.contains("\n$closer\nNext: ask a person which of these can go.\n0")
             }
         }
@@ -281,6 +300,15 @@ test "whoever misses something on the page learns where it can be" {
                 assert page.contains("${docker}Left out unless you name one, because macOS may ask a person first: $a/me/Library/Containers (may hold Docker's images, containers and data), /nas\n90 GB more are in use. That can be in folders Hound left out or couldn't open, in snapshots such as Time Machine's, or in deleted files that a program still has open.\n")
             } else {
                 assert page.contains("${docker}Left out unless you name one, because drives like these can hang: /nas\n90 GB more are in use. That can be in folders Hound couldn't open or only opens when named, outside this container, in snapshots, or in deleted files that a program still has open.\n")
+            }
+            // Whoever names a folder doesn't miss what lies somewhere else. But for a cleaning, Hound can look everywhere who needs the packages.
+            m.guarded = [bytes_of("/nas"), bytes_of("/srv/x/nas")]
+            for (words, is_wide, says) in [("/srv/x", false, "/srv/x/nas"), ("/srv/x", true, "/srv/x/nas"), ("clean /srv/x", false, "/srv/x/nas"), ("clean /srv/x", true, if std.os.target() is .MacOs { "/srv/x/nas" } else { "/nas, /srv/x/nas" })] {
+                let (out, found) = (Out {}, Found { places: [place(0, "/srv/x"), place(0, "/srv/x")], closed: [] })
+                m.is_wide = is_wide
+                std.sys.Stdio.CaptureControl.clear_stdout()
+                let _ = finish(mut found, [], m, .Some(m.clone()), [], understand([bytes_of(w) for w in words.split(" ")]) { _w => true }, folder("/srv/x", 1), [], Home {}, [], mut out)
+                assert "$words $is_wide ${std.sys.Stdio.CaptureControl.stdout_text()?.split("Left out unless you name one, because ")[1].split("\n")[0].split(": ")[1]}" == "$words $is_wide $says"
             }
         }
     }

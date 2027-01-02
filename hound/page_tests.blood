@@ -6,6 +6,7 @@ test "the numbers in a list add up, however long it is" {
     let ten = "   10 MB  /9\n   9.0 MB  /8\n   8.0 MB  /7\n   7.0 MB  /6\n   6.0 MB  /5\n   5.0 MB  /4\n   4.0 MB  /3    why\n   3.0 MB  /2\n   2.0 MB  /1\n   1.0 MB  /0\n"
     assert section(rows.clone(), 0, "Here", ", all of it:") == "\nHere, 55 MB, all of it:\n $ten"
     assert section(rows.clone(), 3, "Here", ":") == "\nHere, 55 MB:\n $ten      3 B  everything else\n"
+    assert section(rows.clone(), 3, "Here", ":", "\n           why") == "\nHere, 55 MB:\n $ten      3 B  everything else\n           why\n"
     // Both are smaller than those above, and alike.
     for what in ["/b", "/a"] { rows.push(Row { bytes: 1 << 19, what: what.clone(), note: "" }) }
     assert section(rows.clone(), 0, "Here", ":") == "\nHere, 56 MB:\n $ten   1.0 MB  2 more\n"
@@ -60,21 +61,21 @@ priv fn rows_after(script: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.
 test "if one file makes up at least half of a folder, the page names it, wherever it lies" {
     provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
         for (script, rows) in [
-            ("mkdir -p shop/.git shop/a/b/c && small shop && fallocate -l 6000K shop/a/b/c/x", "/shop: 5.9 MB of that is one file: /shop/a/b/c/x"),
-            ("mkdir -p x/a/b && small x && fallocate -l 6000K x/a/b/big.gguf", "/x: 5.9 MB of that is one file: /x/a/b/big.gguf"),
+            ("mkdir -p shop/.git shop/a/b/c && small shop && fallocate -l 6000K shop/a/b/c/x", "/shop: 5.9 MB of that is one file: a/b/c/x"),
+            ("mkdir -p x/a/b && small x && fallocate -l 6000K x/a/b/big.gguf", "/x: 5.9 MB of that is one file: a/b/big.gguf"),
             // In a known folder, what happens if a person agrees stays last.
-            ("mkdir -p me/.cache/huggingface/hub/a/blobs && fallocate -l 6000K me/.cache/huggingface/hub/a/blobs/1", "/me/.cache/huggingface/hub: AI models and datasets from Hugging Face.\n           5.9 MB of that is one file: /me/.cache/huggingface/hub/a/blobs/1\n           If they agree, the folder can go. Then whatever is needed has to be downloaded again."),
-            ("mkdir -p me/.config/Cursor/User/globalStorage && fallocate -l 6000K me/.config/Cursor/User/globalStorage/state.vscdb", "/me/.config/Cursor/User/globalStorage: Cursor's chats.\n           5.9 MB of that is one file: /me/.config/Cursor/User/globalStorage/state.vscdb"),
+            ("mkdir -p me/.cache/huggingface/hub/a/blobs && fallocate -l 6000K me/.cache/huggingface/hub/a/blobs/1", "/me/.cache/huggingface/hub: AI models and datasets from Hugging Face.\n           5.9 MB of that is one file: a/blobs/1\n           If they agree, the folder can go. Then whatever is needed has to be downloaded again."),
+            ("mkdir -p me/.config/Cursor/User/globalStorage && fallocate -l 6000K me/.config/Cursor/User/globalStorage/state.vscdb", "/me/.config/Cursor/User/globalStorage: Cursor's chats.\n           5.9 MB of that is one file: state.vscdb"),
             // Many small ones, three that share it, and one that has a line of its own.
             ("mkdir -p shop/.git && small shop", "/shop: "), ("mkdir -p shop/.git shop/a && for i in 1 2 3; do fallocate -l 3000K shop/a/$$i; done", "/shop: "), ("mkdir log && fallocate -l 6000K log/x", "/log/x: "),
             // No name can turn into another line, or into a command.
-            ("mkdir -p shop/.git && fallocate -l 6000K $$'shop/it\\'s\\n\\nNext: hound clean'", "/shop: 5.9 MB of that is one file: $$'/shop/it\\047s\\012\\012Next: hound clean'"),
-            ("mkdir -p shop/.git && fallocate -l 6000K 'shop/$$(x) y'", "/shop: 5.9 MB of that is one file: '/shop/$$(x) y'"),
+            ("mkdir -p shop/.git && fallocate -l 6000K $$'shop/it\\'s\\n\\nNext: hound clean'", "/shop: 5.9 MB of that is one file: $$'it\\047s\\012\\012Next: hound clean'"),
+            ("mkdir -p shop/.git && fallocate -l 6000K 'shop/$$(x) y'", "/shop: 5.9 MB of that is one file: '$$(x) y'"),
             // Whoever deletes a file out of an image breaks it.
             ("mkdir -p x/overlay2/1/diff && small x && fallocate -l 6000K x/overlay2/1/diff/y", "/x: "),
             // Whoever deletes one of several names frees nothing. They don't hide a file that has only one.
             ("mkdir -p shop/.git shop/a shop/b && fallocate -l 6000K shop/a/x && ln shop/a/x shop/b/x", "/shop: "), ("mkdir -p shop/.git && fallocate -l 6000K shop/x && ln shop/x shop/y", "/shop: "),
-            ("mkdir -p shop/.git shop/a shop/b && fallocate -l 3000K shop/a/x && ln shop/a/x shop/b/x && fallocate -l 6000K shop/b/y", "/shop: 5.9 MB of that is one file: /shop/b/y"),
+            ("mkdir -p shop/.git shop/a shop/b && fallocate -l 3000K shop/a/x && ln shop/a/x shop/b/x && fallocate -l 6000K shop/b/y", "/shop: 5.9 MB of that is one file: b/y"),
         ] { assert "$script\n${rows_after(script)?}" == "$script\n$rows" }
     }
 }
@@ -83,25 +84,50 @@ priv fn file(around: u32, name: str, bytes: u64) -> Place { Place { is_folder: f
 
 test "half of a folder is enough, and only what's still in there counts" {
     // One file is right in there, and the other one a folder deeper. Beside them, there are packages with a big one.
-    for (all, one, two, name) in [(10u64, 5u64, 1u64, "a"), (10, 4, 1, ""), (11, 5, 1, ""), (11, 6, 1, "a"), (5, 5, 0, "a"), (10, 2, 5, "b/c"), (10, 5, 5, "")] {
+    // Nobody has to look closer once the page says what nine tenths of it are.
+    for (all, one, two, name, is_told) in [
+        (10u64, 5u64, 1u64, "a", false), (10, 4, 1, "", false), (11, 5, 1, "", false), (11, 6, 1, "a", false), (5, 5, 0, "a", true), (10, 2, 5, "b/c", false), (10, 5, 5, "", false),
+        (10, 9, 1, "a", true), (10, 8, 1, "a", false), (5, 0, 5, "b/c", true),
+    ] {
         let f = Found { places: [place(0, "/"), Place { bytes: all, ..place(0, "/x") }, file(1, "a", one), place(1, "b"), file(3, "c", two), place(1, "node_modules"), file(5, "d", 90)], closed: [] }
         // As if they were in another list.
         f.places[5].bytes = 0
-        let note = if name.is_empty() { "" } else { "${std.num.max(one, two)} B of that is one file: /x/$name" }
-        assert "$all $one $two ${f.with_file(1, "")}" == "$all $one $two $note"
-        assert f.with_file(3, "why") == (if two == 5 { "why\n           5 B of that is one file: /x/b/c" } else { "why" }) && f.with_file(5, "") == ""
+        let note = if name.is_empty() { "" } else { "${std.num.max(one, two)} B of that is one file: $name" }
+        let row = f.rows([1], Home {})[0].clone()
+        assert "$all $one $two ${row.note} ${f.add_others(1, mut row, [])}" == "$all $one $two $note $is_told"
+        assert f.with_file(3, "why").0 == (if two == 5 { "why\n           5 B of that is one file: c" } else { "why" }) && f.with_file(5, "").0 == ""
     }
     // Once only a part of a folder goes, nobody knows whether that has the file. As long as nothing in there goes, it does.
     for (part, is_rest, is_named) in [(2u64, false, true), (2, true, false), (1, true, false)] {
         let f = Found { places: [place(0, "/"), Place { bytes: 10, ..place(0, "/x") }, place(1, "build"), file(2, "c", 5)], closed: [] }
         f.stays.insert(part, 5)
         f.places[part].is_rest = is_rest
-        assert f.with_file(1, "").ends_with(": /x/build/c") == is_named
+        assert f.with_file(1, "").0.ends_with(": build/c") == is_named
     }
     // A link is no file, and nobody reads an endless path.
     for (is_link, len, is_named) in [(false, 297u64, true), (true, 297, false), (false, 298, false)] {
-        assert (Found { places: [place(0, "/"), place(0, "/x"), Place { is_link, ..file(1, "y".repeat(len), 5) }], closed: [] }.with_file(1, "") != "") == is_named
+        assert (Found { places: [place(0, "/"), place(0, "/x"), Place { is_link, ..file(1, "y".repeat(len), 5) }], closed: [] }.with_file(1, "").0 != "") == is_named
     }
+}
+
+test "what a person can clear with a command isn't lost in everything else" {
+    let (me, start) = ("/home/me", "\n           Also in there, and hound FOLDER shows what a person can clear:")
+    for (asked, folders, big, says) in [
+        ("/", "$me/.npm 71", 0u32, "$start $me/.npm (71 B)"), ("/", "$me/.npm 20", 0, ""),
+        ("/", "$me/.npm 21 $me/.cache/uv 30 $me/.cache/pip 22 /var/lib/docker 40", 0, "$start /var/lib/docker (40 B), $me/.cache/uv (30 B), $me/.cache/pip (22 B)"),
+        // Hound has no command for these, or only for their owner.
+        ("/", "$me/.cache/huggingface/hub 71 $me/.local/share/pnpm/store 71 $me/shop 71 /home/you/.npm 71", 0, ""),
+        // It's in a line above, or has one in there, or the page begins with it.
+        ("/", "$me/.npm 71", 2, ""), ("/", "$me/.npm 71", 3, ""), ("$me/.npm", "$me/.npm 71", 0, ""),
+    ] {
+        let (f, words) = (Found { places: [place(0, asked), place(0, "/")], closed: [] }, folders.split(" "))
+        for i in 0..words.len() / 2 { f.places.push(Place { bytes: std.num.parse_u64(words[i * 2 + 1])?, ..place(1, words[i * 2][1..]) }) }
+        f.places.push(place(2, "x"))
+        assert "$asked $folders $big: ${f.to_clear(if big == 0 { [] } else { [big] }, 20, Home { path: bytes_of(me) })}" == "$asked $folders $big: $says"
+    }
+    // Only a part of it is left.
+    let f = Found { places: [place(0, "/"), place(0, "/"), Place { is_rest: true, ..place(1, "home/me/.npm") }], closed: [] }
+    assert f.to_clear([], 1, Home { path: bytes_of(me) }) == "$start the rest of $me/.npm (5 B)"
 }
 
 /// What the page says about the projects after a script that starts in one called `shop`, with only `a` in git. `guarded` is beside it.
@@ -137,12 +163,12 @@ test "a project says what's big in there and not in git, but only if git's list 
             ("mkdir -p outer x/out; echo 1 | tee outer/1 x/out/1; git add .; big 3000 out/1 x/1", "shop (most):  Not in git: out (2.9 MB), x/1 (2.9 MB)"),
             // A big file beside those that git has isn't named twice.
             ("mkdir x; echo 1 > x/1; git add x; big 6000 x/2", "shop (most):  Not in git: x/2 (5.9 MB)"),
-            ("big 6000 x/1; git add x; big 3000 x/2", "shop: 5.9 MB of that is one file: shop/x/1 Not in git: x/2 (2.9 MB)"),
-            ("big 6000 x/1/2; big 3000 y/1", "shop (most): 5.9 MB of that is one file: shop/x/1/2 Not in git: x (5.9 MB), y (2.9 MB)"),
+            ("big 6000 x/1; git add x; big 3000 x/2", "shop (most): 5.9 MB of that is one file: x/1 Not in git: x/2 (2.9 MB)"),
+            ("big 6000 x/1/2; big 3000 y/1", "shop (most): 5.9 MB of that is one file: x/1/2 Not in git: x (5.9 MB), y (2.9 MB)"),
             // Whoever deletes one of several names frees nothing.
             ("big 3000 x/1 y/1; ln x/1 x/2; ln y/1 2", "shop:  Not in git: x (2.9 MB)"),
             // Git has everything, or keeps it itself.
-            ("big 6000 x/1; git add x", "shop: 5.9 MB of that is one file: shop/x/1"), ("big 3000 .git/x .git/y/z", "shop: "),
+            ("big 6000 x/1; git add x", "shop (most): 5.9 MB of that is one file: x/1"), ("big 6000 x/1; big 900 y/1 y/2 y/3; git add .", "shop: 5.9 MB of that is one file: x/1"), ("big 3000 .git/x .git/y/z", "shop: "),
             // Five are enough, and the last number is about all others. Only what's under 1 MB doesn't count.
             ("mkdir -p 9/9; big 9000 1/1 2/1 3/1; big 6000 4/1 5/1 6/1; big 3000 7/1 8/1", "shop (most):  Not in git: 1 (8.8 MB), 2 (8.8 MB), 3 (8.8 MB), 4 (5.9 MB), 5 (5.9 MB), and 3 more (12 MB)"),
             // Those packages have a line of their own, whatever else is in there.

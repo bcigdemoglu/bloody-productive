@@ -22,8 +22,9 @@ pub fn Out.end(mut out: Out, code: u8) -> u8 needs { std.sys.Stdio, std.sys.Env 
 }
 
 /// A line in a list: how much something takes, what it is, and what to say about it. Whatever isn't in its
-/// place or isn't whole any more `needs_line`, so that somebody finds it however small it is. Some of that `is_left` by a stopped Hound.
-pub struct Row { pub bytes: u64, pub what: str, pub note: str, pub needs_line: bool = false, pub is_left: bool = false }
+/// place or isn't whole any more `needs_line`, so that somebody finds it however small it is. Some of that `is_left` by a stopped Hound. If the note
+/// says that most of it is one file, that's `file`.
+pub struct Row { pub bytes: u64, pub what: str, pub note: str, pub needs_line: bool = false, pub is_left: bool = false, pub file: u32 = 0 }
 
 /// What several of them take together.
 pub fn total(rows: Vec<Row>) -> u64 {
@@ -49,8 +50,8 @@ pub fn arrange<T>(mut all: Vec<T>, before: |T, T| -> bool) {
 
 /// A list, biggest first and with ten lines at most, plus those that need one. A stranger's archive can have thousands of folders that look like what a
 /// stopped Hound left, so a hundred of these have to do. The last line says how much more there is, so the numbers always add up. The heading has them all between `before` and `after`. `extra`
-/// is what takes room without being in `rows`.
-pub fn section(move rows: Vec<Row>, extra: u64, before: str, after: str) -> str {
+/// is what takes room without being in `rows`, and `note` is about that.
+pub fn section(move rows: Vec<Row>, extra: u64, before: str, after: str, note: str = "") -> str {
     let left = total(rows) + extra
     if left == 0 && rows.is_empty() { return "" }
     let text = "\n$before, ${size(left)}$after\n"
@@ -62,7 +63,7 @@ pub fn section(move rows: Vec<Row>, extra: u64, before: str, after: str) -> str 
         text.push(line(rows[i]))
         left -= rows[i].bytes
     }
-    if left > 0 || more > 0 { text.push(line(if extra == 0 { Row { bytes: left, what: "$more more", note: "" } } else { Row { bytes: left, what: "everything else", note: "" } })) }
+    if left > 0 || more > 0 { text.push(line(if extra == 0 { Row { bytes: left, what: "$more more", note: "" } } else { Row { bytes: left, what: "everything else", note: note.clone() } })) }
     text
 }
 
@@ -79,17 +80,35 @@ pub fn Found.rows(f: Found, big: Vec<u32>, home: Home) -> Vec<Row> {
     for p in big {
         let it = f.places[p.to_u64()]
         let path = f.path(p)
-        let what = if !it.name.is_empty() { "${if it.is_rest { "the rest of " } else { "" }}${quoted(path)}" }
+        let what = if !it.name.is_empty() { f.named(p) }
             else { "files with several names${if it.around == 0 { "" } else { " in ${quoted(f.path(it.around))}" }} ($SHARED). Deleting only one of them frees nothing." }
         // A part of a known folder only gets here if it's on a disk of its own, such as Docker's volumes.
-        rows.push(Row { bytes: it.bytes, what, note: f.with_file(p, if !is_said && warning(path, home) is .Some((_, note)) { note } else { "" }) })
+        let (note, file) = f.with_file(p, if !is_said && warning(path, home) is .Some((_, note)) { note } else { "" })
+        rows.push(Row { bytes: it.bytes, what, note, file })
     }
     rows
 }
 
+priv fn Found.named(f: Found, place: u32) -> str { "${if f.places[place.to_u64()].is_rest { "the rest of " } else { "" }}${quoted(f.path(place))}" }
+
+/// The biggest known folders that lie in none of the places in `big`, for the line with everything else: those bigger than `small` that a person can
+/// clear with a command. Whoever asks about one of them sees it.
+pub fn Found.to_clear(f: Found, big: Vec<u32>, small: u64, home: Home) -> str {
+    let all: Vec<u32> = []
+    for i in 1..f.places.len() {
+        let p = i.to_u32()
+        if f.places[i].bytes <= small || !f.places[i].is_folder || big.any({ b => f.is_in(p, b) || f.is_in(b, p) }) { continue }
+        let path = f.path(p)
+        if path != f.places[0].name.view_of() && about(path, home) is .Some(note) && note.contains("If they agree, \"") { all.push(p) }
+    }
+    f.arrange_by_size(mut all)
+    all.truncate(3)
+    if all.is_empty() { "" } else { "\n           Also in there, and hound FOLDER shows what a person can clear: ${std.text.join(all.map({ p => "${f.named(p)} (${size(f.places[p.to_u64()].bytes)})" }), ", ")}" }
+}
+
 /// `note`, and which file makes up at least half of that `folder`, if one does. It can't be one from another list. Where only a part went there,
-/// nobody knows whether that has it. Without one of its files, an image is broken. And nobody reads an endless path.
-pub fn Found.with_file(f: Found, folder: u32, note: str) -> str {
+/// nobody knows whether that has it. Without one of its files, an image is broken. And nobody reads an endless path. It also answers with that file, or 0.
+pub fn Found.with_file(f: Found, folder: u32, note: str) -> (str, u32) {
     let (all, file) = (f.places[folder.to_u64()].bytes, 0u64)
     for i in folder.to_u64() + 1..f.places.len() {
         let it = f.places[i]
@@ -104,31 +123,35 @@ pub fn Found.with_file(f: Found, folder: u32, note: str) -> str {
         if at == folder { file = if file == 0 { i } else { 0 } }
     }
     let path = f.path(file.to_u32())
-    if path.is_empty() || path.len() > 300 || is_in_container(path) { return note.clone() }
+    if path.is_empty() || path.len() > 300 || is_in_container(path) { return (note.clone(), 0) }
     // What happens if a person agrees is about the whole folder, so it stays last.
     let end = note.find("\n") ?? note.len()
-    "${note[..end]}${if note.is_empty() { "" } else { "\n           " }}${f.as_one_file(file.to_u32())}${note[end..]}"
+    ("${note[..end]}${if note.is_empty() { "" } else { "\n           " }}${f.as_one_file(file.to_u32(), folder)}${note[end..]}", file.to_u32())
 }
 
-priv fn Found.as_one_file(f: Found, file: u32) -> str { "${size(f.places[file.to_u64()].bytes)} of that is one file: ${quoted(f.path(file))}" }
+priv fn Found.as_one_file(f: Found, file: u32, folder: u32) -> str { "${size(f.places[file.to_u64()].bytes)} of that is one file: ${f.part(file, folder)}" }
 
-/// Adds to the `row` of the project `place` that git has nothing of these `others`, and answers whether those that it names are most of it. If not, a closer look shows more. Once the rest of them comes to less
+/// The path of `place`, seen from the `folder` in the same line.
+priv fn Found.part(f: Found, place: u32, folder: u32) -> str { quoted(inside(f.path(place), f.path(folder)) ?? b"") }
+
+/// Adds to the `row` of the project `place` that git has nothing of these `others`, and answers whether those that it names are most of it, or nine tenths with the one file in the note. If not, a closer look shows more. Once the rest of them comes to less
 /// than a fiftieth of the project, it isn't worth a word. No file is named twice.
 pub fn Found.add_others(f: Found, place: u32, mut row: Row, others: Vec<u32>) -> bool {
     let (left, told, start) = (0u64, 0u64, "\n           Not in git, so built, downloaded, or the only copy: ")
     for o in others { left += f.places[o.to_u64()].bytes }
     for i in 0..others.len() {
         if left < row.bytes / 50 { break }
-        let one = f.as_one_file(others[i])
+        let one = f.as_one_file(others[i], place)
         if row.note.ends_with(one) { row.note = row.note[..row.note.len() - one.len()].trim().clone() }
         let bytes = if i == 5 { left } else { f.places[others[i].to_u64()].bytes }
-        let what = if i == 5 { "and ${others.len() - 5} more" } else { quoted(inside(f.path(others[i]), f.path(place)) ?? b"") }
+        let what = if i == 5 { "and ${others.len() - 5} more" } else { f.part(others[i], place) }
         for part in [start, what, " (", size(bytes), ")"] { row.note.push(part) }
         start = ", "
         left -= bytes
         if i < 5 { told += bytes }
     }
-    told >= row.bytes - row.bytes / 2
+    // If the file is in one of those, they're most of it anyway.
+    told >= row.bytes - row.bytes / 2 || row.file != 0 && told + f.places[row.file.to_u64()].bytes >= nine_tenths(row.bytes)
 }
 
 /// Takes a folder out of everything around it, for a line in another list.

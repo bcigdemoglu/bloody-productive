@@ -71,7 +71,7 @@ In use, so not now, 619 MB:
 
 Hound leaves the rest alone, 5.5 GB. A person decides what goes. Biggest first:
    2.3 GB  /home/ada/.cache/huggingface/hub    AI models and datasets from Hugging Face.
-           2.3 GB of that is one file: /home/ada/.cache/huggingface/hub/models--Qwen--Qwen3-4B-GGUF/blobs/6a1d3f0c
+           2.3 GB of that is one file: models--Qwen--Qwen3-4B-GGUF/blobs/6a1d3f0c
            If they agree, the folder can go. Then whatever is needed has to be downloaded again.
    …
    201 MB  /home/ada/code/axios/node_modules    node_modules/follow-redirects/index.js was changed after npm put it there

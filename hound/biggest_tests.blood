@@ -7,7 +7,10 @@ priv fn biggest_after(script: str) -> str needs { std.sys.Fs, std.sys.Env, std.s
     let _ = bash("cd '${t.path()}' && set -e && $script")?
     let found = look_in(t.path())?
     let lines = ""
-    for p in found.biggest(found.places[0].bytes / 50, Home { path: bytes_of("${t.path()}/me") }) { lines.push(found.path(p).into_str_lossy().replace("${t.path()}/", " ").replace(t.path(), " all of it")) }
+    let big = found.biggest(found.places[0].bytes / 50, Home { path: bytes_of("${t.path()}/me") })
+    let last = found.last_one(big)
+    if last != 0 { big.push(last) }
+    for p in big { if p == last { lines.push(" and") }; lines.push(found.path(p).into_str_lossy().replace("${t.path()}/", " ").replace(t.path(), " all of it")) }
     lines.trim().clone()
 }
 
@@ -27,8 +30,13 @@ test "the biggest things are named as exactly as it helps" {
             ("mkdir -p w/{1,2,3}/{a,b} w/4 && for i in 1 2 3 4; do echo x > w/$$i/.git; done && for i in 1 2 3; do fallocate -l 20M w/$$i/a/x; fallocate -l 9M w/$$i/b/x; done", "w/1 w/2 w/3"),
             // A home folder says nothing by itself.
             ("mkdir -p {me,you}/{1..8} && for i in {me,you}/{1..8}/x; do fallocate -l 5M $$i; done", "you me/1/x me/2/x me/3/x me/4/x me/5/x me/6/x me/7/x"),
-            // The rest that nobody would miss isn't listed.
-            ("mkdir a b c && fallocate -l 80M a/1 && fallocate -l 15M b/1 && fallocate -l 3M c/1", "a/1 b/1"),
+            // The rest that nobody would miss isn't listed, unless it's only one thing. Then its name says more.
+            ("mkdir a b c && fallocate -l 80M a/1 && fallocate -l 15M b/1 && fallocate -l 2M c/1 && fallocate -l 2M d", "a/1 b/1"),
+            ("mkdir a b c && fallocate -l 80M a/1 && fallocate -l 15M b/1 && fallocate -l 2M c/1 && fallocate -l 2M c/2", "a/1 b/1 and c"),
+            ("fallocate -l 90M a && fallocate -l 8M b", "a and b"), ("fallocate -l 90M a && fallocate -l 8M b && fallocate -l 500K c", "a"), ("fallocate -l 90M a && fallocate -l 900K b", "a"),
+            ("mkdir a && fallocate -l 90M a/1 && fallocate -l 8M a/2", "a/1"), ("fallocate -l 90M a && mkdir b c && fallocate -l 8M b/1 && ln b/1 c", "a"),
+            // The ten above take as much as that one, but they have a line already.
+            ("for i in {1..11}; do mkdir $$i && fallocate -l 5M $$i/x; done", "1/x 10/x 11/x 2/x 3/x 4/x 5/x 6/x 7/x 8/x and 9"),
             ("for i in {1..15}; do mkdir $$i && fallocate -l 5M $$i/x; done", "1/x 10/x 11/x 12/x 13/x 14/x 15/x 2/x 3/x 4/x"),
         ] {
             assert biggest_after(script)? == lines
