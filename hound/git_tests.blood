@@ -20,7 +20,7 @@ git ls-files -z > '$a/want'")?
 priv fn copies(shared: [u8], guarded: Vec<std.bytes.Bytes> = []) -> u64 needs { std.os.Libc, Sys } { [0u64 for g in gits_with(shared, guarded) if project_with(g, guarded) is .Some(_)].len() }
 
 test "Hound finds the same names in git's list as git, however it's written" {
-    provide { std.sys.Host, std.os.Libc } {
+    provide { std.sys.Host, std.os.Libc, Sys } {
         for (init, change, can_tell) in [
             ("", "", true),
             // Added by name only, so this one is version 3.
@@ -35,41 +35,162 @@ test "Hound finds the same names in git's list as git, however it's written" {
             ("", "git config feature.manyFiles true; git config index.skipHash true; echo > z; git add z", true),
             ("", "git checkout -qb b; echo b > package.json; git commit -qam b; git checkout -q -; echo c > package.json; git commit -qam c; git merge -q b > /dev/null || true", true),
             ("", "git update-index --untracked-cache; git status > /dev/null; git update-index --skip-worktree package.json", true),
-            // Here, some names are in another list, only the name of their folder is there, or they're cut short. For the second one, git 2.34 needs both commands.
-            ("", "git update-index --split-index; echo > z; git add z", false), ("", "git sparse-checkout init --cone --sparse-index; git sparse-checkout set a", false), ("", "git update-index --index-version 4", false),
+            // Each name only says how it differs from the last one.
+            ("", "$V4; echo > z; git add -N z", true), ("--object-format=sha256", "$V4", true),
+            ("", "git config index.threads 4; $V4; printf \"100644 $$one\\tmany/%s\\n\" $$(seq 1 25000) | git update-index --index-info", true),
+            ("", "$V4; for n in 5000 4095 4094 1; do git update-index --add --cacheinfo 100644,$$one,$$(printf 'n%.0s' $$(seq $$n)); done", true),
+            // Only what's new is in the list, and another file has the rest. Git also writes down what's gone from there.
+            ("", SPLIT, true), ("", "$SPLIT; $CHANGE", true), ("", "$V4; $SPLIT; $CHANGE", true), ("--object-format=sha256", "$SPLIT; $CHANGE", true),
+            ("", "printf \"100644 $$one\\tmany/%s\\n\" $$(seq 1 1000) | git update-index --index-info; $SPLIT; git rm -rq --cached many a; echo > a/new; git add a/new", true),
+            // That file is missing, a link, a pipe, or another one.
+            ("", "$SPLIT; mv .git/shared* ..; exit", false), ("", "$SPLIT; f=$$(ls .git/shared*); mv $$f ../s; ln -s ../../s $$f; exit", false),
+            ("", "$SPLIT; f=$$(ls .git/shared*); mv $$f ..; mkfifo $$f; exit", false), ("", "$SPLIT; cp .git/index ../s; mv -f ../s .git/shared*; exit", false),
+            // Git's settings say how long its checksums are. Git 2.56 writes that first, and 2.43 last. If it doesn't fit the list, or can mean something else
+            // there, Hound doesn't guess.
+            ("--object-format=sha256", "printf '[extensions]\\n\\tobjectformat = sha256\\n[core]\\n\\trepositoryformatversion = 1\\n\\teditor = a\\\\\\\\b\\n' > .git/config", true),
+            ("--object-format=sha256", "printf '[core]\\n\\trepositoryformatversion = 1\\n[extensions]\\n\\tworktreeconfig = true\\n\\tobjectformat = sha256\\n' > .git/config", true),
+            ("", "git config core.repositoryformatversion 1; printf '[extensions]\\n\\tobjectformat = sha1\\n' >> .git/config", true),
+            ("--object-format=sha256", "git config --remove-section extensions; exit", false), ("", "printf '[extensions]\\n\\tobjectformat = sha256\\n' >> .git/config; exit", false),
+            ("--object-format=sha256", "echo '# objectformat' >> .git/config; exit", false), ("--object-format=sha256", "printf '[a]\\n\\tobjectformat = sha256\\n' > .git/config; exit", false),
+            ("--object-format=sha256", "printf '[a]\\n\\tb = c\\\\\\n[extensions]\\n\\tobjectformat = sha256\\n' > .git/config; exit", false),
+            ("--object-format=sha256", "printf '[extensions]\\n[a] b = c\\n\\tobjectformat = sha256\\n' > .git/config; exit", false),
+            ("", "mv .git/config ..; ln -s ../../config .git/config; exit", false), ("", "rm .git/config", true),
+            // For a worktree, they're in the folder that all copies share.
+            ("--object-format=sha256", "mkdir ../g; mv .git/* ../g; mv ../g/index ../g/HEAD .git; echo ../../g > .git/commondir", true),
+            // Here, only the name of a folder is there. Git 2.34 needs both commands.
+            ("", "git sparse-checkout init --cone --sparse-index; git sparse-checkout set a", false), ("", "$V4; git sparse-checkout init --cone --sparse-index; git sparse-checkout set a", false),
         ] {
             let t = std.r#test.TempDir.with_prefix("hound")?
             defer { std.r#test.TempDir.close_quiet(move t) }
             let a = t.path().clone()
             make(a, init, change)?
-            let names = git_names(read_plain(std.bytes.of_str("$a/p/.git/index")) ?? std.bytes.Bytes.new())
-            assert names.is_some() == can_tell
-            if names is .Some(n) { assert n.view_range(1, n.len()) == (read_plain(std.bytes.of_str("$a/want")) ?? std.bytes.Bytes.new()).view_of() }
+            let names = git_list(std.bytes.of_str("$a/p/.git"))
+            assert "$change: ${names.is_some()}" == "$change: $can_tell"
+            assert git_list(std.bytes.of_str("$a/p/.git"), [bytes_of("$a/g")]).is_some() == (can_tell && !change.contains("commondir"))
+            if names is .Some(n) {
+                std.sys.Fs.write("$a/got", n.view_range(1, n.len()).to_vec())?
+                // After a file of which git only knows the name, Hound puts a slash.
+                assert std.bytes.find(n, 0, n.len(), b"\0z/\0") < n.len() == change.contains("add -N")
+                assert bash("cd '$a'; export LC_ALL=C; cmp <(perl -0pe 's|/\\0|\\0|' got | sort -z) <(sort -z want) 2>&1 || true")? == ""
+            }
         }
     }
 }
 
+priv const V4: str = "git update-index --index-version 4"
+priv const SPLIT: str = "git config splitIndex.maxPercentChange 100; git update-index --split-index"
+/// Something new, something else, and some that are gone.
+priv const CHANGE: str = "echo > z; echo 2 > package.json; git add z package.json; git rm -rq --cached a/b a/3xxx link; git mv a/5xxxxx b"
+
 test "a list that's cut off or damaged never makes Hound miss a name, or stop" {
-    provide { std.sys.Host, std.os.Libc } {
-        for change in ["", "echo > z; git add -N z", "git config index.skipHash true; echo > z; git add z"] {
+    provide { std.sys.Host, std.os.Libc, Sys } {
+        for (change, part) in [
+            ("", "index"), ("echo > z; git add -N z", "index"), ("git config index.skipHash true; echo > z; git add z", "index"), ("$V4; echo > z; git add -N z", "index"),
+            ("$SPLIT; $CHANGE", "index"), ("$SPLIT; $CHANGE", "sharedindex.*"), ("$V4; $SPLIT; $CHANGE", "sharedindex.*"),
+        ] {
             let t = std.r#test.TempDir.with_prefix("hound")?
             defer { std.r#test.TempDir.close_quiet(move t) }
             let a = t.path().clone()
             make(a, "", change)?
-            let list = read_plain(std.bytes.of_str("$a/p/.git/index")) ?? std.bytes.Bytes.new()
-            let names = git_names(list) ?? std.bytes.Bytes.new()
+            let (git, path) = (std.bytes.of_str("$a/p/.git"), bash("ls '$a/p/.git/'$part")?.trim().clone())
+            let _ = bash("chmod u+w '$path'")?
+            let list = read_plain(std.bytes.of_str(path)) ?? std.bytes.Bytes.new()
+            let names = git_list(git) ?? std.bytes.Bytes.new()
             assert names.len() > 100
-            for n in 0..list.len() { if git_names(list.view_range(0, n)) is .Some(some) { assert some.view_of() == names.view_of() } }
+            for n in 0..list.len() { if names_after(git, path, list.view_range(0, n))? is .Some(some) { assert some.view_of() == names.view_of() } }
             for i in 0..list.len() {
                 let was = list.byte(i)
                 for other in [0u8, 1, 0x40, 0x7F, 0x80, 0xFF] {
                     list.set(i, other)
                     // The first four letters say that it's git's list.
-                    assert git_names(list) is .None || i > 3
+                    assert names_after(git, path, list)? is .None || i > 3
                 }
                 list.set(i, was)
             }
         }
+    }
+}
+
+/// What `git` has once this `list` is in the file at `path`.
+priv fn names_after(git: [u8], path: str, list: [u8]) -> Option<std.bytes.Bytes> needs { std.sys.Fs, std.os.Libc, Sys } fails { std.sys.IoError } {
+    if path.ends_with("/index") { return git_names(git, list) }
+    std.sys.Fs.write(path, list.to_vec())?
+    git_list(git)
+}
+
+/// A list as git writes it, that says it has `count` files. They come with how long their names are. `last` stands for its checksum.
+priv fn list_of(version: u32, count: u32, files: Vec<(u64, str)>, extra: [u8], last: u8 = 'h') -> std.bytes.Bytes {
+    let list = std.bytes.Bytes.new()
+    list.push_str("DIRC")
+    list.push_u32_be(version)
+    list.push_u32_be(count)
+    for (len, text) in files {
+        list.push_bytes([0u8; 60])
+        list.push_u16_be(std.num.min(len, 0xFFF).to_u16())
+        list.push_str(text)
+        list.push_byte(0)
+        while version < 4 && (list.len() - 12) % 8 != 0 { list.push_byte(0) }
+    }
+    list.push_bytes(extra)
+    for _n in 0..20 { list.push_byte(last) }
+    list
+}
+
+/// What such a list says about another one: which of its files are gone, and which are renewed.
+priv fn link_of(gone: Vec<u64>, renewed: Vec<u64>, last: u8 = 'h') -> std.bytes.Bytes {
+    let link = std.bytes.Bytes.new()
+    link.push_str("link")
+    link.push_u32_be((20 + 12 * 2 + (gone.len() + renewed.len()) * 8).to_u32())
+    for _n in 0..20 { link.push_byte(last) }
+    for words in [gone.clone(), renewed.clone()] {
+        link.push_u32_be(64)
+        link.push_u32_be(words.len().to_u32())
+        for word in words { link.push_u64_be(word) }
+        link.push_u32_be(0)
+    }
+    link
+}
+
+test "a list with another file only counts if all of it fits" {
+    provide { std.sys.Host, std.os.Libc, Sys } {
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        let git = std.bytes.of_str(t.path())
+        // In these, `ONE` says that the 64 bits after it are the bits themselves. Without it, a number says how often 64 of them are the same, and the last bit says which.
+        let cases: Vec<(str, Vec<u64>, Vec<u64>, str)> = [
+            (". z", [ONE, 1], [ONE, 2], "z b c"), ("z", [], [], "z a b c"), ("z", [ONE, 7], [], "z"), (".", [], [ONE, 2], "a b c"), ("", [], [], "a b c"),
+            // Git takes away what's both.
+            (". z", [ONE, 2], [ONE, 2], "z a c"),
+            // Billions that aren't set mean nothing. But more are set here than there are files, or those after it don't follow.
+            ("z", [ONE, 1, 0x1_FFFF_FFFE, 0x1_FFFF_FFFE], [], "z b c"), ("z", [0x1_FFFF_FFFF], [], "-"), ("z", [3], [], "-"), ("z", [ONE, 8], [], "-"), ("z", [0x1_FFFF_FFFE, ONE, 1], [], "-"), ("z", [ONE], [], "-"), ("z", [u64.MAX - 1], [], "-"),
+            // The number of names that are missing has to fit, and they come first.
+            ("z", [], [ONE, 2], "-"), (". z", [], [], "-"), (". z", [], [ONE, 3], "-"), ("z .", [], [ONE, 2], "-"),
+        ]
+        for (files, gone, renewed, names) in cases {
+            let all: Vec<(u64, str)> = if files.is_empty() { [] } else { files.split(" ").map { f => if f == "." { (0u64, "") } else { (f.len(), f.clone()) } } }
+            let list = list_of(2, all.len().to_u32(), all, link_of(gone, renewed))
+            for n in 0..list.len() { assert git_names(git, list.view_range(0, n)) is .None }
+            for (version, count, extra, fits) in [(2u32, 3u32, "", true), (2, 4, "", false), (2, u32.MAX, "", false), (1, 3, "", false), (5, 3, "", false), (2, 3, "TREE\0\0\0\0", true), (2, 3, "sdir\0\0\0\0", false), (2, 3, "link\0\0\0\0", false)] {
+                std.sys.Fs.write("${t.path()}/sharedindex.${"68".repeat(20)}", list_of(version, count, [(1, "a"), (1, "B"), (1, "c")], std.bytes.of_str(extra)).into_vec())?
+                assert (git_names(git, list) ?? std.bytes.Bytes.new()) == std.bytes.of_str(if fits && names != "-" { " $names ".replace(" ", "\0") } else { "" })
+            }
+        }
+        // This one says that there's a third one. And with `index.skipHash`, git 2.43 writes one that it can't find itself.
+        for (own, other, last) in [(link_of([], []), link_of([], []), 0x68u8), (link_of([], [], 0), std.bytes.Bytes.new(), 0)] {
+            std.sys.Fs.write("${t.path()}/sharedindex.${(if last == 0 { "00" } else { "68" }).repeat(20)}", list_of(2, 1, [(1, "a")], other, last).into_vec())?
+            assert git_names(git, list_of(2, 1, [(1, "z")], own)) is .None
+        }
+    }
+}
+
+priv const ONE: u64 = 1 << 33
+
+test "a stranger's list can't fill the memory" {
+    provide { std.os.Libc, Sys } {
+        // With version 4, each name can be the last one and a bit more. The second of these has 130 KB, but its names would take 32 MB.
+        for (count, can_tell) in [(10u64, true), (1000, false)] { assert git_names([], list_of(4, count.to_u32(), [(n * 64, "\0${"x".repeat(64)}") for n in 1..count + 1], [])).is_some() == can_tell }
+        // These drop something, more than there is, or so much that no number can hold it. And the last one has more files than it has.
+        for (count, drop, can_tell) in [(2u32, "\u{1}", true), (2, "\u{2}", false), (2, "\u{10FFFF}".repeat(5), false), (u32.MAX, "\u{1}", false)] { assert git_names([], list_of(4, count, [(1, "\0x"), (1, "${drop}y")], [])).is_some() == can_tell }
     }
 }
 
