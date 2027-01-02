@@ -42,7 +42,7 @@ test "a disk of its own in a known folder says what it belongs to, unless the pa
         ("/", "/", "var/lib/docker", "$docker\n           If they agree, \"docker builder prune -f\" deletes only leftovers of builds."),
         ("/var/lib/docker", "/var/lib/docker/volumes", "db/_data", ""), ("/var/lib/docker/volumes", "/var/lib/docker/volumes", "db/_data", ""), ("/", "/", "var/lib/dock", ""),
     ] {
-        let rows = Found { places: [place(0, asked), place(0, disk), place(1, big)], closed: [] }.rows([2], b"/root")
+        let rows = Found { places: [place(0, asked), place(0, disk), place(1, big)], closed: [] }.rows([2], Home { path: bytes_of("/root") })
         assert "$disk, $big: ${rows[0].note}" == "$disk, $big: $note"
     }
 }
@@ -53,7 +53,7 @@ priv fn rows_after(script: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.
     defer { std.r#test.TempDir.close_quiet(move t) }
     let _ = bash("cd '${t.path()}' && set -e && small() { for i in {1..40}; do fallocate -l 100K $$1/$$i; done; } && $script")?
     let found = look_in(t.path())?
-    let home = std.bytes.of_str("${t.path()}/me")
+    let home = Home { path: bytes_of("${t.path()}/me") }
     std.text.join(found.rows(found.biggest(found.places[0].bytes / 50, home), home).map({ r => "${r.what}: ${r.note}" }), "\n").replace(t.path(), "")
 }
 
@@ -118,8 +118,8 @@ mkdir '$a/shop'; cd '$a/shop'; git init -q; echo a > a; git add a; git commit -q
 $script")?
     let found = look_in(a)?
     for p in found.node_modules() { let _ = found.take(p, "") }
-    let big = found.biggest(found.places[0].bytes / 50, b"")
-    let rows = found.rows(big, b"")
+    let big = found.biggest(found.places[0].bytes / 50, Home {})
+    let rows = found.rows(big, Home {})
     let text = ""
     for i in 0..big.len() {
         let is_most = found.add_others(big[i], mut rows[i], found.not_in_git(big[i], if guarded.is_empty() { [] } else { [bytes_of("$a/$guarded")] }))
@@ -196,12 +196,12 @@ test "of all folders that Hound couldn't see, one that it knows comes first and 
         let paths = closed.split(" ")
         let f = Found { places: [place(0, "/")], closed: [] }
         for i in 0..paths.len() { f.places.push(place(0, paths[i])); f.closed.push(i.to_u32() + 1) }
-        assert "$closed: ${f.unseen(b"/home/me")}" == "$closed: Hound couldn't see everything in $says.\n"
+        assert "$closed: ${f.unseen(Home { path: bytes_of("/home/me") })}" == "$closed: Hound couldn't see everything in $says.\n"
     }
     // A stranger's archive can have so many that nobody waits for an answer about each.
     let many = Found { places: [place(0, "/"), place(0, "/var/lib/docker")], closed: [1] }
     for i in 0..1000u32 { many.places.push(place(0, "/x/$i")); many.closed.push(i + 2) }
-    assert many.unseen(b"/home/me") == "Hound couldn't see everything in /x/0, and 1000 more.\n" && (Found { places: [], closed: [] }).unseen(b"") == ""
+    assert many.unseen(Home { path: bytes_of("/home/me") }) == "Hound couldn't see everything in /x/0, and 1000 more.\n" && (Found { places: [], closed: [] }).unseen(Home {}) == ""
 }
 
 test "a long look says what it found so far, but not where the answer goes" {
@@ -212,13 +212,13 @@ test "a long look says what it found so far, but not where the answer goes" {
         let found = look_in(t.path())?
         found.places[0].name.push_str(t.path())
         provide { std.sys.Stdio.Capture } {
-            tell(found, " of 3.0 GB", b"")
+            tell(found, " of 3.0 GB", Home {})
             let text = std.sys.Stdio.CaptureControl.stderr_text()?
             assert text.starts_with("\nFound so far, 8.8 MB of 3.0 GB. A person decides what goes. Biggest first:\n   8.8 MB  ") && text.ends_with("\nStill looking, and nothing was deleted yet. The first time can take two minutes.\n")
             assert std.sys.Stdio.CaptureControl.stdout_text()? == ""
         }
         // The second look goes through other disks, and nobody asked what's there.
-        assert [Found { places: [place(0, name), place(0, "/tmp/x")], closed: [] }.so_far(" of 3.0 GB", b"").contains("/tmp/x") for name in ["/tmp", ""]] == [true, false]
+        assert [Found { places: [place(0, name), place(0, "/tmp/x")], closed: [] }.so_far(" of 3.0 GB", Home {}).contains("/tmp/x") for name in ["/tmp", ""]] == [true, false]
     }
 }
 
