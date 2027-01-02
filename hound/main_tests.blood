@@ -1,15 +1,19 @@
 namespace hound
 
-/// What Hound prints for these words, and then its exit code. An empty line is one empty word.
-priv fn hound(line: str) -> str needs { std.sys.Stdio, std.sys.Stdio.CaptureControl, std.sys.Env, std.sys.Clock, std.sys.Process, std.os.Libc, Sys, std.tasks.Tasks } fails { std.Malformed } {
+/// What Hound prints for these words, and then its exit code.
+priv fn hound(line: str) -> str needs { std.sys.Stdio, std.sys.Stdio.CaptureControl, std.sys.Env, std.sys.Clock, std.sys.Process, std.os.Libc, Sys, std.tasks.Tasks } fails { std.Malformed } { both(line)?.1 }
+
+/// The same, after what goes to stderr. An empty line is one empty word.
+priv fn both(line: str) -> (str, str) needs { std.sys.Stdio, std.sys.Stdio.CaptureControl, std.sys.Env, std.sys.Clock, std.sys.Process, std.os.Libc, Sys, std.tasks.Tasks } fails { std.Malformed } {
     // It really deletes. So it only ever gets a folder that a test has just made, and never all of
     // somebody's machine.
     assert !line.contains("clean") || line.contains("/.hound.blood-tmp-")
     let words: Vec<std.bytes.Bytes> = []
     for w in line.split(" ") { words.push(std.bytes.Bytes.from_vec(std.bytes.of_str(w))) }
     std.sys.Stdio.CaptureControl.clear_stdout()
+    std.sys.Stdio.CaptureControl.clear_stderr()
     let code = provide { Loud } { answer(words) }
-    "${std.sys.Stdio.CaptureControl.stdout_text()?}$code"
+    (std.sys.Stdio.CaptureControl.stderr_text()?, "${std.sys.Stdio.CaptureControl.stdout_text()?}$code")
 }
 
 /// If the question about programs hangs, Hound ends right there, and a look with a 0. Then a test would count as passed without having checked anything.
@@ -37,17 +41,38 @@ test "every guess is a look, and only a look" {
             let cleaned = hound("clean $a")?
             assert cleaned.contains("\nNothing was deleted.\n\nHound leaves these alone, 88 MB. A person decides what goes:\n    88 MB  $a/shop/node_modules    isn't in a git project\n")
             assert cleaned.ends_with("  $a/tiny/node_modules    isn't in a git project\n\nNot enough room? Ask a person what else can go. This shows what's there: hound\n0")
-            let odd = hound("prune $a --all")?
-            assert odd.starts_with("Hound has no \"prune\", see hound --help. Nothing was deleted.\n\n") && odd.ends_with("$list${closer}2")
-
-            let ending = "Nothing was deleted.\n\nLook everywhere: hound\n2"
-            assert hound("")? == "The name of the folder is empty. $ending"
-            assert hound("$a/no")? == "$a/no doesn't exist. $ending"
-            assert hound("clean $a/file")? == "$a/file isn't a folder. $ending"
-            assert hound("$a $a")? == "Hound takes one folder at a time. $ending"
-            assert hound("prune $a/no")? == "Hound has no \"prune\", see hound --help. $a/no doesn't exist. $ending"
+            // A word that Hound doesn't know gets the page, but an option only gets an error.
+            for (odd, rest) in [("prune $a", list.clone()), ("clean prune $a", "\n\n")] {
+                let (error, page) = both(odd)?
+                assert error == "Hound has no \"prune\", see hound --help. Nothing was deleted.\n\n" && page.ends_with("$rest${closer}2") && !page.contains("prune")
+            }
+            let ending = "Nothing was deleted.\n\nLook everywhere: hound\n"
+            for (line, error) in [
+                ("", "The name of the folder is empty. $ending"), ("$a/no", "$a/no doesn't exist. $ending"), ("clean $a/file", "$a/file isn't a folder. $ending"),
+                ("$a $a", "Hound takes one folder at a time. $ending"), ("prune $a/no", "Hound has no \"prune\", see hound --help. $a/no doesn't exist. $ending"),
+                ("--bogus", "Hound has no \"--bogus\", see hound --help. $ending"), ("prune -z", "Hound has no \"-z\", see hound --help. $ending"),
+                ("clean $a --yes", "Hound has no \"--yes\", see hound --help. Nothing was deleted.\n\nLook closer: hound $a\n"),
+                ("-- -rf", "-rf doesn't exist. $ending"), ("-- scan", "scan doesn't exist. $ending"), ("-- --\x1b[2J\n\t", "$$'--\\033[2J\\012\\011' doesn't exist. $ending"),
+                ("--\x1b[2J\n\t", "Hound has no \"$$'--\\033[2J\\012\\011'\", see hound --help. $ending"),
+            ] {
+                assert both(line)? == (error.clone(), "2")
+                provide { Npx } { assert both(line)? == ("${error}Where this says \"hound\", type \"npx @bloody-productive/hound\".\n", "2") }
+            }
+            // Whoever can't read the error still sees that something is wrong.
+            provide { Mute } { assert both("--bogus")? == ("", "1") && hound("prune $a")?.ends_with("$list${closer}1") }
+            // A file called `scan` is no folder to look at.
+            assert is_here(bytes_of("$a/shop/")) && !is_here(bytes_of("$a/file/")) && is_here(bytes_of("$a/file")) && !is_here(bytes_of("$a/no/"))
+            // And a link isn't followed, or one to a dead network drive would stop `hound scan /tmp`.
+            std.os.symlink("$a/no", "$a/link")?
+            assert is_here(bytes_of("$a/link/"))
         }
     }
+}
+
+/// As if nobody took what goes to stderr.
+priv layer Mute: std.sys.Stdio needs { std.sys.Stdio } {
+    fn write_err_bytes(_bytes: [u8]) fails { std.sys.IoError } { fail std.sys.io_of(std.os.EBADF, "<stderr>") }
+    ..
 }
 
 /// As if npx had started Hound.
@@ -65,7 +90,7 @@ test "after npx, every page with a command ends with what to type instead of hou
         provide { std.sys.Env.Test, std.sys.Stdio.Capture } {
             for (words, ending, code) in [
                 ("--help", "\nNext: hound\n", "0"), (a.clone(), "\nLook everywhere: hound\nNext: ask a person which of these can go.\n", "0"),
-                ("clean $a", " This shows what's there: hound\n", "0"), ("$a/no", "\nLook everywhere: hound\n", "2"),
+                ("clean $a", " This shows what's there: hound\n", "0"),
             ] {
                 assert hound(words)?.ends_with("$ending$code")
                 provide { Npx } { assert hound(words)?.ends_with("${ending}Where this says \"hound\", type \"npx @bloody-productive/hound\".\n$code") }
@@ -196,9 +221,9 @@ test "every list has its reason, and the numbers add up" {
             }
             // This one needs an hour, and nobody's decision.
             assert hound("$a/3/shop/node_modules")?.ends_with("\n\nLook everywhere: hound\n0")
-            // A word that Hound doesn't know can't hurt, and neither can a folder that isn't there.
-            assert hound("clean $a --yes")?.starts_with("Hound has no \"--yes\", see hound --help. Nothing was deleted.\n\n")
-            assert hound("clean $a/1/shop/nodule")? == "$a/1/shop/nodule doesn't exist. Nothing was deleted.\n\nLook everywhere: hound\n2"
+            // What Hound doesn't know can't hurt, and neither can a folder that isn't there.
+            for odd in ["clean $a --yes", "clean $a/1/shop/nodule"] { assert hound(odd)? == "2" }
+            assert hound("clean $a prune")?.ends_with("\n\nNext: hound clean $a\n2")
             page = hound("clean $a/2")?
             assert page.ends_with("\n\nNothing was deleted.\n\nThese stay, 49 MB, unless you type the folder after \"hound clean\". Then only that one goes:\n    49 MB  $a/2/shop/node_modules    a package was compiled for this machine\n\nNot enough room? Ask a person what else can go. This shows what's there: hound\n0")
 
@@ -319,7 +344,9 @@ test "help names the version" {
             for word in ["help", "--help", "-h"] {
                 let page = hound("clean $word ${t.path()}")?
                 assert page.starts_with("Hound $version ") && page.ends_with("\n0")
+                for known in ["clean", "feedback", "scan", "explain", "inspect", "--dry-run", "--version", "-V", "--help", "-h", "help", "--"] { assert page.replace(",", "").replace("\n", " ").contains(" $known ") }
             }
+            for word in ["--version", "-V"] { provide { Npx } { assert both("$word clean ${t.path()}")? == ("", "Hound $version\n0") } }
         }
     }
 }
@@ -332,7 +359,7 @@ test "whoever has a problem with Hound learns where to report it, and nothing el
         provide { std.sys.Env.Test, std.sys.Stdio.Capture } {
             for words in ["feedback", "--feedback", "feedback --help", "feedback /tmp isn't there"] { assert hound(words)? == page }
             provide { Npx } { assert hound("feedback")? == page }
-            assert hound("/no feedback")?.starts_with("Hound has no \"feedback\", see hound --help. /no doesn't exist. Nothing was deleted.")
+            assert both("/no feedback")?.0.starts_with("Hound has no \"feedback\", see hound --help. /no doesn't exist. Nothing was deleted.")
         }
     }
 }
