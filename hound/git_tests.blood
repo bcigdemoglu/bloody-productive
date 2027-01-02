@@ -45,9 +45,15 @@ test "Hound finds the same names in git's list as git, however it's written" {
             // That file is missing, a link, a pipe, or another one.
             ("", "$SPLIT; mv .git/shared* ..; exit", false), ("", "$SPLIT; f=$$(ls .git/shared*); mv $$f ../s; ln -s ../../s $$f; exit", false),
             ("", "$SPLIT; f=$$(ls .git/shared*); mv $$f ..; mkfifo $$f; exit", false), ("", "$SPLIT; cp .git/index ../s; mv -f ../s .git/shared*; exit", false),
-            // Git's settings say how long its checksums are. If they don't fit the list, or the line has another meaning there, Hound doesn't guess.
+            // Git's settings say how long its checksums are. Git 2.56 writes that first, and 2.43 last. If it doesn't fit the list, or can mean something else
+            // there, Hound doesn't guess.
+            ("--object-format=sha256", "printf '[extensions]\\n\\tobjectformat = sha256\\n[core]\\n\\trepositoryformatversion = 1\\n\\teditor = a\\\\\\\\b\\n' > .git/config", true),
+            ("--object-format=sha256", "printf '[core]\\n\\trepositoryformatversion = 1\\n[extensions]\\n\\tworktreeconfig = true\\n\\tobjectformat = sha256\\n' > .git/config", true),
+            ("", "git config core.repositoryformatversion 1; printf '[extensions]\\n\\tobjectformat = sha1\\n' >> .git/config", true),
             ("--object-format=sha256", "git config --remove-section extensions; exit", false), ("", "printf '[extensions]\\n\\tobjectformat = sha256\\n' >> .git/config; exit", false),
-            ("--object-format=sha256", "echo '# objectformat' >> .git/config; exit", false), ("--object-format=sha256", "printf '[a]\\n\\tb = c\\\\\\n[extensions]\\n\\tobjectformat = sha256\\n' > .git/config; exit", false),
+            ("--object-format=sha256", "echo '# objectformat' >> .git/config; exit", false), ("--object-format=sha256", "printf '[a]\\n\\tobjectformat = sha256\\n' > .git/config; exit", false),
+            ("--object-format=sha256", "printf '[a]\\n\\tb = c\\\\\\n[extensions]\\n\\tobjectformat = sha256\\n' > .git/config; exit", false),
+            ("--object-format=sha256", "printf '[extensions]\\n[a] b = c\\n\\tobjectformat = sha256\\n' > .git/config; exit", false),
             ("", "mv .git/config ..; ln -s ../../config .git/config; exit", false), ("", "rm .git/config", true),
             // For a worktree, they're in the folder that all copies share.
             ("--object-format=sha256", "mkdir ../g; mv .git/* ../g; mv ../g/index ../g/HEAD .git; echo ../../g > .git/commondir", true),
@@ -64,6 +70,7 @@ test "Hound finds the same names in git's list as git, however it's written" {
             if names is .Some(n) {
                 std.sys.Fs.write("$a/got", n.view_range(1, n.len()).to_vec())?
                 // After a file of which git only knows the name, Hound puts a slash.
+                assert std.bytes.find(n, 0, n.len(), b"\0z/\0") < n.len() == change.contains("add -N")
                 assert bash("cd '$a'; export LC_ALL=C; cmp <(perl -0pe 's|/\\0|\\0|' got | sort -z) <(sort -z want) 2>&1 || true")? == ""
             }
         }

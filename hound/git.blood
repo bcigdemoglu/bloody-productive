@@ -93,7 +93,7 @@ pub fn git_names(git: [u8], list: [u8], guarded: Vec<std.bytes.Bytes> = [], most
     let checksum = checksum_of(git, guarded)?
     let names = std.bytes.Bytes.new()
     names.push_byte(0)
-    let (link, nameless) = add_names(mut names, list, checksum, std.num.min(most, 8 * list.len.to_i64()), [])?
+    let (link, nameless) = add_names(mut names, list, checksum, std.num.min(most, 8 * list.len.to_i64()), [], [])?
     if link.is_empty() { return if nameless == 0 { .Some(names) } else { .None } }
     // Here, only what's new is in the list, and the other file has the rest. It's called like its checksum. If that's all zeros, not even git finds the rest.
     let hash = link[0..checksum]
@@ -108,27 +108,33 @@ pub fn git_names(git: [u8], list: [u8], guarded: Vec<std.bytes.Bytes> = [], most
     let end = read_bits(link, read_bits(link, checksum, mut gone)?, mut renewed)?
     // What's renewed comes first in the list, without its name, because that's in the other file.
     if end != link.len || nameless != renewed.count({ it => it }) { return .None }
-    let (more, others) = add_names(mut names, shared, checksum, std.num.min(most, 8 * (list.len + shared.len()).to_i64()), gone)?
+    let (more, others) = add_names(mut names, shared, checksum, std.num.min(most, 8 * (list.len + shared.len()).to_i64()), gone, renewed)?
     if more.is_empty() && others == 0 { .Some(names) } else { .None }
 }
 
 /// How many bytes git's checksums have here. The list doesn't say, and a stranger can write one that gives other names if Hound takes them for longer than git.
-/// So only git's settings count, and only if the line for 32 is there just as git writes it, where nothing can give it another meaning.
+/// So only git's settings count. `None` if they say anything about it that git wouldn't write itself.
 priv fn checksum_of(git: [u8], guarded: Vec<std.bytes.Bytes>) -> Option<u64> needs { std.os.Libc, Sys } {
     // All copies of a project have the same settings.
     let note = read_plain(under(git, b"commondir"), NOTE) ?? std.bytes.Bytes.new()
     let file = under(way(guarded, under(git, std.bytes.trim_ascii_end(note)))?, b"config")
     if is_missing(file) { return .Some(20) }
-    let text = std.text.from_utf8_lossy(small(read_plain(file)?))
-    match text.split("objectformat").len() {
-        1 => .Some(20),
-        2 if !text.contains("\\") && text.contains("\n[extensions]\n\tobjectformat = sha256\n") => .Some(32),
-        _ => .None,
+    let (said, part, goes_on): (Option<u64>, str, bool) = (.None, "", false)
+    for line in std.text.from_utf8_lossy(small(read_plain(file)?)).split("\n") {
+        let line = line.trim()
+        if line.starts_with("[") { part = "$line" }
+        // After a backslash, this is still the last line, whatever it looks like.
+        if goes_on { part = "" }
+        goes_on = line.ends_with("\\")
+        if !line.contains("objectformat") { continue }
+        if said.is_some() || part != "[extensions]" { return .None }
+        said = if line == "objectformat = sha256" { .Some(32) } else if line == "objectformat = sha1" { .Some(20) } else { return .None }
     }
+    .Some(said ?? 20)
 }
 
-/// Adds to `names` what's in the `list`, but not what's `gone`. Answers what it says about another file, and how many at its start have no name.
-priv fn add_names(mut names: std.bytes.Bytes, list: [u8], checksum: u64, most: i64, gone: [bool]) -> Option<([u8], u64)> from { list } {
+/// Adds to `names` what's in the `list`, but not what's `gone`. What's `renewed` has its marks elsewhere. Answers what it says about another file, and how many at its start have no name.
+priv fn add_names(mut names: std.bytes.Bytes, list: [u8], checksum: u64, most: i64, gone: [bool], renewed: [bool]) -> Option<([u8], u64)> from { list } {
     if list.len < 12 + checksum || list[0..4] != b"DIRC" { return .None }
     let version = std.bytes.load_u32_be(list, 4)
     if version < 2 || version > 4 { return .None }
@@ -174,7 +180,7 @@ priv fn add_names(mut names: std.bytes.Bytes, list: [u8], checksum: u64, most: i
             if names.len() + name.len() >= most.to_u64() { return .None }
             names.push_bytes(name)
             // So it counts like a folder with something in it: that stays, but it's no recipe.
-            if is_only_name { names.push_byte('/') }
+            if is_only_name && !(n < renewed.len && renewed[n]) { names.push_byte('/') }
             names.push_byte(0)
         }
     }
