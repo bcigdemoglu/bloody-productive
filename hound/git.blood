@@ -59,7 +59,7 @@ pub fn git_doubt(names: [u8], folder: [u8], recipe: [str]) -> Option<str> {
         let path = std.bytes.Bytes.new()
         path.push_bytes(beside(folder))
         path.push_str(file)
-        if !has_name(names, small(path), 0) { return .Some("git doesn't have ${quoted(path)}") }
+        if !has_name(names, if std.os.target() is .MacOs { small(path) } else { path }, 0) { return .Some("git doesn't have ${quoted(path)}") }
     }
     .None
 }
@@ -86,7 +86,7 @@ pub fn git_list(git: [u8], guarded: Vec<std.bytes.Bytes> = [], most: i64 = MOST)
 priv const MOST: i64 = 1 << 28
 
 /// Every name in git's `list` of files, with a zero byte before and after it, and in small letters. On a
-/// Mac, `Node_Modules` is the same folder. `None` if Hound doesn't understand the whole list, or git
+/// Mac, `Node_Modules` is the same folder. On Linux it isn't, so a name with capitals is also there as it is. `None` if Hound doesn't understand the whole list, or git
 /// keeps some names where Hound doesn't look. A part of the list can be in another file in `git`. The names can't take more than
 /// `most` bytes, and neither can the two files.
 pub fn git_names(git: [u8], list: [u8], guarded: Vec<std.bytes.Bytes> = [], most: i64 = MOST) -> Option<std.bytes.Bytes> needs { std.os.Libc, Sys } {
@@ -166,7 +166,7 @@ priv fn add_names(mut names: std.bytes.Bytes, list: [u8], checksum: u64, most: i
         }
         name.truncate(name.len() - drop)
         let stop = std.bytes.find_byte(list, at, end, 0)
-        for b in list[at..stop] { name.push_byte(std.text.ascii_lower(b)) }
+        for b in list[at..stop] { name.push_byte(b) }
         // Git also writes down how long the name is, if that's less than 4095. It only fits if the
         // checksums are as long as we think.
         if (marks & 0xFFF).to_u64() != std.num.min(name.len(), 0xFFF) { return .None }
@@ -177,11 +177,14 @@ priv fn add_names(mut names: std.bytes.Bytes, list: [u8], checksum: u64, most: i
         } else if n >= gone.len || !gone[n] {
             // With version 4, a small list can have huge names. A stranger's archive can have thousands of those, and Hound reads many at once. In real ones,
             // the names take less room than the list.
-            if names.len() + name.len() >= most.to_u64() { return .None }
-            names.push_bytes(name)
+            if names.len() + 2 * name.len() >= most.to_u64() { return .None }
+            let little = small(name)
+            let (has_file, is_same) = (!is_only_name || (n < renewed.len && renewed[n]), std.os.target() is .MacOs || little.view_of() == name.view_of())
+            names.push_bytes(little)
             // So it counts like a folder with something in it: that stays, but it's no recipe.
-            if is_only_name && !(n < renewed.len && renewed[n]) { names.push_byte('/') }
+            if !has_file || !is_same { names.push_byte('/') }
             names.push_byte(0)
+            if has_file && !is_same { names.push_bytes(name); names.push_byte(0) }
         }
     }
     // What follows is extra. But if its name starts with a small letter, the names here aren't all.
