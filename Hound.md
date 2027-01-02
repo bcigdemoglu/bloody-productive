@@ -16,7 +16,9 @@ hound feedback    says where to report a problem with Hound
 
 Type them without `sudo`. With it, you could delete other people’s packages, too. And on Linux, Hound then looks into root’s npm cache instead of yours, so in a project that you name, it could miss a change of yours.
 
-There’s nothing else to learn, because **a word that Hound doesn’t know can’t hurt**. Hound then deletes nothing, shows what `hound` shows and ends with the right line to type. But if a folder has that name, Hound takes it for the folder: `hound clean docker` cleans in `docker`. If you name two folders, or one that doesn’t exist, it only says so. What [AI models type](hound/eval/README.md) when they want to look, such as `hound scan` or `hound clean --dry-run`, simply looks.
+There’s nothing else to learn, because **a word that Hound doesn’t know can’t hurt**. Hound then deletes nothing, shows what `hound` shows and ends with the right line to type. But if a folder has that name, Hound takes it for the folder: `hound clean docker` cleans in `docker`. What [AI models type](hound/eval/README.md) when they want to look, such as `hound scan` or `hound clean --dry-run`, simply looks, and beside a folder `scan`, `hound clean scan` only looks in there.
+
+If you type an option that Hound doesn’t know, two folders, or one that doesn’t exist, it looks at nothing and only says so. All such messages go to stderr, and the exit code is 2. After `--`, every word is a folder, such as in `hound -- -rf`. `hound --version` says which Hound you have.
 
 ## What goes
 
