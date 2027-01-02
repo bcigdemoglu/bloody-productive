@@ -31,7 +31,9 @@ test "every guess is a look, and only a look" {
         provide { std.sys.Env.Test, std.sys.Stdio.Capture } {
             let page = hound(a)?
             // The first line can change any time, and says more if the disk here is nearly full.
-            let list = "\n\nHound leaves all of $a alone, 94 MB. A person decides what goes. Biggest first:\n    88 MB  $a/shop/node_modules    isn't in a git project\n   3.9 MB  $a/shop/src/x\n   1.5 MB  $a/file\n\n"
+            // Folders only take room on some disks.
+            let rest = du(a)? - du("$a/shop/node_modules")? - du("$a/shop/src/x")? - du("$a/file")?
+            let list = "\n\nHound leaves all of $a alone, 94 MB. A person decides what goes. Biggest first:\n    88 MB  $a/shop/node_modules    isn't in a git project\n   3.9 MB  $a/shop/src/x\n   1.5 MB  $a/file\n${if rest == 0 { "" } else { line(Row { bytes: rest, what: "everything else", note: "" }) }}\n"
             let closer = "Look everywhere: hound\nNext: ask a person which of these can go.\n"
             assert page.contains(" usable on ") && page.ends_with("$list${closer}0")
             for look in ["scan", "explain", "inspect", "--dry-run"] {
@@ -96,16 +98,18 @@ test "after npx, every page with a command ends with what to type instead of hou
     }
 }
 
-test "a rest that's only one thing has its name, but not if other lines are missing" {
+test "a rest that's nearly all one thing has its name, and what's left still counts" {
     provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
         let t = std.r#test.TempDir.with_prefix("hound")?
         defer { std.r#test.TempDir.close_quiet(move t) }
         let a = t.path().clone()
-        let _ = bash("cd '$a' && mkdir -p {1..10}/node_modules && for i in {1..10}; do fallocate -l 20000K $$i/node_modules/x; done && fallocate -l 2510K x")?
+        let _ = bash("cd '$a' && mkdir -p {1..9}/node_modules && for i in {1..9}; do fallocate -l 20000K $$i/node_modules/x; done && fallocate -l 2510K x && echo 1 > y")?
         provide { std.sys.Env.Test, std.sys.Stdio.Capture } {
-            assert hound(a)?.contains("/node_modules    isn't in a git project\n   2.5 MB  $a/x\n\n")
-            let _ = bash("cd '$a' && mkdir -p 11/node_modules && fallocate -l 20000K 11/node_modules/x")?
-            assert hound(a)?.contains("/node_modules    isn't in a git project\n    22 MB  everything else\n\n")
+            // Nobody may think that there's nothing else, because `y` is small.
+            assert hound(a)?.contains("/node_modules    isn't in a git project\n   2.5 MB  $a/x\n${line(Row { bytes: du(a)? - du("$a/x")? - 9 * du("$a/1/node_modules")?, what: "everything else", note: "" })}\n")
+            // And there are never more than ten.
+            let _ = bash("cd '$a' && mkdir -p 10/node_modules && fallocate -l 20000K 10/node_modules/x")?
+            assert hound(a)?.contains("/node_modules    isn't in a git project\n   2.5 MB  everything else\n\n")
         }
     }
 }
