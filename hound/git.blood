@@ -81,7 +81,7 @@ priv fn has_name(names: [u8], name: [u8], next: u8) -> bool {
 }
 
 /// The same for the folder that git keeps for a project, if its list has no more than `most` bytes.
-pub fn git_list(git: [u8], most: i64 = MOST) -> Option<std.bytes.Bytes> needs { std.os.Libc } { git_names(git, read_plain(under(git, b"index"), most)?, most) }
+pub fn git_list(git: [u8], guarded: Vec<std.bytes.Bytes> = [], most: i64 = MOST) -> Option<std.bytes.Bytes> needs { std.os.Libc, Sys } { git_names(git, read_plain(under(git, b"index"), most)?, guarded, most) }
 
 priv const MOST: i64 = 1 << 28
 
@@ -89,12 +89,8 @@ priv const MOST: i64 = 1 << 28
 /// Mac, `Node_Modules` is the same folder. `None` if Hound doesn't understand the whole list, or git
 /// keeps some names where Hound doesn't look. A part of the list can be in another file in `git`. The names can't take more than
 /// `most` bytes, and neither can the two files.
-pub fn git_names(git: [u8], list: [u8], most: i64 = MOST) -> Option<std.bytes.Bytes> needs { std.os.Libc } {
-    // The list doesn't say how long its checksums are, but only one of the two makes sense.
-    if names_with(git, list, 20, most) is .Some(names) { .Some(names) } else { names_with(git, list, 32, most) }
-}
-
-priv fn names_with(git: [u8], list: [u8], checksum: u64, most: i64) -> Option<std.bytes.Bytes> needs { std.os.Libc } {
+pub fn git_names(git: [u8], list: [u8], guarded: Vec<std.bytes.Bytes> = [], most: i64 = MOST) -> Option<std.bytes.Bytes> needs { std.os.Libc, Sys } {
+    let checksum = checksum_of(git, guarded)?
     let names = std.bytes.Bytes.new()
     names.push_byte(0)
     let (link, nameless) = add_names(mut names, list, checksum, std.num.min(most, 8 * list.len.to_i64()), [])?
@@ -116,6 +112,21 @@ priv fn names_with(git: [u8], list: [u8], checksum: u64, most: i64) -> Option<st
     if more.is_empty() && others == 0 { .Some(names) } else { .None }
 }
 
+/// How many bytes git's checksums have here. The list doesn't say, and a stranger can write one that gives other names if Hound takes them for longer than git.
+/// So only git's settings count, and only if the line for 32 is there just as git writes it, where nothing can give it another meaning.
+priv fn checksum_of(git: [u8], guarded: Vec<std.bytes.Bytes>) -> Option<u64> needs { std.os.Libc, Sys } {
+    // All copies of a project have the same settings.
+    let note = read_plain(under(git, b"commondir"), NOTE) ?? std.bytes.Bytes.new()
+    let file = under(way(guarded, under(git, std.bytes.trim_ascii_end(note)))?, b"config")
+    if is_missing(file) { return .Some(20) }
+    let text = std.text.from_utf8_lossy(small(read_plain(file)?))
+    match text.split("objectformat").len() {
+        1 => .Some(20),
+        2 if !text.contains("\\") && text.contains("\n[extensions]\n\tobjectformat = sha256\n") => .Some(32),
+        _ => .None,
+    }
+}
+
 /// Adds to `names` what's in the `list`, but not what's `gone`. Answers what it says about another file, and how many at its start have no name.
 priv fn add_names(mut names: std.bytes.Bytes, list: [u8], checksum: u64, most: i64, gone: [bool]) -> Option<([u8], u64)> from { list } {
     if list.len < 12 + checksum || list[0..4] != b"DIRC" { return .None }
@@ -131,6 +142,8 @@ priv fn add_names(mut names: std.bytes.Bytes, list: [u8], checksum: u64, most: i
         if at + 2 > end { return .None }
         let marks = std.bytes.load_u16_be(list, at - 2)
         if (marks & 0x4000) != 0 { at += 2 }
+        // After `git add -N`, git knows the name, but has nothing of the file.
+        let is_only_name = (marks & 0x4000) != 0 && at <= end && (list[at - 2] & 0x20) != 0
         // Version 4 only says how many bytes at the end of the last name to drop, and what comes there instead.
         let drop = name.len()
         if version == 4 {
@@ -153,13 +166,15 @@ priv fn add_names(mut names: std.bytes.Bytes, list: [u8], checksum: u64, most: i
         if (marks & 0xFFF).to_u64() != std.num.min(name.len(), 0xFFF) { return .None }
         at = if version == 4 { stop + 1 } else { start + ((stop - start) / 8 + 1) * 8 }
         if name.is_empty() {
-            if nameless < n { return .None }
+            if nameless < n || is_only_name { return .None }
             nameless += 1
         } else if n >= gone.len || !gone[n] {
             // With version 4, a small list can have huge names. A stranger's archive can have thousands of those, and Hound reads many at once. In real ones,
             // the names take less room than the list.
             if names.len() + name.len() >= most.to_u64() { return .None }
             names.push_bytes(name)
+            // So it counts like a folder with something in it: that stays, but it's no recipe.
+            if is_only_name { names.push_byte('/') }
             names.push_byte(0)
         }
     }
