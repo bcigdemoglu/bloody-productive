@@ -90,6 +90,21 @@ while grep -q x.node /proc/$$n/environ && ! grep -q x.node /proc/$$n/maps; do na
     }
 }
 
+test "what a program calls its own open file isn't one of Hound's" {
+    provide { std.sys.Host, std.os.Libc, Sys } {
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        let _ = bash("mkdir '${t.path()}/shop'")?
+        // Hound has this one open, as during its last look. And `cmp <(a) <(b)` is `cmp /dev/fd/63 /dev/fd/62`.
+        let shop = std.os.DirFd.open_dir("${t.path()}/shop")?
+        defer std.os.DirFd.close_quiet(move shop)
+        let number = bash("cd /; n=${shop.raw_fd()}; bash -c 'sleep 20; :' x /dev/fd/$$n --with=/proc/self/fd/$$n > /dev/null 2>&1 & echo $$!; until grep -q with= /proc/$$!/cmdline; do nap; done")?.trim()
+        let users = users_of(["${t.path()}/shop"], "self")?
+        let _ = bash("kill $number")?
+        assert users == ["-"]
+    }
+}
+
 test "links that lead in a circle don't hold Hound up, and whoever started it doesn't run from what they lead to" {
     provide { std.sys.Host, std.os.Libc, Sys } {
         let t = std.r#test.TempDir.with_prefix("hound")?
