@@ -330,6 +330,26 @@ test "where npm has the archive, that says whether somebody changed a package" {
     }
 }
 
+test "within an hour, dates say that somebody changed a package, however big it is" {
+    provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
+        let (used, its) = ("used just now, needs an hour without use", "was changed after npm put it there. A person decides.")
+        for (change, soon, later) in [
+            ("", used.clone(), "goes"), ("echo 2 > node_modules/ms/index.js", "node_modules/ms $its", "node_modules/ms/index.js $its"),
+            // Until Hound compares them, a new date is enough, and a file that kept its old one hides a change.
+            ("touch node_modules/ms/index.js", "node_modules/ms $its", "goes"), ("cp -p node_modules/ms/index.js was; echo 2 > node_modules/ms/index.js; touch -r was node_modules/ms/index.js", used.clone(), "node_modules/ms/index.js $its"),
+        ] {
+            let t = std.r#test.TempDir.with_prefix("hound")?
+            defer { std.r#test.TempDir.close_quiet(move t) }
+            make_shop(t.path(), "install; $change")?
+            // A small project, or any before it goes. Then one with more to compare than a look has time for, and one on a network drive.
+            for limit in [u64.MAX, 9, 0] {
+                assert "$change, $limit: ${quiet_machine(t.path(), 0).says(t.path(), "shop", limit)}" == "$change, $limit: $soon"
+                assert "$change, $limit: ${quiet_machine(t.path(), 200).says(t.path(), "shop", limit)}" == "$change, $limit: ${if limit > 9 { "$later" } else { "goes, still has to be compared with npm's files" }}"
+            }
+        }
+    }
+}
+
 /// The two numbers of what's at `path`.
 priv fn id_of(path: str) -> FileId needs { std.os.Libc } fails { std.os.Errno } {
     let s = std.os.lstat_bytes(std.bytes.of_str(path))?
