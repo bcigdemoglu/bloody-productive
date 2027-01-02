@@ -104,6 +104,26 @@ test "the closer somebody looks, the warning stays" {
     }
 }
 
+test "a command names the folder that Hound looked at, whatever its name would do in a shell" {
+    provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("hound")?
+        defer { std.r#test.TempDir.close_quiet(move t) }
+        let (a, odd) = (t.path().clone(), "it's \"big\" $$(hit)`hit`; hit")
+        let _ = bash("cd '$a' && mkdir me && for i in me/.cache ${quoted(std.bytes.of_str(odd))}; do mkdir -p \"$$i\"/{pip,uv,go-build/fuzz} && for f in pip uv go-build/fuzz; do fallocate -l 2000K \"$$i/$$f/x\"; done; done")?
+        provide { std.sys.Env.Test, std.sys.Stdio.Capture } {
+            std.sys.Env.TestControl.set("HOME", "$a/me")
+            for (cache, is_known) in [("", false), ("$a/$odd", true), (odd.clone(), false), ("$a/no", false), ("$a/me/../$odd/", true)] {
+                std.sys.Env.TestControl.set("XDG_CACHE_HOME", cache)
+                let commands = [part.split("\" deletes")[0].clone() for part in hound(a)?.split("If they agree, \"")[1..]]
+                // Here, each tool only says which folder it got.
+                let got = bash("cd '$a'; export HOME=/other; hit() { echo hit; }; go() { echo \"$$GOCACHE\"; }; uv() { echo \"$$4\"; }; pip() { echo \"$$4\"; }; { ${std.text.join(commands, "; ")}; } | LC_ALL=C sort")?
+                let places: Vec<str> = if is_known { ["$a/$odd", "$a/me/.cache"] } else { ["$a/me/.cache"] }
+                assert got == std.text.join(["$it/go-build\n$it/pip\n$it/uv\n" for it in places], "")
+            }
+        }
+    }
+}
+
 test "whoever asks for a project itself also learns what git doesn't have of it, and only once" {
     provide { std.sys.Host, std.os.Libc, Sys, std.tasks.PoolTasks } {
         let t = std.r#test.TempDir.with_prefix("hound")?
@@ -211,7 +231,7 @@ test "what's gone by the time Hound decides isn't on the page" {
             let out = Out {}
             let typed = understand([bytes_of("clean"), bytes_of(a)]) { _w => true }
             let (m, start) = (quiet_machine(a, 0), folder_at(bytes_of(a))?)
-            let code = finish(mut found, leftovers, m, m.right_now(in_use("self", mut []), start.1.id), [], typed, start, [], b"", [], mut out)
+            let code = finish(mut found, leftovers, m, m.right_now(in_use("self", mut []), start.1.id), [], typed, start, [], Home {}, [], mut out)
             assert "${std.sys.Stdio.CaptureControl.stdout_text()?}$code" == "\nNothing was deleted.\n\nNot enough room? Ask a person what else can go. This shows what's there: hound\n0"
         }
     }
@@ -231,7 +251,7 @@ test "whoever misses something on the page learns where it can be" {
             found.places.push(Place { around: 0, name: bytes_of("/var/lib/docker"), is_folder: true, is_project: false, bytes: 0 })
             found.closed = [found.places.len().to_u32() - 1]
             let room = Room { usable: 50 << 30, used: 90 << 30, files_left: 0, files_max: 0, is_read_only: false }
-            let _ = finish(mut found, [], m, .Some(m.clone()), [], understand([]) { _w => true }, folder("/", 1), [], b"", [room], mut out)
+            let _ = finish(mut found, [], m, .Some(m.clone()), [], understand([]) { _w => true }, folder("/", 1), [], Home {}, [room], mut out)
             let page = std.sys.Stdio.CaptureControl.stdout_text()?
             let docker = "\nHound couldn't see everything in /var/lib/docker (Docker's images, containers and data, maybe databases).\n"
             if std.os.target() is .MacOs {
@@ -276,13 +296,13 @@ exec 3< keep 4< logs/app 5< logs/app 6< logs/one 7< logs/hole 8< logs/little 9< 
             defer { let _: Option<str> = try bash("rm -r '$a$name'") }
             let start = folder_at(bytes_of(a))?
             let disk = Disk { path: start.0.clone(), room: room_at(start.0), is_minor: false, folders: [start.clone()] }
-            let found = look([disk.clone()], "", std.bytes.Bytes.new(), start.0)
+            let found = look([disk.clone()], "", Home {}, start.0)
             let _ = bash("rm '$a/keep' '$a/logs/x (deleted)'; touch '$a/keep'")?
             std.sys.Stdio.CaptureControl.clear_stdout()
             let m = quiet_machine(a, 0)
             let _ = provide { Loud } { with_programs(m, [disk.clone()], start.1.id) { now, gone =>
                 let gone = [Gone { who: [g.who[g.who.len() - 1 - i].clone() for i in 0..g.who.len()], ..g.clone() } for g in gone]
-                finish(mut found, [], m, now, gone, understand([bytes_of(a)]) { _ => true }, start, [disk], b"", [], mut Out {})
+                finish(mut found, [], m, now, gone, understand([bytes_of(a)]) { _ => true }, start, [disk], Home {}, [], mut Out {})
             } }
             assert std.sys.Stdio.CaptureControl.stdout_text()?.contains(" alone, 106 MB. A person decides what goes. Biggest first:\n    68 MB  $a/keep, and 2 more$note    20 MB  $a$name$name\n$gone$two")
         }

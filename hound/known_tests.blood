@@ -2,21 +2,26 @@ namespace hound
 
 test "a big folder says what it is and who may clear it" {
     for (path, home, note) in [
-        ("/root/.npm", "/root", "npm's downloaded packages. \"npm ci\" brings packages back from here.\n           If they agree, \"cd / && npm cache clean --force --logs-max=0 --cache ~/.npm\" deletes them, then npm needs the internet."),
+        ("/root/.npm", "/root", "npm's downloaded packages. \"npm ci\" brings packages back from here.\n           If they agree, \"cd / && npm cache clean --force --logs-max=0 --cache /root/.npm\" deletes them, then npm needs the internet."),
         ("/var/lib/docker", "/root", "Docker's images, containers and data, maybe databases.\n           If they agree, \"docker builder prune -f\" deletes only leftovers of builds."),
         ("/home/me/.cache/huggingface/hub", "/home/me", "AI models and datasets from Hugging Face.\n           If they agree, the folder can go. Then whatever is needed has to be downloaded again."),
         // Beside it lie a login and somebody's own recordings.
         ("/home/me/.cache/huggingface", "/home/me", ""), ("/home/me/.cache/huggingface/lerobot", "/home/me", "Recordings made with LeRobot, maybe the only copy."),
         ("/home/me/.claude/projects", "/home/me", "Claude Code's chats and undo copies."), ("/Users/me/Library/Application Support/Code", "/Users/me", "VS Code's settings, chats and older versions of your files."),
         ("/opt/conda/pkgs", "", "conda's downloaded packages.\n           If they agree, \"CONDA_PKGS_DIRS=/opt/conda/pkgs /opt/conda/bin/conda clean --packages --tarballs --index-cache --logfiles --yes\" deletes those that no environment uses, then conda needs the internet."),
-        ("/ms-playwright", "/root", "Playwright's browsers.\n           If they agree, \"PLAYWRIGHT_BROWSERS_PATH=/ms-playwright npx --yes --logs-max=0 playwright uninstall --all\" deletes them, and \"npx playwright install\" in each project downloads them again."),
-        ("/opt/ms-playwright", "/root", "Playwright's browsers.\n           If they agree, \"PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright npx --yes --logs-max=0 playwright uninstall --all\" deletes them, and \"npx playwright install\" in each project downloads them again."),
-        ("/opt/pw-browsers", "/root", "Playwright's browsers.\n           If they agree, \"PLAYWRIGHT_BROWSERS_PATH=/opt/pw-browsers npx --yes --logs-max=0 playwright uninstall --all\" deletes them, and \"npx playwright install\" in each project downloads them again."),
+        // Up to Playwright 1.60, the browsers that agents use keep their logins in the same folder.
+        ("/ms-playwright", "/root", "Playwright's browsers. Folders in there that start with \"mcp-\" can hold logins.\n           If they agree, the browsers can go, but not those. Then each project has to download its own again."),
+        ("/opt/ms-playwright", "/root", "Playwright's browsers. Folders in there that start with \"mcp-\" can hold logins.\n           If they agree, the browsers can go, but not those. Then each project has to download its own again."),
+        ("/opt/pw-browsers", "/root", "Playwright's browsers. Folders in there that start with \"mcp-\" can hold logins.\n           If they agree, the browsers can go, but not those. Then each project has to download its own again."),
         ("/usr/local/share/.cache/yarn", "/", "Yarn's downloaded packages.\n           If they agree, the folder can go, then Yarn needs the internet."),
         // The command names the folder on the page, wherever it is.
-        ("/Users/me/Library/Caches/pip", "/Users/me", "pip's downloaded Python packages.\n           If they agree, \"pip cache purge --cache-dir ~/Library/Caches/pip\" deletes them, then pip needs the internet."),
+        ("/Users/me/Library/Caches/pip", "/Users/me", "pip's downloaded Python packages.\n           If they agree, \"pip cache purge --cache-dir /Users/me/Library/Caches/pip\" deletes them, then pip needs the internet."),
         ("/go/pkg/mod", "/root", "Go's downloaded packages.\n           If they agree, \"cd / && GOMODCACHE=/go/pkg/mod go clean -modcache\" deletes them, then Go needs the internet."),
-        // With `sudo`, it can be somebody else's. Then the command would clear another one.
+        ("/root/.cache/go-build", "/root", "Go's build cache. No build makes the test inputs from fuzzing in \"fuzz\" again.\n           If they agree, \"cd / && GOCACHE=/root/.cache/go-build go clean -cache\" deletes what the next build makes again, but not \"fuzz\"."),
+        ("/root/.cache/go-build/fuzz", "/root", "Test inputs that Go's fuzzing found. No build makes them again."), ("/Users/me/Library/Caches/go-build/fuzz", "/Users/me", "Test inputs that Go's fuzzing found. No build makes them again."),
+        // Whatever a home is called, a shell takes each path for one word, and nothing in it gets swapped.
+        ("/srv/HERE/pkgs/bin/BESIDE me/miniconda3/pkgs", "/srv/HERE/pkgs/bin/BESIDE me", "conda's downloaded packages.\n           If they agree, \"CONDA_PKGS_DIRS='/srv/HERE/pkgs/bin/BESIDE me/miniconda3/pkgs' '/srv/HERE/pkgs/bin/BESIDE me/miniconda3/bin'/conda clean --packages --tarballs --index-cache --logfiles --yes\" deletes those that no environment uses, then conda needs the internet."),
+        // With `sudo`, it can be somebody else's. Then there's no command.
         ("$HOMES/you/.npm", "/root", "npm's downloaded packages. \"npm ci\" brings packages back from here."), ("$HOMES/you/.codex/sessions", "$HOMES/me", "Codex's chats."),
         ("$HOMES/you/.cache/huggingface/hub", "/root", "AI models and datasets from Hugging Face.\n           If they agree, the folder can go. Then whatever is needed has to be downloaded again."),
         // One each on Linux or on a Mac.
@@ -28,24 +33,42 @@ test "a big folder says what it is and who may clear it" {
         ("/Users/me/Library/Application Support/MobileSync/Backup", "/Users/me", "Backups of iPhones and iPads, maybe the only copy."), ("/System/Library/AssetsV2", "/Users/me", "macOS's own downloads, such as simulators for Xcode."),
         // A part, more than that, and anything else.
         ("/root/.npm/_cacache", "/root", ""), ("$HOMES/you", "/root", ""), (HOMES.clone(), "/root", ""), ("/var/lib", "", ""), ("/srv/shop", "/root", ""),
-    ] { assert (about(std.bytes.of_str(path), std.bytes.of_str(home)) ?? "") == note }
+    ] { assert (about(std.bytes.of_str(path), Home { path: bytes_of(home) }) ?? "") == note }
+}
+
+test "what's in XDG_CACHE_HOME is known like what's in ~/.cache" {
+    let usual = Home { path: bytes_of("/root") }
+    for name in ["pip", "uv", "go-build", "yarn", "ms-playwright", "huggingface/hub", "huggingface/lerobot"] {
+        // It can also be in the home folder, or beside all of them.
+        for cache in ["/data/cache", "/root/big"] {
+            let note = about(std.bytes.of_str("$cache/$name"), Home { path: bytes_of("/root"), cache: bytes_of(cache) }) ?? ""
+            assert !note.is_empty() && note == (about(std.bytes.of_str("/root/.cache/$name"), usual) ?? "").replace("/root/.cache", cache)
+            assert about(std.bytes.of_str("$cache/$name"), usual).is_none()
+        }
+        // In somebody else's home, there's no command, as without the variable.
+        assert about(std.bytes.of_str("$HOMES/other/.cache/$name"), Home { path: bytes_of("/root"), cache: bytes_of("$HOMES/other/.cache") }) == about(std.bytes.of_str("$HOMES/other/.cache/$name"), usual)
+    }
+    // Everything else stays known, wherever that is.
+    for cache in ["/data/cache", "/root", "/root/.npm", "/"] {
+        for path in ["/root/.npm", "/root/.cache/pip", "/ms-playwright", "/root/.claude/projects"] { assert about(std.bytes.of_str(path), Home { path: bytes_of("/root"), cache: bytes_of(cache) }) == about(std.bytes.of_str(path), usual) }
+    }
 }
 
 test "whoever looks into such a folder, or into a part of it, reads the same" {
     let npm = "/root/.npm: npm's downloaded packages. \"npm ci\" brings packages back from here.\n"
     for (path, words) in [
-        ("/root/.npm", "$npm           If they agree, \"cd / && npm cache clean --force --logs-max=0 --cache ~/.npm\" deletes them, then npm needs the internet.\n\n"),
+        ("/root/.npm", "$npm           If they agree, \"cd / && npm cache clean --force --logs-max=0 --cache /root/.npm\" deletes them, then npm needs the internet.\n\n"),
         ("/root/.npm/_cacache", "$npm\n"), ("/root/.npm/_cacache/content-v2/sha512", "$npm\n"), ("$HOMES/you/.npm/_cacache", "$HOMES/you/.npm${npm.replace("/root/.npm", "")}\n"), ("/root/.npm-global", ""), ("/root/.npmrc.d", ""), ("/root", ""), ("/", ""),
-    ] { assert (if warning(std.bytes.of_str(path), b"/root") is .Some((folder, note)) { "$folder: $note\n\n" } else { "" }) == words }
+    ] { assert (if warning(std.bytes.of_str(path), Home { path: bytes_of("/root") }) is .Some((folder, note)) { "$folder: $note\n\n" } else { "" }) == words }
 }
 
 test "in some of them, no name says what's in there" {
     for (path, is_nameless) in [
-        ("/root/.npm", true), ("/root/.npm/_cacache/index-v5", true), ("/root/.cache/go-build/0f", true), ("/root/.local/share/opencode/snapshot", true),
+        ("/root/.npm", true), ("/root/.npm/_cacache/index-v5", true), ("/root/.cache/go-build/0f", true), ("/root/.cache/go-build/fuzz/shop", true), ("/root/.local/share/opencode/snapshot", true),
         ("/root/.claude/debug", true), ("/root/Library/Application Support/Codex/Crashpad/completed", true), ("/root/Library/Application Support/Claude/vm_bundles", true), ("/root/.ollama/models/blobs", true),
         ("/root/Library/Application Support/MobileSync/Backup/00008110", true), ("/System/Library/AssetsV2", true), ("/root/.gradle/caches/modules-2", true), ("/root/Library/Developer/Xcode/DerivedData", false), ("/root/.claude/projects", false),
         ("/var/lib/docker", false), ("/root/go/pkg/mod", false), ("/root/.cache/huggingface/hub", false), ("/root/.codex/worktrees/a", false), ("/srv/shop", false),
-    ] { assert warning(std.bytes.of_str(path), b"/root", NAMELESS).is_some() == is_nameless }
+    ] { assert warning(std.bytes.of_str(path), Home { path: bytes_of("/root") }, NAMELESS).is_some() == is_nameless }
 }
 
 test "every place and every command in there comes from the page about these folders" {
@@ -53,7 +76,7 @@ test "every place and every command in there comes from the page about these fol
         let page = std.sys.Fs.read_text("research/known-folders.md")?
         for (places, what, command, does) in KNOWN {
             assert what.ends_with(".") && (command.is_empty() || !does.is_empty())
-            if !command.is_empty() { assert page.contains("`${command.replace("HERE", places.split("|")[0]).replace("pkgs/bin", "bin")}`") }
+            if !command.is_empty() { assert page.contains("`${command.replace("HERE", places.split("|")[0]).replace("BESIDE", "~/miniconda3/bin")}`") }
             for place in places.split("|") {
                 // The page has some of them in other words.
                 let words = place.clone()
